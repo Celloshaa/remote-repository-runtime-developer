@@ -15,14 +15,13 @@
       "/",
       "/r",
       "/r/*",
-      "!/r/_assets/*"
+      "!/_assets/*"
     ],
     "binding": "ASSETS"
   },
   "vars": {
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD_BROWSER": "",
-    "ACCESS_AUD_AUTHORIZE": "",
     "PUBLIC_ORIGIN": "",
     "RUNNERS": "[]"
   },

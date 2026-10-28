@@ -20,7 +20,6 @@ pub struct Access {
     /// The team name `cloudflared` needs for downstream Access validation.
     pub team_name: String,
     pub browser_aud: String,
-    pub authorize_aud: String,
     pub runner_aud: String,
     pub runner_service_client_id: String,
     pub runner_service_client_secret: Option<String>,
@@ -43,6 +42,7 @@ struct Application {
 struct ApplicationOptions<'a> {
     legacy_domains: &'a [&'a str],
     path_cookie_attribute: bool,
+    managed_oauth: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,8 +132,8 @@ async fn applications(api: &Cloudflare, account_id: &str) -> Result<Vec<Applicat
     .await
 }
 
-/// One interactive or downstream self-hosted Access application. Public MCP OAuth is owned
-/// by the Worker OAuth server, so Access Managed OAuth is explicitly disabled here.
+/// One self-hosted Access application. The public application uses Access Managed OAuth
+/// for browser and MCP clients on the same origin; the downstream Runner application does not.
 /// Exact previous destinations are recognized only to update the same Access app in place.
 /// A non-wildcard path includes its parent and inherited subpaths; wildcard paths do not.
 async fn ensure_application(
@@ -155,7 +155,7 @@ async fn ensure_application(
         "allowed_idps": [identity_provider_id],
         "http_only_cookie_attribute": true,
         "path_cookie_attribute": options.path_cookie_attribute,
-        "oauth_configuration": { "enabled": false },
+        "oauth_configuration": { "enabled": options.managed_oauth },
     });
 
     match existing
@@ -326,35 +326,24 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
     // state. Setup never reconstructs a public hostname from a naming convention.
     let public_hostname = plan.public_hostname();
     let runner_hostname = plan.runner_hostname();
-    let authorize = ensure_application(
-        api,
-        account_id,
-        &existing,
-        &identity_provider_id,
-        "Repository Runtime OAuth authorization",
-        &format!("{public_hostname}/authorize"),
-        ApplicationOptions {
-            legacy_domains: &[&format!("{public_hostname}/authorize*"), public_hostname],
-            path_cookie_attribute: true,
-        },
-    )
-    .await?;
-    ensure_owner_policy(api, account_id, &authorize).await?;
-
-    let browser = ensure_application(
+    let public = ensure_application(
         api,
         account_id,
         &existing,
         &identity_provider_id,
         "Repository Runtime",
-        &format!("{public_hostname}/r"),
+        public_hostname,
         ApplicationOptions {
-            legacy_domains: &[&format!("{public_hostname}/r*")],
-            path_cookie_attribute: true,
+            legacy_domains: &[
+                &format!("{public_hostname}/r"),
+                &format!("{public_hostname}/authorize"),
+            ],
+            path_cookie_attribute: false,
+            managed_oauth: true,
         },
     )
     .await?;
-    ensure_owner_policy(api, account_id, &browser).await?;
+    ensure_owner_policy(api, account_id, &public).await?;
 
     let runner = ensure_application(
         api,
@@ -366,6 +355,7 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
         ApplicationOptions {
             legacy_domains: &[],
             path_cookie_attribute: false,
+            managed_oauth: false,
         },
     )
     .await?;
@@ -389,8 +379,7 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
     Ok(Access {
         team_domain,
         team_name,
-        browser_aud: browser.aud,
-        authorize_aud: authorize.aud,
+        browser_aud: public.aud,
         runner_aud: runner.aud,
         runner_service_client_id: service_token.client_id,
         runner_service_client_secret: service_token.client_secret,

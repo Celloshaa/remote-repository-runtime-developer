@@ -23,6 +23,9 @@ if(-not $BuildRoot) {
   $BuildRoot=if(Test-Path -LiteralPath "D:\") {"D:\DeveloperBuild"} else {$LegacyBuildRoot}
 }
 $BuildRoot=[IO.Path]::GetFullPath($BuildRoot)
+# One build/cache authority for release tools. Child cargo/xtask processes must reuse the
+# same downloaded cloudflared/toolchain cache instead of falling back to LOCALAPPDATA.
+$env:DEVELOPER_BUILD_ROOT=$BuildRoot
 $Work=Join-Path $BuildRoot ("windows-release/"+$SourceSnapshotName)
 $MsbuildRoot=Join-Path $BuildRoot ("windows-release-msbuild/"+$SourceSnapshotName)
 

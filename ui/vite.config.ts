@@ -10,7 +10,7 @@ export default defineConfig({
     target: 'es2023',
     modulePreload: { polyfill: false },
     assetsInlineLimit: 0,
-    assetsDir: 'r/_assets',
+    assetsDir: '_assets',
     sourcemap: false,
     rollupOptions: {
       input: { owner: resolve(__dirname, 'index.html') },

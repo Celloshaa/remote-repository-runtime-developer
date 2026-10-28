@@ -54,7 +54,6 @@ struct WorkerSettings {
 struct WorkerAccess {
     team_domain: String,
     browser_aud: String,
-    authorize_aud: String,
     runner_service_client_id: String,
     runner_service_client_secret: Option<String>,
 }
@@ -64,7 +63,6 @@ impl From<&Access> for WorkerAccess {
         Self {
             team_domain: access.team_domain.clone(),
             browser_aud: access.browser_aud.clone(),
-            authorize_aud: access.authorize_aud.clone(),
             runner_service_client_id: access.runner_service_client_id.clone(),
             runner_service_client_secret: access.runner_service_client_secret.clone(),
         }
@@ -73,8 +71,6 @@ impl From<&Access> for WorkerAccess {
 
 #[derive(Deserialize)]
 struct WorkerSettingBinding {
-    #[serde(default)]
-    namespace_id: Option<String>,
     #[serde(default)]
     name: String,
     #[serde(rename = "type", default)]
@@ -86,40 +82,6 @@ struct WorkerSettingBinding {
 #[derive(Deserialize)]
 struct ActiveTunnel {
     id: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct KvNamespace {
-    id: String,
-    title: String,
-}
-
-async fn ensure_oauth_kv(api: &Cloudflare, account_id: &str, script: &str) -> Result<String> {
-    let title = format!("{script}-oauth");
-    let namespaces: Vec<KvNamespace> = api
-        .get_all(
-            &format!("/accounts/{account_id}/storage/kv/namespaces"),
-            "OAuth KV namespace discovery",
-        )
-        .await?;
-    let matches = namespaces
-        .into_iter()
-        .filter(|namespace| namespace.title == title)
-        .collect::<Vec<_>>();
-    match matches.as_slice() {
-        [namespace] => Ok(namespace.id.clone()),
-        [] => {
-            let created: KvNamespace = api
-                .post(
-                    &format!("/accounts/{account_id}/storage/kv/namespaces"),
-                    &json!({ "title": title }),
-                    "OAuth KV namespace creation",
-                )
-                .await?;
-            Ok(created.id)
-        }
-        _ => bail!("multiple OAuth KV namespaces use the deterministic Worker title"),
-    }
 }
 
 /// The asset content types this UI actually ships. An unknown extension is uploaded as
@@ -465,7 +427,6 @@ fn existing_worker_access(settings: &WorkerSettings) -> Result<WorkerAccess> {
     Ok(WorkerAccess {
         team_domain: text_binding(settings, "ACCESS_TEAM_DOMAIN")?,
         browser_aud: text_binding(settings, "ACCESS_AUD_BROWSER")?,
-        authorize_aud: text_binding(settings, "ACCESS_AUD_AUTHORIZE")?,
         runner_service_client_id: text_binding(settings, "RUNNER_ACCESS_CLIENT_ID")?,
         runner_service_client_secret: None,
     })
@@ -478,7 +439,6 @@ fn bindings(
     cloudflare_token: &str,
     plan: &Plan,
     access: &WorkerAccess,
-    oauth_kv_namespace_id: &str,
     runners: &[RunnerBinding],
     developer_colab_bundle: Option<&str>,
 ) -> Value {
@@ -488,9 +448,7 @@ fn bindings(
         json!({ "type": "assets", "name": "ASSETS" }),
         text("ACCESS_TEAM_DOMAIN", &access.team_domain),
         text("ACCESS_AUD_BROWSER", &access.browser_aud),
-        text("ACCESS_AUD_AUTHORIZE", &access.authorize_aud),
         text("RUNNER_ACCESS_CLIENT_ID", &access.runner_service_client_id),
-        json!({ "type": "kv_namespace", "name": "OAUTH_KV", "namespace_id": oauth_kv_namespace_id }),
         text("PUBLIC_ORIGIN", &plan.public_origin),
         text("CLOUDFLARE_ACCOUNT_ID", account_id),
         text("WORKER_SCRIPT", &plan.worker_script),
@@ -520,7 +478,6 @@ fn metadata(
     cloudflare_token: &str,
     plan: &Plan,
     access: &WorkerAccess,
-    oauth_kv_namespace_id: &str,
     runners: &[RunnerBinding],
     developer_colab_bundle: Option<&str>,
     assets_jwt: &str,
@@ -535,7 +492,6 @@ fn metadata(
             cloudflare_token,
             plan,
             access,
-            oauth_kv_namespace_id,
             runners,
             developer_colab_bundle,
         ),
@@ -548,7 +504,7 @@ fn metadata(
         "assets": {
             "jwt": assets_jwt,
             "config": {
-                "run_worker_first": ["/", "/r", "/r/*", "!/r/_assets/*"],
+                "run_worker_first": ["/", "/r/*", "!/_assets/*"],
             },
         },
     })
@@ -648,7 +604,7 @@ fn protocol_browser_rule(hostname: &str) -> Value {
         "ref": format!("developer_mcp_protocol_{}", hostname.replace(['.', '-'], "_")),
         "description": format!("Permit non-browser MCP clients on {hostname}; preserve all other checks"),
         "action": "set_config", "action_parameters": {"bic":false}, "enabled":true,
-        "expression": format!("(http.host eq \"{hostname}\" and ((http.request.uri.path eq \"/\" and http.request.method eq \"POST\") or http.request.uri.path in {{\"/.well-known/oauth-protected-resource\" \"/.well-known/oauth-protected-resource/\" \"/.well-known/oauth-authorization-server\" \"/oauth/register\" \"/oauth/token\"}}))")
+        "expression": format!("(http.host eq \"{hostname}\" and ((http.request.uri.path eq \"/\" and http.request.method eq \"POST\") or http.request.uri.path in {{\"/.well-known/oauth-protected-resource\" \"/.well-known/oauth-protected-resource/\" \"/.well-known/oauth-authorization-server\"}}))")
     })
 }
 
@@ -665,7 +621,6 @@ pub async fn ensure(
     ensure_protocol_browser_check(api, plan).await?;
     let script = &plan.worker_script;
     let edge = embedded::edge()?;
-    let oauth_kv_namespace_id = ensure_oauth_kv(api, account_id, script).await?;
     let (runners, developer_colab_bundle) =
         reconcile_runners(api, account_id, plan, current_tunnel_id).await?;
 
@@ -681,7 +636,6 @@ pub async fn ensure(
         cloudflare_token,
         plan,
         &access,
-        &oauth_kv_namespace_id,
         &runners,
         developer_colab_bundle.as_deref(),
         &assets_jwt,
@@ -737,10 +691,6 @@ pub async fn update_edge_only(
         bail!("Edge-only update refuses a Worker with a different PUBLIC_ORIGIN");
     }
     let access = existing_worker_access(&settings)?;
-    let oauth_kv_namespace_id = settings.bindings.iter()
-        .find(|binding| binding.name == "OAUTH_KV" && binding.kind == "kv_namespace")
-        .and_then(|binding| binding.namespace_id.clone())
-        .context("Edge-only update requires existing OAuth KV; use normal instance update for auth migration")?;
     let developer_colab_bundle = optional_text_binding(&settings, DEVELOPER_COLAB_BUNDLE_BINDING)?;
     let runners = configured_runners(&settings)?;
     if !runners.iter().any(|runner| {
@@ -764,7 +714,6 @@ pub async fn update_edge_only(
         cloudflare_token,
         plan,
         &access,
-        &oauth_kv_namespace_id,
         &runners,
         developer_colab_bundle.as_deref(),
         &assets_jwt,
@@ -804,10 +753,8 @@ pub async fn update_edge_only(
         "ASSETS",
         "ACCESS_TEAM_DOMAIN",
         "ACCESS_AUD_BROWSER",
-        "ACCESS_AUD_AUTHORIZE",
         "RUNNER_ACCESS_CLIENT_ID",
         "RUNNER_ACCESS_CLIENT_SECRET",
-        "OAUTH_KV",
         "PUBLIC_ORIGIN",
         "CLOUDFLARE_ACCOUNT_ID",
         "WORKER_SCRIPT",
@@ -875,7 +822,6 @@ mod tests {
             team_domain: "team.cloudflareaccess.com".into(),
             team_name: "team".into(),
             browser_aud: "browser".into(),
-            authorize_aud: "authorize".into(),
             runner_service_client_id: "client-id".into(),
             runner_service_client_secret: None,
             runner_aud: "runner".into(),
@@ -889,7 +835,6 @@ mod tests {
             "fake-observability-token",
             &plan(),
             &WorkerAccess::from(&access()),
-            "oauth-kv",
             &[runner("mcp-mobile", "https://runner.example.com", "t1")],
             None,
             "assets-jwt",
@@ -922,7 +867,6 @@ mod tests {
             "fake-observability-token",
             &plan(),
             &WorkerAccess::from(&access()),
-            "oauth-kv",
             &[runner("mcp-mobile", "https://runner.example.com", "t1")],
             None,
             "assets-jwt",
@@ -944,7 +888,6 @@ mod tests {
             "fake-observability-token",
             &plan(),
             &WorkerAccess::from(&access()),
-            "oauth-kv",
             &[runner("mcp-mobile", "https://runner.example.com", "t1")],
             Some(bundle),
             "assets-jwt",

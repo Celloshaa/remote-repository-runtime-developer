@@ -173,6 +173,12 @@ public sealed partial class MainWindow : Window
 
     private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
     {
+        // Minimize changes the presenter/size while the non-client title bar is not in a
+        // layoutable state. Reading TitleBar insets in that transition can terminate the
+        // WinUI window. Insets are unchanged while minimized and are refreshed on restore.
+        if (sender.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized })
+            return;
+
         if (args.DidSizeChange || args.DidPresenterChange)
             ApplyTitleBarInsets();
     }

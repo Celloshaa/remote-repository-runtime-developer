@@ -25,7 +25,9 @@ pub fn package_for(root: &Path, pins: &Pins, goos: &str, goarch: &str) -> Result
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let build_root = if cfg!(windows) {
+    let build_root = if let Some(build_root) = std::env::var_os("DEVELOPER_BUILD_ROOT") {
+        PathBuf::from(build_root).join("cloudflared")
+    } else if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .context("Windows LOCALAPPDATA is unavailable for cloudflared build cache")?

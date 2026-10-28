@@ -681,14 +681,14 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         fail(
             &mut failures,
             "owner UI asset entry",
-            "GET /r must fetch the canonical root asset internally and never /index.html",
+            "GET / must fetch the canonical root asset internally and never /index.html",
         );
     }
 
     let setup_worker = strip_comments(&read(root, "setup/src/worker.rs")?);
     for required in [
         "{ \"type\": \"assets\", \"name\": \"ASSETS\" }",
-        "\"run_worker_first\": [\"/\", \"/r\", \"/r/*\", \"!/r/_assets/*\"]",
+        "\"run_worker_first\": [\"/\", \"/r/*\", \"!/_assets/*\"]",
     ] {
         if !setup_worker.contains(required) {
             fail(
@@ -718,18 +718,20 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
     }
 
     let setup_plan = strip_comments(&read(root, "setup/src/plan.rs")?);
-    if !setup_plan.contains("format!(\"{}/r\", self.public_origin)")
+    if !setup_plan.contains("pub fn management_url(&self) -> String")
+        || !setup_plan.contains("self.public_origin.clone()")
+        || setup_plan.contains("format!(\"{}/r\", self.public_origin)")
         || setup_plan.contains("format!(\"{}/r/{}\", self.public_origin, self.slug)")
     {
         fail(
             &mut failures,
             "owner UI URL",
-            "setup must expose exactly the one owner UI URL /r, never /r/<slug>",
+            "setup must expose the exact public origin as the one UI and MCP URL; no /r public suffix is allowed",
         );
     }
 
     let wrangler = read(root, "edge/wrangler.jsonc")?;
-    if !wrangler.contains("\"binding\": \"ASSETS\"") || !wrangler.contains("\"!/r/_assets/*\"") {
+    if !wrangler.contains("\"binding\": \"ASSETS\"") || !wrangler.contains("\"!/_assets/*\"") {
         fail(
             &mut failures,
             "owner UI asset deployment",
@@ -976,26 +978,27 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
             );
         }
     }
-    if !access.contains("path_cookie_attribute: true")
-        || !access.contains("format!(\"{public_hostname}/r\")")
-        || !access.contains("format!(\"{public_hostname}/authorize\")")
+    if !access.contains("\"oauth_configuration\": { \"enabled\": options.managed_oauth }")
+        || !access.contains("managed_oauth: true")
+        || !access.contains("public_hostname,")
+        || !access.contains("path_cookie_attribute: false")
     {
         fail(
             &mut failures,
-            "browser Access cookie scope",
-            "browser and owner OAuth authorization Access boundaries missing",
+            "Cloudflare Access authority",
+            "one exact-host Access application with Managed OAuth must protect the shared root UI/MCP origin",
         );
     }
-    let oauth = read(root, "edge/src/oauth.ts")?;
-    if !oauth.contains("OAuthAuthorizationServer")
-        || !oauth.contains("OAuthResourceServer")
-        || !oauth.contains("resources: [env.PUBLIC_ORIGIN]")
-        || !oauth.contains("OAUTH_KV")
+    let edge_package = read(root, "edge/package.json")?;
+    if root.join("edge/src/oauth.ts").exists()
+        || edge_package.contains("@cloudflare/workers-oauth-provider")
+        || setup_worker.contains("OAUTH_KV")
+        || edge_worker.contains("routeOAuth")
     {
         fail(
             &mut failures,
             "OAuth authority",
-            "official resource-bound OAuth provider is not wired",
+            "Cloudflare Access Managed OAuth must be the sole public OAuth authority; Worker-owned OAuth/KV is retired",
         );
     }
     let lease = read(root, "runner/src/lease.rs")?;
@@ -1352,11 +1355,13 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
             "Edge must be stateless: explicit Runner before lease, lease-slug routing after open, and no Control/global selection".into(),
         );
     }
-    if !worker.contains("url.pathname === '/r'")
+    if !worker.contains("if (url.pathname === '/')")
+        || !worker.contains("routePublicMcp(request, env")
         || !worker.contains("RUNNER_LIST_PATH")
+        || worker.contains("Response.redirect(new URL('/r'")
         || worker.contains("activity-app")
     {
-        failures.push("Cloudflare /r must be the single online Developer UI".into());
+        failures.push("Cloudflare root / must be the single public UI and MCP address; /r is internal routing only".into());
     }
 
     let wrangler = read(root, "edge/wrangler.jsonc")?;
@@ -1502,6 +1507,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !desktop_window.contains("MicaBackdrop")
         || !desktop_window.contains("FolderPicker")
         || !desktop_window.contains("_appWindow.Closing += AppWindow_Closing")
+        || !desktop_window.contains("OverlappedPresenterState.Minimized")
         || !desktop_window.contains("there is no implicit hide-to-tray path")
         || !desktop_window.contains("GetRunningJobsAsync")
         || !desktop_window.contains("Quit after jobs")

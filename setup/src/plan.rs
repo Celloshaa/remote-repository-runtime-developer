@@ -48,7 +48,7 @@ impl Plan {
     }
 
     pub fn management_url(&self) -> String {
-        format!("{}/r", self.public_origin)
+        self.public_origin.clone()
     }
 
     fn display(&self) {

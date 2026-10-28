@@ -186,7 +186,7 @@ Mobile/ARM remains untouched.
 
 Every lease receives the embedded mandatory engineering constitution. Significant decisions use the existing project planning/evidence authority; the shared pure verify_engineering checker and Rust xtask release gate reject incomplete declared proofs and unsupported declared constraint provenance. They do not certify semantic truth.
 
-Linux/WSL systemd startup uses native readiness notifications: cloudflared signals connection and Runner signals successful bind. Setup acceptance reads actual readiness once after service startup; unexpected/permanent failures are reported rather than retried with a local cadence. A repeated official update is idempotent and preserves installation identity. OAuth grants use only the official Workers OAuth provider OAUTH_KV store, while Runner inventory and lease routing remain stateless.
+Linux/WSL systemd startup uses native readiness notifications: cloudflared signals connection and Runner signals successful bind. Setup acceptance reads actual readiness once after service startup; unexpected/permanent failures are reported rather than retried with a local cadence. A repeated official update is idempotent and preserves installation identity. Cloudflare Access Managed OAuth is the sole public OAuth authority; the Worker keeps no OAuth grant store, while Runner inventory and lease routing remain stateless.
 
 ## Readiness repair and Activity lifecycle (21.3.0)
 

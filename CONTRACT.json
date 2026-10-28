@@ -23,9 +23,9 @@
   "authority": "Normative wire contract. Generated TypeScript/Rust types MUST be generated from this file; hand-written duplicate wire types are prohibited.",
   "cloudflareAccess": {
     "browserApplication": {
-      "managedOAuth": false,
+      "managedOAuth": true,
       "policy": "Allow only Cloudflare Account Member for the current account through the Cloudflare identity provider",
-      "scope": "exact public hostname + /r and inherited subpaths; covers the canonical /r owner UI, stateless /r/_runners inventory, managed /r/<slug> MCP/live observation, canonical Runner owner credential endpoints, and /r/_assets/*"
+      "scope": "exact public hostname at the root; the same Access application protects browser UI, MCP POST /, and all internal owner /r/* routes"
     },
     "forwarding": "Worker authenticates to downstream Runner Access with its setup-owned service credential; client Authorization and user assertions are never forwarded. cloudflared validates the downstream Runner-scoped Access assertion.",
     "identityProvider": {
@@ -33,14 +33,8 @@
       "ownership": "setup-owned Cloudflare provisioning concern only: setup ensures the account Zero Trust organization and Cloudflare IdP with restrict_to_account_members=true; neither is Remote runtime state.",
       "policySelector": "Cloudflare Account Member for the current Cloudflare account",
       "restrictToAccountMembers": true,
-      "scope": "Browser /r and inherited subpaths and OAuth /authorize and inherited subpaths Access applications share the current account owner identity policy; public MCP OAuth is issued by the Worker.",
+      "scope": "One exact-host Access application at <public_origin> owns both browser login and Managed OAuth for MCP clients; no separate /r or /authorize Access application exists.",
       "type": "cloudflare"
-    },
-    "mcpApplication": {
-      "managedOAuth": false,
-      "policy": "Access protects only /authorize and inherited subpaths owner login. Official Workers OAuth provider handles public MCP resource authentication, PKCE, registration/CIMD and grants.",
-      "scope": "exact public hostname + /authorize and inherited subpaths",
-      "sessionPolicy": "Provider-managed lifetimes; no Developer override."
     },
     "runnerApplication": {
       "policies": [
@@ -50,14 +44,13 @@
       "type": "self-hosted exact-host application"
     },
     "workerValidation": {
-      "checks": "Validate Cloudflare Access signature, exp, issuer and path-selected audience on /r and inherited subpaths and /authorize and inherited subpaths; public / uses provider resource-bound OAuth bearer validation.",
-      "failure": "403 before application routing/state mutation/downstream forwarding",
+      "checks": "Validate Cloudflare Access signature, exp, issuer and the single exact-host Access audience for browser UI, MCP POST /, and authenticated internal owner routes.",
+      "failure": "403 before application routing/state mutation/downstream forwarding when a request reaches Worker without a valid Access assertion; Cloudflare Access Managed OAuth performs public client authorization before origin.",
       "header": "Cf-Access-Jwt-Assertion",
       "jwk": "use a standards-conforming cached remote JWK set from <TEAM_DOMAIN>/cdn-cgi/access/certs; key refresh is on cache miss/rotation, never OAuth introspection and never a per-request Cloudflare REST API call",
       "requiredOn": [
-        "GET /authorize",
-        "POST /authorize",
-        "GET /r",
+        "GET /",
+        "POST /",
         "GET /r/_runners",
         "POST /r/<slug>"
       ]
@@ -77,9 +70,9 @@
     "edgeForwardUpdate": "An owner-directed Edge-only forward update may update the stateless Worker/UI when the Runner-facing MCP contract is unchanged. RUNNERS, Access, Tunnel/DNS and local Runner identity are preserved.",
     "instance": "owner-selected local instance token; scopes config, secrets and service lifecycle on the host; not model-visible",
     "listen": "exact owner-confirmed 127.0.0.1:<port> loopback socket; instance-local and never a build constant",
-    "ownerUi": "<public_origin>/r; the one online Developer UI. Runner choice is browser-tab-local and is sent explicitly on pre-lease calls; no server-side active Runner exists.",
-    "publicMcp": "exact <public_origin>; POST / is fixed for that deployment and never Runner-specific",
-    "publicOrigin": "exact owner-confirmed HTTPS origin with no path/query/fragment; Worker custom-domain hostname and both upstream Access scopes are derived only by parsing this exact value",
+    "ownerUi": "<public_origin>; the one online Developer UI and the MCP endpoint share the exact same public URL. Runner choice is browser-tab-local and is sent explicitly on pre-lease calls; no server-side active Runner exists.",
+    "publicMcp": "exact <public_origin>; POST / is fixed for that deployment and never Runner-specific; this is the same URL used for the owner UI.",
+    "publicOrigin": "exact owner-confirmed HTTPS origin with no path/query/fragment; Worker custom-domain hostname and the single upstream Access application are derived only by parsing this exact value.",
     "runnerOrigin": "exact owner-confirmed HTTPS origin for this Runner; Edge routing uses the stored RUNNERS entry and never reconstructs a hostname from zone/slug",
     "tunnelName": "exact owner-confirmed account-scoped Tunnel name; tunnel_id is recorded after creation",
     "workerScript": "exact owner-confirmed account-scoped Worker script identity",
@@ -87,7 +80,7 @@
   },
   "edgeState": {
     "database": "none; no Durable Object, D1, KV, R2, registry, queue, or server-side session store is used for routing",
-    "oauthState": "Official Workers OAuth provider uses OAUTH_KV for clients, consent, grants and token lifecycle only; no repository routing/session database.",
+    "oauthState": "Cloudflare Access Managed OAuth is the sole public OAuth authority; Developer Worker stores no OAuth clients, grants, refresh tokens, or OAUTH_KV state.",
     "routingState": "none; pre-lease routing uses explicit runner metadata and post-open routing uses the lease slug",
     "runnerInventory": "RUNNERS is setup-owned immutable deployment configuration read by the Worker"
   },
@@ -99,7 +92,8 @@
       ],
       "path": "/r/<slug>",
       "readsActiveSlug": false,
-      "semantics": "POST is the only managed MCP transport. Owner Activity, owner capability management and owner Workers AI settings use separate authenticated subpaths and never serve UI assets or become model-visible tools."
+      "semantics": "Internal owner/Runner MCP transport only. It is never a public URL the owner or ChatGPT enters; root POST / is the canonical MCP endpoint.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerActivity": {
       "auth": "browser Access application; same-origin required for Activity setting mutation and deletion; existing service-auth tunnel to loopback Runner",
@@ -176,7 +170,8 @@
         "managedJobPage": "GET project+session+job+offset+max_bytes returns activity_job_page only when the job_id is referenced by that Activity session. Exact output is paged from host_job rather than copied into Activity.",
         "sessionProjection": "Snapshot sessions expose human title/context, last_activity, ending, and a resumed_from relation only when a prior semantic segment is mechanically correlated to the same hashed host conversation. Technical identifiers remain diagnostic metadata."
       },
-      "semantics": "Owner-only project-scoped safe invocation journal plus Runner Activity setting and diagnostic retrieval surface. JSON GET project=<registered project name or canonical repository> returns one versioned snapshot immediately, including semantic session titles/context, selected-session transport boundaries, deferred operations and linked managed jobs. Stable identity is project plus selected/current session; canonical repository paths and record paths are metadata only and are never compared as cross-layer identity. GET with Accept: text/event-stream emits Activity-derived full snapshots as activity.snapshot events whose SSE id is the snapshot revision; EventSource reconnect resumes with Last-Event-ID and any changed/unknown revision reconciles to one fresh snapshot. Exact stored payload evidence and linked host_job output are retrieved only through bounded offset pages on this same owner Activity route; no Logs/Handoff/session-admin authority is introduced. PUT {enabled:boolean} persists one Runner setting and updates the live Runner mirror immediately without changing MCP schemas, host refresh or lease reopen. When disabled, subsequent invokes skip Activity validation/journaling and Activity-only plan reads; existing history remains readable/deletable and an already-running span may finish normally. DELETE requires exact project/session. Activity remains the only event authority; no heartbeat, retry scheduler, replica or second event store is introduced. No public MCP tool."
+      "semantics": "Owner-only project-scoped safe invocation journal plus Runner Activity setting and diagnostic retrieval surface. JSON GET project=<registered project name or canonical repository> returns one versioned snapshot immediately, including semantic session titles/context, selected-session transport boundaries, deferred operations and linked managed jobs. Stable identity is project plus selected/current session; canonical repository paths and record paths are metadata only and are never compared as cross-layer identity. GET with Accept: text/event-stream emits Activity-derived full snapshots as activity.snapshot events whose SSE id is the snapshot revision; EventSource reconnect resumes with Last-Event-ID and any changed/unknown revision reconciles to one fresh snapshot. Exact stored payload evidence and linked host_job output are retrieved only through bounded offset pages on this same owner Activity route; no Logs/Handoff/session-admin authority is introduced. PUT {enabled:boolean} persists one Runner setting and updates the live Runner mirror immediately without changing MCP schemas, host refresh or lease reopen. When disabled, subsequent invokes skip Activity validation/journaling and Activity-only plan reads; existing history remains readable/deletable and an already-running span may finish normally. DELETE requires exact project/session. Activity remains the only event authority; no heartbeat, retry scheduler, replica or second event store is introduced. No public MCP tool.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerCapabilities": {
       "auth": "browser Access application; PUT requires exact same-origin Origin; existing service-auth tunnel to loopback Runner",
@@ -1147,7 +1142,8 @@
         "type": "object"
       },
       "path": "/r/<slug>/capabilities",
-      "semantics": "Owner-only Runner-global MCP definitions and enablement over runtime.json; there is no repository membership or MCP default list. Repository context is optional for configuration and required only to test a provider in a repository execution environment. Provider activation remains lazy and failure-isolated. Existing contextual instances retain captured settings until their sessions finish; new sessions use updated definitions. Skills retain their existing independent repository applicability. Credential references and safe metadata only; no literal secrets or tool schema catalog in inventory."
+      "semantics": "Owner-only Runner-global MCP definitions and enablement over runtime.json; there is no repository membership or MCP default list. Repository context is optional for configuration and required only to test a provider in a repository execution environment. Provider activation remains lazy and failure-isolated. Existing contextual instances retain captured settings until their sessions finish; new sessions use updated definitions. Skills retain their existing independent repository applicability. Credential references and safe metadata only; no literal secrets or tool schema catalog in inventory.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerExecution": {
       "auth": "browser Access application; PUT/POST require exact same-origin Origin; existing service-auth tunnel to loopback Runner",
@@ -1158,7 +1154,8 @@
         "POST"
       ],
       "path": "/r/<slug>/execution",
-      "semantics": "Owner-only execution-environment control plane. GET derives one current snapshot from instance-settings.json machine default, runtime.json per-project overrides, immutable active leases, durable managed-job files and provider-native Windows WSL state; it persists no duplicate effective-target or readiness database. PUT changes only the machine default or one registered repository override under the shared project-transition boundary; active leases and already-running jobs remain immutable and the response reports when a reopen is required. POST performs only explicit owner-requested provider lifecycle actions: start one distro, launch elevated WSL install, launch distro install, launch WSL update, launch WSL1-to-WSL2 conversion, open one distro for first-launch/user repair, or open Windows Features. Developer never silently invokes wsl --shutdown, never restarts the Agent/app for a target change, and never places credential values in WSL command arguments. Long provider operations remain provider-owned visible Windows processes; callers refresh the authoritative snapshot instead of polling a Developer task mirror. Cache-Control no-store at the owner Edge response."
+      "semantics": "Owner-only execution-environment control plane. GET derives one current snapshot from instance-settings.json machine default, runtime.json per-project overrides, immutable active leases, durable managed-job files and provider-native Windows WSL state; it persists no duplicate effective-target or readiness database. PUT changes only the machine default or one registered repository override under the shared project-transition boundary; active leases and already-running jobs remain immutable and the response reports when a reopen is required. POST performs only explicit owner-requested provider lifecycle actions: start one distro, launch elevated WSL install, launch distro install, launch WSL update, launch WSL1-to-WSL2 conversion, open one distro for first-launch/user repair, or open Windows Features. Developer never silently invokes wsl --shutdown, never restarts the Agent/app for a target change, and never places credential values in WSL command arguments. Long provider operations remain provider-owned visible Windows processes; callers refresh the authoritative snapshot instead of polling a Developer task mirror. Cache-Control no-store at the owner Edge response.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerLearnings": {
       "auth": "browser Access application; PUT/DELETE require exact same-origin Origin; existing service-auth tunnel to loopback Runner",
@@ -1169,7 +1166,8 @@
         "DELETE"
       ],
       "path": "/r/<slug>/learnings",
-      "semantics": "Owner-only Runner-global Learning management over the existing Developer Learning store. GET lists every global and repository-scoped record without requiring a repository lease. PUT records/updates one item with scope equal to global or an exact registered project name. DELETE removes one exact id. Model-facing manage_learning retains its existing current-project visibility rules."
+      "semantics": "Owner-only Runner-global Learning management over the existing Developer Learning store. GET lists every global and repository-scoped record without requiring a repository lease. PUT records/updates one item with scope equal to global or an exact registered project name. DELETE removes one exact id. Model-facing manage_learning retains its existing current-project visibility rules.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerNetwork": {
       "auth": "browser Access application; GET only; existing service-auth tunnel to loopback Runner",
@@ -1177,7 +1175,8 @@
         "GET"
       ],
       "path": "/r/<slug>/network",
-      "semantics": "Owner read-only application network/proxy snapshot. Returns System, Direct, or Manual Developer HTTP mode from instance-settings.json with secret-free manual proxy metadata. Proxy passwords remain in Vault/DPAPI and are never reflected. Online UI cannot mutate lockout-sensitive network settings; mutation is local Agent IPC only. The setting governs Developer application/control-plane HTTP and remote HTTP MCP clients, not Cloudflare Tunnel transport and not WSL distribution networking. Cache-Control no-store."
+      "semantics": "Owner read-only application network/proxy snapshot. Returns System, Direct, or Manual Developer HTTP mode from instance-settings.json with secret-free manual proxy metadata. Proxy passwords remain in Vault/DPAPI and are never reflected. Online UI cannot mutate lockout-sensitive network settings; mutation is local Agent IPC only. The setting governs Developer application/control-plane HTTP and remote HTTP MCP clients, not Cloudflare Tunnel transport and not WSL distribution networking. Cache-Control no-store.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerNetworkTest": {
       "auth": "browser Access application; POST requires exact same-origin Origin; existing service-auth tunnel to loopback Runner",
@@ -1185,7 +1184,8 @@
         "POST"
       ],
       "path": "/r/<slug>/network/test",
-      "semantics": "Read-only active network diagnostic. Tests current Developer application HTTP routing and reports Windows-host, selected-WSL, and Tunnel layers separately without changing settings, restarting the Agent, reconnecting Tunnel, or mutating WSL. Tunnel is reported as a separate provider-owned path rather than inferred from application proxy success. Cache-Control no-store."
+      "semantics": "Read-only active network diagnostic. Tests current Developer application HTTP routing and reports Windows-host, selected-WSL, and Tunnel layers separately without changing settings, restarting the Agent, reconnecting Tunnel, or mutating WSL. Tunnel is reported as a separate provider-owned path rather than inferred from application proxy success. Cache-Control no-store.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerProjects": {
       "auth": "browser Access application; PUT requires exact same-origin Origin; existing service-auth tunnel to loopback Runner",
@@ -1195,7 +1195,8 @@
         "PUT"
       ],
       "path": "/r/<slug>/projects",
-      "semantics": "Owner-only registered repository directory. GET includes visible and model-hidden registrations plus active_sessions, a read-only projection of currently live semantic sessions from LeaseMap + Activity with Shrimp-derived current_task/next_action; it creates no session database and technical session identifiers remain diagnostics, not navigation labels. PUT {project,visible} changes only model-facing discovery/open visibility in runtime.json; it never deletes repository files, credentials, task history, Learning, or the registration itself. Model-facing manage_projects list/open omit or reject hidden projects."
+      "semantics": "Owner-only registered repository directory. GET includes visible and model-hidden registrations plus active_sessions, a read-only projection of currently live semantic sessions from LeaseMap + Activity with Shrimp-derived current_task/next_action; it creates no session database and technical session identifiers remain diagnostics, not navigation labels. PUT {project,visible} changes only model-facing discovery/open visibility in runtime.json; it never deletes repository files, credentials, task history, Learning, or the registration itself. Model-facing manage_projects list/open omit or reject hidden projects.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerWorkersAi": {
       "auth": "browser Access application at Edge; PUT requires exact same-origin Origin; existing service-auth tunnel forwards to the loopback Runner, whose current contract uses explicit loopback trust",
@@ -1205,10 +1206,11 @@
       ],
       "model": "@cf/qwen/qwen3-embedding-0.6b",
       "path": "/r/<slug>/workers-ai",
-      "semantics": "Owner account/order/activation metadata only; token edits/readback belong solely to /credentials. One primary and exactly one optional distinct backup account using existing protected Vault references. States draft/active_primary_only/active_with_backup; activation verifies selected Qwen geometry/interface. No token fields accepted here and no token values returned. Globally scoped Learning may use semantic ranking only after activation; project-scoped Learning remains local lexical-only. Never an MCP tool or Activity record. Cache-Control no-store."
+      "semantics": "Owner account/order/activation metadata only; token edits/readback belong solely to /credentials. One primary and exactly one optional distinct backup account using existing protected Vault references. States draft/active_primary_only/active_with_backup; activation verifies selected Qwen geometry/interface. No token fields accepted here and no token values returned. Globally scoped Learning may use semantic ranking only after activation; project-scoped Learning remains local lexical-only. Never an MCP tool or Activity record. Cache-Control no-store.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "publicMcp": {
-      "auth": "Worker OAuth resource server; exact public-origin resource audience, PKCE S256, CIMD and dynamic client registration; Access protects owner authorization UI.",
+      "auth": "Cloudflare Access Managed OAuth on the exact public origin; Worker validates the resulting Cf-Access-Jwt-Assertion and routes MCP POST / with the verified owner subject/expiry.",
       "methods": [
         "POST"
       ],
@@ -1230,12 +1232,12 @@
       "publicTunnelPath": "existing /r/<self-slug> tunnel forwards MCP POST plus explicitly authenticated owner Activity, capabilities, execution environment and Workers AI subpaths"
     },
     "runnerIndex": {
-      "auth": "browser Access application",
-      "behavior": "serve the one canonical public owner SPA; Runner selection happens inside this UI and never navigates to /r/<slug>",
+      "auth": "single exact-host Cloudflare Access application",
+      "behavior": "serve the one canonical public owner SPA at the exact public origin; Runner selection happens inside this UI and never changes the public URL.",
       "methods": [
         "GET"
       ],
-      "path": "/r"
+      "path": "/"
     },
     "runnerList": {
       "auth": "browser Access application",
@@ -1243,20 +1245,21 @@
         "GET"
       ],
       "path": "/r/_runners",
-      "semantics": "stateless read of RUNNERS for the online UI; selection remains in the browser tab"
+      "semantics": "internal authenticated owner API; stateless read of RUNNERS for the root online UI; selection remains in the browser tab",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "spa": {
-      "auth": "browser Access application",
+      "auth": "single exact-host Cloudflare Access application",
       "methods": [
         "GET"
       ],
-      "note": "the only public owner UI is /r; /r/<slug> is managed MCP transport only and never serves the SPA",
+      "note": "the only public owner UI is the root /; /r/<slug> is an internal managed Runner/owner API namespace and never the address entered by the owner or MCP client",
       "paths": [
-        "/r",
-        "/r/_assets/*"
+        "/",
+        "/_assets/*"
       ],
       "servedBy": "Cloudflare Static Assets only; no Runner embeds or serves a UI",
-      "workerInvocations": "GET /r invokes the Worker once for browser Access and serves index.html through the ASSETS binding; hashed /r/_assets/* are served directly"
+      "workerInvocations": "GET / invokes the Worker once for Access assertion validation and serves index.html through the ASSETS binding; hashed /_assets/* are served directly after Access."
     },
     "ownerCredentials": {
       "auth": "Existing browser Access owner application and exact same-origin writes at Edge; existing service-auth Tunnel to local Runner; local Desktop retains loopback owner trust",
@@ -1265,7 +1268,8 @@
         "POST"
       ],
       "path": "/r/<slug>/credentials",
-      "semantics": "One canonical authenticated owner management surface. Full unmasked default values for every owner-managed token, editable/copyable without Reveal/Hide. Existing Vault/DPAPI/Agent profile stores. Explicit idempotent legacy import preserves source/order and blocks conflicts; imported remote profiles remain inactive pending isolated provisioning. Values never enter MCP, Activity, logs, CLI args, URLs/remotes or non-owner responses. Cache-Control no-store."
+      "semantics": "One canonical authenticated owner management surface. Full unmasked default values for every owner-managed token, editable/copyable without Reveal/Hide. Existing Vault/DPAPI/Agent profile stores. Explicit idempotent legacy import preserves source/order and blocks conflicts; imported remote profiles remain inactive pending isolated provisioning. Values never enter MCP, Activity, logs, CLI args, URLs/remotes or non-owner responses. Cache-Control no-store.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     }
   },
   "engineering": {
@@ -3213,7 +3217,7 @@
   "lease": {
     "exclusiveRepository": "one active lease per canonical repository path on a Runner",
     "grammar": "public_or_managed = <slug>.<uuid-v4>; local = <uuid-v4>",
-    "leasedForwarding": "For root public MCP the Edge routes leased tools solely from the lease prefix and forwards body and Mcp-Param-Lease unchanged. For /r/<slug> it additionally requires the prefix to equal the path slug. No body/header rewrite or active-slug fallback occurs.",
+    "leasedForwarding": "For root public MCP the Edge routes leased tools solely from the lease prefix and forwards body and Mcp-Param-Lease unchanged. For the internal /r/<slug> route it additionally requires the prefix to equal the path slug. No body/header rewrite or active-slug fallback occurs.",
     "minting": {
       "local": "Uninstalled local development uses the frozen self slug local; an installed Runner always mints <slug>.<uuid-v4>.",
       "publicOrManaged": "Runner receives its self slug from setup-owned installation identity/path validation and mints <slug>.<uuid-v4> only for a fresh materialization. Reopening an already-live canonical repository returns the same live token and immutable runtime/catalog."
@@ -3292,7 +3296,7 @@
     "model": {
       "apiCallsPerCall": "get_logs: one Workers Observability telemetry query, one Tunnel GET and one Tunnel connections GET; no Runner hop. diagnose_runner: one Tunnel GET, one Tunnel connections GET and exactly one authenticated MCP server/discover Runner probe.",
       "history": "No Developer-owned history. get_logs queries Cloudflare-owned Worker telemetry. Optional lookback_ms and limit are caller-selected query controls; when omitted Developer sends the full Cloudflare-available timeframe and no product limit, leaving provider retention and provider API limits authoritative.",
-      "routing": "public get_logs requires explicit runner metadata and is answered by Edge; /r/<slug> get_logs uses the path slug. No active/global Runner lookup exists.",
+      "routing": "public get_logs requires explicit runner metadata and is answered by Edge; internal /r/<slug> get_logs uses the path slug. No active/global Runner lookup exists.",
       "tool": "get_logs"
     },
     "requirement": "Out-of-band current/recent Cloudflare observability that remains usable while a Runner/device is unreachable. Model-visible Worker invocations, Tunnel state and Tunnel clients are diagnostic whitelist projections only; raw headers, Access/session/client identifiers, IP details and query strings are never returned. No Remote observability database, queue, Tail Worker or log transport exists.",
@@ -4482,7 +4486,7 @@
           }
         ]
       },
-      "routingRule": "Public Edge requires runner and removes it before forwarding. Managed Runner path derives runner from /r/<slug>. No global active Runner exists."
+      "routingRule": "Public Edge requires runner and removes it before forwarding. Internal managed Runner path derives runner from /r/<slug>. No global active Runner exists."
     },
     "open_repository": {
       "annotations": {
@@ -4601,7 +4605,7 @@
         "skills": "Do not eagerly embed optional Skill bodies or summaries; enabled Skill discovery remains on-demand through discover_tools/load_skill.",
         "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
       },
-      "routingRule": "Public Edge requires runner; returned lease begins with that Runner slug and all later lease-bound tools route from the lease. Managed /r/<slug> calls derive the Runner from the path."
+      "routingRule": "Public Edge requires runner; returned lease begins with that Runner slug and all later lease-bound tools route from the lease. Internal /r/<slug> calls derive the Runner from the path."
     },
     "get_logs": {
       "annotations": {
@@ -4611,7 +4615,7 @@
         "readOnlyHint": true
       },
       "cloudflareHistoryOnly": true,
-      "description": "Read Cloudflare-owned Worker telemetry and current Tunnel state for an explicitly selected Runner. Public Edge requires runner; managed /r/<slug> derives it from the path. lookback_ms and limit are optional caller-selected Cloudflare query controls; omission adds no Developer time window or result ceiling.",
+      "description": "Read Cloudflare-owned Worker telemetry and current Tunnel state for an explicitly selected Runner. Public Edge requires runner; internal /r/<slug> derives it from the path. lookback_ms and limit are optional caller-selected Cloudflare query controls; omission adds no Developer time window or result ceiling.",
       "failureRule": "Any Edge observability secret/API failure returns deterministic ObservabilityUnavailable. Public/managed get_logs performs no Runner hop, retry or stale fallback.",
       "inputSchema": {
         "additionalProperties": false,
@@ -4663,7 +4667,7 @@
         ],
         "type": "object"
       },
-      "routingRule": "No lease is required. Public Edge requires runner; managed /r/<slug> uses the path slug; no active/global Runner state exists."
+      "routingRule": "No lease is required. Public Edge requires runner; internal /r/<slug> uses the path slug; no active/global Runner state exists."
     },
     "invoke": {
       "annotations": {
@@ -4969,7 +4973,7 @@
         "skills": "Do not eagerly embed optional Skill bodies or summaries; enabled Skill discovery remains on-demand through discover_tools/load_skill.",
         "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
       },
-      "routingRule": "Public Edge requires runner; returned lease begins with that Runner slug and all later lease-bound tools route from the lease. Managed /r/<slug> calls derive the Runner from the path."
+      "routingRule": "Public Edge requires runner; returned lease begins with that Runner slug and all later lease-bound tools route from the lease. Internal /r/<slug> calls derive the Runner from the path."
     }
   },
   "mcpEvents": {

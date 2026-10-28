@@ -14,16 +14,15 @@ const CERTS_PATH = '/cdn-cgi/access/certs';
 export interface AccessEnvironment {
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD_BROWSER: string;
-  ACCESS_AUD_AUTHORIZE: string;
 }
-
-export type AccessAudience = 'browser' | 'authorize';
 
 export interface AccessIdentity {
   /** The verified Access assertion. */
   assertion: string;
-  /** Stable Access subject used as the OAuth authorization subject. */
+  /** Stable Access subject used for owner/MCP event identity. */
   subject: string;
+  /** Verified Access assertion expiry (Unix seconds). */
+  expiresAt: number;
 }
 
 interface JwtParts {
@@ -107,7 +106,6 @@ function audienceMatches(payload: Record<string, unknown>, expected: string): bo
 
 export async function verifyAccess(
   request: Request,
-  audience: AccessAudience,
   env: AccessEnvironment,
 ): Promise<AccessIdentity | null> {
   const token = request.headers.get(ACCESS_ASSERTION_HEADER);
@@ -117,7 +115,7 @@ export async function verifyAccess(
   if (!parts || parts.algorithm !== 'RS256') return null;
 
   const teamDomain = env.ACCESS_TEAM_DOMAIN;
-  const expectedAudience = audience === 'authorize' ? env.ACCESS_AUD_AUTHORIZE : env.ACCESS_AUD_BROWSER;
+  const expectedAudience = env.ACCESS_AUD_BROWSER;
   if (!teamDomain || !expectedAudience) return null;
   if (parts.payload.iss !== teamOrigin(teamDomain)) return null;
   if (!audienceMatches(parts.payload, expectedAudience)) return null;
@@ -147,7 +145,7 @@ export async function verifyAccess(
   } catch { return null; }
   const subject = parts.payload.sub;
   return valid && typeof subject === 'string' && subject.length > 0
-    ? { assertion: token, subject }
+    ? { assertion: token, subject, expiresAt: expiry }
     : null;
 }
 

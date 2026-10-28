@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 71612b23f8120b6be301af2d1220e08d0e292bab72bdaf56041f05690ce27e41
+// sha256: 9cf079ac66e2a51be86847ce713b4a70b1c872d8ae918d774bea2b8ebcd13348
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "71612b23f8120b6be301af2d1220e08d0e292bab72bdaf56041f05690ce27e41";
+export const CONTRACT_SHA256 = "9cf079ac66e2a51be86847ce713b4a70b1c872d8ae918d774bea2b8ebcd13348";
 export const RELEASE_VERSION = "7.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
@@ -2776,7 +2776,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read Cloudflare-owned Worker telemetry and current Tunnel state for an explicitly selected Runner. Public Edge requires runner; managed /r/<slug> derives it from the path. lookback_ms and limit are optional caller-selected Cloudflare query controls; omission adds no Developer time window or result ceiling.",
+    "description": "Read Cloudflare-owned Worker telemetry and current Tunnel state for an explicitly selected Runner. Public Edge requires runner; internal /r/<slug> derives it from the path. lookback_ms and limit are optional caller-selected Cloudflare query controls; omission adds no Developer time window or result ceiling.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

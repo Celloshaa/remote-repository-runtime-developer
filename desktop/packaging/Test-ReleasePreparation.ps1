@@ -115,7 +115,7 @@ try {
   Check ($scriptText -match '"V7"\{"channel\.v7\.json"\}') "V7 release must load channel.v7.json"
   $v7Channel=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "channel.v7.json")|ConvertFrom-Json
   Check ($v7Channel.state_root -eq "DeveloperV7") "V7 state root must be independent"
-  Check ($v7Channel.slug -eq "mcp-v7") "V7 Runner slug must be independent"
+  Check ($v7Channel.slug -eq "mcp") "V7 Runner slug must use the canonical independent network identity"
   Check ($v7Channel.preferred_port -eq 57724) "V7 preferred local port must not collide with existing channels"
   Check ($scriptText -match '\$setupDisplayName=switch\(\$Channel\).*"V7"\{"Developer v7"\}') "V7 installer display identity must be independent"
   Check ($scriptText -match '\$installDirName=switch\(\$Channel\).*"V7"\{"Developer v7"\}') "V7 default install directory must be independent"

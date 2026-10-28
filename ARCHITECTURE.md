@@ -262,7 +262,7 @@ Phase 11 adds the native Windows owner shell without creating a second Developer
 - `desktop/Developer.Desktop` is an unpackaged WinUI 3 shell source project. It pins the current stable Windows App SDK **2.5.1** and the documented stable WebView2 SDK **1.0.4258.31**. Phase 11 intentionally leaves installer/MSIX identity, signing, framework/runtime materialization, upgrade, uninstall, service registration and final cutover to Phase 12;
 - the shell uses native WinUI window behavior, a custom Windows title bar, Mica system backdrop, x64/ARM64 project targets, AppInstance single-instance activation keyed by Developer instance slug, native app notifications, a tray icon, close-to-tray behavior, system/light/dark theme synchronization, and a native FolderPicker;
 - the packaged Phase 10 UI is loaded from an app-local WebView2 virtual host (`https://developer.invalid`) with an explicit per-instance profile at `<config-dir>/desktop/webview2`. The `.invalid` special-use name avoids the `.local` navigation-delay caveat documented by WebView2 while keeping an origin that can never be a real public site. This profile is separate from Developer Browser automation and from personal browser profiles;
-- shared owner HTTP/MCP calls keep their existing `/r/...` contract. A narrow Desktop relay intercepts only `/r/_runners`, the central GitHub credential sentinel, and `/r/<this exact slug>...`, then forwards allowed request methods and the explicit MCP routing headers to the already-configured loopback Runner listener. Static `/r/_assets` remain packaged WebView resources and are not intercepted. The relay accepts only a loopback `install.json.listen`; it does not create another HTTP server, cache, session or settings authority;
+- shared owner HTTP/MCP calls keep their existing `/r/...` contract. A narrow Desktop relay intercepts only `/r/_runners`, the central GitHub credential sentinel, and `/r/<this exact slug>...`, then forwards allowed request methods and the explicit MCP routing headers to the already-configured loopback Runner listener. Static `/_assets` remain packaged WebView resources and are not intercepted. The relay accepts only a loopback `install.json.listen`; it does not create another HTTP server, cache, session or settings authority;
 - native-only capabilities use versioned `window.chrome.webview` messages with a fixed allowlist and exact `https://developer.invalid` source validation. No generic WebView host object is exposed. Agent lifecycle and network mutation continue through the existing Phase 6 per-instance named pipe, 16 KiB frame contract and DPAPI CurrentUser-protected `agent-control.dpapi` bearer;
 - the native bridge exposes only explicit host capabilities: Desktop context, repository folder picking, Agent status/restart, Tunnel reconnect, application-network mutation, native notifications, window activation and theme synchronization. The shared UI feature-detects that bridge; Online remains on its existing protected routes;
 - Desktop connection health uses the Phase 7 normalized vocabulary and local Agent/runtime evidence when provider/Edge evidence is unavailable. It is a read-only projection, not a second health registry. A locally running `cloudflared` process is shown as connecting when provider/end-to-end evidence is unavailable rather than falsely claimed Online;
@@ -290,12 +290,12 @@ Until final Phase 12 acceptance and explicit cutover, the corrected Windows buil
 The Worker is stateless application routing.
 
 - `POST /`: public MCP endpoint.
-- `GET /r`: the only Developer SPA.
-- `GET /r/_runners`: read-only RUNNERS inventory for the browser.
+- `GET /`: the only Developer SPA and the same public address used by MCP clients for `POST /`.
+- `GET /r/_runners`: internal read-only RUNNERS inventory for the browser.
 - GitHub credential endpoints: protected owner controls when private repository materialization needs them.
 - `POST /r/<slug>`: managed Runner MCP proxy.
 
-There is no repository-routing database, D1, R2, routing Durable Object, `active_slug`, `/_active`, or `/_config`. The official Workers OAuth provider alone owns OAUTH_KV client/grant/token state, required for resource-bound OAuth; it does not route repositories.
+There is no repository-routing database, D1, R2, routing Durable Object, `active_slug`, `/_active`, `/_config`, or Worker OAuth KV. Cloudflare Access Managed OAuth is the sole public OAuth authority and routing remains stateless.
 
 ### Runner
 
