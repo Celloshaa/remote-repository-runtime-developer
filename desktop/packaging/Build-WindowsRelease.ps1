@@ -7,6 +7,7 @@ param(
   [Parameter(Mandatory=$true)][string]$ComponentCatalogSigningKeyPath,
   [Parameter(Mandatory=$true)][ValidatePattern("^https?://")][string]$TimestampUri,
   [ValidatePattern("^https://")][string]$ComponentBaseUri,
+  [string]$TerminalComponentBundle=$env:DEVELOPER_TERMINAL_COMPONENT_BUNDLE,
   [string]$PublisherDisplayName="Developer",
   [string]$BuildRoot=$env:DEVELOPER_BUILD_ROOT
 )
@@ -359,6 +360,35 @@ function Expand-TerminalSource([string]$Version,[string]$ExpectedSha,[string]$De
   }
 }
 
+function Restore-TerminalComponentBundle([string]$Bundle,[string]$ExpectedSha,[string]$Arch,[string]$Stage) {
+  if($Arch -ne "x64"){throw "Pinned terminal component cache is currently x64-only"}
+  if(-not(Test-Path -LiteralPath $Bundle)){throw "Pinned terminal component cache is missing: $Bundle"}
+  $actual=Sha $Bundle
+  if($actual -ne $ExpectedSha){throw "Pinned terminal component cache SHA mismatch: $actual"}
+  $tmp=Join-Path $Work ("terminal-component-cache-"+[guid]::NewGuid())
+  Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force $tmp|Out-Null
+  Run "tar.exe" @("-xzf",$Bundle,"-C",$tmp)
+  $windowsSource=Join-Path $tmp "terminal"
+  $wslSource=Join-Path $tmp "wsl/x64/terminal"
+  foreach($required in @(
+    (Join-Path $windowsSource "dist/index.js"),
+    (Join-Path $windowsSource "node_modules/node-pty/build/Release/conpty.node"),
+    (Join-Path $windowsSource "node_modules/node-pty/build/Release/conpty_console_list.node"),
+    (Join-Path $wslSource "dist/index.js"),
+    (Join-Path $wslSource "node_modules/node-pty/build/Release/pty.node")
+  )){
+    if(-not(Test-Path -LiteralPath $required)){throw "Pinned terminal component cache is incomplete: $required"}
+  }
+  $windowsDestination=Join-Path $Stage "runtime/terminal"
+  $wslDestination=Join-Path $Stage "runtime/wsl/x64/terminal"
+  New-Item -ItemType Directory -Force (Split-Path -Parent $windowsDestination)|Out-Null
+  New-Item -ItemType Directory -Force (Split-Path -Parent $wslDestination)|Out-Null
+  Copy-Item -LiteralPath $windowsSource -Destination $windowsDestination -Recurse -Force
+  Copy-Item -LiteralPath $wslSource -Destination $wslDestination -Recurse -Force
+  Remove-Item -Recurse -Force $tmp
+}
+
 function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$ExpectedSha,[string]$NodePtyVersion,[string]$Arch,[string]$Destination) {
   Expand-TerminalSource $Version $ExpectedSha $Destination
   $npm=Join-Path $NodeRoot "npm.cmd"
@@ -413,14 +443,23 @@ function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$Exp
   }
   if(-not $msbuild -or -not(Test-Path $msbuild)){throw "Visual Studio Build Tools MSBuild.exe was not found"}
   $platform=if($Arch -eq "arm64"){"ARM64"}else{"x64"}
-  foreach($project in @("conpty.vcxproj","conpty_console_list.vcxproj")){
-    Run $msbuild @(
-      (Join-Path $ptyRoot ("build/"+$project)),
-      "/nologo",
-      "/m",
-      "/p:Configuration=Release",
-      ("/p:Platform="+$platform)
-    )
+  # node-pty's generated C++ projects enable compiler multiprocess builds. On Windows this can
+  # intermittently race creation of nested obj directories (for example src\win\path_util.obj).
+  # Build these two tiny native addons deterministically: one MSBuild worker and one CL worker.
+  $previousClAppend=$env:_CL_
+  try {
+    $env:_CL_="/MP1"
+    foreach($project in @("conpty.vcxproj","conpty_console_list.vcxproj")){
+      Run $msbuild @(
+        (Join-Path $ptyRoot ("build/"+$project)),
+        "/nologo",
+        "/m:1",
+        "/p:Configuration=Release",
+        ("/p:Platform="+$platform)
+      )
+    }
+  } finally {
+    $env:_CL_=$previousClAppend
   }
 
   # Windows packages intentionally follow current upstream node-pty policy: ConPTY only.
@@ -636,12 +675,13 @@ $OctofsWindowsX64Sha=$pins["windows.octofs_x64_sha256"]
 $OctofsWindowsArm64Sha=$pins["windows.octofs_arm64_sha256"]
 $McpShellVersion=$pins["upstream.mcp_shell_server_release"]
 $McpShellSha=$pins["windows.mcp_shell_server_sha256"]
+$TerminalComponentX64Sha=$pins["windows.terminal_component_x64_sha256"]
 $InnoSetupVersion=$pins["windows.inno_setup"]
 $InnoSetupX64Sha=$pins["windows.inno_setup_x64_sha256"]
 $NodePtyVersion=$pins["upstream.node_pty_release"]
 $ChromeForTestingVersion=$pins["browser.chrome_for_testing"]
 $ChromeForTestingWin64Sha=$pins["browser.chrome_for_testing_win64_sha256"]
-if(-not $Version -or -not $NodeVersion -or -not $RustToolchainVersion -or -not $McplsVersion -or -not $WindowsSdkBuildToolsVersion -or -not $GitForWindowsVersion -or -not $GitForWindowsX64Sha -or -not $GitForWindowsArm64Sha -or -not $OctofsVersion -or -not $OctofsWindowsX64Sha -or -not $OctofsWindowsArm64Sha -or -not $McpShellVersion -or -not $McpShellSha -or -not $InnoSetupVersion -or -not $InnoSetupX64Sha -or -not $NodePtyVersion -or -not $ChromeForTestingVersion -or -not $ChromeForTestingWin64Sha){throw "release.toml Windows pins are incomplete"}
+if(-not $Version -or -not $NodeVersion -or -not $RustToolchainVersion -or -not $McplsVersion -or -not $WindowsSdkBuildToolsVersion -or -not $GitForWindowsVersion -or -not $GitForWindowsX64Sha -or -not $GitForWindowsArm64Sha -or -not $OctofsVersion -or -not $OctofsWindowsX64Sha -or -not $OctofsWindowsArm64Sha -or -not $McpShellVersion -or -not $McpShellSha -or -not $TerminalComponentX64Sha -or -not $InnoSetupVersion -or -not $InnoSetupX64Sha -or -not $NodePtyVersion -or -not $ChromeForTestingVersion -or -not $ChromeForTestingWin64Sha){throw "release.toml Windows pins are incomplete"}
 $versionParts=$Version -split '\.'
 if($versionParts.Count -eq 3){
   $MsixVersion="$Version.$PackageRevision"
@@ -827,9 +867,15 @@ foreach($row in $rows){
   # Interactive PTY is a separate pinned provider tree because mcp-shell-server intentionally
   # retains its own MCP SDK/Zod dependency graph and a platform-native node-pty addon.
   $windowsTerminalRoot=Join-Path $stage "runtime/terminal"
-  Install-WindowsTerminal $nodeRuntime $McpShellVersion $McpShellSha $NodePtyVersion $arch $windowsTerminalRoot
-  # The Windows terminal audit above validates this exact dependency graph. WSL rebuilds only
-  # the platform-native node-pty addon, so reuse that audit iff its package lock stays identical.
+  $terminalRestored=$false
+  if($TerminalComponentBundle -and $arch -eq "x64") {
+    Restore-TerminalComponentBundle $TerminalComponentBundle $TerminalComponentX64Sha $arch $stage
+    $terminalRestored=$true
+  } else {
+    Install-WindowsTerminal $nodeRuntime $McpShellVersion $McpShellSha $NodePtyVersion $arch $windowsTerminalRoot
+  }
+  # The verified cached bundle or the fresh Windows audit validates this exact dependency graph.
+  # WSL rebuilds only when the cache did not already provide the matching pinned WSL half.
   $terminalAuditLockSha=Sha (Join-Path $windowsTerminalRoot "package-lock.json")
 
   # Materialize npm-backed providers as independent component trees from the official registry.
@@ -894,7 +940,9 @@ foreach($row in $rows){
       Select-Object -First 1
     if(-not $linuxNode){throw "Linux Node binary is missing from $linuxNodeName"}
     $linuxNodeRoot=Split-Path -Parent (Split-Path -Parent $linuxNode.FullName)
-    Install-WslTerminal $linuxNodeRoot $McpShellVersion $McpShellSha $NodePtyVersion $terminalAuditLockSha (Join-Path $wslRoot "terminal")
+    if(-not $terminalRestored) {
+      Install-WslTerminal $linuxNodeRoot $McpShellVersion $McpShellSha $NodePtyVersion $terminalAuditLockSha (Join-Path $wslRoot "terminal")
+    }
     Copy-Item $linuxNode.FullName (Join-Path $wslRoot "node") -Force
     Remove-Item -Recurse -Force $linuxTmp
   }
