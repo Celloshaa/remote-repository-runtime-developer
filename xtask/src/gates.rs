@@ -1483,7 +1483,10 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let desktop_transport = read(root, "desktop/Developer.Desktop/LocalOwnerTransport.cs")?;
     let desktop_bridge = read(root, "desktop/Developer.Desktop/DesktopBridge.cs")?;
     let desktop_agent = read(root, "desktop/Developer.Desktop/AgentControlClient.cs")?;
-    let desktop_onboarding = read(root, "desktop/Developer.Desktop/CloudflareOnboardingClient.cs")?;
+    let desktop_onboarding = read(
+        root,
+        "desktop/Developer.Desktop/CloudflareOnboardingClient.cs",
+    )?;
     let desktop_ui = read(root, "ui/src/app/desktop.ts")?;
     let workspace_panel = read(root, "ui/src/features/workspace/WorkspacePanel.tsx")?;
     let network_panel = read(root, "ui/src/features/machine/NetworkProxyPanel.tsx")?;
@@ -1509,7 +1512,8 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !desktop_window.contains("main-window-standard-chrome")
         || !desktop_window.contains("FolderPicker")
         || !desktop_window.contains("DesktopLifecycle.ShutdownOwnedAgent()")
-        || !desktop_onboarding.contains("\"status\" or \"accounts\" or \"discover\" or \"preview\" or \"provision\"")
+        || !desktop_onboarding
+            .contains("\"status\" or \"accounts\" or \"discover\" or \"preview\" or \"provision\"")
         || desktop_window.contains("ExtendsContentIntoTitleBar = true")
         || desktop_window.contains("SetTitleBar(AppTitleBar)")
         || desktop_window.contains("MicaBackdrop")

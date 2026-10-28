@@ -30,7 +30,15 @@ function Copy-ComponentItem([string]$Source,[string]$DestinationRoot,[string]$Re
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target)|Out-Null
   if((Get-Item -LiteralPath $Source).PSIsContainer) {
     New-Item -ItemType Directory -Force -Path $target|Out-Null
-    Copy-Item (Join-Path $Source "*") $target -Recurse -Force
+    # Avoid PowerShell recursive-copy races on large npm trees. Archive/extract with the
+    # pinned tar implementation so directory structure and links are captured consistently.
+    $transfer=Join-Path $Work ("copy-"+[Guid]::NewGuid().ToString("N")+".tar")
+    try {
+      Run $Tar @("-cf",$transfer,"-C",$Source,".")
+      Run $Tar @("-xf",$transfer,"-C",$target)
+    } finally {
+      Remove-Item -LiteralPath $transfer -Force -ErrorAction SilentlyContinue
+    }
   } else {
     Copy-Item -LiteralPath $Source -Destination $target -Force
   }

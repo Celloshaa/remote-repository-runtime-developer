@@ -1,5 +1,5 @@
 //! GitNexus owns index freshness. Developer exposes its existing read-only assessment.
-use crate::core::runtime_config::ServerConfig;
+use crate::core::runtime_config::{ServerConfig, ServerLifecycle};
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
@@ -34,9 +34,35 @@ pub async fn status(
     };
     args.pop();
     args.extend(["status".into(), "--json".into()]);
-    let mut process = tokio::process::Command::new(command);
+
+    #[cfg(windows)]
+    let (resolved_command, resolved_args) = if server.lifecycle == ServerLifecycle::Release {
+        if let Some((release_server, activation)) =
+            crate::windows_release::parse_logical_command(command)
+        {
+            match crate::windows_release::native_stdio(
+                config_dir,
+                release_server,
+                activation,
+                &args,
+            ) {
+                Ok(resolved) => resolved,
+                Err(_) => {
+                    return json!({"state":"unknown","repository":repository,"remediation":"The Developer-managed GitNexus activation could not be resolved; repair the GitNexus component."});
+                }
+            }
+        } else {
+            (command.clone(), args.clone())
+        }
+    } else {
+        (command.clone(), args.clone())
+    };
+    #[cfg(not(windows))]
+    let (resolved_command, resolved_args) = (command.clone(), args.clone());
+
+    let mut process = tokio::process::Command::new(&resolved_command);
     process
-        .args(args)
+        .args(&resolved_args)
         .envs(&server.env)
         .current_dir(repository)
         .kill_on_drop(true);
@@ -59,7 +85,7 @@ pub async fn status(
     let Ok(receipt) = serde_json::from_slice::<Value>(&output.stdout) else {
         return json!({"state":"unknown","repository":repository,"remediation":"Official status did not return a JSON receipt; inspect the configured CLI version."});
     };
-    project_receipt(repository, command, &receipt, remediation)
+    project_receipt(repository, &resolved_command, &receipt, remediation)
 }
 
 fn project_receipt(repository: &Path, command: &str, receipt: &Value, remediation: &str) -> Value {
