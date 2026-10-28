@@ -5,39 +5,13 @@
     xmlns:controls="using:Microsoft.UI.Xaml.Controls"
     Title="Developer">
   <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="48"/>
-      <RowDefinition Height="*"/>
-    </Grid.RowDefinitions>
-
-    <Grid x:Name="AppTitleBar" Grid.Row="0" Background="Transparent">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition x:Name="LeftPaddingColumn" Width="0"/>
-        <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition x:Name="RightPaddingColumn" Width="0"/>
-      </Grid.ColumnDefinitions>
-      <Border Grid.Column="1" Width="28" Height="28" Margin="12,0,10,0"
-              CornerRadius="7" Background="{ThemeResource AccentFillColorDefaultBrush}"
-              VerticalAlignment="Center">
-        <TextBlock Text="D" HorizontalAlignment="Center" VerticalAlignment="Center"
-                   Foreground="White" FontWeight="SemiBold" FontSize="14"/>
-      </Border>
-      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <TextBlock Text="Developer" FontWeight="SemiBold" FontSize="13"/>
-        <TextBlock Text="Desktop" Opacity="0.62" FontSize="12"/>
+    <controls:WebView2 x:Name="OwnerWebView" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+    <Grid x:Name="ShellError" Visibility="Collapsed" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+      <StackPanel MaxWidth="560" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <TextBlock Text="Developer Desktop couldn't start" FontSize="24" FontWeight="SemiBold"/>
+        <TextBlock x:Name="ShellErrorText" TextWrapping="Wrap" Opacity="0.72"/>
+        <Button Content="Try again" Click="RetryShell_Click" HorizontalAlignment="Left"/>
       </StackPanel>
-    </Grid>
-
-    <Grid Grid.Row="1">
-      <controls:WebView2 x:Name="OwnerWebView" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
-      <Grid x:Name="ShellError" Visibility="Collapsed" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-        <StackPanel MaxWidth="560" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center">
-          <TextBlock Text="Developer Desktop couldn't start" FontSize="24" FontWeight="SemiBold"/>
-          <TextBlock x:Name="ShellErrorText" TextWrapping="Wrap" Opacity="0.72"/>
-          <Button Content="Try again" Click="RetryShell_Click" HorizontalAlignment="Left"/>
-        </StackPanel>
-      </Grid>
     </Grid>
   </Grid>
 </Window>

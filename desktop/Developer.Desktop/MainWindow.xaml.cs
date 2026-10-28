@@ -1,9 +1,7 @@
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
-using Microsoft.Windows.AppNotifications;
 using Windows.Storage.Pickers;
 using Windows.System;
 
@@ -15,10 +13,6 @@ public sealed partial class MainWindow : Window
     private readonly AgentControlClient _agent;
     private readonly LocalOwnerTransport _transport;
     private readonly DesktopBridge _bridge;
-    private readonly AppWindow _appWindow;
-    private bool _exitRequested;
-    private bool _closeDecisionOpen;
-    private bool _quitAfterJobs;
     private bool _webViewInitialized;
 
     public MainWindow(DesktopConfiguration configuration)
@@ -33,26 +27,11 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         DesktopDiagnostics.Mark("main-window-xaml-initialized");
 
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
-        DesktopDiagnostics.Mark("main-window-titlebar-set");
-        // The native Mica controller transitions on activation/deactivation. On this release
-        // stack that transition can raise a system-level Unknown Hard Error before WinUI can
-        // surface a managed exception. Use the theme background explicitly; WebView content
-        // keeps the same visual surface without a compositor backdrop dependency.
+        // Use the standard Windows title bar and compositor path for maximum stability.
+        // The previous custom AppWindow/titlebar path could trigger a native Unknown Hard Error
+        // during activation/deactivation before WinUI could surface a managed exception.
         SystemBackdrop = null;
-        DesktopDiagnostics.Mark("main-window-backdrop-disabled-for-stability");
-
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);
-        _appWindow = AppWindow.GetFromWindowId(windowId);
-        DesktopDiagnostics.Mark("main-window-appwindow-resolved");
-        _appWindow.Title = "Developer";
-        _appWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
-        _appWindow.Changed += AppWindow_Changed;
-        _appWindow.Closing += AppWindow_Closing;
-        ApplyTitleBarInsets();
-        DesktopDiagnostics.Mark("main-window-appwindow-configured");
+        DesktopDiagnostics.Mark("main-window-standard-chrome");
 
         Closed += MainWindow_Closed;
         RootGrid.Loaded += RootGrid_Loaded;
@@ -175,124 +154,14 @@ public sealed partial class MainWindow : Window
         await InitializeWebViewAsync();
     }
 
-    private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
-    {
-        // Minimize changes the presenter/size while the non-client title bar is not in a
-        // layoutable state. Reading TitleBar insets in that transition can terminate the
-        // WinUI window. Insets are unchanged while minimized and are refreshed on restore.
-        if (sender.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized })
-            return;
-
-        if (args.DidSizeChange || args.DidPresenterChange)
-            ApplyTitleBarInsets();
-    }
-
-    private void ApplyTitleBarInsets()
-    {
-        LeftPaddingColumn.Width = new GridLength(_appWindow.TitleBar.LeftInset);
-        RightPaddingColumn.Width = new GridLength(_appWindow.TitleBar.RightInset);
-    }
-
-    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
-    {
-        if (_exitRequested)
-            return;
-
-        // Closing is a real product quit. Keep the window alive only while the user is making an
-        // explicit decision about durable work; there is no implicit hide-to-tray path.
-        args.Cancel = true;
-        if (_closeDecisionOpen)
-            return;
-
-        var runningJobs = await GetRunningJobsAsync();
-        if (runningJobs == 0)
-        {
-            QuitNow();
-            return;
-        }
-
-        _closeDecisionOpen = true;
-        try
-        {
-            var dialog = new ContentDialog
-            {
-                XamlRoot = RootGrid.XamlRoot,
-                Title = "Managed jobs are still running",
-                Content = $"{runningJobs} managed {(runningJobs == 1 ? "job is" : "jobs are")} still running. Developer must stay open while model access remains available.",
-                PrimaryButtonText = "Keep running",
-                SecondaryButtonText = "Quit after jobs",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close,
-            };
-            var result = await dialog.ShowAsync();
-            if (result == ContentDialogResult.Secondary)
-            {
-                _quitAfterJobs = true;
-                _ = WaitForJobsThenQuitAsync();
-            }
-        }
-        finally
-        {
-            _closeDecisionOpen = false;
-        }
-    }
-
-    private async Task<int> GetRunningJobsAsync()
-    {
-        try
-        {
-            var response = await _agent.SendAsync("status");
-            if (response.TryGetProperty("status", out var status)
-                && status.TryGetProperty("running_jobs", out var jobs)
-                && jobs.TryGetInt32(out var count))
-                return Math.Max(0, count);
-        }
-        catch (Exception error)
-        {
-            DesktopDiagnostics.Fatal("close-status", error);
-        }
-        return 0;
-    }
-
-    private async Task WaitForJobsThenQuitAsync()
-    {
-        while (_quitAfterJobs && !_exitRequested)
-        {
-            await Task.Delay(TimeSpan.FromSeconds(1));
-            if (await GetRunningJobsAsync() == 0)
-            {
-                _quitAfterJobs = false;
-                QuitNow();
-                return;
-            }
-        }
-    }
-
-    private void QuitNow()
-    {
-        if (_exitRequested)
-            return;
-        _exitRequested = true;
-        DesktopLifecycle.ShutdownOwnedAgent();
-        try
-        {
-            AppNotificationManager.Default.Unregister();
-        }
-        catch
-        {
-            // Notification registration may already be gone during shutdown.
-        }
-        Close();
-    }
-
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        DesktopLifecycle.ShutdownOwnedAgent();
         _transport.Dispose();
     }
 
     public void ShowAndActivate()
     {
-        _appWindow.Show();
         Activate();
     }
 
