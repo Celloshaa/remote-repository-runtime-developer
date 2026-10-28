@@ -1048,7 +1048,9 @@ $release=[ordered]@{
     webview2_sdk=$WebView2SdkVersion
   }
   components=[ordered]@{
-    delivery="owner-supplied-offline-bundles"
+    delivery="signed-online-marketplace-with-offline-fallback"
+    catalog_uri=($ComponentBaseUri.TrimEnd('/')+"/component-catalog.json")
+    distribution_base_uri=$ComponentBaseUri
     catalog_signature="ecdsa-p256-sha256-p1363"
     catalog_version=$Version
     packaging="independent-versioned-tar-gz"

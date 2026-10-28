@@ -115,6 +115,7 @@ $CoreMax="$(1+$major).0.0"
 $Work=Join-Path $OutputRoot "_component-work-$Arch"
 $ComponentOutput=Join-Path $OutputRoot "components/$Channel/$Arch"
 Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $ComponentOutput -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Work,$ComponentOutput|Out-Null
 
 $node=New-ComponentBundle "node-runtime" "Node runtime" "Shared Node runtime used by Developer-managed JavaScript capabilities." "recommended" @() @("gitnexus","shrimp","lsp","chrome-devtools","terminal") @(
