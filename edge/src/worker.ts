@@ -1,13 +1,13 @@
-// Single online UI plus stateless MCP routing.
-// /r is the only SPA. /r/<slug> is Runner MCP transport only.
+// One public origin for both the owner UI and MCP. /r/<slug> remains an internal
+// owner/Runner API namespace and is never the URL an owner or MCP client enters.
 
 import { isSlug, registeredRunners, runnerMappings } from './runners';
-import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerCapabilities, routeOwnerConnection, routeOwnerExecution, routeOwnerLearnings, routeOwnerNetwork, routeOwnerProjects, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials } from './routing';
-import { verifyAccess } from './auth';
-import { routeOAuth, type OAuthEnvironment } from './oauth';
+import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerCapabilities, routeOwnerConnection, routeOwnerExecution, routeOwnerLearnings, routeOwnerNetwork, routeOwnerProjects, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials, routePublicMcp, type RoutingEnvironment } from './routing';
+import { verifyAccess, type AccessEnvironment } from './auth';
 
-export interface Environment extends OAuthEnvironment {
+export interface Environment extends AccessEnvironment, RoutingEnvironment {
   ASSETS: { fetch(request: Request): Promise<Response> };
+  PUBLIC_ORIGIN: string;
 }
 
 const RUNNER_PATH = /^\/r\/([^/]+)$/;
@@ -26,8 +26,8 @@ function runnerNotRegistered(): Response {
   return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
 }
 
-// Compatibility export for the legacy Durable Object migration history on the existing
-// production Worker. Developer v7 does not bind or route requests to this class.
+// Compatibility export retained only for the legacy Durable Object migration history on the
+// existing production Worker. Developer v7 does not bind or route requests to this class.
 export class Control {
   constructor(_state: unknown, _env: unknown) {}
 
@@ -37,26 +37,36 @@ export class Control {
 }
 
 export default {
-  async fetch(request: Request, env: Environment, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Environment, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     const accept = request.headers.get('Accept') ?? '';
     const browserNavigation = request.headers.get('Sec-Fetch-Mode') === 'navigate' ||
       (accept.includes('text/html') && !accept.includes('text/event-stream'));
-    if (url.pathname === '/' && request.method === 'GET' && browserNavigation) {
-      return Response.redirect(new URL('/r', request.url).href, 302);
-    }
-    if (url.pathname === '/r' || url.pathname === '/r/') {
-      if (request.method !== 'GET') return new Response(null, { status: 405 });
-      const identity = await verifyAccess(request, 'browser', env);
+
+    if (url.pathname === '/') {
+      const identity = await verifyAccess(request, env);
       if (!identity) return forbidden();
-      const index = new URL('/', request.url);
-      return env.ASSETS.fetch(new Request(index, request));
+
+      if (request.method === 'GET' && browserNavigation) {
+        return env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+      }
+
+      if (request.method === 'POST') {
+        const origin = request.headers.get('Origin');
+        if (origin !== null && origin !== env.PUBLIC_ORIGIN) return forbidden();
+        return routePublicMcp(request, env, {
+          subject: identity.subject,
+          expiresAt: identity.expiresAt,
+        });
+      }
+
+      return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } });
     }
 
     if (url.pathname === RUNNER_LIST_PATH) {
       if (request.method !== 'GET') return new Response(null, { status: 405 });
-      const identity = await verifyAccess(request, 'browser', env);
+      const identity = await verifyAccess(request, env);
       if (!identity) return forbidden();
       return Response.json({
         runners: runnerMappings(env).map(({ slug, origin }) => ({ slug, origin })),
@@ -74,7 +84,7 @@ export default {
     const credentials = /^\/r\/([^/]+)\/credentials$/.exec(url.pathname);
     if (credentials) {
       if (!['GET','POST'].includes(request.method)) return new Response(null,{status:405,headers:{Allow:'GET, POST'}});
-      if (!await verifyAccess(request,'browser',env)) return forbidden();
+      if (!await verifyAccess(request,env)) return forbidden();
       const origin=request.headers.get('Origin');
       if ((request.method==='POST'||origin!==null)&&origin!==env.PUBLIC_ORIGIN) return forbidden();
       const slug=credentials[1];
@@ -88,7 +98,7 @@ export default {
       if (!['GET', 'PUT'].includes(request.method)) {
         return new Response(null, { status: 405, headers: { Allow: 'GET, PUT' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if ((request.method === 'PUT' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = projects[1];
@@ -102,7 +112,7 @@ export default {
       if (request.method !== 'GET') {
         return new Response(null, { status: 405, headers: { Allow: 'GET' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if (origin !== null && origin !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = connection[1];
@@ -116,7 +126,7 @@ export default {
       if (request.method !== 'POST') {
         return new Response(null, { status: 405, headers: { Allow: 'POST' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       if (request.headers.get('Origin') !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = networkTest[1];
       if (!isSlug(slug)) return invalidSlug();
@@ -129,7 +139,7 @@ export default {
       if (request.method !== 'GET') {
         return new Response(null, { status: 405, headers: { Allow: 'GET' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if (origin !== null && origin !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = network[1];
@@ -143,7 +153,7 @@ export default {
       if (!['GET', 'PUT', 'POST'].includes(request.method)) {
         return new Response(null, { status: 405, headers: { Allow: 'GET, PUT, POST' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if ((request.method !== 'GET' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = execution[1];
@@ -157,7 +167,7 @@ export default {
       if (!['GET', 'PUT', 'DELETE'].includes(request.method)) {
         return new Response(null, { status: 405, headers: { Allow: 'GET, PUT, DELETE' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if ((request.method !== 'GET' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = learnings[1];
@@ -169,7 +179,7 @@ export default {
     const activity = /^\/r\/([^/]+)\/activity$/.exec(url.pathname);
     if (activity) {
       if (!['GET', 'PUT', 'DELETE'].includes(request.method)) return new Response(null, { status: 405, headers: { Allow: 'GET, PUT, DELETE' } });
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if ((request.method === 'PUT' || request.method === 'DELETE' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = activity[1];
@@ -183,7 +193,7 @@ export default {
       if (!['GET', 'PUT'].includes(request.method)) {
         return new Response(null, { status: 405, headers: { Allow: 'GET, PUT' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if ((request.method === 'PUT' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = capabilities[1];
@@ -197,7 +207,7 @@ export default {
       if (request.method !== 'GET') {
         return new Response(null, { status: 405, headers: { Allow: 'GET' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       const slug = usage[1];
       if (!isSlug(slug)) return invalidSlug();
       if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();
@@ -209,7 +219,7 @@ export default {
       if (!['GET', 'PUT'].includes(request.method)) {
         return new Response(null, { status: 405, headers: { Allow: 'GET, PUT' } });
       }
-      if (!await verifyAccess(request, 'browser', env)) return forbidden();
+      if (!await verifyAccess(request, env)) return forbidden();
       if (request.method === 'PUT' && request.headers.get('Origin') !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = workersAi[1];
       if (!isSlug(slug)) return invalidSlug();
@@ -220,7 +230,7 @@ export default {
     const managed = RUNNER_PATH.exec(url.pathname);
     if (managed) {
       if (request.method !== 'POST') return new Response(null, { status: 405 });
-      const identity = await verifyAccess(request, 'browser', env);
+      const identity = await verifyAccess(request, env);
       if (!identity) return forbidden();
       if (request.headers.get('Origin') !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = managed[1];
@@ -229,6 +239,6 @@ export default {
       return routeManagedRunnerMcp(request, env, slug);
     }
 
-    return routeOAuth(request, env, ctx);
+    return new Response(null, { status: 404 });
   },
 };
