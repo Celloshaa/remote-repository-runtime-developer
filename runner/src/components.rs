@@ -336,21 +336,112 @@ fn validate_https_url(value: &str, what: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-fn marketplace_request(
+fn github_release_asset(url: &reqwest::Url) -> Option<(String, String, String, String)> {
+    if url.host_str() != Some("github.com") {
+        return None;
+    }
+    let mut segments = url.path_segments()?;
+    let owner = segments.next()?.to_string();
+    let repository = segments.next()?.to_string();
+    if segments.next()? != "releases" || segments.next()? != "download" {
+        return None;
+    }
+    let tag = segments.next()?.to_string();
+    let asset = segments.next()?.to_string();
+    if segments.next().is_some() {
+        return None;
+    }
+    Some((owner, repository, tag, asset))
+}
+
+async fn marketplace_response(
     config_dir: &Path,
     client: &reqwest::Client,
     url: reqwest::Url,
-) -> Result<reqwest::RequestBuilder> {
-    let request = client.get(url.clone());
-    if matches!(url.host_str(), Some("github.com" | "api.github.com"))
+) -> Result<reqwest::Response> {
+    let github_token = if matches!(url.host_str(), Some("github.com" | "api.github.com"))
         && crate::vault::contains(config_dir, crate::core::GITHUB_CREDENTIAL_ID)?
     {
-        return Ok(request.bearer_auth(crate::vault::read(
+        Some(crate::vault::read(
             config_dir,
             crate::core::GITHUB_CREDENTIAL_ID,
-        )?));
+        )?)
+    } else {
+        None
+    };
+
+    if let (Some(token), Some((owner, repository, tag, asset))) =
+        (github_token.as_deref(), github_release_asset(&url))
+    {
+        let release_url = reqwest::Url::parse(&format!(
+            "https://api.github.com/repos/{owner}/{repository}/releases/tags/{tag}"
+        ))
+        .context("GitHub release API URL is invalid")?;
+        let release = client
+            .get(release_url)
+            .bearer_auth(token)
+            .header(reqwest::header::USER_AGENT, "Developer")
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|error| {
+                anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+            })?
+            .error_for_status()
+            .map_err(|error| {
+                anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+            })?;
+        let release: serde_json::Value = release
+            .json()
+            .await
+            .context("GitHub release metadata is invalid")?;
+        let asset_id = release
+            .get("assets")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|assets| {
+                assets.iter().find_map(|candidate| {
+                    (candidate.get("name").and_then(serde_json::Value::as_str) == Some(&asset))
+                        .then(|| candidate.get("id").and_then(serde_json::Value::as_u64))
+                        .flatten()
+                })
+            })
+            .with_context(|| format!("GitHub release asset {asset:?} was not found"))?;
+        let asset_url = reqwest::Url::parse(&format!(
+            "https://api.github.com/repos/{owner}/{repository}/releases/assets/{asset_id}"
+        ))
+        .context("GitHub release asset API URL is invalid")?;
+        return client
+            .get(asset_url)
+            .bearer_auth(token)
+            .header(reqwest::header::USER_AGENT, "Developer")
+            .header(reqwest::header::ACCEPT, "application/octet-stream")
+            .send()
+            .await
+            .map_err(|error| {
+                anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+            })?
+            .error_for_status()
+            .map_err(|error| {
+                anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+            });
     }
-    Ok(request)
+
+    let mut request = client
+        .get(url.clone())
+        .header(reqwest::header::USER_AGENT, "Developer");
+    if let Some(token) = github_token {
+        request = request.bearer_auth(token);
+    }
+    request
+        .send()
+        .await
+        .map_err(|error| {
+            anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+        })?
+        .error_for_status()
+        .map_err(|error| {
+            anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+        })
 }
 
 fn component_version(value: &str) -> Result<Version> {
@@ -561,13 +652,7 @@ async fn refresh_catalog(config_dir: &Path) -> Result<bool> {
     let (authority, public_key) = channel_authority()?;
     let url = validate_https_url(&authority.component_catalog_uri, "component catalog")?;
     let client = crate::network::client_builder(config_dir)?.build()?;
-    let response = marketplace_request(config_dir, &client, url)?
-        .send()
-        .await
-        .map_err(|error| crate::network::classify_http_error(config_dir, &error))?;
-    let response = response
-        .error_for_status()
-        .map_err(|error| crate::network::classify_http_error(config_dir, &error))?;
+    let response = marketplace_response(config_dir, &client, url).await?;
     let bytes = response
         .bytes()
         .await
@@ -778,17 +863,7 @@ async fn download_artifact(config_dir: &Path, asset: &ComponentAsset) -> Result<
         let url = validate_https_url(url, "component artifact")?;
         let attempt = async {
             let client = crate::network::client_builder(config_dir)?.build()?;
-            let mut response = marketplace_request(config_dir, &client, url)?
-                .send()
-                .await
-                .map_err(|error| {
-                    anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
-                })?;
-            if let Err(error) = response.error_for_status_ref() {
-                return Err(anyhow::Error::new(crate::network::classify_http_error(
-                    config_dir, &error,
-                )));
-            }
+            let mut response = marketplace_response(config_dir, &client, url).await?;
             let mut file = fs::File::create(&partial)
                 .with_context(|| format!("cannot create {}", partial.display()))?;
             while let Some(chunk) = response.chunk().await.map_err(|error| {
