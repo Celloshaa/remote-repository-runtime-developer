@@ -263,6 +263,73 @@ fn patch_owner_definition(
     Ok(next)
 }
 
+fn patch_release_configuration(
+    name: &str,
+    existing: &ServerConfig,
+    operation: &Map<String, Value>,
+) -> Result<ServerConfig> {
+    if existing.lifecycle != ServerLifecycle::Release {
+        bail!("only release-managed MCP definitions use release configuration");
+    }
+    for immutable in ["transport", "command", "url", "binding"] {
+        if operation.contains_key(immutable) {
+            bail!(
+                "release-managed MCP {name:?} keeps {immutable} under the signed component catalog; configure arguments, environment, credentials, or tool exposure instead"
+            );
+        }
+    }
+    let mut next = existing.clone();
+    if next.command.is_some() {
+        if let Some(mut args) = string_list(operation, "args")? {
+            if name == "gitnexus" && args.first().map(String::as_str) != Some("mcp") {
+                args.insert(0, "mcp".into());
+            }
+            next.args = args;
+        }
+        if let Some(env) = entries_map(operation, "env", "value")? {
+            next.env = env;
+        }
+        if let Some(env_credentials) = entries_map(operation, "env_credentials", "credential")? {
+            next.env_credentials = env_credentials;
+        }
+        if operation.contains_key("http_headers")
+            || operation.contains_key("http_header_credentials")
+        {
+            bail!("stdio release-managed MCPs cannot define HTTP headers");
+        }
+    } else {
+        if operation.contains_key("args")
+            || operation.contains_key("env")
+            || operation.contains_key("env_credentials")
+        {
+            bail!("remote release-managed MCPs do not use stdio arguments or environment");
+        }
+        if let Some(headers) = entries_map(operation, "http_headers", "value")? {
+            next.http_headers = headers;
+        }
+        if let Some(header_credentials) =
+            entries_map(operation, "http_header_credentials", "credential")?
+        {
+            next.http_header_credentials = header_credentials;
+        }
+    }
+    if operation.get("clear_tools").and_then(Value::as_bool) == Some(true)
+        || operation.contains_key("tools")
+    {
+        if matches!(name, "octofs" | "terminal") {
+            bail!(
+                "{name} tool exposure is release-owned because it preserves the single file/command authority boundary"
+            );
+        }
+        next.tools = if operation.get("clear_tools").and_then(Value::as_bool) == Some(true) {
+            None
+        } else {
+            string_list(operation, "tools")?
+        };
+    }
+    Ok(next)
+}
+
 fn safe_remote_url(value: Option<&str>) -> Option<String> {
     let value = value?;
     let mut url = reqwest::Url::parse(value).ok()?;
@@ -318,12 +385,14 @@ pub fn safe_inventory(name: &str, config: Option<&ServerConfig>) -> Value {
     let mut blocked = Vec::new();
     if config.lifecycle == ServerLifecycle::Owner {
         allowed.extend(["edit", "remove"]);
+    } else if config.lifecycle == ServerLifecycle::Release {
+        allowed.push("edit");
+        blocked.push(json!({
+            "action":"remove",
+            "reason":"This MCP definition is component-managed. Remove its component from Marketplace instead of deleting runtime.json state."
+        }));
     } else {
-        let reason = if config.lifecycle == ServerLifecycle::Release {
-            "This MCP definition is release-managed. Runner-wide enablement may change; its definition cannot be edited or removed."
-        } else {
-            "This MCP definition predates owner lifecycle metadata. Developer will not take ownership implicitly; recreate it as an owner-managed MCP to edit or remove it."
-        };
+        let reason = "This MCP definition predates owner lifecycle metadata. Developer will not take ownership implicitly; recreate it as an owner-managed MCP to edit or remove it.";
         blocked.push(json!({"action":"edit","reason":reason}));
         blocked.push(json!({"action":"remove","reason":reason}));
     }
@@ -395,7 +464,15 @@ pub async fn manage(
                 .get(&name)
                 .with_context(|| format!("MCP server {name:?} is unavailable"))?
                 .clone();
-            let next = patch_owner_definition(&existing, operation)?;
+            let next = match existing.lifecycle {
+                ServerLifecycle::Owner => patch_owner_definition(&existing, operation)?,
+                ServerLifecycle::Release => {
+                    patch_release_configuration(&name, &existing, operation)?
+                }
+                ServerLifecycle::Unmanaged => {
+                    bail!("legacy unmanaged MCP definitions cannot be edited in place")
+                }
+            };
             let changed = serde_json::to_value(&existing)? != serde_json::to_value(&next)?;
             if changed {
                 config.servers.insert(name.clone(), next);
@@ -604,7 +681,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn release_and_unmanaged_definitions_cannot_be_taken_over() {
+    async fn release_configuration_is_editable_but_identity_and_removal_stay_catalog_owned() {
         let root = std::env::temp_dir().join(format!(
             "developer-mcp-lifecycle-protection-{}",
             uuid::Uuid::new_v4()
@@ -616,11 +693,12 @@ mod tests {
         let mut config = RuntimeConfig::default();
         config.projects.insert("repo".into(), project(&repository));
         config.servers.insert(
-            "core".into(),
+            "gitnexus".into(),
             serde_json::from_value(json!({
                 "lifecycle":"release",
                 "execution_binding":"repository",
-                "command":"core-mcp"
+                "command":"developer-component:gitnexus:fixture",
+                "args":["mcp"]
             }))
             .unwrap(),
         );
@@ -630,20 +708,54 @@ mod tests {
         );
         config.save(&config_dir).unwrap();
 
-        for name in ["core", "legacy"] {
-            let edit = json!({"action":"edit-mcp","name":name,"command":"replacement"});
-            assert!(
-                manage(&config_dir, "repo", edit.as_object().unwrap())
-                    .await
-                    .is_err()
-            );
-            let remove = json!({"action":"remove-mcp","name":name});
-            assert!(
-                manage(&config_dir, "repo", remove.as_object().unwrap())
-                    .await
-                    .is_err()
-            );
-        }
+        let configure = json!({
+            "action":"edit-mcp",
+            "name":"gitnexus",
+            "args":["--verbose"],
+            "env":[{"name":"GITNEXUS_LOG_LEVEL","value":"debug"}]
+        });
+        assert!(
+            manage(&config_dir, "repo", configure.as_object().unwrap())
+                .await
+                .unwrap()
+                .changed
+        );
+        let config = RuntimeConfig::load(&config_dir).unwrap();
+        assert_eq!(config.servers["gitnexus"].args, vec!["mcp", "--verbose"]);
+        assert_eq!(
+            config.servers["gitnexus"]
+                .env
+                .get("GITNEXUS_LOG_LEVEL")
+                .map(String::as_str),
+            Some("debug")
+        );
+
+        let replace_identity =
+            json!({"action":"edit-mcp","name":"gitnexus","command":"replacement"});
+        assert!(
+            manage(&config_dir, "repo", replace_identity.as_object().unwrap())
+                .await
+                .is_err()
+        );
+        let remove_release = json!({"action":"remove-mcp","name":"gitnexus"});
+        assert!(
+            manage(&config_dir, "repo", remove_release.as_object().unwrap())
+                .await
+                .is_err()
+        );
+
+        let edit_legacy = json!({"action":"edit-mcp","name":"legacy","command":"replacement"});
+        assert!(
+            manage(&config_dir, "repo", edit_legacy.as_object().unwrap())
+                .await
+                .is_err()
+        );
+        let remove_legacy = json!({"action":"remove-mcp","name":"legacy"});
+        assert!(
+            manage(&config_dir, "repo", remove_legacy.as_object().unwrap())
+                .await
+                .is_err()
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

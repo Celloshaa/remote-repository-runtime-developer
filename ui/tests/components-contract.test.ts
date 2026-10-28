@@ -16,6 +16,9 @@ function snapshot() {
       name: 'Browser automation',
       description: 'Chrome and DevTools',
       class: 'recommended' as const,
+      publisher: 'Developer',
+      upstream: ['https://googlechromelabs.github.io/chrome-for-testing/'],
+      providers: ['chrome-devtools'],
       status: 'update_available' as const,
       installed_version: '20.5.2',
       available_version: '20.5.3',
@@ -76,9 +79,16 @@ test('shared UI exposes first-run review plus Settings component lifecycle state
   assert.match(page, /Review components/);
   assert.match(page, /Install selected/);
   assert.match(page, /<ComponentsPanel store={props\.store}/);
-  assert.match(panel, /Refresh local inventory/);
-  assert.doesNotMatch(panel, /Check for updates|Update all/);
-  assert.match(panel, /local offline bundles/);
+  assert.match(panel, /Refresh marketplace/);
+  assert.match(panel, /Update all/);
+  assert.match(panel, /Search marketplace/);
+  assert.match(panel, /Browse/);
+  assert.match(panel, /Installed/);
+  assert.match(panel, /Updates/);
+  assert.match(panel, /offline bundle/);
+  assert.match(panel, /Publisher:/);
+  assert.match(panel, /Upstream:/);
+  assert.match(panel, /Repair/);
   assert.match(panel, /Compatible system installation/);
   assert.match(panel, /Developer-managed/);
   assert.match(panel, /Active work keeps this captured version/);
@@ -93,9 +103,13 @@ test('Windows package freezes core only and emits signed component artifacts', (
   const signer = readFileSync('desktop/packaging/ComponentCatalogSigner/Program.cs', 'utf8');
 
   assert.match(release, /ComponentCatalogSigningKeyPath/);
-  assert.doesNotMatch(release + components, /ComponentBaseUri|component_catalog_uri/);
+  assert.match(release + components, /ComponentBaseUri/);
+  assert.match(components, /component_catalog_uri/);
   const manager = readFileSync("runner/src/components.rs", "utf8");
-  assert.doesNotMatch(manager, /mcp_client_builder|reqwest|https:\/\/components/);
+  assert.match(manager, /network::client_builder/);
+  assert.match(manager, /component_catalog_uri/);
+  assert.match(manager, /components_root\(config_dir\)\s*\.join\("bundles"\)/);
+  assert.match(manager, /asset\.url/);
   assert.match(release, /Build-ComponentCatalog\.ps1/);
   assert.match(release, /Windows core package must not contain the secondary runtime tree/);
   assert.match(release, /Windows core package must not freeze cloudflared/);
@@ -110,7 +124,9 @@ test('Windows package freezes core only and emits signed component artifacts', (
     'browser',
     'gitnexus',
     'shrimp',
-    'lsp',
+    'lsp-core',
+    'lsp-python',
+    'lsp-rust',
     'octofs',
     'terminal',
     'remote-access',
@@ -119,6 +135,13 @@ test('Windows package freezes core only and emits signed component artifacts', (
   }
   assert.match(components, /Remove-Item -LiteralPath \(Join-Path \$Stage "runtime"\)/);
   assert.match(components, /component_catalog_public_key/);
+  assert.match(components, /component_catalog_uri/);
+  assert.match(components, /publisher="Developer"/);
+  assert.match(components, /upstream=@\(\$Upstream\)/);
+  assert.match(components, /runtime\/node-tools\/gitnexus/);
+  assert.match(components, /runtime\/node-tools\/shrimp/);
+  assert.match(components, /runtime\/node-tools\/pyright/);
+  assert.match(components, /runtime\/node-tools\/chrome-devtools/);
   assert.match(components, /component-catalog\.json/);
   assert.match(signer, /ECDSA P-256/);
   assert.match(signer, /IeeeP1363FixedFieldConcatenation/);

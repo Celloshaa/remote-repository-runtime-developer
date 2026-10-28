@@ -1,7 +1,8 @@
-import { For, Show } from 'solid-js';
+import { For, Show, createMemo, createSignal } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { Badge } from '../../design/primitives/Badge';
 import { Button } from '../../design/primitives/Button';
+import { TextInput } from '../../design/primitives/TextInput';
 import { requiredComponentsReady, type DeveloperComponent } from '../../api/components';
 import type { AppStore } from '../../app/store';
 
@@ -40,12 +41,31 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
   const busy = () => state.componentsConnection === 'mutating' || state.componentsConnection === 'loading';
   const supported = () => state.components?.supported ?? false;
+  const [view, setView] = createSignal<'browse' | 'installed' | 'updates'>('browse');
+  const [query, setQuery] = createSignal('');
+  const visibleComponents = createMemo(() => {
+    const needle = query().trim().toLowerCase();
+    return (state.components?.components ?? []).filter((component) => {
+      const matchesView = view() === 'browse'
+        || (view() === 'installed' && component.installed_version !== null)
+        || (view() === 'updates' && component.update_available);
+      const haystack = [
+        component.name,
+        component.id,
+        component.description,
+        component.publisher,
+        component.providers.join(' '),
+        component.upstream.join(' '),
+      ].join(' ').toLowerCase();
+      return matchesView && (!needle || haystack.includes(needle));
+    });
+  });
 
   return (
     <div class="rr-stack" aria-label="Developer components">
       <div class="rr-item__actions">
-        <Button disabled={busy()} onClick={() => void props.store.loadComponents()}>
-          Refresh local inventory
+        <Button disabled={busy()} onClick={() => void props.store.changeComponent('refresh')}>
+          Refresh marketplace
         </Button>
         <Button
           disabled={busy() || !state.components}
@@ -53,9 +73,31 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
         >
           Install selected
         </Button>
+        <Button
+          disabled={busy() || !state.components?.update_count}
+          onClick={() => void props.store.changeComponent('update-all')}
+        >
+          Update all
+        </Button>
       </div>
 
-      <p class="rr-item__detail">Install components from local offline bundles or use compatible system tools. No component server or automatic update check is required.</p>
+      <p class="rr-item__detail">
+        Marketplace entries are signed by Developer, downloaded over HTTPS from the catalog-declared release source, integrity-checked before activation, and may fall back to an exact offline bundle. Provider configuration and enablement stay under the existing MCP server lifecycle.
+      </p>
+
+      <div class="rr-item__actions" role="group" aria-label="Marketplace view">
+        <Button disabled={busy()} onClick={() => setView('browse')}>Browse</Button>
+        <Button disabled={busy()} onClick={() => setView('installed')}>Installed</Button>
+        <Button disabled={busy()} onClick={() => setView('updates')}>Updates</Button>
+      </div>
+      <TextInput
+        label="Search marketplace"
+        value={query()}
+        onValue={setQuery}
+        disabled={busy()}
+        direction="ltr"
+        hint="Search by component, provider, publisher, or upstream source."
+      />
 
       <Show when={state.componentsError}>
         {(message) => <p class="rr-empty" role="alert">{message()}</p>}
@@ -78,7 +120,7 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
         <div class="rr-item__actions">
           <Badge tone={!requiredComponentsReady(state.components) || state.components!.update_count > 0 ? 'warn' : 'ok'}>
             {!requiredComponentsReady(state.components) ? 'Required setup incomplete' : state.components!.update_count > 0
-              ? `${state.components!.update_count} packaged version(s) available`
+              ? `${state.components!.update_count} update(s) available`
               : 'Required components installed'}
           </Badge>
           <Badge>Catalog {state.components!.catalog_version ?? 'baseline'}</Badge>
@@ -86,7 +128,7 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
         </div>
 
         <div class="rr-stack">
-          <For each={state.components?.components ?? []}>
+          <For each={visibleComponents()}>
             {(component) => (
               <article class="rr-settings-card rr-stack" aria-label={component.name}>
                 <div class="rr-component-head">
@@ -118,13 +160,21 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
 
                 <div class="rr-component-meta">
                   <span>{versionLabel(component)}</span>
+                  <span>Publisher: {component.publisher}</span>
                   <span>
                     {component.management === 'system'
                       ? 'Compatible system installation'
                       : component.management === 'developer'
-                        ? 'Developer-managed'
-                        : component.source}
+                        ? 'Developer-managed activation'
+                        : 'Available from marketplace'}
                   </span>
+                  <span class="rr-machine">Distribution: {component.source}</span>
+                  <Show when={component.upstream.length > 0}>
+                    <span class="rr-machine">Upstream: {component.upstream.join(' · ')}</span>
+                  </Show>
+                  <Show when={component.providers.length > 0}>
+                    <span>Providers: {component.providers.join(', ')} · configure/test/enable/disable under MCP servers.</span>
+                  </Show>
                   <Show when={component.dependencies.length > 0}>
                     <span>Requires {component.dependencies.join(', ')}</span>
                   </Show>
@@ -146,7 +196,16 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
                       disabled={busy()}
                       onClick={() => void props.store.changeComponent('install', component.id)}
                     >
-                      Install packaged version
+                      Update
+                    </Button>
+                  </Show>
+                  <Show when={component.installed_version && component.management === 'developer'}>
+                    <Button
+                      disabled={busy() || component.in_use}
+                      title={component.in_use ? 'Close active work using this component before repair.' : undefined}
+                      onClick={() => void props.store.changeComponent('repair', component.id)}
+                    >
+                      Repair
                     </Button>
                   </Show>
                   <Show when={component.installed_version && component.class !== 'core'}>

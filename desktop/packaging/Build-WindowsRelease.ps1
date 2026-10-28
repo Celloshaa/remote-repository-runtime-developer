@@ -6,6 +6,7 @@ param(
   [Parameter(Mandatory=$true)][string]$SigningCertificateThumbprint,
   [Parameter(Mandatory=$true)][string]$ComponentCatalogSigningKeyPath,
   [Parameter(Mandatory=$true)][ValidatePattern("^https?://")][string]$TimestampUri,
+  [ValidatePattern("^https://")][string]$ComponentBaseUri,
   [string]$PublisherDisplayName="Developer",
   [string]$BuildRoot=$env:DEVELOPER_BUILD_ROOT
 )
@@ -23,9 +24,6 @@ if(-not $BuildRoot) {
   $BuildRoot=if(Test-Path -LiteralPath "D:\") {"D:\DeveloperBuild"} else {$LegacyBuildRoot}
 }
 $BuildRoot=[IO.Path]::GetFullPath($BuildRoot)
-# One build/cache authority for release tools. Child cargo/xtask processes must reuse the
-# same downloaded cloudflared/toolchain cache instead of falling back to LOCALAPPDATA.
-$env:DEVELOPER_BUILD_ROOT=$BuildRoot
 $Work=Join-Path $BuildRoot ("windows-release/"+$SourceSnapshotName)
 $MsbuildRoot=Join-Path $BuildRoot ("windows-release-msbuild/"+$SourceSnapshotName)
 
@@ -132,6 +130,32 @@ function Run-NpmAudit([string]$Npm,[string]$Destination) {
     return
   }
   throw "npm audit failed through Windows and WSL and no fresh identical-lock audit receipt exists"
+}
+function Install-NodeToolComponent(
+  [string]$NodeRoot,
+  [string]$Package,
+  [string]$Version,
+  [object]$Overrides,
+  [string]$Destination,
+  [switch]$PatchShrimp
+) {
+  Remove-Item -Recurse -Force $Destination -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force $Destination|Out-Null
+  $dependencies=[ordered]@{}
+  $dependencies[$Package]=$Version
+  [ordered]@{
+    name=("developer-component-"+($Package -replace '[^A-Za-z0-9_.-]','-'))
+    private=$true
+    dependencies=$dependencies
+    overrides=$Overrides
+  } | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $Destination "package.json") -Encoding UTF8
+  $npm=Join-Path $NodeRoot "npm.cmd"
+  Run $npm @("install","--omit=dev","--ignore-scripts","--no-audit","--no-fund","--prefix",$Destination)
+  if($PatchShrimp) {
+    Copy-Item (Join-Path $Root "setup/tooling/patch-shrimp-zod4.mjs") $Destination -Force
+    Run (Join-Path $NodeRoot "node.exe") @((Join-Path $Destination "patch-shrimp-zod4.mjs"))
+  }
+  Run-NpmAudit $npm $Destination
 }
 function Assert-CleanSource([string]$Stage) {
   $status=& git -C $Root status --porcelain=v1 --untracked-files=all
@@ -592,8 +616,13 @@ function Logo([string]$Path,[int]$Width,[int]$Height) {
 
 $pins=Read-Pins (Join-Path $Root "release.toml")
 $Version=$pins["release.version"]
+if(-not $ComponentBaseUri) {
+  $ComponentBaseUri="https://github.com/Celloshaa/remote-repository-runtime-developer/releases/download/v$Version"
+}
+$ComponentBaseUri=$ComponentBaseUri.TrimEnd('/')
 $NodeVersion=$pins["toolchain.node_build"]
 $PnpmVersion=$pins["toolchain.pnpm_build"]
+$RustToolchainVersion=$pins["toolchain.rust"]
 $McplsVersion=$pins["upstream.mcpls_release"]
 $CloudflaredVersion=$pins["cloudflared.linux_release"]
 $WindowsAppSdkVersion=$pins["windows.windows_app_sdk"]
@@ -612,7 +641,7 @@ $InnoSetupX64Sha=$pins["windows.inno_setup_x64_sha256"]
 $NodePtyVersion=$pins["upstream.node_pty_release"]
 $ChromeForTestingVersion=$pins["browser.chrome_for_testing"]
 $ChromeForTestingWin64Sha=$pins["browser.chrome_for_testing_win64_sha256"]
-if(-not $Version -or -not $NodeVersion -or -not $McplsVersion -or -not $WindowsSdkBuildToolsVersion -or -not $GitForWindowsVersion -or -not $GitForWindowsX64Sha -or -not $GitForWindowsArm64Sha -or -not $OctofsVersion -or -not $OctofsWindowsX64Sha -or -not $OctofsWindowsArm64Sha -or -not $McpShellVersion -or -not $McpShellSha -or -not $InnoSetupVersion -or -not $InnoSetupX64Sha -or -not $NodePtyVersion -or -not $ChromeForTestingVersion -or -not $ChromeForTestingWin64Sha){throw "release.toml Windows pins are incomplete"}
+if(-not $Version -or -not $NodeVersion -or -not $RustToolchainVersion -or -not $McplsVersion -or -not $WindowsSdkBuildToolsVersion -or -not $GitForWindowsVersion -or -not $GitForWindowsX64Sha -or -not $GitForWindowsArm64Sha -or -not $OctofsVersion -or -not $OctofsWindowsX64Sha -or -not $OctofsWindowsArm64Sha -or -not $McpShellVersion -or -not $McpShellSha -or -not $InnoSetupVersion -or -not $InnoSetupX64Sha -or -not $NodePtyVersion -or -not $ChromeForTestingVersion -or -not $ChromeForTestingWin64Sha){throw "release.toml Windows pins are incomplete"}
 $versionParts=$Version -split '\.'
 if($versionParts.Count -eq 3){
   $MsixVersion="$Version.$PackageRevision"
@@ -662,6 +691,8 @@ if($csproj -notmatch $webviewPattern){throw "WebView2 SDK pin differs from relea
 if(-not $csproj.Contains("<WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>")){throw "Windows App SDK must be self-contained."}
 if((& node --version).TrimStart("v") -ne $NodeVersion){throw "Release requires Node $NodeVersion."}
 if((& pnpm --version).Trim() -ne $PnpmVersion){throw "Release requires pnpm $PnpmVersion."}
+$toolingManifest=Get-Content -Raw (Join-Path $Root "setup/tooling/package.json")|ConvertFrom-Json
+$toolingOverrides=$toolingManifest.overrides
 
 Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $MsbuildRoot -ErrorAction SilentlyContinue
@@ -761,6 +792,16 @@ foreach($row in $rows){
   New-Item -ItemType Directory -Force $nodeRuntime|Out-Null
   Copy-Item (Join-Path $nodeSource.FullName "*") $nodeRuntime -Recurse -Force
 
+  # Rust language support is a managed language pack. Materialize rust-analyzer from the exact
+  # official Rust toolchain at build time so a fresh Windows machine never needs rustup/PATH.
+  $rustAnalyzerToolchain="$RustToolchainVersion-$rustTarget"
+  Run $rustup @("toolchain","install",$rustAnalyzerToolchain,"--profile","minimal","--component","rust-analyzer")
+  $rustAnalyzer=(& $rustup which --toolchain $rustAnalyzerToolchain rust-analyzer).Trim()
+  if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $rustAnalyzer)){
+    throw "Official rust-analyzer is unavailable for $rustAnalyzerToolchain"
+  }
+  Copy-Item -LiteralPath $rustAnalyzer -Destination (Join-Path $stage "runtime/rust-analyzer.exe") -Force
+
   # Browser automation is always Windows-host-owned, independent of repository shell target.
   # Chrome for Testing does not currently publish a Windows ARM64 archive, so both package
   # architectures intentionally carry Google's official win64 runtime; Windows 11 ARM provides
@@ -785,33 +826,36 @@ foreach($row in $rows){
   # the platform-native node-pty addon, so reuse that audit iff its package lock stays identical.
   $terminalAuditLockSha=Sha (Join-Path $windowsTerminalRoot "package-lock.json")
 
-  # Install the exact locked Developer MCP/analysis tool set into the release payload.
+  # Materialize npm-backed providers as independent component trees from the official registry.
+  # The signed component hash freezes the complete dependency closure; no provider artifact carries
+  # another provider's package tree.
   $nodeTools=Join-Path $stage "runtime/node-tools"
   New-Item -ItemType Directory -Force $nodeTools|Out-Null
-  Copy-Item (Join-Path $Root "setup/tooling/package.json") $nodeTools
-  Copy-Item (Join-Path $Root "setup/tooling/package-lock.json") $nodeTools
-  Copy-Item (Join-Path $Root "setup/tooling/patch-shrimp-zod4.mjs") $nodeTools
-  Run (Join-Path $nodeRuntime "npm.cmd") @("ci","--ignore-scripts","--no-audit","--prefix",$nodeTools)
+  $gitnexusTools=Join-Path $nodeTools "gitnexus"
+  $shrimpTools=Join-Path $nodeTools "shrimp"
+  $pyrightTools=Join-Path $nodeTools "pyright"
+  $browserTools=Join-Path $nodeTools "chrome-devtools"
+  Install-NodeToolComponent $nodeRuntime "gitnexus" ([string]$toolingManifest.dependencies.gitnexus) $toolingOverrides $gitnexusTools
+  Install-NodeToolComponent $nodeRuntime "mcp-shrimp-task-manager" ([string]$toolingManifest.dependencies.'mcp-shrimp-task-manager') $toolingOverrides $shrimpTools -PatchShrimp
+  Install-NodeToolComponent $nodeRuntime "pyright" ([string]$toolingManifest.dependencies.pyright) $toolingOverrides $pyrightTools
+  Install-NodeToolComponent $nodeRuntime "chrome-devtools-mcp" ([string]$toolingManifest.dependencies.'chrome-devtools-mcp') $toolingOverrides $browserTools
+
   Run (Join-Path $nodeRuntime "node.exe") @(
-    (Join-Path $nodeTools "patch-shrimp-zod4.mjs")
-  )
-  Run-NpmAudit (Join-Path $nodeRuntime "npm.cmd") $nodeTools
-  Run (Join-Path $nodeRuntime "node.exe") @(
-    (Join-Path $nodeTools "node_modules/gitnexus/dist/cli/index.js"),
+    (Join-Path $gitnexusTools "node_modules/gitnexus/dist/cli/index.js"),
     "--version"
   )
 
   foreach($required in @(
-    "node_modules/mcp-shrimp-task-manager/dist/index.js",
-    "node_modules/pyright/langserver.index.js",
-    "node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js",
-    "node_modules/tree-sitter-python/prebuilds/win32-x64",
-    "node_modules/tree-sitter-python/prebuilds/win32-arm64",
-    "node_modules/tree-sitter-python/prebuilds/linux-x64",
-    "node_modules/tree-sitter-python/prebuilds/linux-arm64"
+    (Join-Path $shrimpTools "node_modules/mcp-shrimp-task-manager/dist/index.js"),
+    (Join-Path $pyrightTools "node_modules/pyright/langserver.index.js"),
+    (Join-Path $browserTools "node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"),
+    (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/win32-x64"),
+    (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/win32-arm64"),
+    (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/linux-x64"),
+    (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/linux-arm64")
   )){
-    if(-not(Test-Path (Join-Path $nodeTools $required))){
-      throw "Signed Developer capability runtime is incomplete: $required"
+    if(-not(Test-Path $required)){
+      throw "Signed Developer component runtime is incomplete: $required"
     }
   }
 
@@ -867,6 +911,7 @@ foreach($row in $rows){
     "-Channel",$Channel,
     "-Arch",$arch,
     "-Version",$Version,
+    "-ComponentBaseUri",$ComponentBaseUri,
     "-SigningKeyPath",$ComponentCatalogSigningKeyPath,
     "-Dotnet",$dotnet,
     "-Tar",$tar

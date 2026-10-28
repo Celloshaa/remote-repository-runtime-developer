@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component as PathComponent, Path, PathBuf};
 use std::process::Command;
 
@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 const COMPONENTS_DIR: &str = "components";
 #[cfg(windows)]
 const CATALOG_FILE: &str = "component-catalog.json";
+const CATALOG_CACHE_FILE: &str = "catalog.json";
 #[cfg(windows)]
 const CHANNEL_FILE: &str = "channel.json";
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
@@ -59,6 +60,10 @@ pub(crate) struct CatalogComponent {
     pub description: String,
     pub class: ComponentClass,
     pub version: String,
+    #[serde(default = "developer_publisher")]
+    pub publisher: String,
+    #[serde(default)]
+    pub upstream: Vec<String>,
     #[serde(default)]
     pub dependencies: Vec<String>,
     #[serde(default)]
@@ -68,7 +73,22 @@ pub(crate) struct CatalogComponent {
     #[serde(default)]
     pub assets: Vec<ComponentAsset>,
     #[serde(default)]
+    pub remote_mcp: Option<RemoteMcp>,
+    #[serde(default)]
     pub system_probe: Option<SystemProbe>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoteMcp {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+}
+
+fn developer_publisher() -> String {
+    "Developer".into()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -76,6 +96,8 @@ pub(crate) struct ComponentAsset {
     pub os: String,
     pub arch: String,
     pub file: String,
+    #[serde(default)]
+    pub url: Option<String>,
     pub sha256: String,
     #[serde(default)]
     pub signature: Option<String>,
@@ -134,6 +156,9 @@ pub(crate) struct ComponentRow {
     pub name: String,
     pub description: String,
     pub class: ComponentClass,
+    pub publisher: String,
+    pub upstream: Vec<String>,
+    pub providers: Vec<String>,
     pub status: String,
     pub installed_version: Option<String>,
     pub available_version: String,
@@ -185,6 +210,7 @@ pub(crate) struct Activation {
 #[derive(Clone, Debug, Deserialize)]
 struct ChannelAuthority {
     component_catalog_public_key: String,
+    component_catalog_uri: String,
 }
 
 #[cfg(windows)]
@@ -221,6 +247,10 @@ fn active_receipt_path(config_dir: &Path, id: &str) -> PathBuf {
 
 fn selection_path(config_dir: &Path) -> PathBuf {
     components_root(config_dir).join("selection.json")
+}
+
+fn catalog_cache_path(config_dir: &Path) -> PathBuf {
+    components_root(config_dir).join(CATALOG_CACHE_FILE)
 }
 
 fn activation_path(config_dir: &Path, digest: &str) -> PathBuf {
@@ -291,6 +321,19 @@ fn validate_relative_resource(value: &str) -> Result<()> {
         bail!("component resource path {value:?} is unsafe");
     }
     Ok(())
+}
+
+fn validate_https_url(value: &str, what: &str) -> Result<reqwest::Url> {
+    let url = reqwest::Url::parse(value).with_context(|| format!("{what} URL is invalid"))?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        bail!("{what} must be an HTTPS URL without embedded credentials or a fragment");
+    }
+    Ok(url)
 }
 
 fn component_version(value: &str) -> Result<Version> {
@@ -390,6 +433,24 @@ fn validate_catalog(catalog: &Catalog) -> Result<()> {
         if !ids.insert(component.id.clone()) {
             bail!("component catalog contains duplicate id {:?}", component.id);
         }
+        if component.publisher.trim().is_empty()
+            || component.publisher.chars().any(char::is_control)
+        {
+            bail!("component {} publisher is invalid", component.id);
+        }
+        for upstream in &component.upstream {
+            validate_https_url(upstream, "component upstream")?;
+        }
+        if let Some(remote) = &component.remote_mcp {
+            validate_id(&remote.name, "remote MCP name")?;
+            validate_https_url(&remote.url, "remote MCP")?;
+            if !component.assets.is_empty() || component.system_probe.is_some() {
+                bail!(
+                    "remote MCP component {} cannot also define a local artifact or system probe",
+                    component.id
+                );
+            }
+        }
         for dependency in &component.dependencies {
             validate_id(dependency, "component dependency")?;
         }
@@ -404,6 +465,9 @@ fn validate_catalog(catalog: &Catalog) -> Result<()> {
             validate_relative_resource(&asset.file)?;
             if asset.file.is_empty() || asset.file.contains(['/', '\\', ':']) {
                 bail!("component {} bundle must be a local filename", component.id);
+            }
+            if let Some(url) = asset.url.as_deref() {
+                validate_https_url(url, "component artifact")?;
             }
             if asset.sha256.len() != 64
                 || !asset.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -457,11 +521,16 @@ fn channel_authority() -> Result<(ChannelAuthority, Vec<u8>)> {
 }
 
 #[cfg(windows)]
-fn load_catalog(_config_dir: &Path) -> Result<Catalog> {
+fn load_catalog(config_dir: &Path) -> Result<Catalog> {
     let root = package_root()?;
     let (_, public_key) = channel_authority()?;
-    let bytes = fs::read(root.join(CATALOG_FILE))
-        .context("signed baseline component catalog is missing from Developer core")?;
+    let cached = catalog_cache_path(config_dir);
+    let bytes = if cached.is_file() {
+        fs::read(&cached).with_context(|| format!("cannot read {}", cached.display()))?
+    } else {
+        fs::read(root.join(CATALOG_FILE))
+            .context("signed baseline component catalog is missing from Developer core")?
+    };
     verify_catalog_bytes(&bytes, &public_key)
 }
 
@@ -470,10 +539,49 @@ fn load_catalog(_config_dir: &Path) -> Result<Catalog> {
     bail!("Developer-managed components are available on Windows packaged installations")
 }
 
+#[cfg(windows)]
 async fn refresh_catalog(config_dir: &Path) -> Result<bool> {
-    // Refresh is a local inventory read, never a network update check.
-    load_catalog(config_dir)?;
-    Ok(false)
+    let (authority, public_key) = channel_authority()?;
+    let url = validate_https_url(&authority.component_catalog_uri, "component catalog")?;
+    let client = crate::network::client_builder(config_dir)?.build()?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| crate::network::classify_http_error(config_dir, &error))?;
+    let response = response
+        .error_for_status()
+        .map_err(|error| crate::network::classify_http_error(config_dir, &error))?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| crate::network::classify_http_error(config_dir, &error))?;
+    let catalog = verify_catalog_bytes(&bytes, &public_key)?;
+    let current = load_catalog(config_dir)?;
+    let current_version = Version::parse(&current.catalog_version)
+        .context("current component catalog version is invalid")?;
+    let next_version = Version::parse(&catalog.catalog_version)
+        .context("downloaded component catalog version is invalid")?;
+    if next_version < current_version {
+        bail!(
+            "component catalog rollback rejected: current {}, downloaded {}",
+            current.catalog_version,
+            catalog.catalog_version
+        );
+    }
+    let target = catalog_cache_path(config_dir);
+    let changed = fs::read(&target).ok().as_deref() != Some(bytes.as_ref());
+    if changed {
+        atomic_write(&target, &bytes)?;
+    }
+    let _ = catalog;
+    Ok(changed)
+}
+
+#[cfg(not(windows))]
+async fn refresh_catalog(config_dir: &Path) -> Result<bool> {
+    let _ = config_dir;
+    bail!("Developer-managed components are available on Windows packaged installations")
 }
 
 fn read_receipt(path: &Path) -> Option<Receipt> {
@@ -641,27 +749,70 @@ async fn download_artifact(config_dir: &Path, asset: &ComponentAsset) -> Result<
     }
 
     validate_relative_resource(&asset.file)?;
-    let source = components_root(config_dir)
+    let offline = components_root(config_dir)
         .join("bundles")
         .join(&asset.file);
-    if !source.is_file() {
-        bail!(
-            "Offline component bundle is missing. Place {} in {} and retry installation.",
-            asset.file,
-            components_root(config_dir).join("bundles").display()
-        );
-    }
     let parent = cache.parent().context("component cache has no parent")?;
     fs::create_dir_all(parent)?;
     let partial = parent.join(format!(".{}.partial", uuid::Uuid::new_v4().simple()));
-    fs::copy(&source, &partial).context("cannot read offline component bundle")?;
+
+    let mut downloaded = false;
+    let mut network_error = None;
+    if let Some(url) = asset.url.as_deref() {
+        let url = validate_https_url(url, "component artifact")?;
+        let attempt = async {
+            let client = crate::network::client_builder(config_dir)?.build()?;
+            let mut response = client.get(url).send().await.map_err(|error| {
+                anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+            })?;
+            if let Err(error) = response.error_for_status_ref() {
+                return Err(anyhow::Error::new(crate::network::classify_http_error(
+                    config_dir, &error,
+                )));
+            }
+            let mut file = fs::File::create(&partial)
+                .with_context(|| format!("cannot create {}", partial.display()))?;
+            while let Some(chunk) = response.chunk().await.map_err(|error| {
+                anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+            })? {
+                file.write_all(&chunk)?;
+            }
+            file.sync_all()?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        match attempt {
+            Ok(()) => downloaded = true,
+            Err(error) => {
+                let _ = fs::remove_file(&partial);
+                network_error = Some(error);
+            }
+        }
+    }
+
+    if !downloaded {
+        if !offline.is_file() {
+            if let Some(error) = network_error {
+                return Err(error).context(
+                    "component download failed and no verified offline fallback is available",
+                );
+            }
+            bail!(
+                "Component artifact is unavailable online and no offline fallback exists. Place {} in {} and retry installation.",
+                asset.file,
+                components_root(config_dir).join("bundles").display()
+            );
+        }
+        fs::copy(&offline, &partial).context("cannot read offline component bundle")?;
+    }
+
     let actual = sha256_file(&partial)?;
     if actual != expected {
         let _ = fs::remove_file(&partial);
         bail!("component asset SHA-256 mismatch: expected {expected}, received {actual}");
     }
     crate::platform::replace_file(&partial, &cache)?;
-    Ok((cache, false))
+    Ok((cache, downloaded))
 }
 
 fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<()> {
@@ -732,6 +883,72 @@ fn persist_receipt(config_dir: &Path, receipt: &Receipt) -> Result<()> {
     write_json(&active_receipt_path(config_dir, &receipt.id), receipt)
 }
 
+fn install_remote_mcp(
+    config_dir: &Path,
+    catalog: &Catalog,
+    item: &CatalogComponent,
+    remote: &RemoteMcp,
+) -> Result<()> {
+    use crate::core::runtime_config::{
+        RuntimeConfig, ServerConfig, ServerExecutionBinding, ServerLifecycle,
+    };
+
+    let mut config = RuntimeConfig::load_or_default(config_dir)?;
+    let existing = config.servers.get(&remote.name).cloned();
+    if existing
+        .as_ref()
+        .is_some_and(|server| server.lifecycle != ServerLifecycle::Release)
+    {
+        bail!(
+            "marketplace MCP {:?} conflicts with an owner/unmanaged definition of the same name",
+            remote.name
+        );
+    }
+    let enabled = existing.as_ref().is_none_or(|server| server.enabled);
+    let http_headers = existing
+        .as_ref()
+        .map(|server| server.http_headers.clone())
+        .unwrap_or_default();
+    let http_header_credentials = existing
+        .as_ref()
+        .map(|server| server.http_header_credentials.clone())
+        .unwrap_or_default();
+    let tools = existing
+        .as_ref()
+        .and_then(|server| server.tools.clone())
+        .or_else(|| remote.tools.clone());
+    config.servers.insert(
+        remote.name.clone(),
+        ServerConfig {
+            enabled,
+            lifecycle: ServerLifecycle::Release,
+            execution_binding: Some(ServerExecutionBinding::Remote),
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            url: Some(remote.url.clone()),
+            http_headers,
+            http_header_credentials,
+            env_credentials: BTreeMap::new(),
+            tools,
+        },
+    );
+    config.save(config_dir)?;
+
+    persist_receipt(
+        config_dir,
+        &Receipt {
+            id: item.id.clone(),
+            version: item.version.clone(),
+            management: "developer".into(),
+            catalog_version: catalog.catalog_version.clone(),
+            artifact_sha256: None,
+            installed_at: now_millis(),
+            resources: BTreeMap::new(),
+        },
+    )
+}
+
 async fn install_component(
     config_dir: &Path,
     catalog: &Catalog,
@@ -758,6 +975,18 @@ async fn install_component(
             config_dir, catalog, dependency, visited, downloaded, reused, activated,
         ))
         .await?;
+    }
+
+    if let Some(remote) = item.remote_mcp.as_ref() {
+        let already_current =
+            active_receipt(config_dir, id).is_some_and(|receipt| receipt.version == item.version);
+        install_remote_mcp(config_dir, catalog, item, remote)?;
+        if already_current {
+            *reused += 1;
+        } else {
+            activated.push(id.to_owned());
+        }
+        return Ok(());
     }
 
     if let Some(receipt) = active_receipt(config_dir, id)
@@ -845,10 +1074,15 @@ async fn install_component(
 }
 
 fn component_source(component: &CatalogComponent) -> String {
+    if let Some(asset) = current_asset(component)
+        && let Some(url) = asset.url.as_deref()
+    {
+        return url.to_string();
+    }
     if component.system_probe.is_some() {
-        "Compatible system install or verified offline bundle".into()
+        "Compatible system installation or verified offline fallback".into()
     } else {
-        "Verified offline bundle".into()
+        "Verified offline fallback".into()
     }
 }
 
@@ -879,7 +1113,8 @@ pub(crate) fn snapshot(config_dir: &Path, active_providers: &BTreeSet<String>) -
                     .ok()
                     .flatten()
             });
-        let compatible = compatible_with_core(item) && current_asset(item).is_some()
+        let compatible = compatible_with_core(item)
+            && (item.remote_mcp.is_some() || current_asset(item).is_some())
             || receipt
                 .as_ref()
                 .is_some_and(|receipt| receipt.management == "system");
@@ -909,6 +1144,9 @@ pub(crate) fn snapshot(config_dir: &Path, active_providers: &BTreeSet<String>) -
             name: item.name.clone(),
             description: item.description.clone(),
             class: item.class.clone(),
+            publisher: item.publisher.clone(),
+            upstream: item.upstream.clone(),
+            providers: item.providers.clone(),
             status: status.into(),
             installed_version,
             available_version: item.version.clone(),
@@ -950,7 +1188,7 @@ pub(crate) async fn mutate(
     request: MutationRequest,
     active_providers: &BTreeSet<String>,
 ) -> Result<MutationResult> {
-    let changed: bool;
+    let mut changed: bool;
     let mut downloaded = 0;
     let mut reused = 0;
     let mut activated = Vec::new();
@@ -1016,6 +1254,59 @@ pub(crate) async fn mutate(
             }
             changed = !activated.is_empty();
         }
+        "update-all" => {
+            for item in &catalog.components {
+                let update = active_receipt(config_dir, &item.id).is_some_and(|receipt| {
+                    receipt.management != "system" && receipt.version != item.version
+                });
+                if update {
+                    install_component(
+                        config_dir,
+                        &catalog,
+                        &item.id,
+                        &mut BTreeSet::new(),
+                        &mut downloaded,
+                        &mut reused,
+                        &mut activated,
+                    )
+                    .await?;
+                }
+            }
+            changed = !activated.is_empty();
+        }
+        "repair" => {
+            let id = request.id.as_deref().context("component id is required")?;
+            let item = component(&catalog, id)?;
+            if provider_in_use(item, active_providers) {
+                bail!("component is in use by active work; close that work before repair");
+            }
+            if let Some(receipt) = active_receipt(config_dir, id)
+                && receipt.management == "developer"
+            {
+                let installed = components_root(config_dir)
+                    .join("installed")
+                    .join(id)
+                    .join(&receipt.version);
+                let active = active_receipt_path(config_dir, id);
+                if active.exists() {
+                    fs::remove_file(active)?;
+                }
+                if installed.exists() {
+                    fs::remove_dir_all(installed)?;
+                }
+            }
+            install_component(
+                config_dir,
+                &catalog,
+                id,
+                &mut BTreeSet::new(),
+                &mut downloaded,
+                &mut reused,
+                &mut activated,
+            )
+            .await?;
+            changed = true;
+        }
         "remove" => {
             let id = request.id.as_deref().context("component id is required")?;
             let item = component(&catalog, id)?;
@@ -1037,6 +1328,19 @@ pub(crate) async fn mutate(
             }
             if receipts.exists() {
                 fs::remove_dir_all(receipts)?;
+            }
+            if let Some(remote) = item.remote_mcp.as_ref() {
+                use crate::core::runtime_config::{RuntimeConfig, ServerLifecycle};
+                let mut runtime = RuntimeConfig::load_or_default(config_dir)?;
+                if runtime
+                    .servers
+                    .get(&remote.name)
+                    .is_some_and(|server| server.lifecycle == ServerLifecycle::Release)
+                {
+                    runtime.servers.remove(&remote.name);
+                    runtime.save(config_dir)?;
+                    changed = true;
+                }
             }
         }
         other => bail!("unsupported component action {other:?}"),
@@ -1131,6 +1435,8 @@ mod tests {
                     description: "Shared runtime".into(),
                     class: ComponentClass::Recommended,
                     version: version.into(),
+                    publisher: "Developer".into(),
+                    upstream: vec!["https://nodejs.org/dist/".into()],
                     dependencies: vec![],
                     providers: vec![],
                     core_min: "0.1.0".into(),
@@ -1139,12 +1445,14 @@ mod tests {
                         os: "windows".into(),
                         arch: architecture().into(),
                         file: "node.tar.gz".into(),
+                        url: Some("https://example.com/node.tar.gz".into()),
                         sha256: "0".repeat(64),
                         signature: Some("catalog:ecdsa-p256-sha256-p1363".into()),
                         archive: "tar.gz".into(),
                         resources: BTreeMap::from([("node".into(), "node.exe".into())]),
                         health: None,
                     }],
+                    remote_mcp: None,
                     system_probe: None,
                 },
                 CatalogComponent {
@@ -1153,11 +1461,18 @@ mod tests {
                     description: "Repository graph".into(),
                     class: ComponentClass::Optional,
                     version: version.into(),
+                    publisher: "Developer".into(),
+                    upstream: vec!["https://registry.npmjs.org/gitnexus".into()],
                     dependencies: vec!["node-runtime".into()],
                     providers: vec!["gitnexus".into()],
                     core_min: "0.1.0".into(),
                     core_max_exclusive: "99.0.0".into(),
                     assets: vec![],
+                    remote_mcp: Some(RemoteMcp {
+                        name: "gitnexus-remote".into(),
+                        url: "https://example.com/mcp".into(),
+                        tools: None,
+                    }),
                     system_probe: None,
                 },
             ],
@@ -1195,7 +1510,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_catalog_accepts_local_files_and_rejects_remote_or_traversal_sources() {
+    fn signed_catalog_keeps_local_bundle_names_and_requires_safe_https_sources() {
         let mut catalog = fixture_catalog("1.0.0");
         validate_catalog(&catalog).unwrap();
         for file in [
@@ -1203,9 +1518,21 @@ mod tests {
             "../tool.tar.gz",
             "C:\\tool.tar.gz",
         ] {
-            catalog.components[0].assets[0].file = file.into();
-            assert!(validate_catalog(&catalog).is_err(), "accepted {file}");
+            let mut invalid = catalog.clone();
+            invalid.components[0].assets[0].file = file.into();
+            assert!(validate_catalog(&invalid).is_err(), "accepted {file}");
         }
+        for url in [
+            "http://example.com/tool.tar.gz",
+            "https://user:secret@example.com/tool.tar.gz",
+            "https://example.com/tool.tar.gz#fragment",
+        ] {
+            let mut invalid = catalog.clone();
+            invalid.components[0].assets[0].url = Some(url.into());
+            assert!(validate_catalog(&invalid).is_err(), "accepted {url}");
+        }
+        catalog.components[0].assets[0].url = Some("https://example.com/tool.tar.gz".into());
+        validate_catalog(&catalog).unwrap();
     }
 
     #[test]
@@ -1217,6 +1544,37 @@ mod tests {
         assert!(selected(&selection, &core));
         core.class = ComponentClass::Recommended;
         assert!(!selected(&selection, &core));
+    }
+
+    #[test]
+    fn remote_marketplace_component_registers_release_owned_http_mcp() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-remote-component-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let catalog = fixture_catalog("1.0.0");
+        let item = &catalog.components[1];
+        let remote = item.remote_mcp.as_ref().unwrap();
+
+        install_remote_mcp(&root, &catalog, item, remote).unwrap();
+        let runtime = crate::core::runtime_config::RuntimeConfig::load(&root).unwrap();
+        let server = &runtime.servers[&remote.name];
+        assert_eq!(
+            server.lifecycle,
+            crate::core::runtime_config::ServerLifecycle::Release
+        );
+        assert_eq!(
+            server.execution_binding,
+            Some(crate::core::runtime_config::ServerExecutionBinding::Remote)
+        );
+        assert_eq!(server.url.as_deref(), Some("https://example.com/mcp"));
+        assert!(server.command.is_none());
+        assert_eq!(
+            active_receipt(&root, &item.id).unwrap().version,
+            item.version
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1271,7 +1629,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_bundle_is_verified_and_reused_without_network() {
+    async fn offline_fallback_is_verified_and_exact_cache_is_reused() {
         let root = std::env::temp_dir().join(format!(
             "developer-offline-{}",
             uuid::Uuid::new_v4().simple()
@@ -1283,6 +1641,7 @@ mod tests {
             os: "windows".into(),
             arch: architecture().into(),
             file: "tool.tar.gz".into(),
+            url: None,
             sha256: digest_hex(Sha256::digest(bytes)),
             signature: Some("catalog:ecdsa-p256-sha256-p1363".into()),
             archive: "tar.gz".into(),
@@ -1294,7 +1653,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("Offline component bundle is missing")
+                .contains("no offline fallback exists")
         );
         fs::write(bundles.join(&asset.file), b"tampered").unwrap();
         assert!(
@@ -1342,6 +1701,8 @@ mod tests {
                 description: "Side-by-side activation fixture".into(),
                 class: ComponentClass::Optional,
                 version: version.into(),
+                publisher: "Developer".into(),
+                upstream: vec!["https://example.com/fixture".into()],
                 dependencies: Vec::new(),
                 providers: vec!["fixture".into()],
                 core_min: "0.1.0".into(),
@@ -1350,12 +1711,14 @@ mod tests {
                     os: "windows".into(),
                     arch: architecture().into(),
                     file: "fixture.tar.gz".into(),
+                    url: None,
                     sha256: sha,
                     signature: Some("catalog:ecdsa-p256-sha256-p1363".into()),
                     archive: "tar.gz".into(),
                     resources: BTreeMap::from([("exe".into(), "tool.exe".into())]),
                     health: None,
                 }],
+                remote_mcp: None,
                 system_probe: None,
             }],
         }

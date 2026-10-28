@@ -25,7 +25,7 @@ public sealed class CloudflareOnboardingClient
         if (request.ValueKind != JsonValueKind.Object
             || !request.TryGetProperty("action", out var actionValue)
             || actionValue.GetString() is not { } action
-            || action is not ("status" or "discover" or "preview" or "provision"))
+            || action is not ("status" or "accounts" or "discover" or "preview" or "provision"))
         {
             throw new InvalidOperationException("Cloudflare onboarding request is invalid.");
         }

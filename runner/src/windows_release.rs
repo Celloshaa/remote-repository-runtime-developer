@@ -76,6 +76,36 @@ fn current_resource(config_dir: &Path, component: &str, key: &str) -> Option<Pat
 }
 
 fn component_activation(config_dir: &Path, server: &str) -> Result<Option<String>> {
+    if server == "lsp" {
+        let Some(mcpls) = current_resource(config_dir, "lsp-core", "mcpls") else {
+            return Ok(None);
+        };
+        let Some(wsl_mcpls) = current_resource(config_dir, "lsp-core", "wsl_mcpls") else {
+            return Ok(None);
+        };
+        let mut resources = BTreeMap::from([
+            ("mcpls".to_owned(), mcpls),
+            ("wsl_mcpls".to_owned(), wsl_mcpls),
+        ]);
+        if let Some(pyright) = current_resource(config_dir, "lsp-python", "pyright") {
+            let Some(node) = current_resource(config_dir, "node-runtime", "node") else {
+                return Ok(None);
+            };
+            let Some(wsl_node) = current_resource(config_dir, "node-runtime", "wsl_node") else {
+                return Ok(None);
+            };
+            resources.insert("node".into(), node);
+            resources.insert("wsl_node".into(), wsl_node);
+            resources.insert("pyright".into(), pyright);
+        }
+        if let Some(rust_analyzer) = current_resource(config_dir, "lsp-rust", "rust_analyzer") {
+            resources.insert("rust_analyzer".into(), rust_analyzer);
+        }
+        return Ok(Some(crate::components::write_activation(
+            config_dir, server, resources,
+        )?));
+    }
+
     let requirements: &[(&str, &str, &str)] = match server {
         "gitnexus" => &[
             ("node", "node-runtime", "node"),
@@ -86,13 +116,6 @@ fn component_activation(config_dir: &Path, server: &str) -> Result<Option<String
             ("node", "node-runtime", "node"),
             ("wsl_node", "node-runtime", "wsl_node"),
             ("entry", "shrimp", "entry"),
-        ],
-        "lsp" => &[
-            ("node", "node-runtime", "node"),
-            ("wsl_node", "node-runtime", "wsl_node"),
-            ("mcpls", "lsp", "mcpls"),
-            ("wsl_mcpls", "lsp", "wsl_mcpls"),
-            ("pyright", "lsp", "pyright"),
         ],
         "browser" => &[
             ("node", "node-runtime", "node"),
@@ -168,6 +191,24 @@ fn release_definition(server: &str, activation: &str) -> Result<ServerConfig> {
     }
 }
 
+fn merge_release_configuration(
+    name: &str,
+    existing: Option<&ServerConfig>,
+    next: &mut ServerConfig,
+) {
+    let Some(existing) = existing else {
+        return;
+    };
+    next.enabled = existing.enabled;
+    if matches!(name, "octofs" | "terminal") {
+        return;
+    }
+    next.args = existing.args.clone();
+    next.env = existing.env.clone();
+    next.env_credentials = existing.env_credentials.clone();
+    next.tools = existing.tools.clone();
+}
+
 fn release_owned(server: &ServerConfig) -> bool {
     server.lifecycle == ServerLifecycle::Release
         && server.command.as_deref().is_some_and(|command| {
@@ -199,11 +240,6 @@ pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
         }
     };
     let before = serde_json::to_vec(&config)?;
-    let enabled = config
-        .servers
-        .iter()
-        .map(|(name, server)| (name.clone(), server.enabled))
-        .collect::<BTreeMap<_, _>>();
 
     for (config_name, activation_name) in [
         ("gitnexus", "gitnexus"),
@@ -218,10 +254,10 @@ pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
             Some(activation) => {
                 let replace = config.servers.get(config_name).is_none_or(release_owned);
                 if replace {
-                    config.servers.insert(
-                        config_name.to_owned(),
-                        release_definition(config_name, &activation)?,
-                    );
+                    let existing = config.servers.get(config_name).cloned();
+                    let mut next = release_definition(config_name, &activation)?;
+                    merge_release_configuration(config_name, existing.as_ref(), &mut next);
+                    config.servers.insert(config_name.to_owned(), next);
                 }
             }
             None => {
@@ -231,11 +267,6 @@ pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
         }
     }
 
-    for (name, was_enabled) in enabled {
-        if let Some(server) = config.servers.get_mut(&name) {
-            server.enabled = was_enabled;
-        }
-    }
     merge_unique(&mut config.default_skills, "engineering-workflow");
 
     if serde_json::to_vec(&config)? != before {
@@ -279,35 +310,44 @@ fn ensure_native_lsp_config(
     config_dir: &Path,
     activation: &crate::components::Activation,
 ) -> Result<PathBuf> {
-    let node = activation_resource(activation, "node")?;
-    let pyright = activation_resource(activation, "pyright")?;
-    let node = serde_json::to_string(&node.to_string_lossy())?;
-    let pyright = serde_json::to_string(&pyright.to_string_lossy())?;
-    let text = format!(
-        "[workspace]\nroots = []\n\n[[lsp_servers]]\nlanguage_id = \"rust\"\ncommand = \"rust-analyzer\"\nargs = []\nfile_patterns = [\"**/*.rs\"]\n\n[[lsp_servers]]\nlanguage_id = \"python\"\ncommand = {node}\nargs = [{pyright}, \"--stdio\"]\nfile_patterns = [\"**/*.py\", \"**/*.pyi\"]\n"
-    );
+    let mut text = String::from("[workspace]\nroots = []\n");
+    if let Some(rust_analyzer) = activation.resources.get("rust_analyzer") {
+        let command = serde_json::to_string(rust_analyzer)?;
+        text.push_str(&format!(
+            "\n[[lsp_servers]]\nlanguage_id = \"rust\"\ncommand = {command}\nargs = []\nfile_patterns = [\"**/*.rs\"]\n"
+        ));
+    }
+    if let (Some(node), Some(pyright)) = (
+        activation.resources.get("node"),
+        activation.resources.get("pyright"),
+    ) {
+        let node = serde_json::to_string(node)?;
+        let pyright = serde_json::to_string(pyright)?;
+        text.push_str(&format!(
+            "\n[[lsp_servers]]\nlanguage_id = \"python\"\ncommand = {node}\nargs = [{pyright}, \"--stdio\"]\nfile_patterns = [\"**/*.py\", \"**/*.pyi\"]\n"
+        ));
+    }
     write_derived_config(config_dir, "mcpls-windows.toml", &text)
 }
 
-fn ensure_wsl_lsp_config(config_dir: &Path) -> Result<PathBuf> {
-    // DEVELOPER_RELEASE_NODE/PYRIGHT are exported by the signed WSL launcher immediately before
-    // mcpls starts. This keeps the derived config independent of a versioned WindowsApps path.
-    let text = r#"[workspace]
-roots = []
-
-[[lsp_servers]]
-language_id = "rust"
-command = "rust-analyzer"
-args = []
-file_patterns = ["**/*.rs"]
-
+fn ensure_wsl_lsp_config(
+    config_dir: &Path,
+    activation: &crate::components::Activation,
+) -> Result<PathBuf> {
+    let mut text = String::from("[workspace]\nroots = []\n");
+    if activation.resources.contains_key("wsl_node") && activation.resources.contains_key("pyright")
+    {
+        text.push_str(
+            r#"
 [[lsp_servers]]
 language_id = "python"
 command = "/bin/sh"
 args = ["-c", "exec \"$DEVELOPER_RELEASE_NODE\" \"$DEVELOPER_RELEASE_PYRIGHT\" --stdio"]
 file_patterns = ["**/*.py", "**/*.pyi"]
-"#;
-    write_derived_config(config_dir, "mcpls-wsl.toml", text)
+"#,
+        );
+    }
+    write_derived_config(config_dir, "mcpls-wsl.toml", &text)
 }
 
 pub(crate) fn native_stdio(
@@ -331,10 +371,9 @@ pub(crate) fn native_stdio(
     if server == "lsp" {
         let command = activation_resource(&activation, "mcpls")?;
         let config = ensure_native_lsp_config(config_dir, &activation)?;
-        return Ok((
-            command.to_string_lossy().into_owned(),
-            vec!["--config".into(), config.to_string_lossy().into_owned()],
-        ));
+        let mut resolved = vec!["--config".into(), config.to_string_lossy().into_owned()];
+        resolved.extend_from_slice(args);
+        return Ok((command.to_string_lossy().into_owned(), resolved));
     }
 
     let node = activation_resource(&activation, "node")?;
@@ -381,19 +420,28 @@ pub(crate) fn wsl_stdio(
             activation.server
         );
     }
-    let config = ensure_wsl_lsp_config(config_dir)?;
-    let node = activation_resource(&activation, "wsl_node")?;
-    let (primary, secondary) = if server == "lsp" {
-        (
-            activation_resource(&activation, "wsl_mcpls")?,
-            activation_resource(&activation, "pyright")?,
-        )
+    let config = ensure_wsl_lsp_config(config_dir, &activation)?;
+    let (node, primary, secondary) = if server == "lsp" {
+        let primary = activation_resource(&activation, "wsl_mcpls")?;
+        let node = activation
+            .resources
+            .get("wsl_node")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| primary.clone());
+        let secondary = activation
+            .resources
+            .get("pyright")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| primary.clone());
+        (node, primary, secondary)
     } else if server == "terminal" {
+        let node = activation_resource(&activation, "wsl_node")?;
         let entry = activation_resource(&activation, "wsl_entry")?;
-        (entry.clone(), entry)
+        (node, entry.clone(), entry)
     } else {
+        let node = activation_resource(&activation, "wsl_node")?;
         let entry = activation_resource(&activation, "entry")?;
-        (entry.clone(), entry)
+        (node, entry.clone(), entry)
     };
     let script = r#"
 set -eu
@@ -410,7 +458,7 @@ case "$server" in
   lsp)
     export DEVELOPER_RELEASE_NODE="$node"
     export DEVELOPER_RELEASE_PYRIGHT="$secondary"
-    exec "$primary" --config "$config"
+    exec "$primary" --config "$config" "$@"
     ;;
   *)
     echo "unknown Developer component capability: $server" >&2

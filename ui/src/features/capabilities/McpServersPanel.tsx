@@ -70,6 +70,7 @@ export function McpServersPanel(props: {
     state.capabilitiesConnection === 'loading' || state.capabilitiesConnection === 'mutating';
 
   const [mode, setMode] = createSignal<'add' | 'edit' | null>(null);
+  const [releaseManaged, setReleaseManaged] = createSignal(false);
   const [serverName, setServerName] = createSignal('');
   const [transport, setTransport] = createSignal<Transport>('stdio');
   const [binding, setBinding] = createSignal<Binding>('repository');
@@ -86,6 +87,7 @@ export function McpServersPanel(props: {
 
   function resetForm(): void {
     setMode(null);
+    setReleaseManaged(false);
     setServerName('');
     setTransport('stdio');
     setBinding('repository');
@@ -108,6 +110,7 @@ export function McpServersPanel(props: {
   function beginEdit(server: McpServer): void {
     resetForm();
     setMode('edit');
+    setReleaseManaged(server.lifecycle_class === 'release');
     setServerName(server.name);
     setTransport(server.transport === 'http' ? 'http' : 'stdio');
     setBinding(server.execution_binding === 'host'
@@ -176,11 +179,15 @@ export function McpServersPanel(props: {
         operation = {
           action: 'edit-mcp',
           name: serverName(),
-          transport: transport(),
-          binding: transport() === 'http' ? 'remote' : binding(),
-          ...(transport() === 'stdio'
-            ? { command: endpoint().trim() }
-            : { url: endpoint().trim() }),
+          ...(!releaseManaged()
+            ? {
+                transport: transport(),
+                binding: transport() === 'http' ? 'remote' : binding(),
+                ...(transport() === 'stdio'
+                  ? { command: endpoint().trim() }
+                  : { url: endpoint().trim() }),
+              }
+            : {}),
           ...(args !== undefined ? { args } : {}),
           ...(clearToolFilter() ? { clear_tools: true } : tools !== undefined ? { tools } : {}),
           ...(env !== undefined ? { env: env as Array<{ name: string; value: string }> } : {}),
@@ -240,7 +247,7 @@ export function McpServersPanel(props: {
 
       <Show when={mode()}>
         <section class="rr-stack" aria-label={mode() === 'add' ? 'Add MCP server' : 'Edit MCP server'}>
-          <h3>{mode() === 'add' ? 'Add MCP server' : 'Edit ' + serverName()}</h3>
+          <h3>{mode() === 'add' ? 'Add MCP server' : (releaseManaged() ? 'Configure ' : 'Edit ') + serverName()}</h3>
           <TextInput
             label="Server name"
             value={serverName()}
@@ -254,7 +261,7 @@ export function McpServersPanel(props: {
             <select
               class="rr-select"
               value={transport()}
-              disabled={busy()}
+              disabled={busy() || releaseManaged()}
               onChange={(event) => changeTransport(event.currentTarget.value as Transport)}
             >
               <option value="stdio">Local stdio</option>
@@ -267,7 +274,7 @@ export function McpServersPanel(props: {
               <select
                 class="rr-select"
                 value={binding()}
-                disabled={busy()}
+                disabled={busy() || releaseManaged()}
                 onChange={(event) => setBinding(event.currentTarget.value as Binding)}
               >
                 <option value="repository">Repository target (native host / selected WSL)</option>
@@ -280,8 +287,9 @@ export function McpServersPanel(props: {
             label={transport() === 'stdio' ? 'Command' : 'MCP URL'}
             value={endpoint()}
             onValue={setEndpoint}
-            disabled={busy()}
+            disabled={busy() || releaseManaged()}
             direction="ltr"
+            hint={releaseManaged() ? 'Endpoint and execution binding are supplied by the signed marketplace component.' : undefined}
           />
           <details class="rr-owner-settings">
             <summary>Advanced definition fields</summary>
@@ -349,7 +357,7 @@ export function McpServersPanel(props: {
               disabled={busy() || !serverName().trim() || !endpoint().trim()}
               onClick={() => void saveDefinition()}
             >
-              {mode() === 'add' ? 'Add provider to Runner' : 'Save definition'}
+              {mode() === 'add' ? 'Add provider to Runner' : releaseManaged() ? 'Save configuration' : 'Save definition'}
             </Button>
           </div>
         </section>

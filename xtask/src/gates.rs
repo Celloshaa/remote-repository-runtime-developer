@@ -982,6 +982,8 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         || !access.contains("managed_oauth: true")
         || !access.contains("public_hostname,")
         || !access.contains("path_cookie_attribute: false")
+        || !access.contains("remove_duplicate_legacy_applications")
+        || !access.contains("format!(\"{public_hostname}/r*\")")
     {
         fail(
             &mut failures,
@@ -1481,6 +1483,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let desktop_transport = read(root, "desktop/Developer.Desktop/LocalOwnerTransport.cs")?;
     let desktop_bridge = read(root, "desktop/Developer.Desktop/DesktopBridge.cs")?;
     let desktop_agent = read(root, "desktop/Developer.Desktop/AgentControlClient.cs")?;
+    let desktop_onboarding = read(root, "desktop/Developer.Desktop/CloudflareOnboardingClient.cs")?;
     let desktop_ui = read(root, "ui/src/app/desktop.ts")?;
     let workspace_panel = read(root, "ui/src/features/workspace/WorkspacePanel.tsx")?;
     let network_panel = read(root, "ui/src/features/machine/NetworkProxyPanel.tsx")?;
@@ -1511,6 +1514,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !desktop_window.contains("there is no implicit hide-to-tray path")
         || !desktop_window.contains("GetRunningJobsAsync")
         || !desktop_window.contains("Quit after jobs")
+        || !desktop_onboarding.contains("\"status\" or \"accounts\" or \"discover\" or \"preview\" or \"provision\"")
         || desktop_window.contains("sender.Hide()")
     {
         failures.push(

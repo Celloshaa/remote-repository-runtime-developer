@@ -7,6 +7,9 @@ export interface DeveloperComponent {
   name: string;
   description: string;
   class: ComponentClass;
+  publisher: string;
+  upstream: string[];
+  providers: string[];
   status:
     | 'incompatible'
     | 'in_use'
@@ -47,6 +50,8 @@ export type ComponentAction =
   | 'deselect'
   | 'install'
   | 'install-selected'
+  | 'update-all'
+  | 'repair'
   | 'remove';
 
 export interface ComponentMutation {

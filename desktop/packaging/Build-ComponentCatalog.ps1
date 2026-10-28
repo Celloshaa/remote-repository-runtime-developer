@@ -6,6 +6,7 @@ param(
   [Parameter(Mandatory=$true)][ValidateSet("Production","Preview","V7")][string]$Channel,
   [Parameter(Mandatory=$true)][ValidateSet("x64","arm64")][string]$Arch,
   [Parameter(Mandatory=$true)][string]$Version,
+  [Parameter(Mandatory=$true)][ValidatePattern("^https://")][string]$ComponentBaseUri,
   [Parameter(Mandatory=$true)][string]$SigningKeyPath,
   [Parameter(Mandatory=$true)][string]$Dotnet,
   [Parameter(Mandatory=$true)][string]$Tar
@@ -44,7 +45,8 @@ function New-ComponentBundle(
   [string[]]$Providers,
   [hashtable[]]$Mappings,
   [hashtable]$Resources,
-  [object]$SystemProbe
+  [object]$SystemProbe,
+  [string[]]$Upstream=@()
 ) {
   if($Id -notmatch '^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$'){throw "Invalid component id: $Id"}
   $componentRoot=Join-Path $Work "components/$Id"
@@ -70,6 +72,7 @@ function New-ComponentBundle(
     os="windows"
     arch=$Arch
     file=$file
+    url=($ComponentBaseUri.TrimEnd('/')+"/"+$file)
     sha256=$digest
     signature="catalog:ecdsa-p256-sha256-p1363"
     archive="tar.gz"
@@ -82,6 +85,8 @@ function New-ComponentBundle(
     description=$Description
     class=$Class
     version=($Version+"+"+$digest)
+    publisher="Developer"
+    upstream=@($Upstream)
     dependencies=@($Dependencies)
     providers=@($Providers)
     core_min=$CoreMin
@@ -112,10 +117,10 @@ $ComponentOutput=Join-Path $OutputRoot "components/$Channel/$Arch"
 Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Work,$ComponentOutput|Out-Null
 
-$node=New-ComponentBundle "node-runtime" "Node runtime" "Shared Node runtime used by Developer-managed JavaScript capabilities." "core" @() @("gitnexus","shrimp","lsp","chrome-devtools","terminal") @(
+$node=New-ComponentBundle "node-runtime" "Node runtime" "Shared Node runtime used by Developer-managed JavaScript capabilities." "recommended" @() @("gitnexus","shrimp","lsp","chrome-devtools","terminal") @(
   @{Source=(Join-Path $Stage "runtime/node");Relative="node"},
   @{Source=(Join-Path $Stage "runtime/wsl/x64/node");Relative="wsl/x64/node"}
-) @{node="node/node.exe";wsl_node="wsl/x64/node"} $null
+) @{node="node/node.exe";wsl_node="wsl/x64/node"} $null @("https://nodejs.org/dist/")
 
 $gitProbe=[ordered]@{
   resource="git"
@@ -127,56 +132,66 @@ $gitProbe=[ordered]@{
 }
 $git=New-ComponentBundle "git" "Git" "Git client used for repository clone, fetch, pull, and product-managed repository operations." "recommended" @() @() @(
   @{Source=(Join-Path $Stage "runtime/git");Relative="git"}
-) @{git="git/cmd/git.exe"} $gitProbe
+) @{git="git/cmd/git.exe"} $gitProbe @("https://github.com/git-for-windows/git/releases")
 
-$browser=New-ComponentBundle "browser" "Browser automation" "Windows-host Chrome for Testing and Chrome DevTools MCP runtime." "core" @("node-runtime") @("chrome-devtools") @(
+$browser=New-ComponentBundle "browser" "Browser automation" "Windows-host Chrome for Testing and Chrome DevTools MCP runtime." "recommended" @("node-runtime") @("chrome-devtools") @(
   @{Source=(Join-Path $Stage "runtime/browser");Relative="browser"},
-  @{Source=(Join-Path $Stage "runtime/node-tools");Relative="node-tools"}
+  @{Source=(Join-Path $Stage "runtime/node-tools/chrome-devtools");Relative="node-tools"}
 ) @{
   chrome="browser/chrome.exe"
   entry="node-tools/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"
-} $null
+} $null @("https://googlechromelabs.github.io/chrome-for-testing/","https://registry.npmjs.org/chrome-devtools-mcp")
 
-$gitnexus=New-ComponentBundle "gitnexus" "GitNexus" "Repository graph and code-intelligence provider." "core" @("node-runtime") @("gitnexus") @(
-  @{Source=(Join-Path $Stage "runtime/node-tools");Relative="node-tools"}
-) @{entry="node-tools/node_modules/gitnexus/dist/cli/index.js"} $null
+$gitnexus=New-ComponentBundle "gitnexus" "GitNexus" "Repository graph and code-intelligence provider." "recommended" @("node-runtime") @("gitnexus") @(
+  @{Source=(Join-Path $Stage "runtime/node-tools/gitnexus");Relative="node-tools"}
+) @{entry="node-tools/node_modules/gitnexus/dist/cli/index.js"} $null @("https://registry.npmjs.org/gitnexus")
 
-$shrimp=New-ComponentBundle "shrimp" "Task planner" "Shrimp task-state provider used by Developer planning workflows." "core" @("node-runtime") @("shrimp") @(
-  @{Source=(Join-Path $Stage "runtime/node-tools");Relative="node-tools"}
-) @{entry="node-tools/node_modules/mcp-shrimp-task-manager/dist/index.js"} $null
+$shrimp=New-ComponentBundle "shrimp" "Task planner" "Shrimp task-state provider used by Developer planning workflows." "recommended" @("node-runtime") @("shrimp") @(
+  @{Source=(Join-Path $Stage "runtime/node-tools/shrimp");Relative="node-tools"}
+) @{entry="node-tools/node_modules/mcp-shrimp-task-manager/dist/index.js"} $null @("https://registry.npmjs.org/mcp-shrimp-task-manager")
 
-$lsp=New-ComponentBundle "lsp" "Language intelligence" "mcpls and Pyright adapters for repository language-server diagnostics." "core" @("node-runtime") @("lsp") @(
+$lspCore=New-ComponentBundle "lsp-core" "Language intelligence core" "mcpls broker used by installable language packs." "recommended" @() @("lsp") @(
   @{Source=(Join-Path $Stage "runtime/mcpls.exe");Relative="mcpls.exe"},
-  @{Source=(Join-Path $Stage "runtime/wsl/x64/mcpls");Relative="wsl/x64/mcpls"},
-  @{Source=(Join-Path $Stage "runtime/node-tools");Relative="node-tools"}
+  @{Source=(Join-Path $Stage "runtime/wsl/x64/mcpls");Relative="wsl/x64/mcpls"}
 ) @{
   mcpls="mcpls.exe"
   wsl_mcpls="wsl/x64/mcpls"
+} $null @("https://github.com/bug-ops/mcpls/releases")
+
+$lspPython=New-ComponentBundle "lsp-python" "Python language pack" "Pyright language server pack for Python repositories." "recommended" @("lsp-core","node-runtime") @("lsp") @(
+  @{Source=(Join-Path $Stage "runtime/node-tools/pyright");Relative="node-tools"}
+) @{
   pyright="node-tools/node_modules/pyright/langserver.index.js"
-} $null
+} $null @("https://registry.npmjs.org/pyright")
+
+$lspRust=New-ComponentBundle "lsp-rust" "Rust language pack" "Managed rust-analyzer for clean Windows repositories." "recommended" @("lsp-core") @("lsp") @(
+  @{Source=(Join-Path $Stage "runtime/rust-analyzer.exe");Relative="rust-analyzer.exe"}
+) @{
+  rust_analyzer="rust-analyzer.exe"
+} $null @("https://static.rust-lang.org/")
 
 $octofs=New-ComponentBundle "octofs" "Host file tools" "Host-native Octofs provider for repository file reads and edits." "core" @() @("octofs") @(
   @{Source=(Join-Path $Stage "runtime/octofs");Relative="octofs"}
-) @{exe="octofs/octofs.exe"} $null
+) @{exe="octofs/octofs.exe"} $null @("https://github.com/Muvon/octofs/releases")
 
-$terminal=New-ComponentBundle "terminal" "Interactive terminal (PTY)" "Interactive PTY provider with pinned node-pty runtimes for Windows and WSL." "core" @("node-runtime") @("terminal") @(
+$terminal=New-ComponentBundle "terminal" "Interactive terminal (PTY)" "Interactive PTY provider with pinned node-pty runtimes for Windows and WSL." "recommended" @("node-runtime") @("terminal") @(
   @{Source=(Join-Path $Stage "runtime/terminal");Relative="terminal"},
   @{Source=(Join-Path $Stage "runtime/wsl/x64/terminal");Relative="wsl/x64/terminal"}
 ) @{
   entry="terminal/dist/index.js"
   wsl_entry="wsl/x64/terminal/dist/index.js"
-} $null
+} $null @("https://registry.npmjs.org/@mako10k/mcp-shell-server","https://registry.npmjs.org/node-pty")
 
 $remote=New-ComponentBundle "remote-access" "Remote access" "Proxy-aware cloudflared runtime used only when remote access is configured." "optional" @() @("remote-access") @(
   @{Source=(Join-Path $Stage "cloudflared.exe");Relative="cloudflared.exe"}
-) @{cloudflared="cloudflared.exe"} $null
+) @{cloudflared="cloudflared.exe"} $null @("https://github.com/cloudflare/cloudflared")
 
 $catalog=[ordered]@{
   schema=1
   catalog_version=$Version
   core_min=$CoreMin
   core_max_exclusive=$CoreMax
-  components=@($node,$git,$browser,$gitnexus,$shrimp,$lsp,$octofs,$terminal,$remote)
+  components=@($node,$git,$browser,$gitnexus,$shrimp,$lspCore,$lspPython,$lspRust,$octofs,$terminal,$remote)
 }
 
 $payload=Join-Path $Work "component-catalog.payload.json"
@@ -195,6 +210,7 @@ Copy-Item -LiteralPath $envelope -Destination (Join-Path $Stage "component-catal
 $channelPath=Join-Path $Stage "channel.json"
 $channelDocument=Get-Content -Raw -LiteralPath $channelPath | ConvertFrom-Json
 $channelDocument | Add-Member -NotePropertyName component_catalog_public_key -NotePropertyValue $key -Force
+$channelDocument | Add-Member -NotePropertyName component_catalog_uri -NotePropertyValue ($ComponentBaseUri.TrimEnd('/')+"/component-catalog.json") -Force
 [IO.File]::WriteAllText($channelPath,($channelDocument|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
 
 # Secondary capability bytes are now component artifacts. The signed core package retains only
@@ -202,7 +218,7 @@ $channelDocument | Add-Member -NotePropertyName component_catalog_public_key -No
 Remove-Item -LiteralPath (Join-Path $Stage "runtime") -Recurse -Force
 Remove-Item -LiteralPath (Join-Path $Stage "cloudflared.exe") -Force
 
-[IO.File]::WriteAllText((Join-Path $ComponentOutput "OFFLINE-INSTALL.txt"), "Copy the .tar.gz bundles from this folder to the Developer instance components/bundles folder. Then choose Install selected in Developer. The signed catalog shipped with Developer verifies each bundle before activation. No HTTP component server or update service is used.", [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $ComponentOutput "OFFLINE-INSTALL.txt"), "Marketplace installs use the signed catalog and HTTPS release assets. For offline recovery, copy any exact .tar.gz bundle from this folder to the Developer instance components/bundles folder; the same catalog SHA-256 verification is applied before activation.", [Text.UTF8Encoding]::new($false))
 
 $result=[ordered]@{
   kind="component_catalog_build"

@@ -1,5 +1,5 @@
 //! Setup Phase 4 steps 1, 2 and 7–10: Zero Trust organization, the Cloudflare identity
-//! provider and the three Access applications with their policies.
+//! provider and the public/Runner Access applications with their policies.
 //!
 //! Every step is discover → validate → ensure → verify: an existing matching resource is
 //! reused and unrelated organization settings, applications or policies are never
@@ -189,6 +189,26 @@ async fn ensure_application(
 
 /// One policy of one application, matched by its frozen name so an owner-added extra policy
 /// on the same application is left untouched.
+async fn remove_duplicate_legacy_applications(
+    api: &Cloudflare,
+    account_id: &str,
+    existing: &[Application],
+    keep_id: &str,
+    legacy_domains: &[&str],
+) -> Result<()> {
+    for application in existing.iter().filter(|application| {
+        application.id != keep_id && legacy_domains.contains(&application.domain.as_str())
+    }) {
+        let _: Value = api
+            .delete(
+                &format!("/accounts/{account_id}/access/apps/{}", application.id),
+                &format!("remove obsolete Access application {}", application.domain),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 async fn ensure_policy(
     api: &Cloudflare,
     account_id: &str,
@@ -326,6 +346,16 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
     // state. Setup never reconstructs a public hostname from a naming convention.
     let public_hostname = plan.public_hostname();
     let runner_hostname = plan.runner_hostname();
+    let legacy_public_domains = [
+        format!("{public_hostname}/r"),
+        format!("{public_hostname}/r*"),
+        format!("{public_hostname}/authorize"),
+        format!("{public_hostname}/authorize*"),
+    ];
+    let legacy_public_domain_refs = legacy_public_domains
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
     let public = ensure_application(
         api,
         account_id,
@@ -334,16 +364,21 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
         "Repository Runtime",
         public_hostname,
         ApplicationOptions {
-            legacy_domains: &[
-                &format!("{public_hostname}/r"),
-                &format!("{public_hostname}/authorize"),
-            ],
+            legacy_domains: &legacy_public_domain_refs,
             path_cookie_attribute: false,
             managed_oauth: true,
         },
     )
     .await?;
     ensure_owner_policy(api, account_id, &public).await?;
+    remove_duplicate_legacy_applications(
+        api,
+        account_id,
+        &existing,
+        &public.id,
+        &legacy_public_domain_refs,
+    )
+    .await?;
 
     let runner = ensure_application(
         api,
