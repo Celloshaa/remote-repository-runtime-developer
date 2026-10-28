@@ -1,0 +1,1270 @@
+//! Relevance only. Native identities, permissions and canonical corpora remain elsewhere.
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::Mutex;
+
+pub const MODEL: &str = "@cf/qwen/qwen3-embedding-0.6b";
+const DIMENSIONS: usize = 1024; // Selected provider contract, qualified Phase1 geometry.
+const FILE: &str = "workers-ai.json";
+const USAGE_FILE: &str = "workers-ai-usage.json";
+// Cloudflare REST Text Embeddings accepts up to 100 items per request, while
+// the selected Qwen model has bounded input context. Partition transport by
+// both item count and conservative UTF-8 text bytes; this never caps, drops or
+// truncates the corpus. A single larger document is sent alone.
+const PROVIDER_BATCH_MAX: usize = 100;
+const PROVIDER_BATCH_TEXT_BYTES: usize = 8 * 1024;
+
+// Deliberately no Debug: these values belong only in authenticated owner settings.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Account {
+    pub account_id: String,
+    pub api_token: String,
+}
+impl Account {
+    fn complete(&self) -> bool {
+        !self.account_id.is_empty() && !self.api_token.is_empty()
+    }
+    fn validate(&self) -> Result<()> {
+        if !self.account_id.is_empty()
+            && (self.account_id.len() != 32
+                || !self.account_id.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            bail!("Workers AI Account ID must be a Cloudflare account identifier");
+        }
+        if self.api_token.chars().any(char::is_control) {
+            bail!("Invalid Workers AI token");
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    #[default]
+    Draft,
+    ActivePrimaryOnly,
+    ActiveWithBackup,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub primary: Account,
+    pub backup: Option<Account>,
+    pub state: State,
+}
+impl Settings {
+    pub fn validate(&self) -> Result<()> {
+        self.primary.validate()?;
+        if let Some(b) = &self.backup {
+            b.validate()?;
+            if !b.account_id.is_empty()
+                && b.account_id.eq_ignore_ascii_case(&self.primary.account_id)
+            {
+                bail!("Workers AI backup must use a distinct account");
+            }
+        }
+        if self.state != State::Draft && !self.primary.complete() {
+            bail!("Complete primary account/token required");
+        }
+        if self.state == State::ActiveWithBackup
+            && !self.backup.as_ref().is_some_and(Account::complete)
+        {
+            bail!("Complete distinct backup account/token required");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ObservedProviderUsage {
+    pub account_id: String,
+    pub requests: u64,
+    pub items: u64,
+    pub metered_requests: u64,
+    pub prompt_tokens: u64,
+    pub neurons: f64,
+    pub unmetered_requests: u64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ObservedUsage {
+    pub monitoring_started_unix_ms: u64,
+    pub day_utc: u64,
+    pub primary: ObservedProviderUsage,
+    pub backup: ObservedProviderUsage,
+}
+
+#[derive(Clone, Copy)]
+struct ProviderUsage {
+    prompt_tokens: u64,
+    neurons: f64,
+}
+
+static USAGE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn now_usage_clock() -> (u64, u64) {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    (millis, millis / 86_400_000)
+}
+
+fn normalize_usage_day(mut usage: ObservedUsage) -> ObservedUsage {
+    let (now_ms, day) = now_usage_clock();
+    if usage.monitoring_started_unix_ms == 0 {
+        usage.monitoring_started_unix_ms = now_ms;
+    }
+    if usage.day_utc != day {
+        usage.day_utc = day;
+        usage.primary = ObservedProviderUsage::default();
+        usage.backup = ObservedProviderUsage::default();
+    }
+    usage
+}
+
+pub(crate) fn observed_usage(config: &Path) -> ObservedUsage {
+    let usage = fs::read(config.join(USAGE_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ObservedUsage>(&bytes).ok())
+        .unwrap_or_default();
+    normalize_usage_day(usage)
+}
+
+fn provider_usage(result: &Value) -> Option<ProviderUsage> {
+    let usage = result.get("usage")?;
+    let prompt_tokens = usage.get("prompt_tokens")?.as_u64()?;
+    let neurons = usage.get("neurons")?.as_f64()?;
+    if !neurons.is_finite() || neurons < 0.0 {
+        return None;
+    }
+    Some(ProviderUsage {
+        prompt_tokens,
+        neurons,
+    })
+}
+
+async fn record_usage(
+    config: &Path,
+    role: &'static str,
+    account: &Account,
+    items: usize,
+    metering: Option<ProviderUsage>,
+) -> Result<()> {
+    let _guard = USAGE_LOCK.get_or_init(Default::default).lock().await;
+    let mut usage = observed_usage(config);
+    let target = if role == "backup" {
+        &mut usage.backup
+    } else {
+        &mut usage.primary
+    };
+    if !target.account_id.eq_ignore_ascii_case(&account.account_id) {
+        *target = ObservedProviderUsage {
+            account_id: account.account_id.clone(),
+            ..ObservedProviderUsage::default()
+        };
+    }
+    target.requests = target.requests.saturating_add(1);
+    target.items = target.items.saturating_add(items as u64);
+    match metering {
+        Some(metering) => {
+            target.metered_requests = target.metered_requests.saturating_add(1);
+            target.prompt_tokens = target.prompt_tokens.saturating_add(metering.prompt_tokens);
+            target.neurons += metering.neurons;
+        }
+        None => target.unmetered_requests = target.unmetered_requests.saturating_add(1),
+    }
+
+    fs::create_dir_all(config)?;
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    let temporary = config.join(format!(".workers-ai-usage-{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary)?;
+    file.write_all(&serde_json::to_vec_pretty(&usage)?)?;
+    file.sync_all()?;
+    fs::rename(&temporary, config.join(USAGE_FILE))?;
+    fs::File::open(config)?.sync_all()?;
+    Ok(())
+}
+
+pub const PRIMARY_CREDENTIAL: &str = "workers_ai.primary";
+pub const BACKUP_CREDENTIAL: &str = "workers_ai.backup";
+
+/// Upgrade legacy literal tokens without provider calls or token rotation.
+/// Conflicts are retained for explicit owner resolution; the source is never overwritten first.
+pub fn migrate_credentials(config: &Path) -> Result<()> {
+    let path = config.join(FILE);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => bail!("Workers AI settings unavailable"),
+    };
+    let value: Value = serde_json::from_slice(&bytes).context("Invalid Workers AI settings")?;
+    if value.get("schema") == Some(&json!(2)) {
+        return Ok(());
+    }
+    let settings: Settings =
+        serde_json::from_value(value).context("Invalid legacy Workers AI settings")?;
+    settings.validate()?;
+    check_credential_import(config, &settings)?;
+    persist_settings(config, &settings)
+}
+
+pub fn check_credential_import(config: &Path, settings: &Settings) -> Result<()> {
+    if config.join(FILE).exists() {
+        let current = load(config)?;
+        if (!current.primary.account_id.is_empty() || current.backup.is_some())
+            && (current.primary.account_id != settings.primary.account_id
+                || current.backup.as_ref().map(|account| &account.account_id)
+                    != settings.backup.as_ref().map(|account| &account.account_id)
+                || current.state != settings.state)
+        {
+            bail!(
+                "Legacy Workers AI account order or activation metadata conflicts with existing settings"
+            );
+        }
+    }
+    for (id, account) in [
+        (PRIMARY_CREDENTIAL, Some(&settings.primary)),
+        (BACKUP_CREDENTIAL, settings.backup.as_ref()),
+    ] {
+        if let Some(account) = account.filter(|account| !account.api_token.is_empty())
+            && crate::vault::contains(config, id)?
+            && crate::vault::read(config, id)? != account.api_token
+        {
+            bail!(
+                "Legacy Workers AI credential conflicts with the protected Vault; resolve it explicitly"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn import_settings(config: &Path, settings: &Settings) -> Result<()> {
+    check_credential_import(config, settings)?;
+    persist_settings(config, settings)
+}
+
+fn persist_settings(config: &Path, settings: &Settings) -> Result<()> {
+    fs::create_dir_all(config)?;
+    for (id, label, account) in [
+        (
+            PRIMARY_CREDENTIAL,
+            "Workers AI primary token",
+            Some(&settings.primary),
+        ),
+        (
+            BACKUP_CREDENTIAL,
+            "Workers AI backup token",
+            settings.backup.as_ref(),
+        ),
+    ] {
+        if let Some(account) = account.filter(|account| !account.api_token.is_empty()) {
+            if !crate::vault::contains(config, id)?
+                || crate::vault::read(config, id)? != account.api_token
+            {
+                crate::vault::set_owner_value(
+                    config,
+                    id,
+                    "cloudflare",
+                    label,
+                    account.api_token.as_bytes(),
+                )?;
+            }
+        }
+    }
+    let metadata =
+        |account: &Account, id: &str| json!({"account_id":account.account_id,"credential_id":id});
+    let stored = json!({"schema":2,"primary":metadata(&settings.primary,PRIMARY_CREDENTIAL),
+        "backup":settings.backup.as_ref().map(|account| metadata(account,BACKUP_CREDENTIAL)),"state":settings.state});
+    let temporary = config.join(format!(".workers-ai-{}.tmp", uuid::Uuid::new_v4()));
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary)?;
+    file.write_all(&serde_json::to_vec_pretty(&stored)?)?;
+    file.sync_all()?;
+    #[cfg(windows)]
+    crate::platform::replace_file(&temporary, &config.join(FILE))?;
+    #[cfg(not(windows))]
+    fs::rename(&temporary, config.join(FILE))?;
+    #[cfg(unix)]
+    fs::File::open(config)?.sync_all()?;
+    Ok(())
+}
+
+pub fn load(config: &Path) -> Result<Settings> {
+    match fs::read(config.join(FILE)) {
+        Ok(b) => {
+            let mut value: Value =
+                serde_json::from_slice(&b).context("Invalid Workers AI settings")?;
+            if value.get("schema") == Some(&json!(2)) {
+                value
+                    .as_object_mut()
+                    .expect("schema object")
+                    .remove("schema");
+                for role in ["primary", "backup"] {
+                    if let Some(account) = value.get_mut(role).and_then(Value::as_object_mut) {
+                        let id = account
+                            .remove("credential_id")
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .context("Workers AI credential reference is missing")?;
+                        let token = if crate::vault::contains(config, &id)? {
+                            crate::vault::read(config, &id)?
+                        } else {
+                            String::new()
+                        };
+                        account.insert("api_token".into(), json!(token));
+                    }
+                }
+            }
+            let s: Settings =
+                serde_json::from_value(value).context("Invalid Workers AI settings")?;
+            s.validate()?;
+            Ok(s)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(_) => bail!("Workers AI settings unavailable"),
+    }
+}
+pub async fn save(config: &Path, settings: Settings) -> Result<()> {
+    save_using(config, settings, &Client::new(config)?).await
+}
+async fn save_using(config: &Path, settings: Settings, client: &Client) -> Result<()> {
+    settings.validate()?;
+    if settings.state != State::Draft {
+        let primary = client
+            .account(
+                &settings.primary,
+                &json!({"documents":["Developer capability discovery"]}),
+                1,
+            )
+            .await;
+        if let Ok((_, usage)) = &primary {
+            let _ = record_usage(config, "primary", &settings.primary, 1, *usage).await;
+        }
+        if primary.is_err()
+            && !(matches!(&primary, Err(Unavailable::Eligible))
+                && settings.state == State::ActiveWithBackup)
+        {
+            bail!("Primary Workers AI capability verification failed");
+        }
+        if settings.state == State::ActiveWithBackup {
+            let backup_account = settings.backup.as_ref().expect("validated backup");
+            let backup = client
+                .account(
+                    backup_account,
+                    &json!({"documents":["Developer capability discovery"]}),
+                    1,
+                )
+                .await;
+            if let Ok((_, usage)) = &backup {
+                let _ = record_usage(config, "backup", backup_account, 1, *usage).await;
+            }
+            backup
+                .map_err(|_| anyhow::anyhow!("Backup Workers AI capability verification failed"))?;
+        }
+    }
+    persist_settings(config, &settings)
+}
+
+struct Client {
+    http: reqwest::Client,
+    base: String,
+}
+#[derive(Clone, Copy)]
+enum Unavailable {
+    Eligible,
+    Invalid,
+}
+impl Client {
+    fn new(config_dir: &Path) -> Result<Self> {
+        Ok(Self {
+            http: crate::network::client_builder(config_dir)?
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+            base: "https://api.cloudflare.com/client/v4".into(),
+        })
+    }
+    async fn account(
+        &self,
+        account: &Account,
+        request: &Value,
+        count: usize,
+    ) -> std::result::Result<(Vec<Vec<f64>>, Option<ProviderUsage>), Unavailable> {
+        let response = self
+            .http
+            .post(format!(
+                "{}/accounts/{}/ai/run/{}",
+                self.base, account.account_id, MODEL
+            ))
+            .bearer_auth(&account.api_token)
+            .json(request)
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_connect() || e.is_timeout() {
+                    Unavailable::Eligible
+                } else {
+                    Unavailable::Invalid
+                }
+            })?;
+        let status = response.status();
+        let body: Value = response.json().await.map_err(|_| {
+            if status.is_server_error() || status.as_u16() == 401 || status.as_u16() == 429 {
+                Unavailable::Eligible
+            } else {
+                Unavailable::Invalid
+            }
+        })?;
+        if !status.is_success() || body["success"] == false {
+            let codes = body["errors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e["code"].as_u64())
+                .collect::<Vec<_>>();
+            // Provider account/quota/capacity/timeout and native auth failures only.
+            // Agreement/privacy/input/unsupported-model errors are never bypassed.
+            let eligible = codes
+                .iter()
+                .any(|c| [3023, 3036, 3040, 3007, 5018, 3041, 5035, 10000, 9109].contains(c))
+                || status.is_server_error()
+                || (codes.is_empty() && (status.as_u16() == 401 || status.as_u16() == 429));
+            return Err(if eligible {
+                Unavailable::Eligible
+            } else {
+                Unavailable::Invalid
+            });
+        }
+        let vectors = vectors(&body["result"], count).map_err(|_| Unavailable::Invalid)?;
+        Ok((vectors, provider_usage(&body["result"])))
+    }
+    async fn embed(
+        &self,
+        settings: &Settings,
+        request: &Value,
+        count: usize,
+    ) -> std::result::Result<(Vec<Vec<f64>>, &'static str, Option<ProviderUsage>), Unavailable>
+    {
+        match self.account(&settings.primary, request, count).await {
+            Ok((v, usage)) => Ok((v, "primary", usage)),
+            Err(Unavailable::Eligible) if settings.state == State::ActiveWithBackup => self
+                .account(
+                    settings.backup.as_ref().ok_or(Unavailable::Invalid)?,
+                    request,
+                    count,
+                )
+                .await
+                .map(|(v, usage)| (v, "backup", usage)),
+            Err(e) => Err(e),
+        }
+    }
+}
+fn vectors(result: &Value, count: usize) -> Result<Vec<Vec<f64>>> {
+    let data: Vec<Vec<f64>> = serde_json::from_value(result["data"].clone())?;
+    if result["shape"] != json!([count, DIMENSIONS])
+        || data.len() != count
+        || data.iter().any(|v| {
+            v.len() != DIMENSIONS
+                || v.iter().any(|x| !x.is_finite())
+                || !v.iter().map(|x| x * x).sum::<f64>().is_finite()
+                || v.iter().map(|x| x * x).sum::<f64>() <= 0.0
+        })
+    {
+        bail!("Incompatible embedding geometry");
+    }
+    Ok(data)
+}
+
+pub struct Document {
+    pub id: String,
+    pub text: String,
+}
+
+fn provider_document_batches<'a>(indices: &'a [usize], documents: &[Document]) -> Vec<&'a [usize]> {
+    let mut batches = Vec::new();
+    let mut start = 0;
+    while start < indices.len() {
+        let mut end = start;
+        let mut bytes = 0usize;
+        while end < indices.len() && end - start < PROVIDER_BATCH_MAX {
+            let next = documents[indices[end]].text.len();
+            if end > start && bytes.saturating_add(next) > PROVIDER_BATCH_TEXT_BYTES {
+                break;
+            }
+            bytes = bytes.saturating_add(next);
+            end += 1;
+            if bytes >= PROVIDER_BATCH_TEXT_BYTES {
+                break;
+            }
+        }
+        batches.push(&indices[start..end]);
+        start = end;
+    }
+    batches
+}
+
+// A current native disclosure check, not caller-supplied permission metadata.
+#[derive(Default)]
+pub struct Disclosure {
+    pub primary: bool,
+    pub backup: bool,
+}
+impl Disclosure {
+    pub const NONSECRET: Self = Self {
+        primary: true,
+        backup: true,
+    };
+}
+pub struct Ranking {
+    pub order: Vec<usize>,
+    pub state: Value,
+}
+#[derive(Clone, Default)]
+struct Cache {
+    contract: String,
+    revision: String,
+    vectors: BTreeMap<String, Vec<f64>>,
+}
+impl Cache {
+    fn current(&mut self, contract: &str, revision: &str, keys: &[String]) {
+        if self.contract != contract {
+            self.vectors.clear();
+            self.contract = contract.into();
+        }
+        if self.revision != revision {
+            self.vectors.retain(|key, _| keys.contains(key));
+            self.revision = revision.into();
+        }
+    }
+}
+type Caches = BTreeMap<(PathBuf, String), Cache>;
+static CACHE: OnceLock<Mutex<Caches>> = OnceLock::new();
+
+// Equal lexical/semantic candidate union, deterministic interleave and dedup.
+// Each signal's first N candidates is retained within the first 2N; no cutoff.
+pub fn fuse(lexical: &[usize], semantic: &[usize]) -> Vec<usize> {
+    let mut seen = BTreeSet::new();
+    let mut out = vec![];
+    for i in 0..lexical.len().max(semantic.len()) {
+        for x in [lexical.get(i), semantic.get(i)].into_iter().flatten() {
+            if seen.insert(*x) {
+                out.push(*x);
+            }
+        }
+    }
+    out
+}
+pub fn lexical(documents: &[Document], query: &str) -> Vec<(usize, f64)> {
+    let tokenize = |text: &str| {
+        text.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let terms = tokenize(query).into_iter().collect::<BTreeSet<_>>();
+    let docs = documents
+        .iter()
+        .map(|d| tokenize(&d.text))
+        .collect::<Vec<_>>();
+    let average = docs.iter().map(Vec::len).sum::<usize>() as f64 / docs.len().max(1) as f64;
+    let mut ranked = docs
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let mut score = 0.0;
+            for term in &terms {
+                let f = d.iter().filter(|x| *x == term).count() as f64;
+                if f == 0.0 {
+                    continue;
+                }
+                let df = docs.iter().filter(|x| x.contains(term)).count() as f64;
+                score += (1.0 + (docs.len() as f64 - df + 0.5) / (df + 0.5)).ln() * f * 2.2
+                    / (f + 1.2 * (0.25 + 0.75 * d.len() as f64 / average));
+            }
+            // Capability navigation documents use kind:name IDs. When the
+            // caller explicitly says every token of a capability name, make
+            // that identity a strong lexical signal without affecting other
+            // retrieval corpora or exact-name authority.
+            if let Some((_, name)) = documents[i].id.split_once(':') {
+                let name_terms = tokenize(name);
+                if !name_terms.is_empty() && name_terms.iter().all(|term| terms.contains(term)) {
+                    score += 4.0;
+                }
+            }
+            (i, score)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|(a, x), (b, y)| {
+        y.total_cmp(x)
+            .then_with(|| documents[*a].id.cmp(&documents[*b].id))
+    });
+    ranked
+}
+pub async fn rank(
+    config: &Path,
+    scope: &str,
+    revision: &str,
+    documents: &[Document],
+    query: &str,
+    lexical: Vec<usize>,
+    disclosure: Disclosure,
+) -> Ranking {
+    let degraded = |reason: &str| Ranking {
+        order: lexical.clone(),
+        state: json!({"method":"lexical_only","semantic":"unavailable","reason":reason,"quality_equivalent":false}),
+    };
+    if !disclosure.primary {
+        return degraded("disclosure_not_admitted");
+    }
+    let mut settings = match load(config) {
+        Ok(s) if s.state != State::Draft => s,
+        _ => return degraded("not_configured"),
+    };
+    if !disclosure.backup {
+        settings.state = State::ActivePrimaryOnly;
+    }
+    if documents.is_empty() || query.trim().is_empty() {
+        return degraded("empty_query_or_corpus");
+    }
+    let client = match Client::new(config) {
+        Ok(c) => c,
+        Err(_) => return degraded("client_unavailable"),
+    };
+    rank_using(
+        (config, scope, revision),
+        documents,
+        query,
+        lexical,
+        &client,
+        &settings,
+    )
+    .await
+}
+async fn rank_using(
+    context: (&Path, &str, &str),
+    documents: &[Document],
+    query: &str,
+    lexical: Vec<usize>,
+    client: &Client,
+    settings: &Settings,
+) -> Ranking {
+    let (config, scope, revision) = context;
+    let degraded = |reason: &str| Ranking {
+        order: lexical.clone(),
+        state: json!({"method":"lexical_only","semantic":"unavailable","reason":reason,"quality_equivalent":false}),
+    };
+    let contract=json!({"model":MODEL,"dimensions":DIMENSIONS,"documents":"documents","queries":"queries","instruction":"Given a web search query, retrieve relevant passages that answer the query"}).to_string();
+    let keys = documents
+        .iter()
+        .map(|d| crate::digest::sha256_hex(d.text.as_bytes()))
+        .collect::<Vec<_>>();
+    let cache_key = (config.to_owned(), scope.to_owned());
+    let mut cache = {
+        let mut caches = CACHE.get_or_init(Default::default).lock().await;
+        let entry = caches.entry(cache_key.clone()).or_default();
+        entry.current(&contract, revision, &keys);
+        entry.clone()
+    };
+    let missing = keys
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| !cache.vectors.contains_key(*k))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let mut account = "primary";
+    // Transport partition only: every missing document is still embedded.
+    for missing in provider_document_batches(&missing, documents) {
+        let texts = missing
+            .iter()
+            .map(|i| documents[*i].text.as_str())
+            .collect::<Vec<_>>();
+        match client
+            .embed(settings, &json!({"documents":texts}), missing.len())
+            .await
+        {
+            Ok((vectors, used, usage)) => {
+                let provider_account = if used == "backup" {
+                    settings
+                        .backup
+                        .as_ref()
+                        .expect("backup result requires configured backup")
+                } else {
+                    &settings.primary
+                };
+                let _ = record_usage(config, used, provider_account, missing.len(), usage).await;
+                for (i, v) in missing.iter().zip(vectors) {
+                    cache.vectors.insert(keys[*i].clone(), v);
+                }
+                account = used;
+            }
+            Err(Unavailable::Eligible) => return degraded("provider_unavailable"),
+            Err(Unavailable::Invalid) => return degraded("semantic_request_or_contract_error"),
+        }
+    }
+    // Never hold the shared cache lock across network I/O or serialize projects.
+    {
+        let mut caches = CACHE.get_or_init(Default::default).lock().await;
+        if let Some(current) = caches.get_mut(&cache_key)
+            && current.contract == contract
+            && current.revision == revision
+        {
+            current.vectors = cache.vectors.clone();
+        }
+    }
+    let q = match client.embed(settings, &json!({"queries":[query]}), 1).await {
+        Ok((v, used, usage)) => {
+            let provider_account = if used == "backup" {
+                settings
+                    .backup
+                    .as_ref()
+                    .expect("backup result requires configured backup")
+            } else {
+                &settings.primary
+            };
+            let _ = record_usage(config, used, provider_account, 1, usage).await;
+            if used == "backup" {
+                account = used;
+            }
+            v[0].clone()
+        }
+        Err(Unavailable::Eligible) => return degraded("provider_unavailable"),
+        Err(Unavailable::Invalid) => return degraded("semantic_request_or_contract_error"),
+    };
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mut semantic = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let d = &cache.vectors[k];
+            (
+                i,
+                q.iter().zip(d).map(|(a, b)| a * b).sum::<f64>() / (norm(&q) * norm(d)),
+            )
+        })
+        .collect::<Vec<_>>();
+    semantic.sort_by(|(a, x), (b, y)| {
+        y.total_cmp(x)
+            .then_with(|| documents[*a].id.cmp(&documents[*b].id))
+    });
+    Ranking {
+        order: fuse(
+            &lexical,
+            &semantic.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        ),
+        state: json!({"method":"hybrid_candidate_union","semantic":"available","model":MODEL,"account_role":account,"corpus_revision":revision,"navigation_only":true}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex as StdMutex},
+        thread,
+    };
+    fn account(id: char) -> Account {
+        Account {
+            account_id: id.to_string().repeat(32),
+            api_token: "fixture-token".into(),
+        }
+    }
+    fn settings(backup: bool) -> Settings {
+        Settings {
+            primary: account('a'),
+            backup: backup.then(|| account('b')),
+            state: if backup {
+                State::ActiveWithBackup
+            } else {
+                State::ActivePrimaryOnly
+            },
+        }
+    }
+    fn response(v: Vec<Vec<f64>>) -> Value {
+        json!({"success":true,"result":{"shape":[v.len(),DIMENSIONS],"data":v}})
+    }
+    fn vector(axis: usize) -> Vec<f64> {
+        let mut v = vec![0.0; DIMENSIONS];
+        v[axis] = 1.0;
+        v
+    }
+    type CapturedCalls = Arc<StdMutex<Vec<(String, Value)>>>;
+    fn peer(replies: Vec<(u16, Value)>) -> (Client, CapturedCalls, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(StdMutex::new(vec![]));
+        let captured = calls.clone();
+        let handle = thread::spawn(move || {
+            for (status, value) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut bytes = vec![];
+                let mut buf = [0u8; 4096];
+                let (end, length) = loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    assert_ne!(n, 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(end) = bytes.windows(4).position(|x| x == b"\r\n\r\n") {
+                        let header = String::from_utf8_lossy(&bytes[..end]);
+                        let length = header
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .map(|x| x.parse::<usize>().unwrap())
+                            })
+                            .unwrap();
+                        break (end + 4, length);
+                    }
+                };
+                while bytes.len() < end + length {
+                    let n = stream.read(&mut buf).unwrap();
+                    assert_ne!(n, 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                }
+                let path = String::from_utf8_lossy(&bytes[..end])
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .to_owned();
+                captured.lock().unwrap().push((
+                    path,
+                    serde_json::from_slice(&bytes[end..end + length]).unwrap(),
+                ));
+                let body = value.to_string();
+                write!(stream,"HTTP/1.1 {status} fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        (
+            Client {
+                http: reqwest::Client::new(),
+                base,
+            },
+            calls,
+            handle,
+        )
+    }
+    #[test]
+    fn capability_name_terms_are_a_strong_lexical_signal() {
+        let documents = vec![
+            Document {
+                id: "native_tool:edit".into(),
+                text: "edit native_tool developer Edit a file after reading exact current text"
+                    .into(),
+            },
+            Document {
+                id: "native_tool:read".into(),
+                text: "read native_tool developer Read file contents and bounded text ranges"
+                    .into(),
+            },
+        ];
+        let ranked = lexical(&documents, "read file contents");
+        assert_eq!(documents[ranked[0].0].id, "native_tool:read");
+    }
+
+    #[test]
+    fn retained_complementary_frontier() {
+        let retained: Value = serde_json::from_str(include_str!(
+            "../../docs/reassessment/2026-10-10/PHASE1_WORKERS_AI_QWEN_RANKS.json"
+        ))
+        .unwrap();
+        let corpus = retained["request_fixture"]["corpus"].as_array().unwrap();
+        let documents = corpus
+            .iter()
+            .map(|c| Document {
+                id: c["id"].as_str().unwrap().into(),
+                text: c["text"].as_str().unwrap().into(),
+            })
+            .collect::<Vec<_>>();
+        let queries = retained["request_fixture"]["queries"].as_array().unwrap();
+        let semantic = retained["result"]["rows"].as_array().unwrap();
+        assert_eq!(queries.len(), 15);
+        let mut hits = 0;
+        for (query, row) in queries.iter().zip(semantic) {
+            let lexical = lexical(&documents, query["query"].as_str().unwrap())
+                .iter()
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>();
+            let sem = row["top20"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| {
+                    documents
+                        .iter()
+                        .position(|d| d.id == id.as_str().unwrap())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            let fused = fuse(&lexical, &sem);
+            let expected = query["expected_admissible"].as_array().unwrap();
+            assert!(
+                fused
+                    .iter()
+                    .take(10)
+                    .any(|i| expected.contains(&json!(documents[*i].id))),
+                "{}",
+                query["query_id"]
+            );
+            hits += 1;
+            assert_eq!(fused.len(), documents.len());
+            for name in [
+                "chrome-devtools__take_screenshot",
+                "lsp__go_to_implementation",
+            ] {
+                if expected.contains(&json!(name)) {
+                    assert!(!lexical.iter().take(5).any(|i| documents[*i].id == name));
+                    assert_eq!(documents[sem[0]].id, name);
+                }
+            }
+            if expected.contains(&json!("stitch__list_projects")) {
+                assert!(
+                    !sem.iter()
+                        .take(5)
+                        .any(|i| documents[*i].id == "stitch__list_projects")
+                );
+                assert!(
+                    lexical
+                        .iter()
+                        .take(5)
+                        .any(|i| documents[*i].id == "stitch__list_projects")
+                );
+            }
+        }
+        assert_eq!(hits, 15);
+    }
+    #[test]
+    fn provider_batches_partition_transport_without_dropping_documents() {
+        let documents = (0..105)
+            .map(|i| Document {
+                id: format!("doc-{i}"),
+                text: "x".into(),
+            })
+            .collect::<Vec<_>>();
+        let indices = (0..documents.len()).collect::<Vec<_>>();
+        let batches = provider_document_batches(&indices, &documents);
+        assert_eq!(
+            batches.iter().map(|batch| batch.len()).collect::<Vec<_>>(),
+            vec![100, 5]
+        );
+        assert_eq!(batches.concat(), indices);
+
+        let documents = vec![
+            Document {
+                id: "large-a".into(),
+                text: "a".repeat(5_000),
+            },
+            Document {
+                id: "large-b".into(),
+                text: "b".repeat(5_000),
+            },
+            Document {
+                id: "small".into(),
+                text: "c".repeat(1_000),
+            },
+            Document {
+                id: "oversize".into(),
+                text: "d".repeat(PROVIDER_BATCH_TEXT_BYTES + 1),
+            },
+        ];
+        let indices = vec![0, 1, 2, 3];
+        let batches = provider_document_batches(&indices, &documents);
+        assert_eq!(
+            batches
+                .iter()
+                .map(|batch| batch.to_vec())
+                .collect::<Vec<_>>(),
+            vec![vec![0], vec![1, 2], vec![3]]
+        );
+        assert_eq!(batches.concat(), indices);
+    }
+
+    #[test]
+    fn selective_cache_and_geometry() {
+        let mut cache = Cache::default();
+        cache.current("qwen-contract", "rev1", &["a".into(), "b".into()]);
+        cache.vectors.insert("a".into(), vector(0));
+        cache.vectors.insert("b".into(), vector(1));
+        cache.current("qwen-contract", "rev2", &["a".into(), "c".into()]);
+        assert!(cache.vectors.contains_key("a"));
+        assert!(!cache.vectors.contains_key("b"));
+        cache.current("changed-model-contract", "rev2", &["a".into()]);
+        assert!(cache.vectors.is_empty());
+        assert!(vectors(&response(vec![vector(0)])["result"], 1).is_ok());
+        assert!(vectors(&json!({"shape":[1,2],"data":[[1,0]]}), 1).is_err());
+        assert!(vectors(&response(vec![vec![0.0; DIMENSIONS]])["result"], 1).is_err());
+        let mut invalid = vector(0);
+        invalid[0] = f64::MAX;
+        assert!(vectors(&response(vec![invalid])["result"], 1).is_err());
+    }
+    #[test]
+    fn exactly_one_optional_distinct_same_behavior_backup() {
+        assert!(settings(false).validate().is_ok());
+        let mut s = settings(true);
+        assert!(s.validate().is_ok());
+        s.backup = Some(account('a'));
+        assert!(s.validate().is_err());
+        assert!(serde_json::from_value::<Settings>(json!({"primary":account('a'),"backup":account('b'),"third":account('c'),"state":"active_with_backup"})).is_err());
+        s.backup = None;
+        assert!(s.validate().is_err());
+        s.state = State::Draft;
+        assert!(s.validate().is_ok());
+    }
+    #[tokio::test]
+    async fn owner_settings_activation_inspection_and_replacement() {
+        let root =
+            std::env::temp_dir().join(format!("workers-ai-settings-{}", uuid::Uuid::new_v4()));
+        let (client, calls, handle) = peer(vec![
+            (200, response(vec![vector(0)])),
+            (429, json!({"success":false,"errors":[{"code":3036}]})),
+            (200, response(vec![vector(0)])),
+        ]);
+        save_using(&root, settings(false), &client).await.unwrap();
+        assert!(load(&root).unwrap().state == State::ActivePrimaryOnly);
+        assert_eq!(
+            load(&root).unwrap().primary.api_token,
+            account('a').api_token
+        );
+        let mut replacement = settings(true);
+        replacement.primary.api_token = "synthetic-replaced-primary".into();
+        save_using(&root, replacement, &client).await.unwrap();
+        let stored = load(&root).unwrap();
+        assert!(stored.state == State::ActiveWithBackup);
+        assert_eq!(stored.primary.api_token, "synthetic-replaced-primary");
+        assert_eq!(stored.backup.unwrap().api_token, account('b').api_token);
+        handle.join().unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 3);
+        // Draft edits need no external capability call and remain owner-readable.
+        let mut draft = settings(false);
+        draft.state = State::Draft;
+        draft.primary.api_token = "synthetic-draft-edit".into();
+        save_using(&root, draft, &client).await.unwrap();
+        assert_eq!(
+            load(&root).unwrap().primary.api_token,
+            "synthetic-draft-edit"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(root.join(FILE)).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn failover_only_eligible_same_native_request() {
+        for (status, code, backup) in [
+            (429, 3036, true),
+            (403, 3023, true),
+            (500, 0, true),
+            (400, 5004, false),
+            (403, 5016, false),
+            (413, 3006, false),
+        ] {
+            let mut replies = vec![(status, json!({"success":false,"errors":[{"code":code}]}))];
+            if backup {
+                replies.push((200, response(vec![vector(0)])));
+            }
+            let (client, calls, handle) = peer(replies);
+            let request = json!({"queries":["find screenshot capability"]});
+            let result = client.embed(&settings(true), &request, 1).await;
+            assert_eq!(result.is_ok(), backup);
+            handle.join().unwrap();
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), if backup { 2 } else { 1 });
+            assert!(
+                calls
+                    .iter()
+                    .all(|(path, body)| path.ends_with(MODEL) && body == &request)
+            );
+            if backup {
+                assert!(calls[1].0.contains(&"b".repeat(32)));
+            }
+        }
+        let (client, calls, h) = peer(vec![(200, response(vec![vector(0)]))]);
+        assert_eq!(
+            client
+                .embed(&settings(false), &json!({"documents":["tool"]}), 1)
+                .await
+                .unwrap_or_else(|_| panic!("fixture primary"))
+                .1,
+            "primary"
+        );
+        h.join().unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        let (client, calls, h) = peer(vec![
+            (429, json!({"errors":[{"code":3036}]})),
+            (429, json!({"errors":[{"code":3036}]})),
+        ]);
+        assert!(
+            client
+                .embed(&settings(true), &json!({"queries":["tool"]}), 1)
+                .await
+                .is_err()
+        );
+        h.join().unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+    #[tokio::test]
+    async fn native_paraphrase_and_unchanged_document_cache() {
+        let docs = vec![
+            Document {
+                id: "lesson".into(),
+                text: "Stop the daemon before removing its socket".into(),
+            },
+            Document {
+                id: "other".into(),
+                text: "Choose accessible colors".into(),
+            },
+        ];
+        let lexical = lexical(&docs, "terminate service prior to unlinking endpoint");
+        assert!(lexical.iter().all(|(_, s)| *s == 0.0));
+        let (client, calls, h) = peer(vec![
+            (200, response(vec![vector(0), vector(1)])),
+            (200, response(vec![vector(0)])),
+            (200, response(vec![vector(0)])),
+        ]);
+        let scope = uuid::Uuid::new_v4().to_string();
+        let s = settings(false);
+        for _ in 0..2 {
+            let r = rank_using(
+                (Path::new("/tmp/fixture"), &scope, "rev"),
+                &docs,
+                "terminate service prior to unlinking endpoint",
+                vec![],
+                &client,
+                &s,
+            )
+            .await;
+            assert_eq!(r.order[0], 0);
+            assert_eq!(r.state["semantic"], "available");
+        }
+        h.join().unwrap();
+        let c = calls.lock().unwrap();
+        assert_eq!(c.len(), 3);
+        assert!(c[0].1.get("documents").is_some());
+        assert!(c[1].1.get("queries").is_some());
+    }
+    #[test]
+    fn provider_usage_uses_cloudflare_metering_fields() {
+        let usage = provider_usage(&json!({
+            "usage": {
+                "prompt_tokens": 23,
+                "completion_tokens": 0,
+                "total_tokens": 23,
+                "neurons": 0.024715520981227323
+            }
+        }))
+        .expect("provider usage");
+        assert_eq!(usage.prompt_tokens, 23);
+        assert!((usage.neurons - 0.024715520981227323).abs() < f64::EPSILON);
+        assert!(provider_usage(&json!({"usage":{"prompt_tokens":23}})).is_none());
+    }
+
+    #[tokio::test]
+    async fn usage_ledger_persists_exact_observed_metering_and_account_identity() {
+        let root = std::env::temp_dir().join(format!("workers-ai-usage-{}", uuid::Uuid::new_v4()));
+        let primary = account('a');
+        record_usage(
+            &root,
+            "primary",
+            &primary,
+            3,
+            Some(ProviderUsage {
+                prompt_tokens: 42,
+                neurons: 1.25,
+            }),
+        )
+        .await
+        .unwrap();
+        record_usage(&root, "primary", &primary, 1, None)
+            .await
+            .unwrap();
+        let usage = observed_usage(&root);
+        assert!(usage.monitoring_started_unix_ms > 0);
+        assert_eq!(usage.primary.account_id, primary.account_id);
+        assert_eq!(usage.primary.requests, 2);
+        assert_eq!(usage.primary.items, 4);
+        assert_eq!(usage.primary.metered_requests, 1);
+        assert_eq!(usage.primary.prompt_tokens, 42);
+        assert_eq!(usage.primary.neurons, 1.25);
+        assert_eq!(usage.primary.unmetered_requests, 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(root.join(USAGE_FILE))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+
+        let replacement = account('c');
+        record_usage(
+            &root,
+            "primary",
+            &replacement,
+            1,
+            Some(ProviderUsage {
+                prompt_tokens: 7,
+                neurons: 0.5,
+            }),
+        )
+        .await
+        .unwrap();
+        let usage = observed_usage(&root);
+        assert_eq!(usage.primary.account_id, replacement.account_id);
+        assert_eq!(usage.primary.requests, 1);
+        assert_eq!(usage.primary.prompt_tokens, 7);
+        assert_eq!(usage.primary.neurons, 0.5);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn disclosure_refusal_does_not_read_settings_or_contact_backup() {
+        let r = rank(
+            Path::new("/nonexistent/fixture"),
+            "private",
+            "rev",
+            &[Document {
+                id: "private".into(),
+                text: "secret fixture".into(),
+            }],
+            "query",
+            vec![0],
+            Disclosure::default(),
+        )
+        .await;
+        assert_eq!(r.order, vec![0]);
+        assert_eq!(r.state["reason"], "disclosure_not_admitted");
+    }
+}

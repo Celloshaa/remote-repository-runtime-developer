@@ -1,0 +1,343 @@
+--- a/edgediscovery/dial.go
++++ b/edgediscovery/dial.go
+@@ -25,7 +25,7 @@
+ 	if localIP != nil {
+ 		dialer.LocalAddr = &net.TCPAddr{IP: localIP, Port: 0}
+ 	}
+-	edgeConn, err := dialer.DialContext(dialCtx, "tcp", edgeTCPAddr.String())
++	edgeConn, err := dialEdgeTransport(dialCtx, &dialer, edgeTCPAddr.String())
+ 	if err != nil {
+ 		return nil, newDialError(err, "DialContext error")
+ 	}
+@@ -34,6 +34,7 @@
+ 	tlsEdgeConn.SetDeadline(time.Now().Add(timeout))
+ 
+ 	if err = tlsEdgeConn.Handshake(); err != nil {
++		_ = edgeConn.Close()
+ 		return nil, newDialError(err, "TLS handshake with edge error")
+ 	}
+ 	// clear the deadline on the conn; http2 has its own timeouts
+--- /dev/null
++++ b/edgediscovery/edge_proxy.go
+@@ -0,0 +1,93 @@
++package edgediscovery
++
++import (
++	"bufio"
++	"context"
++	"crypto/tls"
++	"encoding/base64"
++	"fmt"
++	"net"
++	"net/http"
++	"net/url"
++	"os"
++	"time"
++
++	"golang.org/x/net/proxy"
++)
++
++// Developer's explicit edge proxy never changes origin/loopback routing or
++// falls back to direct traffic when a configured proxy is unavailable.
++func dialEdgeTransport(ctx context.Context, direct *net.Dialer, address string) (net.Conn, error) {
++	value := os.Getenv("TUNNEL_EDGE_PROXY")
++	if value == "" {
++		return direct.DialContext(ctx, "tcp", address)
++	}
++	u, err := url.Parse(value)
++	if err != nil || u.Hostname() == "" || u.Port() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
++		return nil, fmt.Errorf("invalid TUNNEL_EDGE_PROXY: expected proxy URL with host and port")
++	}
++	if u.Scheme == "socks5" || u.Scheme == "socks5h" {
++		u.Scheme = "socks5"
++		dialer, err := proxy.FromURL(u, direct)
++		if err != nil {
++			return nil, fmt.Errorf("create SOCKS5 edge dialer: %w", err)
++		}
++		return dialer.(proxy.ContextDialer).DialContext(ctx, "tcp", address)
++	}
++	if u.Scheme != "http" && u.Scheme != "https" {
++		return nil, fmt.Errorf("unsupported edge proxy scheme; use http, https or socks5")
++	}
++	conn, err := direct.DialContext(ctx, "tcp", u.Host)
++	if err != nil {
++		return nil, err
++	}
++	// Bound CONNECT by the existing edge dial deadline and honor cancellation.
++	rawConn := conn
++	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
++	defer stop()
++	if deadline, ok := ctx.Deadline(); ok {
++		if err := conn.SetDeadline(deadline); err != nil {
++			_ = conn.Close()
++			return nil, err
++		}
++	}
++	if u.Scheme == "https" {
++		secure := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12})
++		if err := secure.HandshakeContext(ctx); err != nil {
++			_ = conn.Close()
++			return nil, err
++		}
++		conn = secure
++	}
++	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Opaque: address}, Host: address, Header: make(http.Header)}
++	if u.User != nil {
++		password, _ := u.User.Password()
++		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+password)))
++	}
++	if err := req.Write(conn); err != nil {
++		_ = conn.Close()
++		return nil, err
++	}
++	reader := bufio.NewReader(conn)
++	response, err := http.ReadResponse(reader, req)
++	if err != nil {
++		_ = conn.Close()
++		return nil, err
++	}
++	if response.StatusCode != http.StatusOK {
++		_ = conn.Close()
++		return nil, fmt.Errorf("edge proxy CONNECT returned HTTP %d", response.StatusCode)
++	}
++	if err := conn.SetDeadline(time.Time{}); err != nil {
++		_ = conn.Close()
++		return nil, err
++	}
++	return &proxyBufferedConn{Conn: conn, reader: reader}, nil
++}
++
++type proxyBufferedConn struct {
++	net.Conn
++	reader *bufio.Reader
++}
++
++func (c *proxyBufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+--- /dev/null
++++ b/edgediscovery/edge_proxy_test.go
+@@ -0,0 +1,141 @@
++package edgediscovery
++
++import (
++	"bufio"
++	"context"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestDeveloperHTTPConnectPreservesTargetAndBufferedData(t *testing.T) {
++	requests := make(chan *http.Request, 1)
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests <- r
++		conn, _, err := w.(http.Hijacker).Hijack()
++		if err != nil {
++			return
++		}
++		defer func() { _ = conn.Close() }()
++		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\nready")
++		_, _ = io.Copy(conn, conn)
++	}))
++	defer server.Close()
++	t.Setenv("TUNNEL_EDGE_PROXY", server.URL)
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	conn, err := dialEdgeTransport(ctx, &net.Dialer{}, "198.41.200.13:7844")
++	require.NoError(t, err)
++	defer func() { _ = conn.Close() }()
++	req := <-requests
++	require.Equal(t, http.MethodConnect, req.Method)
++	require.Equal(t, "198.41.200.13:7844", req.Host)
++	data := make([]byte, 5)
++	_, err = io.ReadFull(conn, data)
++	require.NoError(t, err)
++	require.Equal(t, "ready", string(data))
++}
++
++func TestDeveloperProxyRejectionNeverFallsBackToDirect(t *testing.T) {
++	target, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer func() { _ = target.Close() }()
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
++	defer server.Close()
++	t.Setenv("TUNNEL_EDGE_PROXY", server.URL)
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	conn, err := dialEdgeTransport(ctx, &net.Dialer{}, target.Addr().String())
++	require.Nil(t, conn)
++	require.ErrorContains(t, err, "403")
++	require.NoError(t, target.(*net.TCPListener).SetDeadline(time.Now()))
++	_, err = target.Accept()
++	require.Error(t, err)
++}
++
++func TestDeveloperCONNECTCancellationClosesSocket(t *testing.T) {
++	closed := make(chan struct{})
++	accepted := make(chan struct{})
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		conn, _, err := w.(http.Hijacker).Hijack()
++		if err != nil {
++			return
++		}
++		defer func() { _ = conn.Close(); close(closed) }()
++		close(accepted)
++		_, _ = io.Copy(io.Discard, conn) // Never respond to CONNECT.
++	}))
++	defer server.Close()
++	t.Setenv("TUNNEL_EDGE_PROXY", server.URL)
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan error, 1)
++	go func() { _, err := dialEdgeTransport(ctx, &net.Dialer{}, "198.41.200.13:7844"); done <- err }()
++	<-accepted
++	cancel()
++	select {
++	case err := <-done:
++		require.Error(t, err)
++	case <-time.After(5 * time.Second):
++		t.Fatal("CONNECT did not honor cancellation")
++	}
++	select {
++	case <-closed:
++	case <-time.After(5 * time.Second):
++		t.Fatal("proxy socket leaked")
++	}
++}
++
++func TestDeveloperSOCKS5TargetAndCancellation(t *testing.T) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer func() { _ = listener.Close() }()
++	t.Setenv("TUNNEL_EDGE_PROXY", "socks5://"+listener.Addr().String())
++	serverErrors := make(chan error, 1)
++	go func() {
++		conn, err := listener.Accept()
++		if err != nil {
++			serverErrors <- err
++			return
++		}
++		defer func() { _ = conn.Close() }()
++		r := bufio.NewReader(conn)
++		greeting := make([]byte, 3)
++		if _, err = io.ReadFull(r, greeting); err == nil {
++			_, err = conn.Write([]byte{5, 0})
++		}
++		request := make([]byte, 10)
++		if err == nil {
++			_, err = io.ReadFull(r, request)
++		}
++		if err == nil && string(request) != string([]byte{5, 1, 0, 1, 198, 41, 200, 13, 30, 164}) {
++			err = io.ErrUnexpectedEOF
++		}
++		if err == nil {
++			_, err = conn.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0})
++		}
++		serverErrors <- err
++	}()
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	conn, err := dialEdgeTransport(ctx, &net.Dialer{}, "198.41.200.13:7844")
++	require.NoError(t, err)
++	defer func() { _ = conn.Close() }()
++	require.NoError(t, <-serverErrors)
++}
++
++func TestDeveloperInvalidProxyIsExplicitFailure(t *testing.T) {
++	for _, value := range []string{"garbage", "http://host/path", "ftp://host:21", "http://host:80/?query=secret"} {
++		t.Run(strings.ReplaceAll(value, "/", "_"), func(t *testing.T) {
++			t.Setenv("TUNNEL_EDGE_PROXY", value)
++			conn, err := dialEdgeTransport(context.Background(), &net.Dialer{}, "127.0.0.1:1")
++			require.Nil(t, conn)
++			require.Error(t, err)
++		})
++	}
++}
+--- a/connection/http2.go
++++ b/connection/http2.go
+@@ -18,6 +18,7 @@
+ 
+ 	"github.com/cloudflare/cloudflared/client"
+ 	cfdflow "github.com/cloudflare/cloudflared/flow"
++	quicpogs "github.com/cloudflare/cloudflared/quic"
+ 
+ 	"github.com/cloudflare/cloudflared/tracing"
+ )
+@@ -64,6 +65,10 @@
+ 		conn: conn,
+ 		server: &http2.Server{
+ 			MaxConcurrentStreams: MaxConcurrentStreams,
++			// Match the native QUIC transport's liveness policy. An idle
++			// proxy TCP socket must not hide a black-holed edge indefinitely.
++			ReadIdleTimeout: quicpogs.MaxIdlePingPeriod,
++			PingTimeout:     quicpogs.MaxIdleTimeout,
+ 		},
+ 		orchestrator:         orchestrator,
+ 		connOptions:          connOptions,
+--- /dev/null
++++ b/connection/developer_liveness_test.go
+@@ -0,0 +1,60 @@
++package connection
++
++import (
++	"context"
++	"io"
++	"testing"
++
++	quicpogs "github.com/cloudflare/cloudflared/quic"
++	"github.com/stretchr/testify/require"
++	"golang.org/x/net/http2"
++)
++
++// An established TCP/proxy socket can stay open while the upstream silently
++// disappears. Answer two standard H2 PINGs, then stop answering: Serve must
++// return so the existing supervisor can reconnect without a wrapper/watchdog.
++func TestDeveloperHTTP2DetectsSilentPeer(t *testing.T) {
++	t.Parallel()
++	connection, peer := newTestHTTP2Connection()
++	ctx, cancel := context.WithTimeout(t.Context(), 4*(quicpogs.MaxIdlePingPeriod+quicpogs.MaxIdleTimeout))
++	defer cancel()
++	defer func() { _ = peer.Close() }()
++	finished := make(chan error, 1)
++	go func() { finished <- connection.Serve(ctx) }()
++	framer := http2.NewFramer(peer, peer)
++	written := make(chan error, 1)
++	go func() {
++		_, err := io.WriteString(peer, http2.ClientPreface)
++		if err == nil {
++			err = framer.WriteSettings()
++		}
++		written <- err
++	}()
++	acknowledged := 0
++	for {
++		frame, err := framer.ReadFrame()
++		if err != nil {
++			break
++		}
++		switch frame := frame.(type) {
++		case *http2.SettingsFrame:
++			if !frame.IsAck() {
++				require.NoError(t, <-written)
++				require.NoError(t, framer.WriteSettingsAck())
++			}
++		case *http2.PingFrame:
++			if !frame.IsAck() && acknowledged < 2 {
++				require.NoError(t, framer.WritePing(true, frame.Data))
++				acknowledged++
++			}
++		}
++	}
++	require.Equal(t, 2, acknowledged, "healthy idle connection must remain usable")
++	require.NoError(t, ctx.Err(), "silent peer was not detected within native liveness budget")
++	select {
++	case err := <-finished:
++		require.Error(t, err)
++	case <-ctx.Done():
++		t.Fatal("HTTP2 Serve did not return for recovery")
++	}
++}

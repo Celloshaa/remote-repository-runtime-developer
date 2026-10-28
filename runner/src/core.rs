@@ -1,0 +1,271 @@
+#[path = "projects.rs"]
+mod projects;
+#[path = "runtime.rs"]
+mod runtime;
+#[path = "runtime_config.rs"]
+pub(crate) mod runtime_config;
+#[path = "runtime_recovery.rs"]
+pub(crate) mod runtime_recovery;
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::contract::{
+    JsonObject, ManageProjectsInput, ManageProjectsOutput, OpenRepositoryOutputToolsItem,
+    ToolErrorContentCode,
+};
+use crate::lease::LeaseMap;
+
+pub struct RepositorySnapshot {
+    pub canonical_repository: PathBuf,
+    pub project_name: String,
+    pub project_source_identity: String,
+    pub instructions: String,
+}
+
+pub struct CoreBuild {
+    pub runtime: CoreRuntime,
+}
+
+pub struct CoreRuntime {
+    runtime: runtime::Runtime,
+}
+
+#[cfg(test)]
+pub(crate) async fn component_fixture_runtime(
+    config: &Path,
+    repository: &Path,
+    project: &str,
+) -> anyhow::Result<CoreRuntime> {
+    Ok(CoreRuntime {
+        runtime: runtime::Runtime::build(config, repository, project).await?,
+    })
+}
+
+pub const EXECUTION_TOOL_NAME: &str = "manage_execution";
+pub const GITHUB_CREDENTIAL_ID: &str = projects::GITHUB_CREDENTIAL_ID;
+
+pub(crate) async fn test_mcp_server(
+    config_dir: &Path,
+    repository: &Path,
+    execution: &crate::execution_target::ExecutionTarget,
+    name: &str,
+    config: &runtime_config::ServerConfig,
+) -> anyhow::Result<Vec<String>> {
+    runtime::test_server(config_dir, repository, execution, name, config).await
+}
+
+impl CoreRuntime {
+    pub fn contains(&self, tool: &str) -> bool {
+        self.runtime.contains(tool)
+    }
+
+    pub fn is_child_tool(&self, tool: &str) -> bool {
+        self.runtime.is_child_tool(tool)
+    }
+
+    pub fn catalog_output(&self) -> Result<Vec<OpenRepositoryOutputToolsItem>, CoreFailure> {
+        self.runtime.catalog_output().map_err(CoreFailure::Internal)
+    }
+
+    pub fn capability_summary(&self) -> Value {
+        self.runtime.capability_summary()
+    }
+
+    pub fn execution_target(&self) -> &crate::execution_target::ExecutionTarget {
+        self.runtime.execution_target()
+    }
+
+    pub fn execution_instruction(&self) -> String {
+        self.runtime.execution_instruction()
+    }
+
+    pub fn owner_server_names(&self) -> std::collections::BTreeSet<String> {
+        self.runtime.owner_server_names()
+    }
+
+    pub fn owner_skill_identities(&self) -> std::collections::BTreeMap<String, Value> {
+        self.runtime.owner_skill_identities()
+    }
+
+    pub async fn close(&self) {
+        self.runtime.close().await;
+    }
+}
+
+#[derive(Debug)]
+pub enum CoreFailure {
+    Cancelled,
+    Tool {
+        code: ToolErrorContentCode,
+        message: String,
+        details: Option<JsonObject>,
+    },
+    Internal(anyhow::Error),
+}
+
+impl CoreFailure {
+    fn tool(code: ToolErrorContentCode, message: impl Into<String>) -> Self {
+        Self::Tool {
+            code,
+            message: message.into(),
+            details: None,
+        }
+    }
+}
+
+impl From<anyhow::Error> for CoreFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Internal(error)
+    }
+}
+
+pub async fn manage_projects(
+    config_dir: &Path,
+    input: ManageProjectsInput,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, CoreFailure> {
+    let result = match input {
+        ManageProjectsInput::ListRemoteRepositories(input) => {
+            projects::list_remote_repositories(config_dir, input).await
+        }
+        ManageProjectsInput::CloneRepository(input) => {
+            projects::clone_repository(config_dir, input, leases)
+        }
+        ManageProjectsInput::FetchRepository(input) => {
+            projects::fetch_repository(config_dir, input)
+        }
+        ManageProjectsInput::PullRepository(input) => {
+            projects::pull_repository(config_dir, input, leases)
+        }
+        input => projects::manage(config_dir, input, leases),
+    };
+    result.map_err(map_project_failure)
+}
+
+pub fn owner_projects(
+    config_dir: &Path,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, CoreFailure> {
+    projects::owner_list(config_dir, leases).map_err(map_project_failure)
+}
+
+pub fn set_project_visibility(
+    config_dir: &Path,
+    project: &str,
+    visible: bool,
+) -> Result<(), CoreFailure> {
+    projects::set_visibility(config_dir, project, visible).map_err(map_project_failure)
+}
+
+pub fn set_repository_root(config_dir: &Path, root: &str) -> Result<String, CoreFailure> {
+    projects::set_repository_root(config_dir, root).map_err(map_project_failure)
+}
+
+pub async fn set_github_credential(config_dir: &Path, token: &str) -> Result<(), CoreFailure> {
+    projects::set_github_credential(config_dir, token)
+        .await
+        .map_err(map_project_failure)
+}
+
+pub fn resolve_repository(
+    config_dir: &Path,
+    repository: &str,
+) -> Result<RepositorySnapshot, CoreFailure> {
+    let snapshot =
+        projects::resolve_repository(config_dir, repository).map_err(map_project_failure)?;
+    Ok(RepositorySnapshot {
+        canonical_repository: snapshot.canonical_repository,
+        project_name: snapshot.project_name,
+        project_source_identity: snapshot.project_source_identity,
+        instructions: snapshot.instructions,
+    })
+}
+
+pub async fn build_runtime(
+    config_dir: &Path,
+    repository: &Path,
+    project: &str,
+) -> Result<CoreBuild, CoreFailure> {
+    let runtime = runtime::Runtime::build(config_dir, repository, project)
+        .await
+        .map_err(CoreFailure::Internal)?;
+    runtime
+        .verify_file_workspace()
+        .await
+        .map_err(CoreFailure::Internal)?;
+    Ok(CoreBuild {
+        runtime: CoreRuntime { runtime },
+    })
+}
+
+pub fn server_instructions() -> &'static str {
+    static INSTRUCTIONS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    INSTRUCTIONS
+        .get_or_init(|| {
+            let contract: Value = serde_json::from_str(include_str!("../../CONTRACT.json"))
+                .expect("embedded CONTRACT.json must be valid");
+            contract
+                .pointer("/serverDiscover/result/instructions")
+                .and_then(Value::as_str)
+                .expect("CONTRACT.json must define serverDiscover.result.instructions")
+                .to_string()
+        })
+        .as_str()
+}
+
+pub async fn execute(
+    runtime: &CoreRuntime,
+    tool: &str,
+    arguments: &JsonObject,
+    cancellation: &CancellationToken,
+) -> Result<JsonObject, CoreFailure> {
+    runtime
+        .runtime
+        .execute_native(tool, arguments, cancellation)
+        .await
+        .map_err(map_execution_failure)
+        .and_then(|result| runtime::native_json(&result).map_err(CoreFailure::Internal))
+}
+
+fn map_project_failure(failure: projects::ProjectFailure) -> CoreFailure {
+    match failure {
+        projects::ProjectFailure::ProjectNotFound => CoreFailure::tool(
+            ToolErrorContentCode::ProjectNotFound,
+            "Developer Project was not found",
+        ),
+        projects::ProjectFailure::AmbiguousWorkingDir => CoreFailure::tool(
+            ToolErrorContentCode::AmbiguousWorkingDir,
+            "repository is registered by more than one Developer Project",
+        ),
+        projects::ProjectFailure::RepositoryNotFound => CoreFailure::tool(
+            ToolErrorContentCode::RepositoryNotFound,
+            "repository path is not an existing registered directory",
+        ),
+        projects::ProjectFailure::ProjectInUse => CoreFailure::tool(
+            ToolErrorContentCode::ProjectInUse,
+            "Project mutation would affect a live repository lease",
+        ),
+        projects::ProjectFailure::InvalidConfig(message) => {
+            CoreFailure::tool(ToolErrorContentCode::InvalidConfig, message)
+        }
+        projects::ProjectFailure::Internal(error) => CoreFailure::Internal(error),
+    }
+}
+
+fn map_execution_failure(failure: runtime::ExecutionFailure) -> CoreFailure {
+    match failure {
+        runtime::ExecutionFailure::Cancelled => CoreFailure::Cancelled,
+        runtime::ExecutionFailure::Internal(error) => CoreFailure::Internal(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn server_instructions_keep_discovery_guidance() {
+        assert!(super::server_instructions().contains("find_capabilities"));
+    }
+}

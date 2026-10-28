@@ -1,0 +1,987 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+#[path = "semantic_session.rs"]
+pub(crate) mod semantic_session;
+
+const MANAGED_EXECUTION_WAIT_MAX_SECS: u64 = 10;
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::contract::{
+    CloseRepositoryInput, CloseRepositoryOutput, InvokeInput, JsonObject, LiteralTrue,
+    ManageExecutionInput, ManageProjectsInput, OpenRepositoryInput, OpenRepositoryOutput,
+    ToolErrorContentCode,
+};
+use crate::lease::{self, InsertRefusal, Lease};
+use crate::mcp::{self, ToolCall};
+use crate::server::Runner;
+use crate::{core, core::CoreFailure};
+
+const MANAGE_PROJECTS: &str = "manage_projects";
+const OPEN_REPOSITORY: &str = "open_repository";
+
+pub enum Outcome {
+    Tool(JsonObject),
+    /// Internal cancellation provenance; serialized public result is unchanged.
+    Cancelled(JsonObject),
+}
+const INVOKE: &str = "invoke";
+const CLOSE_REPOSITORY: &str = "close_repository";
+
+enum InvocationPermit {
+    None,
+    Foreground(lease::ForegroundPermit),
+}
+
+impl InvocationPermit {
+    fn keep_alive(&self) {
+        match self {
+            Self::None => {}
+            Self::Foreground(permit) => {
+                let _ = permit;
+            }
+        }
+    }
+}
+
+fn execution_conflict(conflict: lease::ExecutionConflict, operation: &str) -> Outcome {
+    match conflict {
+        lease::ExecutionConflict::LeaseClosed => tool_error(
+            ToolErrorContentCode::LeaseInvalid,
+            "lease is closing or no longer accepts new execution",
+        ),
+        lease::ExecutionConflict::RepositoryTransition => tool_error(
+            ToolErrorContentCode::ExecutionInProgress,
+            &format!("repository has a conflicting state transition during {operation}"),
+        ),
+    }
+}
+
+pub async fn dispatch_native(
+    runner: &Runner,
+    call: &ToolCall,
+    runner_slug: Option<&str>,
+    colab_offload_enabled: bool,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    match call.name.as_str() {
+        "start_session" => semantic_session::start(runner, call, runner_slug, cancellation).await,
+        "find_capabilities" => semantic_session::find(runner, call, cancellation).await,
+        "call_session_tool" => {
+            semantic_session::call(runner, call, colab_offload_enabled, cancellation).await
+        }
+        "set_execution_environment" => {
+            semantic_session::set_environment(runner, call, runner_slug, cancellation).await
+        }
+        "end_session" => semantic_session::end(runner, call).await,
+        MANAGE_PROJECTS => manage_projects(runner, call, cancellation).await,
+        OPEN_REPOSITORY => open_repository(runner, call, runner_slug, cancellation).await,
+        INVOKE => invoke(runner, call, colab_offload_enabled, cancellation).await,
+        CLOSE_REPOSITORY => close_repository(runner, call).await,
+        _ => Ok(tool_error(
+            ToolErrorContentCode::ToolNotFound,
+            "public tool is not implemented by the native Runner",
+        )),
+    }
+}
+
+async fn manage_projects(
+    runner: &Runner,
+    call: &ToolCall,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: ManageProjectsInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    if let ManageProjectsInput::Plan(plan) = &input
+        && let Some(after) = &plan.after
+    {
+        return match crate::plan::observe(
+            &runner.config_dir,
+            &plan.project,
+            plan.plan.as_deref(),
+            after,
+            cancellation,
+        )
+        .await
+        {
+            Ok(snapshot) => structured(snapshot),
+            Err(error) => Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &error.to_string(),
+            )),
+        };
+    }
+    let _project_transition = if matches!(
+        &input,
+        ManageProjectsInput::List(_)
+            | ManageProjectsInput::Doctor(_)
+            | ManageProjectsInput::Plan(_)
+            | ManageProjectsInput::ListRemoteRepositories(_)
+    ) {
+        None
+    } else {
+        Some(runner.project_transition.write().await)
+    };
+    match core::manage_projects(&runner.config_dir, input, &runner.leases).await {
+        Ok(output) => structured(output),
+        Err(failure) => core_failure(failure),
+    }
+}
+
+async fn open_repository(
+    runner: &Runner,
+    call: &ToolCall,
+    runner_slug: Option<&str>,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: OpenRepositoryInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Some(slug) = runner_slug
+        && !lease::is_slug(slug)
+    {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "Runner self slug does not satisfy the frozen slug grammar",
+        ));
+    }
+
+    let _project_read = runner.project_transition.read().await;
+    let snapshot = match core::resolve_repository(&runner.config_dir, &input.repository) {
+        Ok(snapshot) => snapshot,
+        Err(failure) => return core_failure(failure),
+    };
+    if let Some(existing) = runner
+        .leases
+        .get_by_repository(&snapshot.canonical_repository)
+    {
+        return open_repository_output(existing);
+    }
+
+    let build = core::build_runtime(
+        &runner.config_dir,
+        &snapshot.canonical_repository,
+        &snapshot.project_name,
+    );
+    let built = tokio::select! {
+        _ = cancellation.cancelled() => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InternalError,
+                "open_repository was cancelled by the client",
+            ));
+        }
+        result = build => match result {
+            Ok(built) => built,
+            Err(failure) => return core_failure(failure),
+        }
+    };
+    let token = lease::mint(runner_slug);
+    let entry = Arc::new(Lease::new(
+        token,
+        snapshot.canonical_repository,
+        snapshot.project_name,
+        snapshot.project_source_identity,
+        snapshot.instructions,
+        built.runtime,
+    ));
+    if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
+    {
+        entry.runtime.close().await;
+        if let Some(existing) = runner.leases.get_by_repository(&entry.canonical_repository) {
+            return open_repository_output(existing);
+        }
+        return Ok(tool_error(
+            ToolErrorContentCode::RepositoryInUse,
+            "repository lease changed concurrently during open_repository",
+        ));
+    }
+
+    open_repository_output(entry)
+}
+
+fn open_repository_output(lease: Arc<Lease>) -> Result<Outcome> {
+    let tools = match lease.runtime.catalog_output() {
+        Ok(tools) => tools,
+        Err(failure) => return core_failure(failure),
+    };
+    let instructions = format!(
+        "{}\n\n{}.\n\nLease capabilities: {}.",
+        crate::engineering::bootstrap_instructions(&lease.project_instructions),
+        lease.runtime.execution_instruction(),
+        lease.runtime.capability_summary()
+    );
+
+    structured(OpenRepositoryOutput {
+        lease: lease.token(),
+        repository: lease.canonical_repository.to_string_lossy().into_owned(),
+        project: lease.project_name.clone(),
+        instructions,
+        skills: Vec::new(),
+        tools,
+    })
+}
+
+async fn invoke(
+    runner: &Runner,
+    call: &ToolCall,
+    colab_offload_enabled: bool,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: InvokeInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    let Some(lease) = runner.leases.get(&input.lease) else {
+        return Ok(lease_not_live());
+    };
+
+    let activity_enabled = runner.activity_enabled();
+    let authored_progress = input.tool == "report_progress";
+    let observation = (activity_enabled && !authored_progress)
+        .then(|| {
+            crate::activity::start(
+                &runner.config_dir,
+                &runner.slug,
+                &lease,
+                &input,
+                cancellation,
+            )
+        })
+        .flatten();
+    let provider_request = json!({
+        "tool": &input.tool,
+        "arguments": &input.arguments,
+    });
+    crate::activity::transport::record(
+        crate::activity::transport::Phase::ProviderRunning,
+        Some(&provider_request),
+        Some(&input.tool),
+    );
+    let result = invoke_leased(runner, &lease, &input, colab_offload_enabled, cancellation).await;
+    let (transport_phase, provider_response) = match &result {
+        Ok(Outcome::Cancelled(value)) => (
+            crate::activity::transport::Phase::Cancelled,
+            Some(Value::Object(value.clone())),
+        ),
+        Ok(Outcome::Tool(value)) if value.get("isError").and_then(Value::as_bool) != Some(true) => {
+            (
+                crate::activity::transport::Phase::ProviderCompleted,
+                Some(Value::Object(value.clone())),
+            )
+        }
+        Ok(Outcome::Tool(value)) => (
+            crate::activity::transport::Phase::ProviderFailed,
+            Some(Value::Object(value.clone())),
+        ),
+        Err(_) => (crate::activity::transport::Phase::ProviderFailed, None),
+    };
+    crate::activity::transport::record(
+        transport_phase,
+        provider_response.as_ref(),
+        Some(&input.tool),
+    );
+    if let Some(observation) = observation {
+        let status = match &result {
+            Ok(Outcome::Cancelled(_)) => crate::activity::Status::Cancelled,
+            Ok(Outcome::Tool(value))
+                if value.get("isError").and_then(Value::as_bool) != Some(true) =>
+            {
+                crate::activity::Status::Success
+            }
+            _ => crate::activity::Status::Failed,
+        };
+        observation.finish(status);
+    }
+    if activity_enabled
+        && matches!(&result, Ok(Outcome::Tool(value)) if value.get("isError").and_then(Value::as_bool) != Some(true))
+    {
+        crate::activity::reconcile_task(&runner.config_dir, &lease, &input);
+    }
+    result
+}
+
+async fn invoke_leased(
+    runner: &Runner,
+    lease: &Arc<Lease>,
+    input: &InvokeInput,
+    colab_offload_enabled: bool,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    if !lease.runtime.contains(&input.tool) {
+        return Ok(tool_error(
+            ToolErrorContentCode::ToolNotFound,
+            "tool is not present in this lease's immutable catalog",
+        ));
+    }
+    if input.tool == "report_progress" {
+        return report_progress(runner, lease, input);
+    }
+
+    if input.tool == core::EXECUTION_TOOL_NAME {
+        return manage_execution(
+            runner,
+            Arc::clone(lease),
+            input,
+            colab_offload_enabled,
+            cancellation,
+        )
+        .await;
+    }
+
+    let execution = if input.tool == crate::learning::TOOL_NAME || input.tool == "manage_skills" {
+        InvocationPermit::None
+    } else {
+        match lease.execution.enter_foreground() {
+            Ok(permit) => InvocationPermit::Foreground(permit),
+            Err(conflict) => return Ok(execution_conflict(conflict, "invoke")),
+        }
+    };
+
+    if !runner.leases.contains_lease(lease) {
+        return Ok(lease_not_live());
+    }
+
+    execution.keep_alive();
+    // Reuse the existing project transition boundary for capability membership changes.
+    let _configuration = if input.tool == "manage_skills" {
+        Some(runner.project_transition.write().await)
+    } else {
+        None
+    };
+    execute(&runner.config_dir, lease.as_ref(), input, cancellation).await
+}
+
+fn report_progress(runner: &Runner, lease: &Lease, input: &InvokeInput) -> Result<Outcome> {
+    if input.arguments.len() != 1 {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "report_progress accepts exactly one field: text",
+        ));
+    }
+    let Some(text) = input.arguments.get("text").and_then(Value::as_str) else {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "report_progress.text must be a non-empty string",
+        ));
+    };
+    if crate::activity::safe_checkpoint(text).is_none() {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "report_progress.text must be non-empty owner-safe prose without URLs, credentials, secrets, raw commands, or code",
+        ));
+    }
+    if !runner.activity_enabled() {
+        return Ok(Outcome::Tool(mcp::structured_result(
+            serde_json::json!({"recorded": false}),
+        )));
+    }
+    match crate::activity::record_checkpoint(&runner.config_dir, &runner.slug, lease, text) {
+        Ok(()) => Ok(Outcome::Tool(mcp::structured_result(
+            serde_json::json!({"recorded": true}),
+        ))),
+        Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    }
+}
+
+fn managed_execution_wait_timeout(timeout_secs: i64) -> Option<Duration> {
+    u64::try_from(timeout_secs)
+        .ok()
+        .filter(|value| (1..=MANAGED_EXECUTION_WAIT_MAX_SECS).contains(value))
+        .map(Duration::from_secs)
+}
+
+async fn manage_execution(
+    runner: &Runner,
+    lease: Arc<Lease>,
+    invoke: &InvokeInput,
+    colab_offload_enabled: bool,
+    _cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let action: ManageExecutionInput =
+        match serde_json::from_value(Value::Object(invoke.arguments.clone())) {
+            Ok(action) => action,
+            Err(error) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    &error.to_string(),
+                ));
+            }
+        };
+    if let Err(message) = action.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+
+    match action {
+        ManageExecutionInput::Status(status) => {
+            let offset = match status.offset {
+                Some(value) => match usize::try_from(value) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution status offset must be >= 0",
+                        ));
+                    }
+                },
+                None => 0,
+            };
+            let limit = match status.limit {
+                Some(value) => match usize::try_from(value) {
+                    Ok(value) if (1..=50).contains(&value) => value,
+                    _ => {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution status limit must be between 1 and 50",
+                        ));
+                    }
+                },
+                None => 10,
+            };
+            managed_execution_status(lease.as_ref(), offset, limit)
+        }
+        ManageExecutionInput::Output(output) => {
+            let offset = match output.offset {
+                Some(value) => match u64::try_from(value) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution output offset must be >= 0",
+                        ));
+                    }
+                },
+                None => 0,
+            };
+            let max_bytes = match output.max_bytes {
+                Some(value) => match usize::try_from(value) {
+                    Ok(value) if (1..=65_536).contains(&value) => value,
+                    _ => {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution output max_bytes must be between 1 and 65536",
+                        ));
+                    }
+                },
+                None => 16_384,
+            };
+            let running = match crate::host_job::status(&lease.canonical_repository, &output.job_id)
+            {
+                Ok(Some(crate::host_job::Status::Running { .. })) => true,
+                Ok(Some(crate::host_job::Status::Complete { .. })) => false,
+                Ok(Some(crate::host_job::Status::Idle)) | Ok(None) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        "manage_execution output job_id is unknown",
+                    ));
+                }
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            };
+            let log = crate::host_job::read_log_with_limit(
+                &lease.canonical_repository,
+                &output.job_id,
+                offset,
+                max_bytes,
+            );
+            match log {
+                Ok(Some(chunk)) => structured(serde_json::json!({
+                    "state": "output",
+                    "job_id": chunk.job_id,
+                    "offset": chunk.offset,
+                    "next_offset": chunk.next_offset,
+                    "done": !running && chunk.at_end,
+                    "output": chunk.data,
+                })),
+                Ok(None) => Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution output job_id is unknown",
+                )),
+                Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+        ManageExecutionInput::Stop(stop) => {
+            match crate::host_job::request_stop(&lease.canonical_repository, &stop.job_id) {
+                Ok(Some(status)) => managed_execution_outcome(status),
+                Ok(None) => Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution stop job_id is unknown",
+                )),
+                Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+        ManageExecutionInput::Run(run) => {
+            let timeout_secs = match run.timeout_secs {
+                Some(value) => match u64::try_from(value) {
+                    Ok(value) if value > 0 => value,
+                    _ => {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution run timeout_secs must be positive when supplied",
+                        ));
+                    }
+                },
+                None => 0,
+            };
+            if runner.leases.get(&invoke.lease).is_none() {
+                return Ok(lease_not_live());
+            }
+            match crate::host_job::start(
+                &lease.canonical_repository,
+                lease.runtime.execution_target(),
+                &run.command,
+                timeout_secs,
+                colab_offload_enabled,
+            ) {
+                Ok(crate::host_job::Start::Started { job }) => {
+                    managed_execution_outcome(crate::host_job::Status::Running { job })
+                }
+                Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+    }
+}
+
+pub(crate) fn managed_execution_outcome(status: crate::host_job::Status) -> Result<Outcome> {
+    match status {
+        crate::host_job::Status::Idle => Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "managed execution job has no initialized state",
+        )),
+        crate::host_job::Status::Running { job } => {
+            let operation_ref = format!("job:{}", job.job_id);
+            structured(serde_json::json!({
+                "state": "running",
+                "operation_ref": operation_ref,
+                "job": job,
+            }))
+        }
+        crate::host_job::Status::Complete { job, result } => {
+            let classification = match job.state.as_str() {
+                "completed" => "managed_execution_success",
+                "failed" => "source_build_failure",
+                "interrupted" => "managed_execution_interrupted",
+                _ => "managed_execution_unknown",
+            };
+            structured(serde_json::json!({
+                "state": "complete",
+                "classification": classification,
+                "job": job,
+                "result": result,
+            }))
+        }
+    }
+}
+
+fn managed_execution_status(lease: &Lease, offset: usize, limit: usize) -> Result<Outcome> {
+    match crate::host_job::statuses(&lease.canonical_repository) {
+        Ok(statuses) => {
+            let mut jobs = statuses
+                .into_iter()
+                .filter_map(|status| match status {
+                    crate::host_job::Status::Running { job }
+                    | crate::host_job::Status::Complete { job, .. } => {
+                        serde_json::to_value(job).ok()
+                    }
+                    crate::host_job::Status::Idle => None,
+                })
+                .collect::<Vec<_>>();
+            jobs.reverse();
+            let jobs = jobs
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .collect::<Vec<_>>();
+            structured(serde_json::json!({"state":"jobs","jobs":jobs}))
+        }
+        Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    }
+}
+
+async fn managed_execution_wait(
+    lease: &Lease,
+    job_id: &str,
+    timeout: Duration,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let deadline = match tokio::time::Instant::now().checked_add(timeout) {
+        Some(deadline) => deadline,
+        None => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "manage_execution wait timeout_secs exceeds the platform clock range",
+            ));
+        }
+    };
+    let mut events = None;
+    loop {
+        let status = match crate::host_job::status(&lease.canonical_repository, job_id) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution wait job_id is unknown",
+                ));
+            }
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        };
+        if !matches!(&status, crate::host_job::Status::Running { .. }) {
+            return managed_execution_outcome(status);
+        }
+        let crate::host_job::Status::Running { job } = &status else {
+            unreachable!()
+        };
+        if events.is_none() {
+            events =
+                match crate::host_job::JobEvents::new(&lease.canonical_repository, job_id, job.pid)
+                {
+                    Ok(events) => Some(events),
+                    Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+                };
+            // Close the read/register race by reconciling again after registration.
+            continue;
+        }
+        tokio::select! {
+            result = events.as_ref().unwrap().process_exited() => {
+                if let Err(error) = result { return Ok(Outcome::Tool(mcp::internal_tool_error(&error))); }
+            }
+            _ = tokio::time::sleep_until(deadline) => return managed_execution_outcome(status),
+            _ = cancellation.cancelled() => return Ok(cancelled("manage_execution wait was cancelled; durable job continues")),
+        }
+    }
+}
+
+async fn execute(
+    config_dir: &std::path::Path,
+    lease: &Lease,
+    input: &InvokeInput,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    if input.tool == crate::learning::TOOL_NAME {
+        if input.arguments.get("action").and_then(Value::as_str) == Some("search") {
+            return match crate::learning::hybrid_search(
+                config_dir,
+                &lease.project_name,
+                &input.arguments,
+            )
+            .await
+            {
+                Ok(output) => Ok(Outcome::Tool(mcp::structured_result(output))),
+                Err(crate::learning::Failure::Invalid(message)) => {
+                    Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
+                }
+                Err(crate::learning::Failure::Internal(error)) => Err(error),
+            };
+        }
+        return match crate::learning::manage(
+            config_dir,
+            &lease.project_name,
+            &lease.project_source_identity,
+            &input.arguments,
+        ) {
+            Ok(output) => Ok(Outcome::Tool(mcp::structured_result(output))),
+            Err(crate::learning::Failure::Invalid(message)) => {
+                Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
+            }
+            Err(crate::learning::Failure::Internal(error)) => Err(error),
+        };
+    }
+
+    match core::execute(&lease.runtime, &input.tool, &input.arguments, cancellation).await {
+        Ok(native) => Ok(Outcome::Tool(native)),
+        Err(failure) => core_failure(failure),
+    }
+}
+
+async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let input: CloseRepositoryInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    let Some(lease) = runner.leases.get(&input.lease) else {
+        return Ok(lease_not_live());
+    };
+    let transition = match lease.execution.begin_repository_transition() {
+        Ok(permit) => permit,
+        Err(conflict) => return Ok(execution_conflict(conflict, "close_repository")),
+    };
+    if transition.foreground_count() > 0 {
+        return Ok(tool_error(
+            ToolErrorContentCode::ExecutionInProgress,
+            "repository has active foreground invocations",
+        ));
+    }
+    match crate::host_job::has_running(&lease.canonical_repository) {
+        Ok(true) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::ExecutionInProgress,
+                "repository has active managed executions",
+            ));
+        }
+        Ok(false) => {}
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    }
+    transition.mark_closing();
+    let outcome = input
+        .outcome
+        .map(|value| serde_json::to_value(value).unwrap_or(Value::Null));
+    crate::activity::end(
+        &runner.config_dir,
+        &lease,
+        outcome.as_ref().and_then(Value::as_str),
+    );
+    lease.runtime.close().await;
+    if runner.leases.remove(&input.lease).is_none() {
+        return Ok(lease_not_live());
+    }
+    lease.activity.changed.notify_waiters();
+    structured(CloseRepositoryOutput {
+        closed: LiteralTrue,
+    })
+}
+
+fn input<T: DeserializeOwned>(call: &ToolCall) -> std::result::Result<T, String> {
+    serde_json::from_value(Value::Object(call.arguments.clone())).map_err(|error| error.to_string())
+}
+
+fn structured<T: Serialize>(value: T) -> Result<Outcome> {
+    Ok(Outcome::Tool(mcp::structured_result(
+        serde_json::to_value(value).context("failed to serialize contract output")?,
+    )))
+}
+
+fn tool_error(code: ToolErrorContentCode, message: &str) -> Outcome {
+    Outcome::Tool(mcp::tool_error_result(code, message, None))
+}
+
+fn lease_not_live() -> Outcome {
+    tool_error(
+        ToolErrorContentCode::LeaseInvalid,
+        "lease is not live on this Runner",
+    )
+}
+
+fn core_failure(failure: CoreFailure) -> Result<Outcome> {
+    match failure {
+        CoreFailure::Cancelled => Ok(cancelled("tool invocation was cancelled")),
+        CoreFailure::Tool {
+            code,
+            message,
+            details,
+        } => Ok(Outcome::Tool(mcp::tool_error_result(
+            code, &message, details,
+        ))),
+        CoreFailure::Internal(error) => Err(error),
+    }
+}
+
+fn cancelled(message: &str) -> Outcome {
+    match tool_error(ToolErrorContentCode::InternalError, message) {
+        Outcome::Tool(value) | Outcome::Cancelled(value) => Outcome::Cancelled(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome_value(outcome: Outcome) -> Value {
+        match outcome {
+            Outcome::Tool(value) | Outcome::Cancelled(value) => Value::Object(value),
+        }
+    }
+
+    async fn execution_wait_fixture() -> (std::path::PathBuf, Lease, crate::host_job::TestRunningJob)
+    {
+        let repository =
+            std::env::temp_dir().join(format!("developer-native-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&repository).unwrap();
+        let runtime_config = serde_json::json!({
+            "projects": {
+                "test": {
+                    "repository": repository.to_string_lossy(),
+                    "servers": [],
+                    "skills": []
+                }
+            }
+        });
+        std::fs::write(
+            repository.join("runtime.json"),
+            serde_json::to_vec(&runtime_config).unwrap(),
+        )
+        .unwrap();
+        let runtime = crate::core::component_fixture_runtime(&repository, &repository, "test")
+            .await
+            .unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        let lease = Lease::new(
+            "execution-wait-test".into(),
+            repository.clone(),
+            "test".into(),
+            "test".into(),
+            String::new(),
+            runtime,
+        );
+        let running = crate::host_job::test_running_job(&repository).unwrap();
+        (repository, lease, running)
+    }
+
+    #[test]
+    fn interactive_execution_wait_is_bounded() {
+        assert_eq!(
+            managed_execution_wait_timeout(1),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            managed_execution_wait_timeout(MANAGED_EXECUTION_WAIT_MAX_SECS as i64),
+            Some(Duration::from_secs(MANAGED_EXECUTION_WAIT_MAX_SECS))
+        );
+        assert_eq!(managed_execution_wait_timeout(0), None);
+        assert_eq!(
+            managed_execution_wait_timeout(MANAGED_EXECUTION_WAIT_MAX_SECS as i64 + 1),
+            None
+        );
+        assert_eq!(managed_execution_wait_timeout(-1), None);
+    }
+
+    #[tokio::test]
+    async fn execution_wait_expiry_is_repeatable_and_does_not_duplicate_or_stop_job() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let job_id = running.job_id().to_string();
+        let cancellation = CancellationToken::new();
+
+        for _ in 0..2 {
+            let observed = outcome_value(
+                managed_execution_wait(&lease, &job_id, Duration::from_millis(60), &cancellation)
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(
+                observed
+                    .pointer("/structuredContent/state")
+                    .and_then(Value::as_str),
+                Some("running")
+            );
+        }
+
+        assert!(matches!(
+            crate::host_job::status(&repository, &job_id).unwrap(),
+            Some(crate::host_job::Status::Running { .. })
+        ));
+        let matching_jobs = crate::host_job::statuses(&repository)
+            .unwrap()
+            .into_iter()
+            .filter(|status| match status {
+                crate::host_job::Status::Running { job }
+                | crate::host_job::Status::Complete { job, .. } => job.job_id == job_id,
+                crate::host_job::Status::Idle => false,
+            })
+            .count();
+        assert_eq!(matching_jobs, 1);
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[tokio::test]
+    async fn execution_wait_cancellation_returns_control_and_preserves_durable_job() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let job_id = running.job_id().to_string();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let observed = outcome_value(
+            managed_execution_wait(&lease, &job_id, Duration::from_secs(1), &cancellation)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(observed.get("isError").and_then(Value::as_bool), Some(true));
+        assert!(
+            observed
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains("durable job continues"))
+        );
+        assert!(matches!(
+            crate::host_job::status(&repository, &job_id).unwrap(),
+            Some(crate::host_job::Status::Running { .. })
+        ));
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[tokio::test]
+    async fn execution_wait_rejects_unknown_job_without_starting_work() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let known_job_id = running.job_id().to_string();
+        let observed = outcome_value(
+            managed_execution_wait(
+                &lease,
+                "missing-job",
+                Duration::from_millis(20),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(observed.get("isError").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/code")
+                .and_then(Value::as_str),
+            Some("InvalidConfig")
+        );
+        assert!(matches!(
+            crate::host_job::status(&repository, &known_job_id).unwrap(),
+            Some(crate::host_job::Status::Running { .. })
+        ));
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[tokio::test]
+    async fn execution_wait_observes_completion_of_the_same_job() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let job_id = running.job_id().to_string();
+        crate::host_job::request_stop(&repository, &job_id)
+            .unwrap()
+            .expect("running job should exist");
+
+        let observed = outcome_value(
+            managed_execution_wait(
+                &lease,
+                &job_id,
+                Duration::from_secs(2),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/state")
+                .and_then(Value::as_str),
+            Some("complete")
+        );
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/job/job_id")
+                .and_then(Value::as_str),
+            Some(job_id.as_str())
+        );
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+}

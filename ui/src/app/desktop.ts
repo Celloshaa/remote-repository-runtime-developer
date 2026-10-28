@@ -1,0 +1,381 @@
+export interface DesktopFolderSelection {
+  path: string;
+  namespace: 'windows' | 'wsl';
+  distribution?: string | null;
+  display: string;
+}
+
+export interface DesktopContext {
+  surface: 'desktop';
+  runner: string;
+  capabilities: string[];
+}
+
+export interface DesktopNetworkMutation {
+  mode: 'system' | 'direct' | 'manual';
+  manual?: {
+    scheme: 'http' | 'https';
+    host: string;
+    port: number;
+    username?: string;
+    bypass: string[];
+  };
+  preserve_manual?: boolean;
+  password?: string;
+  clear_password?: boolean;
+}
+
+interface WebViewMessageEvent {
+  data: unknown;
+}
+
+interface DesktopWebView {
+  postMessage(message: unknown): void;
+  addEventListener(type: 'message', handler: (event: WebViewMessageEvent) => void): void;
+}
+
+interface DesktopResponse {
+  type: 'developer.desktop.response';
+  id: string;
+  ok: boolean;
+  result?: unknown;
+  error?: string | null;
+}
+
+interface PendingRequest {
+  resolve(value: unknown): void;
+  reject(reason: Error): void;
+}
+
+const pending = new Map<string, PendingRequest>();
+let listenerInstalled = false;
+
+function webView(): DesktopWebView | null {
+  const candidate = (window as unknown as {
+    chrome?: { webview?: DesktopWebView };
+  }).chrome?.webview;
+  return candidate ?? null;
+}
+
+function isDesktopResponse(value: unknown): value is DesktopResponse {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return candidate.type === 'developer.desktop.response'
+    && typeof candidate.id === 'string'
+    && typeof candidate.ok === 'boolean';
+}
+
+function ensureListener(): void {
+  const bridge = webView();
+  if (!bridge || listenerInstalled) return;
+  bridge.addEventListener('message', (event) => {
+    if (!isDesktopResponse(event.data)) return;
+    const request = pending.get(event.data.id);
+    if (!request) return;
+    pending.delete(event.data.id);
+    if (event.data.ok) {
+      request.resolve(event.data.result);
+    } else {
+      request.reject(new Error(
+        typeof event.data.error === 'string' && event.data.error
+          ? event.data.error
+          : 'Developer Desktop request failed.',
+      ));
+    }
+  });
+  listenerInstalled = true;
+}
+
+async function request<T>(action: string, payload?: unknown): Promise<T> {
+  const bridge = webView();
+  if (!bridge) throw new Error('This action is available only in Developer Desktop.');
+  ensureListener();
+  const id = crypto.randomUUID();
+  const response = new Promise<unknown>((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+  });
+  try {
+    bridge.postMessage({
+      version: 1,
+      id,
+      action,
+      ...(payload === undefined ? {} : { payload }),
+    });
+  } catch (cause) {
+    pending.delete(id);
+    throw cause;
+  }
+  return await response as T;
+}
+
+export function desktopAvailable(): boolean {
+  return webView() !== null;
+}
+
+export function readDesktopContext(): Promise<DesktopContext> {
+  return request<DesktopContext>('desktop.context');
+}
+
+export function pickRepositoryFolder(): Promise<DesktopFolderSelection | null> {
+  return request<DesktopFolderSelection | null>('folder.pick');
+}
+
+export function pickRepositoryRoot(): Promise<DesktopFolderSelection | null> {
+  return request<DesktopFolderSelection | null>('folder.pickRepositoryRoot');
+}
+
+export function readDesktopAgentStatus(): Promise<unknown> {
+  return request<unknown>('agent.status');
+}
+
+export function readDesktopConnectionHealth(): Promise<unknown> {
+  return request<unknown>('connection.health');
+}
+
+export function reconnectDesktopTunnel(): Promise<unknown> {
+  return request<unknown>('agent.reconnectTunnel');
+}
+
+export function restartDesktopAgent(): Promise<unknown> {
+  return request<unknown>('agent.restart');
+}
+
+export function applyDesktopNetworkSettings(mutation: DesktopNetworkMutation): Promise<unknown> {
+  return request<unknown>('network.apply', mutation);
+}
+
+export function showDesktopNotification(title: string, body?: string): Promise<{ shown: boolean }> {
+  return request<{ shown: boolean }>('notification.show', { title, body });
+}
+
+export function showDesktopWindow(): Promise<{ shown: boolean }> {
+  return request<{ shown: boolean }>('window.show');
+}
+
+export function setDesktopTheme(theme: 'system' | 'light' | 'dark'): Promise<{ theme: string }> {
+  return request<{ theme: string }>('theme.set', { theme });
+}
+
+
+export interface CloudflareCurrentRemote {
+  configured: boolean;
+  account_id?: string;
+  zone_id?: string;
+  zone_name?: string;
+  public_origin?: string;
+  runner_origin?: string;
+  worker_script?: string;
+  tunnel_name?: string;
+}
+
+export interface CloudflareAccountSummary {
+  id: string;
+  name: string;
+}
+
+export interface CloudflareZoneSummary {
+  id: string;
+  name: string;
+}
+
+export interface CloudflarePlanSummary {
+  public_origin: string;
+  runner_origin: string;
+  worker_script: string;
+  tunnel_name: string;
+  slug: string;
+  listen: string;
+}
+
+export interface CloudflareProfileInput {
+  id: string;
+  label: string;
+  account_name: string;
+}
+
+export interface CloudflareProfileSummary {
+  activation_ready: boolean;
+  id: string;
+  label: string;
+  account_id: string;
+  account_name: string;
+  zone_id: string;
+  zone_name: string;
+  public_origin: string;
+  runner_origin: string;
+  tunnel_name: string;
+  tunnel_id: string;
+  worker_script: string;
+  active: boolean;
+  updated_at: number;
+}
+
+export interface CloudflareProfilesSnapshot {
+  kind: 'cloudflare_profiles';
+  profiles: CloudflareProfileSummary[];
+}
+
+export function readCloudflareProfiles(): Promise<CloudflareProfilesSnapshot> {
+  return request<CloudflareProfilesSnapshot>('onboarding.profiles');
+}
+
+export function activateCloudflareProfile(profile_id: string): Promise<CloudflareProfilesSnapshot> {
+  return request<CloudflareProfilesSnapshot>('onboarding.profile.activate', { profile_id });
+}
+
+export interface CloudflareOnboardingStatus {
+  kind: 'status';
+  current: CloudflareCurrentRemote;
+}
+
+export interface CloudflareAccountsDiscovery {
+  kind: 'accounts';
+  accounts: CloudflareAccountSummary[];
+  current: CloudflareCurrentRemote;
+}
+
+export function discoverCloudflareAccounts(api_token: string): Promise<CloudflareAccountsDiscovery> {
+  return request<CloudflareAccountsDiscovery>('onboarding.accounts', { api_token });
+}
+
+export interface CloudflareTunnelSummary {
+  id: string;
+  name: string;
+  owned: boolean;
+  empty: boolean;
+  reusable: boolean;
+}
+
+export interface CloudflareDiscovery {
+  kind: 'discover';
+  account: CloudflareAccountSummary;
+  zones: CloudflareZoneSummary[];
+  tunnels: CloudflareTunnelSummary[];
+  current: CloudflareCurrentRemote;
+}
+
+export interface CloudflarePreview {
+  kind: 'preview';
+  account: CloudflareAccountSummary;
+  zone: CloudflareZoneSummary;
+  plan: CloudflarePlanSummary;
+  current: CloudflareCurrentRemote;
+  permissions_verified: boolean;
+  previous_resources_preserved: boolean;
+}
+
+export interface CloudflareProvisioned {
+  kind: 'provisioned';
+  account: CloudflareAccountSummary;
+  zone: CloudflareZoneSummary;
+  plan: CloudflarePlanSummary;
+  previous_resources_preserved: boolean;
+  requires_agent_reload: boolean;
+  applied: boolean;
+}
+
+export interface CloudflareCredentials {
+  account_id: string;
+  api_token: string;
+}
+
+export interface CloudflareCandidate {
+  public_origin?: string;
+  runner_origin?: string;
+  worker_script?: string;
+  tunnel_name?: string;
+  tunnel_id?: string;
+}
+
+export function readCloudflareOnboardingStatus(): Promise<CloudflareOnboardingStatus> {
+  return request<CloudflareOnboardingStatus>('onboarding.status');
+}
+
+export function discoverCloudflareAccount(
+  credentials: CloudflareCredentials,
+): Promise<CloudflareDiscovery> {
+  return request<CloudflareDiscovery>('onboarding.discover', { credentials });
+}
+
+export function previewCloudflareOnboarding(
+  credentials: CloudflareCredentials,
+  zone_id: string,
+  candidate: CloudflareCandidate = {},
+): Promise<CloudflarePreview> {
+  return request<CloudflarePreview>('onboarding.preview', { credentials, zone_id, candidate });
+}
+
+export function provisionCloudflareOnboarding(
+  credentials: CloudflareCredentials,
+  zone_id: string,
+  candidate: CloudflareCandidate = {},
+  profile?: CloudflareProfileInput,
+): Promise<CloudflareProvisioned> {
+  return request<CloudflareProvisioned>('onboarding.provision', {
+    credentials,
+    zone_id,
+    candidate,
+    ...(profile ? { profile } : {}),
+  });
+}
+
+export type DesktopCredentialKind = 'github' | 'cloudflare_api' | 'tunnel';
+export type DesktopCredentialState = 'saved' | 'missing' | 'unavailable';
+
+export interface DesktopCredentialMetadata {
+  account_id: string;
+  zone_id: string;
+  zone_name: string;
+  public_origin: string;
+  runner_origin: string;
+  worker_script: string;
+  tunnel_name: string;
+  tunnel_id: string;
+  listen: string;
+  slug: string;
+}
+
+export interface DesktopCredentialStatus {
+  kind: 'credentials';
+  metadata: DesktopCredentialMetadata;
+  credentials: Record<DesktopCredentialKind, { state: DesktopCredentialState }>;
+}
+
+export interface DesktopCredentialReveal {
+  kind: DesktopCredentialKind;
+  value: string;
+}
+
+export interface DesktopCredentialValidation {
+  kind: DesktopCredentialKind;
+  valid: boolean;
+  message: string;
+}
+
+export function readDesktopCredentialStatus(): Promise<DesktopCredentialStatus> {
+  return request<DesktopCredentialStatus>('credentials.status');
+}
+
+export function revealDesktopCredential(kind: DesktopCredentialKind): Promise<DesktopCredentialReveal> {
+  return request<DesktopCredentialReveal>('credentials.reveal', { kind });
+}
+
+export function validateDesktopCredential(
+  kind: DesktopCredentialKind,
+  value?: string,
+): Promise<DesktopCredentialValidation> {
+  return request<DesktopCredentialValidation>('credentials.validate', {
+    kind,
+    ...(value?.trim() ? { value } : {}),
+  });
+}
+
+export function replaceDesktopCredential(
+  kind: DesktopCredentialKind,
+  value: string,
+): Promise<{ kind: DesktopCredentialKind; replaced: boolean }> {
+  return request<{ kind: DesktopCredentialKind; replaced: boolean }>(
+    'credentials.replace',
+    { kind, value },
+  );
+}

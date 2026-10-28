@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["runner", "setup", "xtask"]
+# The materialised Goose pin the Runner links against carries its own workspace
+# (`dist/goose/Cargo.toml`) and inherits its package fields from it. It is a path
+# dependency, never a member of this workspace.
+exclude = ["dist/goose"]
+
+[workspace.package]
+version = "7.0.0"
+edition = "2024"
+rust-version = "1.96.1"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "process", "fs"] }
+tokio-util = "0.7"
+# HTTPS client owned by the Runner (official observability calls) and by setup
+# (Cloudflare REST). rustls + webpki roots keep every supported target, including
+# Termux/Android, free of a platform certificate verifier.
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "json", "http2", "socks", "system-proxy"] }
+uuid = { version = "1.24.0", features = ["v4"] }
+# SHA-256: the pending-approval canonical argument digest, and setup's verification of
+# every dependency binary it downloads directly.
+sha2 = "0.11.0"
+# Runtime installer internals: pure-Rust gzip/tar extraction removes target `tar`/`xz`
+# prerequisites, and libc termios removes the target `stty` prerequisite.
+flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
+tar = "0.4.44"
+libc = "0.2.189"
+
+# rmcp 3.5.0 implements MCP Tasks but upstream still omits taskIds from
+# subscriptions/listen and rejects notifications/tasks through SubscriptionSink.
+# Keep the exact released SDK pinned and carry the minimal protocol-gap patch locally.
+[patch.crates-io]
+rmcp = { path = "patches/rmcp-3.5.0" }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,1667 @@
+{
+  "tasks": [
+    {
+      "id": "633d344e-2f73-4043-84f8-9c232549083b",
+      "name": "Phase 1 — Freeze product architecture, UX/IA, visual, and runtime-target contracts",
+      "description": "Freeze the final product contract before code: Windows architecture/lifecycle; permanent Online + Desktop UI; commercial IA/design system; connection states; settings authorities; and the execution-target model. Define Settings > Runtime > Execution environment with Windows (PowerShell) and WSL 2, a machine default plus per-repository override, selected WSL distro, current/effective target visibility, and precise apply/recovery states. The current admin-style UI is evidence only, never the Desktop visual template.",
+      "notes": "Phase 1 authority is PRODUCT.md (durable product truth), DESIGN.md (seed commercial visual/UX contract), and ARCHITECTURE.md (target lifecycle/state/runtime contract). Current UI is explicitly evidence/anti-reference, not the Desktop visual template. Agent/Runner remains native Windows; Windows vs WSL2 is a lease-scoped repository execution target. Machine default lives in future instance-settings.json; optional project override lives in runtime.json; effective target is derived, not copied. Changing target affects future lease and never silently migrates active jobs. Full Windows restart is only for provider/OS-required WSL installation steps.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-23T17:04:28.893Z",
+      "updatedAt": "2026-10-23T17:12:30.532Z",
+      "implementationGuide": "Benchmark current Codex Windows concepts (Agent Environment, WSL distro choice) but avoid its global-only/path-split failure modes. Lock Fluent-adjacent visual language, typography, spacing, iconography, system/dark theme, responsive shell, settings search, progressive disclosure and rendered quality gates. Execution target must not move Agent/Runner authority into WSL.",
+      "verificationCriteria": "Desktop/Online share one professional IA/design system; visual acceptance is commercial-product grade, not admin-panel grade. Execution target authority, path semantics, machine default, project override, WSL distro, apply-now/later behavior, active-job behavior and all WSL unavailable/install/reboot states are explicit.",
+      "analysisResult": "Build Developer as a professional commercial Windows product. Appearance and UX are release criteria, not polish. Keep Agent/Runner native Windows and make repository execution target selectable between Windows PowerShell and WSL2 with professional detection, setup, distro selection, path correctness and no unnecessary app restart. Permanent Online and Desktop UI remain one product. Execute exactly one verified phase per user turn.",
+      "relatedFiles": [
+        {
+          "path": "PRODUCT.md",
+          "type": "CREATE",
+          "description": "Durable product truth for Windows/Desktop/Online/WSL target product."
+        },
+        {
+          "path": "DESIGN.md",
+          "type": "CREATE",
+          "description": "Canonical seed design-system contract; commercial visual quality is a release gate."
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "TO_MODIFY",
+          "description": "Binding Phase 1 target architecture, authority, lifecycle, WSL readiness and restart semantics."
+        },
+        {
+          "path": "ui/src/pages/ManagePage.tsx",
+          "type": "REFERENCE",
+          "description": "Current UI anti-reference/evidence for flat navigation and technical terminology."
+        },
+        {
+          "path": "ui/src/design/tokens.css",
+          "type": "REFERENCE",
+          "description": "Current visual tokens used as evidence, not preserved as final design authority."
+        },
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "REFERENCE",
+          "description": "Current runtime.json authority and future project execution-override integration point."
+        }
+      ],
+      "summary": "Phase 1 completed. Added PRODUCT.md as durable product truth, canonical seed DESIGN.md as the commercial UX/visual authority, and an explicit implementation-pending Windows target contract in ARCHITECTURE.md. The contract fixes Desktop/Online parity, professional IA and quality gates, native-Windows Agent authority, Windows/WSL2 execution-target semantics, machine default plus per-repository override, WSL distro/readiness/restart states, typed path handling, active-job/lease immutability, and owner-vs-model access. verify_engineering declared the evidence/provenance record complete; git diff --check and cargo xtask check both pass. No production UI or protocol implementation is claimed in this phase.",
+      "completedAt": "2026-10-23T17:12:30.529Z"
+    },
+    {
+      "id": "20c6682b-7dd9-4a02-9338-49894a7d2271",
+      "name": "Phase 2 — Introduce Windows platform boundary and native Runner foundation",
+      "description": "Refactor Unix-specific Runner substrate behind explicit platform modules and add Windows x64/ARM64 targets while preserving semantics.",
+      "notes": "Phase 2 introduces runner/src/platform.rs as the explicit host-platform boundary. Unix semantics are preserved for NOTIFY_SOCKET, epoll disconnect observation, inotify directory events, pidfd process events, flock locking, process groups, procfs ownership checks and bash shell creation. Windows x64/ARM64 MSVC targets are conditional foundation targets, not release-supported packaging targets. Windows variants fail closed until Phase 3 implements PowerShell, Job Objects/process handles, ReadDirectoryChangesW-equivalent observation and Windows locking. Both Windows Rust std targets are installed; cross-target probes are externally blocked in TLS native dependencies by missing Windows MSVC/clang-cl/lib.exe tooling on this Linux builder, before Runner source compilation. Linux cargo test -p repository-runner and cargo xtask check pass.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "633d344e-2f73-4043-84f8-9c232549083b"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:28.893Z",
+      "updatedAt": "2026-10-23T17:28:56.850Z",
+      "implementationGuide": "Isolate paths, locking, listener/disconnect, process-spawn and platform capability seams with GitNexus evidence. Avoid a generic portability framework.",
+      "verificationCriteria": "Windows target compiles or has only external toolchain blockers; Linux tests stay green; cross-platform core has no direct Unix-only assumptions.",
+      "analysisResult": "Build Developer as a professional commercial Windows product. Appearance and UX are release criteria, not polish. Keep Agent/Runner native Windows and make repository execution target selectable between Windows PowerShell and WSL2 with professional detection, setup, distro selection, path correctness and no unnecessary app restart. Permanent Online and Desktop UI remain one product. Execute exactly one verified phase per user turn.",
+      "relatedFiles": [
+        {
+          "path": "runner/src/platform.rs",
+          "type": "CREATE",
+          "description": "Single Runner host-platform seam for service readiness, disconnect observation, directory/process events, locking, shell/process ownership and identity."
+        },
+        {
+          "path": "runner/src/server.rs",
+          "type": "TO_MODIFY",
+          "description": "Routes readiness and disconnect observation through platform boundary; Windows host validation fails closed."
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Routes shell creation and process-tree termination through platform boundary."
+        },
+        {
+          "path": "runner/src/host_job.rs",
+          "type": "TO_MODIFY",
+          "description": "Routes durable-job events, locking, process identity, process groups and shell execution through platform boundary."
+        },
+        {
+          "path": "runner/src/learning.rs",
+          "type": "TO_MODIFY",
+          "description": "Uses platform exclusive lock rather than direct flock."
+        },
+        {
+          "path": "runner/src/vault.rs",
+          "type": "TO_MODIFY",
+          "description": "Uses platform exclusive lock rather than direct flock."
+        },
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Makes Unix file-permission mechanics cfg-scoped so shared Runner source is Windows-buildable."
+        },
+        {
+          "path": "runner/src/retrieval.rs",
+          "type": "TO_MODIFY",
+          "description": "Makes Unix private-file mode mechanics cfg-scoped."
+        },
+        {
+          "path": "runner/src/main.rs",
+          "type": "TO_MODIFY",
+          "description": "Registers platform module."
+        },
+        {
+          "path": "rust-toolchain.toml",
+          "type": "TO_MODIFY",
+          "description": "Adds Windows x64 and ARM64 MSVC std targets to toolchain."
+        },
+        {
+          "path": "release.toml",
+          "type": "TO_MODIFY",
+          "description": "Registers Windows MSVC triples as conditional foundation targets only."
+        },
+        {
+          "path": "xtask/src/gates.rs",
+          "type": "TO_MODIFY",
+          "description": "Permits declared conditional toolchain targets and verifies shell process ownership through platform boundary."
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "TO_MODIFY",
+          "description": "Records Phase 2 platform-boundary implementation status and external Windows builder limitation."
+        }
+      ],
+      "summary": "Phase 2 completed: introduced runner/src/platform.rs as the single host-platform seam; preserved Unix NOTIFY_SOCKET/epoll/inotify/pidfd/flock/bash/process-group/procfs semantics; routed server, direct shell, managed jobs, Learning and Vault through that seam; made Windows behavior explicitly fail closed until Phase 3 implements correct Win32 semantics; registered x64 and ARM64 MSVC as conditional foundation targets without changing current release-supported targets; updated architecture and xtask invariants. Full Runner tests, focused disconnect regression, formatting, git diff check, verify_engineering and final cargo xtask check all pass. Windows cross-target probes are externally blocked before Runner source compilation by missing MSVC/lib.exe/clang-cl tooling on this Linux builder, which is explicitly permitted by the phase acceptance criteria and documented for Phase 3/native Windows verification.",
+      "completedAt": "2026-10-23T17:28:56.847Z"
+    },
+    {
+      "id": "300d236f-07b1-4fb1-a18d-55422ebbefbc",
+      "name": "Phase 3 — Implement native Windows execution, jobs, shell, and secrets",
+      "description": "Implement Windows-native execution using PowerShell/native process semantics, Job Objects, process handles, file observation/locking and Windows Credential Manager/DPAPI. Preserve durable managed_execution.",
+      "notes": "Phase 3 implements the native Windows execution substrate. Windows uses built-in PowerShell through an internal repository-runner helper assigned to a kill-on-close Job Object before user script execution; cancellation/timeout terminates the whole Job tree. Durable managed-execution helpers use nonce-named Job Objects plus an exact named-event adoption handshake so the launcher never drops its Job handle before the helper owns another handle. Managed process identity requires a live unsignaled process handle plus exact named-Job membership, fixing the Windows exited-but-still-queryable process-object edge case. Process completion uses kernel handles; directory changes use overlapped ReadDirectoryChangesW with CancelIoEx; store locks use LockFileEx. Windows Vault imports secrets into current-user DPAPI blobs with CRYPTPROTECT_UI_FORBIDDEN, supports idempotent crash recovery when blob publication precedes metadata, and never persists plaintext in vault.json. Windows x64 full Runner check and Clippy -D warnings pass using the GNU ABI validation toolchain; isolated platform/Vault source checks pass for both x64 and ARM64 MSVC ABIs. Actual Windows-host tests (not Wine) pass for DPAPI, directory events, locking, Job/process observation, Vault migration/recovery and host_job event/recovery/concurrency. A native acceptance executable using the production platform module verifies PowerShell output, descendant Job-tree termination and durable Job adoption. Linux Runner regression remains 102/102 and final cargo xtask check/git diff check pass. Full MSVC whole-workspace link remains a later release-toolchain/package verification item because this host has no Visual Studio/MSVC Build Tools; Windows is not promoted to release-supported in Phase 3.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "20c6682b-7dd9-4a02-9338-49894a7d2271"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:28.893Z",
+      "updatedAt": "2026-10-23T18:42:14.221Z",
+      "implementationGuide": "Map existing Unix invariants to smallest Win32 equivalents. No implicit WSL dependency in Windows mode.",
+      "verificationCriteria": "Process-tree cancellation, durable jobs, file operations and secure-secret tests pass natively on Windows without WSL.",
+      "analysisResult": "Build Developer as a professional commercial Windows product. Appearance and UX are release criteria, not polish. Keep Agent/Runner native Windows and make repository execution target selectable between Windows PowerShell and WSL2 with professional detection, setup, distro selection, path correctness and no unnecessary app restart. Permanent Online and Desktop UI remain one product. Execute exactly one verified phase per user turn.",
+      "relatedFiles": [
+        {
+          "path": "runner/src/platform_windows.rs",
+          "type": "CREATE",
+          "description": "Native Windows Job Objects, process handles, ReadDirectoryChangesW, LockFileEx, PowerShell execution, disconnect observation and DPAPI implementation plus Windows-native tests."
+        },
+        {
+          "path": "runner/src/platform.rs",
+          "type": "TO_MODIFY",
+          "description": "Shared platform contract with preserved Unix implementation and native Windows module boundary."
+        },
+        {
+          "path": "runner/src/main.rs",
+          "type": "TO_MODIFY",
+          "description": "Internal Windows shell-helper entrypoint used before user PowerShell execution."
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Direct shell uses platform ShellChild/Job termination and includes Windows Job-tree regression coverage."
+        },
+        {
+          "path": "runner/src/host_job.rs",
+          "type": "TO_MODIFY",
+          "description": "Durable managed execution uses named Job adoption, native process events, native shell and cross-platform lock/event semantics."
+        },
+        {
+          "path": "runner/src/vault.rs",
+          "type": "TO_MODIFY",
+          "description": "Windows current-user DPAPI Vault import/read, plaintext-free metadata and crash-safe idempotent reconciliation."
+        },
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Windows-compatible directory handling/test scoping while preserving redacted Activity authority; per-user root ACL ownership remains Agent-lifecycle responsibility."
+        },
+        {
+          "path": "runner/src/retrieval.rs",
+          "type": "TO_MODIFY",
+          "description": "Scopes Unix permission-bit assertions so Windows test source builds without weakening Unix checks."
+        },
+        {
+          "path": "runner/src/server.rs",
+          "type": "TO_MODIFY",
+          "description": "Scopes Linux-only test I/O import while Windows connection observation remains platform-owned."
+        },
+        {
+          "path": "runner/src/skills.rs",
+          "type": "TO_MODIFY",
+          "description": "Makes Unix symlink import code cfg-clean; unsupported Windows capability import remains fail-closed for later capability/runtime-target phase."
+        },
+        {
+          "path": "runner/Cargo.toml",
+          "type": "TO_MODIFY",
+          "description": "Adds target-specific windows-sys APIs required by native Windows execution."
+        },
+        {
+          "path": "Cargo.lock",
+          "type": "TO_MODIFY",
+          "description": "Locks the target-specific Windows API dependency."
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "Documents platform-specific manage_credentials behavior: Unix file reference vs Windows DPAPI import."
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "Generated contract hash synchronized with CONTRACT.json."
+        },
+        {
+          "path": "edge/src/contract.ts",
+          "type": "TO_MODIFY",
+          "description": "Generated Edge contract hash synchronized with CONTRACT.json."
+        },
+        {
+          "path": "ui/src/types/contract.ts",
+          "type": "TO_MODIFY",
+          "description": "Generated UI contract hash synchronized with CONTRACT.json."
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "TO_MODIFY",
+          "description": "Records Phase 3 native Windows semantics, security boundaries and actual Windows verification evidence."
+        }
+      ],
+      "summary": "Phase 3 completed. Native Windows execution now uses built-in PowerShell through a repository-runner helper that is assigned to a kill-on-close Job Object before user script execution; cancellation/timeout terminate the entire Job tree. Durable managed-execution helpers use nonce-named Job Objects and an adoption event handshake, preserving jobs across Runner/GUI lifetimes while preventing orphan trees. Exact managed-process identity requires both live kernel process state and named-Job membership, including a native regression for Windows exited-but-still-queryable process objects. Directory observation uses overlapped ReadDirectoryChangesW without polling; exclusive locks use LockFileEx; process exit uses kernel handles. Windows Vault imports credentials into current-user DPAPI-protected blobs, never stores plaintext in vault.json, and reconciles the crash window between protected-blob publication and metadata idempotently. Final verification: Linux repository-runner 102/102 tests pass; full x64 Windows GNU Runner check and Clippy -D warnings pass; full Windows Runner test binary builds; actual Windows-host platform/Vault/host_job tests pass; native PowerShell/descendant Job-tree termination and managed adoption acceptance pass; x64 and ARM64 MSVC platform/Vault source checks pass; cargo fmt, git diff check, cargo xtask check and verify_engineering all pass. Full workspace MSVC linking remains a later release-toolchain/package gate because this host lacks Visual Studio/MSVC Build Tools and does not block Phase 3 runtime acceptance.",
+      "completedAt": "2026-10-23T18:42:14.219Z"
+    },
+    {
+      "id": "ce4ddeb4-c30c-43fb-996f-1f9a6057a2ca",
+      "name": "Phase 4 — Implement selectable Windows and WSL execution environments",
+      "description": "Add the repository execution-environment subsystem. Windows mode uses PowerShell/Windows paths/tools. WSL mode uses a selected WSL 2 distribution, Linux paths/shell/toolchain, and routes shell, managed jobs and repository-bound local stdio processes into that distro while Agent/Runner/config/Cloudflare remain native Windows.",
+      "notes": "Phase 4 implements the immutable repository execution-target subsystem. Machine default authority is instance-settings.json.default_execution_target; runtime.json ProjectConfig may carry one optional execution_target override; effective target is derived at Runtime::build and stored only in the immutable lease Runtime. Existing Linux instances with neither setting remain Native; explicit Windows/WSL target selection fails closed on non-Windows hosts. Windows target preserves Phase 3 native PowerShell/Win32 behavior. WSL target requires an exact installed WSL2 distribution from wsl.exe --list --verbose, translates repository paths with provider-native wslpath (with exact same-distro UNC fallback), canonicalizes in-distribution via pwd -P, and verifies git. Foreground shell, durable managed execution and repository-bound local stdio MCPs route through the captured target; remote HTTP MCP is unchanged. WSL shell is launched by the existing Windows Job-owned internal helper, so cancellation/timeout continues to terminate the WSL client/Linux descendants. Managed job state.json snapshots the ExecutionTarget; legacy states default Native, so settings changes cannot migrate running jobs. WSL local stdio passes command/args positionally and uses WSLENV only for variable names while secret/env values stay in the process environment. Cross-filesystem storage mismatches derive warnings rather than moving data. Native Windows acceptance against DeveloperWSL proves the same Windows-visible repository resolves deliberately to Windows and WSL, WSL shell cwd/kernel are correct, local stdio env arrives in Linux, managed execute_local writes from the captured Linux cwd, and a Linux descendant is gone after Job termination. Phase 4 validation also exposed and fixed a pre-existing ReadDirectoryChangesW startup race by adding a readiness handshake before DirectoryEvents::new returns. Final gates: Linux Runner 109/109 tests, Windows full test binary build, Windows Clippy -D warnings, native Phase3 platform/Vault regressions, native WSL/managed tests, cargo fmt --check, git diff --check and cargo xtask check all pass. Phase 5 owns the user-facing Settings mutation/readiness/recovery UI; Phase 4 intentionally does not add a second settings authority or start Phase 5.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "300d236f-07b1-4fb1-a18d-55422ebbefbc"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:28.893Z",
+      "updatedAt": "2026-10-23T19:29:45.365Z",
+      "implementationGuide": "Detect with wsl.exe status/version/list. Support machine default plus per-project override in existing authorities. Canonicalize repository path per target; never naïvely concatenate Windows and Linux paths. Prefer repository files on the same OS filesystem as the selected tools. Preflight distro version, startability, repo access, Git/toolchain and target-bound MCP dependencies. Remote HTTP MCPs remain host-independent.",
+      "verificationCriteria": "Same repository can be deliberately opened on Windows or a selected WSL2 distro with correct cwd/path/toolchain. New leases snapshot the target. Existing leases/jobs do not silently migrate. Cross-filesystem cases warn clearly and path-conversion bugs are rejected by tests.",
+      "analysisResult": "Build Developer as a professional commercial Windows product. Appearance and UX are release criteria, not polish. Keep Agent/Runner native Windows and make repository execution target selectable between Windows PowerShell and WSL2 with professional detection, setup, distro selection, path correctness and no unnecessary app restart. Permanent Online and Desktop UI remain one product. Execute exactly one verified phase per user turn.",
+      "relatedFiles": [
+        {
+          "path": "runner/src/execution_target.rs",
+          "type": "CREATE",
+          "description": "Single execution-target projection: machine default + repository override, WSL2 discovery/path resolution, shell/stdio routing, WSLENV handling, cross-filesystem warnings, and native acceptance tests."
+        },
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "TO_MODIFY",
+          "description": "Adds optional per-project execution_target override with validation; absent remains backward-compatible."
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Resolves immutable target at lease runtime build, routes foreground shell and local stdio MCPs through it, and exposes target instruction/projection."
+        },
+        {
+          "path": "runner/src/core.rs",
+          "type": "TO_MODIFY",
+          "description": "Projects immutable execution target/instruction through CoreRuntime."
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "Adds effective execution environment to open-repository instructions and passes captured target to managed_execution."
+        },
+        {
+          "path": "runner/src/host_job.rs",
+          "type": "TO_MODIFY",
+          "description": "Snapshots target into durable job state, executes managed local work through captured target, preserves legacy Native default, and adds WSL managed-path tests."
+        },
+        {
+          "path": "runner/src/platform_windows.rs",
+          "type": "TO_MODIFY",
+          "description": "Extends Phase3 Job-owned shell helper with explicit WSL branch and fixes DirectoryEvents startup-arm race with readiness handshake."
+        },
+        {
+          "path": "runner/src/main.rs",
+          "type": "TO_MODIFY",
+          "description": "Registers execution_target module and forwards explicit internal Windows shell-helper arguments."
+        },
+        {
+          "path": "runner/src/projects.rs",
+          "type": "TO_MODIFY",
+          "description": "New/materialized projects default to no per-repository execution override."
+        },
+        {
+          "path": "runner/src/skills.rs",
+          "type": "TO_MODIFY",
+          "description": "Test/config fixtures preserve no execution override; capability semantics otherwise unchanged."
+        },
+        {
+          "path": "xtask/src/gates.rs",
+          "type": "TO_MODIFY",
+          "description": "Architecture oracle now enforces immutable target routing, native PowerShell branch, explicit WSL branch and shared Job ownership instead of forbidding all WSL references."
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "TO_MODIFY",
+          "description": "Documents Phase4 authorities, immutable target semantics, provider-native WSL routing, warnings and native verification evidence."
+        }
+      ],
+      "summary": "Phase 4 completed. Added one immutable repository execution-target projection with machine default authority in instance-settings.json and optional per-repository override in runtime.json; effective target is derived at lease open and never persisted as a third authority. Native Windows preserves Phase 3 PowerShell/Win32 semantics. WSL requires an exact installed WSL2 distribution discovered via wsl.exe --list --verbose, resolves paths with provider-native wslpath plus in-distro pwd -P, validates Git, and derives cross-filesystem performance warnings. Foreground shell, durable managed execution and repository-bound local stdio MCPs all route through the captured target; remote HTTP MCP remains unchanged. Managed job state snapshots the target and legacy jobs default Native, preventing settings changes from migrating running jobs. WSL stdio forwards environment values through the process environment and exposes only variable names via WSLENV. Native Windows acceptance against DeveloperWSL proves deliberate Windows/WSL resolution, Linux cwd/kernel, local stdio env forwarding, managed execute_local routing, and Linux descendant cleanup through the existing Windows Job Object. Phase 4 testing also uncovered a pre-existing ReadDirectoryChangesW startup race; DirectoryEvents now performs an arm-readiness handshake and the formerly failing native test passes. Final verification: Linux Runner 109/109, setup 25/25, xtask 9/9, Windows full test binary build, Windows Clippy -D warnings, Phase3 platform/Vault regressions, cargo fmt --check, git diff --check, cargo xtask check, GitNexus blast-radius review, and verify_engineering declared proof complete. Phase 5 was not started.",
+      "completedAt": "2026-10-23T19:29:45.362Z"
+    },
+    {
+      "id": "a137814b-c743-411f-8a7d-6a5349315fda",
+      "name": "Phase 5 — Build WSL setup, readiness, recovery, and switching UX",
+      "description": "Implement the professional Settings flow for execution environment. States include WSL ready, installed-but-stopped, no distro, WSL not installed, WSL1 distro, update needed, restart-Windows-required, virtualization unavailable, and target dependency failure.",
+      "notes": "Never silently run wsl --shutdown because it is machine-global and may disrupt unrelated work.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "ce4ddeb4-c30c-43fb-996f-1f9a6057a2ca"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:28.893Z",
+      "updatedAt": "2026-10-23T20:47:41.322Z",
+      "implementationGuide": "If distro is merely stopped, start on demand without reboot. If WSL is absent, offer Install WSL via explicit elevation and resume after Windows reboot when required. If no distro exists, offer distro install then finish first-launch Linux user setup. Support WSL2 upgrade/update with explicit user action. Switching target applies to future runtime leases; with an active lease show Apply later or Reopen runtime, never restart the whole app/Agent just to change target. Running jobs remain on their original target.",
+      "verificationCriteria": "Every WSL readiness state has a clear status, primary action and recovery path; unnecessary restarts are absent; only OS-level WSL installation says Windows restart required; active jobs/leases are protected and the UI always shows the effective target and distro.",
+      "analysisResult": "Build Developer as a professional commercial Windows product. Appearance and UX are release criteria, not polish. Keep Agent/Runner native Windows and make repository execution target selectable between Windows PowerShell and WSL2 with professional detection, setup, distro selection, path correctness and no unnecessary app restart. Permanent Online and Desktop UI remain one product. Execute exactly one verified phase per user turn.",
+      "summary": "Phase 5 is complete against its verification criteria. Requirements compliance: machine and repository Windows/WSL2 selection use the existing Phase 4 authorities; the UI shows effective target, exact distro, active runtime target and running-job state; readiness/recovery covers ready, stopped, no distro, WSL absent, WSL1, update, restart-required, virtualization, explicit cannot-start, and repository/toolchain preflight failure. Technical quality: provider classification is centralized, stopped-distro inspection stays non-mutating, distro start failure is no longer conflated with missing Git, repeated Windows config saves use replace-existing platform semantics, and Reopen is gated by zero running jobs plus the tab actually owning the lease handle. Integration: owner routes, Edge forwarding, shared store/UI and immutable lease/job target capture remain consistent with Phase 4; no parallel state store or Phase 6 lifecycle work was introduced. Performance/scalability: readiness is on-demand and bounded by the existing WSL/provider calls, with no polling, cache, queue, supervisor or background distro launch. Verification passed: full Linux runner tests, Windows cross test compilation and clippy with -D warnings, UI TypeScript/Vite build, fmt/diff checks, cargo xtask check, and desktop/mobile rendered browser QA including the active-job Apply-later and non-owning-tab states; browser console had no errors/warnings. Repository search found no wsl --shutdown/--terminate switching path. The only Impeccable warning is pre-existing Plan CSS outside Phase 5. Residual limitation: native Windows WSL recovery commands were cross-compiled and state logic tested but not executed end-to-end on a physical Windows host in this Linux Runner session.",
+      "completedAt": "2026-10-23T20:47:41.320Z"
+    },
+    {
+      "id": "821658fa-425c-441f-86a2-d28c43227dde",
+      "name": "Phase 6 — Build Windows Agent lifecycle, IPC, cloudflared, and startup",
+      "description": "Create per-user Agent default, optional Windows Service, native cloudflared, startup-at-sign-in, secure local IPC, readiness/restart controls and Tunnel reconnect separation.",
+      "notes": "Host lifecycle stays independent of repository execution target.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "a137814b-c743-411f-8a7d-6a5349315fda"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:28.893Z",
+      "updatedAt": "2026-10-23T21:21:15.441Z",
+      "implementationGuide": "Closing UI must not stop Agent/jobs. Agent restart closes leases; Tunnel reconnect does not. Execution environment changes do neither by default.",
+      "verificationCriteria": "Agent lifecycle and durable jobs work across UI close/reopen, Tunnel reconnect and mixed Windows/WSL repository targets.",
+      "analysisResult": "Build Developer as a professional commercial Windows product. Appearance and UX are release criteria, not polish. Keep Agent/Runner native Windows and make repository execution target selectable between Windows PowerShell and WSL2 with professional detection, setup, distro selection, path correctness and no unnecessary app restart. Permanent Online and Desktop UI remain one product. Execute exactly one verified phase per user turn.",
+      "summary": "Phase 6 is complete at source/runtime level. The Windows Runner now has a per-user Agent lifecycle boundary with HKCU sign-in startup primitives, authenticated local named-pipe control using a DPAPI CurrentUser-protected bearer, Agent-owned native cloudflared in a dedicated kill-on-close Job Object, child-only Tunnel reconnect, explicit per-user Agent restart with old-PID barrier and lease-drop/durable-job preservation semantics, and an optional native SCM service host that does not self-register LocalSystem. Lifecycle remains independent from Windows/WSL repository execution targets and existing durable managed-job authority. Final verification passed full Linux Runner tests and clippy, fmt/diff checks, Windows x64 test compilation and clippy with -D warnings, cargo xtask check, GitNexus reindex/change review, and engineering evidence validation. No Phase 7 work was introduced. Residual limitations are explicit: the new Registry/named-pipe/SCM actions were not exercised end-to-end on a native Windows host in this Linux Runner session, and Windows ARM64 cross-check is blocked before project source because ring/aws-lc-sys require clang/clang-cl not installed on this host.",
+      "completedAt": "2026-10-23T21:21:15.438Z"
+    },
+    {
+      "id": "796cc8f9-98ce-4e95-a1b4-1253736d68c7",
+      "name": "Phase 7 — Implement shared connection health, recovery, and diagnostics",
+      "description": "Add one authoritative connection projection for Desktop and Online UI. Model Agent, Tunnel, Edge, end-to-end MCP, auth and network separately; derive Online, Connecting, Reconnecting, Degraded, Local only, Offline, Needs attention and Not configured. Integrate cloudflared/provider-native status, metrics and connectivity pre-checks.",
+      "notes": "Execution target state is separate from remote connection health but must be visible when diagnosing failures.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "821658fa-425c-441f-86a2-d28c43227dde"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:46.851Z",
+      "updatedAt": "2026-10-23T22:13:39.211Z",
+      "implementationGuide": "Prefer provider-native retry/fallback. Developer observes retry state and exposes supported Retry/Reconnect/Diagnose actions without a competing retry scheduler.",
+      "verificationCriteria": "Desktop and Online callers receive the same normalized health semantics; diagnostics distinguish host, tunnel, edge, E2E and runtime-target failures without leaking secrets.",
+      "analysisResult": "Continue the corrected 12-phase roadmap. Visual quality is an explicit release gate. Execution environment is selectable Windows PowerShell vs WSL2 with native Windows Agent authority and repository-level runtime binding. Execute exactly one fully verified phase per user turn.",
+      "summary": "Phase 7 is complete. Added one read-only normalized connection-health projection with explicit Online/Connecting/Reconnecting/Degraded/Local only/Offline/Needs attention/Not configured semantics and separate Agent, Tunnel, Edge, end-to-end MCP, auth, network, and runtime-target diagnostic layers. The protected Online owner route combines sanitized Cloudflare Tunnel state/connections, authenticated MCP server/discover probe, and existing execution-environment context without persisting health or adding polling/retry/cache authorities. Runtime target failures remain diagnostic only and cannot redefine remote connection health; successful E2E evidence survives provider-observability loss, while conflicting evidence becomes Degraded. Retry only repeats the observation; native Tunnel reconnect is advertised only when a local Agent caller actually has that host capability. Shared UI now renders human-readable connection summary in Settings and layered diagnostics in Runner diagnostics. Deprecated Cloudflare is_pending_reconnect evidence was removed. Verification passed focused bundled Phase 7 Node tests, Edge/UI TypeScript, Vite build, full Runner tests and clippy, fmt/diff checks, cargo xtask check, GitNexus reindex/impact review, and engineering evidence validation. Rendered Chrome QA passed desktop and emulated 390x844 with no horizontal overflow and no console warnings/errors; Diagnose interaction exposed all layers. Generic bundling of all historical Edge tests is not a valid Node harness because some existing worker tests import the Cloudflare virtual module cloudflare:workers; provider-aware xtask still passes. Phase 8 was not started.",
+      "completedAt": "2026-10-23T22:13:39.209Z"
+    },
+    {
+      "id": "08d9f559-6b4d-4e9d-9299-0fdda21d4805",
+      "name": "Phase 8 — Complete MCP and Skill capability lifecycle management",
+      "description": "Preserve Skills lifecycle and add owner-backed MCP lifecycle parity: add/create, validate/test, edit, enable/disable per repository, defaults, credential references, readiness and remove where ownership permits. Local stdio MCP configuration must declare how it binds to the repository execution target.",
+      "notes": "Current UI can manage Skills but only observe MCP inventory/readiness; this phase closes that product gap.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "796cc8f9-98ce-4e95-a1b4-1253736d68c7"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:46.851Z",
+      "updatedAt": "2026-10-23T22:48:09.188Z",
+      "implementationGuide": "Keep server definitions Runner-scoped and project membership project-scoped. Repository-bound local commands run in the selected Windows/WSL target unless explicitly host-bound; remote HTTP MCPs remain target-independent. Existing leases stay immutable until reopen.",
+      "verificationCriteria": "Owner-managed MCPs support complete lifecycle without hand-editing runtime.json; target-bound MCPs preflight correctly on Windows and WSL; protected/system providers enforce ownership rules.",
+      "analysisResult": "Continue the corrected 12-phase roadmap. Visual quality is an explicit release gate. Execution environment is selectable Windows PowerShell vs WSL2 with native Windows Agent authority and repository-level runtime binding. Execute exactly one fully verified phase per user turn.",
+      "summary": "Phase 8 complete. MCP lifecycle parity now uses runtime.json as the sole authority: owner-managed add/edit/test/enable/disable/future-default/remove; release-managed and legacy unmanaged definitions are protected from implicit takeover; repository/host/remote execution bindings are explicit for managed definitions while legacy behavior stays compatible; live test reuses the actual start_child/Vault transport path and persists no health state; owner inventory exposes safe names/credential references only and sanitizes legacy remote URLs; open leases remain immutable and changes apply to future leases. The shared Capabilities UI now provides these controls alongside the existing Skills lifecycle. Final verification: Linux repository-runner 126/126 and clippy -D warnings; fresh nonincremental Windows x64 no-run tests, clippy -D warnings, and release build; UI TypeScript/Vite, Edge TypeScript, cargo xtask check, git diff --check; GitNexus reindexed and focused call-path review completed; engineering evidence checker declared proof complete. Per the caller availability constraint, the verified Windows x64 binary was staged side-by-side at C:\\Users\\arsha\\AppData\\Local\\DeveloperPreview with slug mcp-dev-preview, listener 127.0.0.1:57721, unique pipe/startup/service identities, no tunnel token, and no automatic startup/service activation. Production mcp-dev remained reachable and Tunnel healthy after staging. Native Windows preview activation could not be executed in this session because WSL Windows interop is unavailable, so no live/production-ready claim is made.",
+      "completedAt": "2026-10-23T22:48:09.185Z"
+    },
+    {
+      "id": "445107ff-d42a-42cf-9c7c-6ca3528a933f",
+      "name": "Phase 9 — Add network and proxy settings",
+      "description": "Implement Settings > Network & Proxy with System, Direct and Manual modes for Developer HTTP/control-plane traffic, secure proxy credentials, bypass rules and Test connection. Expose only provider-supported Tunnel controls.",
+      "notes": "Do not claim generic HTTP proxy routing for cloudflared unless provider support is proven.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "08d9f559-6b4d-4e9d-9299-0fdda21d4805"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:46.851Z",
+      "updatedAt": "2026-10-24T01:50:23.524Z",
+      "implementationGuide": "Clarify app HTTP traffic vs Cloudflare Tunnel transport. Local Desktop owns machine-network mutation; Online UI is read-only for lockout-sensitive settings. WSL runtime networking must be diagnosed separately when relevant and may inherit Windows proxy behavior through supported WSL mechanisms rather than a bespoke proxy tunnel.",
+      "verificationCriteria": "Proxy modes behave distinctly, credentials never leak, test results are layer-specific, and Windows vs WSL network failures are distinguishable.",
+      "analysisResult": "Continue the corrected 12-phase roadmap. Visual quality is an explicit release gate. Execution environment is selectable Windows PowerShell vs WSL2 with native Windows Agent authority and repository-level runtime binding. Execute exactly one fully verified phase per user turn.",
+      "summary": "Phase 9 کامل و روی source فعلی verify شد: سه mode شبکه متمایز و رفتار proxy واقعی تست شد، credentialها در Vault/DPAPI و خارج از config/output ماندند، Online فقط read/test است و mutation محلی Agent IPC است، WSL و Tunnel لایه‌های مستقل دارند، همه gateهای Linux/UI/Edge/xtask/Windows سبز شدند، GitNexus current و impact بررسی شد، و فقط Developer Preview مستقل با binary و manifest Phase 9 به‌روزرسانی شد بدون cutover یا mutation روی production.",
+      "completedAt": "2026-10-24T01:50:23.522Z"
+    },
+    {
+      "id": "96dc49d1-c33a-4a56-b17d-d45bd4077f3f",
+      "name": "Phase 10 — Redesign the shared commercial UI and information architecture",
+      "description": "Replace the current admin/debug-oriented presentation with the shared professional UI for Online and Desktop. Implement Home, Repositories, Capabilities, Learnings, Connection, Settings and Help & diagnostics; redesign repository views, Settings taxonomy, notifications, status surfaces, responsive navigation, search and progressive disclosure. Runtime settings include a polished Execution environment card with Windows/WSL choice, effective target, distro selector, readiness and guided setup/recovery.",
+      "notes": "Phase 10 implemented the shared Quiet Native Workbench shell without changing backend authorities. Final IA: Home, Repositories, Capabilities, Learnings, Connection, Settings, Help & diagnostics; repository IA: Overview, Plan, Activity, Runs, Settings. Settings is searchable/grouped with progressive disclosure. Responsive drawer is inert/aria-hidden while closed, focuses active destination when opened, closes on Escape and restores focus. QA: 1440x1000 desktop and exact 390x844 mobile, no horizontal overflow, RTL/LTR, system dark/light, repository detail, Settings search. Mobile Lighthouse accessibility 100 and best-practices 100; Chrome trace LCP ~224ms, CLS 0.00. Final strict UI tsc + Vite build, cargo fmt --check, git diff --check and cargo xtask check pass. GitNexus current; detect_changes completed; shared navigate remains the single high-fan-in routing authority. Production Developer and separate Windows Preview were not mutated; Phase 11 was not started.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "445107ff-d42a-42cf-9c7c-6ca3528a933f"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:46.851Z",
+      "updatedAt": "2026-10-24T02:07:59.128Z",
+      "implementationGuide": "Treat current UI as behavior evidence only. Use Fluent-adjacent hierarchy, Segoe UI Variable, coherent iconography, disciplined spacing/density, system/dark theme, subtle motion, high-quality empty/loading/error states and no generic admin-table look. Demote technical hashes/logs/raw JSON. Show current environment context wherever it materially affects actions. Use SettingsCards/expanders patterns conceptually without fake-native web chrome.",
+      "verificationCriteria": "Desktop-width and narrow/mobile rendered surfaces pass commercial visual review; active location and primary action are obvious; Settings are searchable and grouped; execution-environment flow is understandable without docs; WCAG 2.2, keyboard/focus, RTL/LTR, reflow, dark/system theme and performance checks pass; no current admin-style visual weakness is carried forward.",
+      "analysisResult": "Continue the corrected 12-phase roadmap. Visual quality is an explicit release gate. Execution environment is selectable Windows PowerShell vs WSL2 with native Windows Agent authority and repository-level runtime binding. Execute exactly one fully verified phase per user turn.",
+      "relatedFiles": [
+        {
+          "path": "ui/src/components/Navigation.tsx",
+          "type": "CREATE",
+          "description": "Shared seven-destination product navigation and responsive drawer semantics."
+        },
+        {
+          "path": "ui/src/design/primitives/Icon.tsx",
+          "type": "CREATE",
+          "description": "Shared authored product icon vocabulary."
+        },
+        {
+          "path": "ui/src/design/commercial.css",
+          "type": "CREATE",
+          "description": "Phase 10 commercial shell tokens, responsive layout, dark/RTL/accessibility styling."
+        },
+        {
+          "path": "ui/src/app/App.tsx",
+          "type": "TO_MODIFY",
+          "description": "Responsive shell/drawer lifecycle and focus management."
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Shared navigation destinations/default and existing authority loading."
+        },
+        {
+          "path": "ui/src/components/Header.tsx",
+          "type": "TO_MODIFY",
+          "description": "Quiet contextual top bar."
+        },
+        {
+          "path": "ui/src/components/Notifications.tsx",
+          "type": "TO_MODIFY",
+          "description": "Product notification region."
+        },
+        {
+          "path": "ui/src/pages/ManagePage.tsx",
+          "type": "TO_MODIFY",
+          "description": "Global and repository information architecture, searchable Settings and progressive diagnostics."
+        },
+        {
+          "path": "ui/index.html",
+          "type": "TO_MODIFY",
+          "description": "Developer title, product favicon and system theme metadata."
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "TO_MODIFY",
+          "description": "Phase 10 realized architecture and authority boundary."
+        },
+        {
+          "path": "DESIGN.md",
+          "type": "TO_MODIFY",
+          "description": "Captured realized Phase 10 design tokens."
+        },
+        {
+          "path": "xtask/src/gates.rs",
+          "type": "TO_MODIFY",
+          "description": "Architecture oracle updated to inspect the new Navigation component instead of obsolete inline navigation strings."
+        }
+      ],
+      "summary": "Phase 10 completed the shared Quiet Native Workbench commercial shell and exact global/repository information architecture without changing backend authorities. Settings is searchable/grouped with progressive disclosure; Home, Connection, Help and repository views are human-first; responsive drawer, keyboard/focus, RTL/LTR, system dark/light and 390px reflow were rendered and verified. Mobile Lighthouse accessibility and best-practices scored 100; Chrome trace observed LCP about 224ms and CLS 0.00. Final strict UI build, cargo fmt, git diff, cargo xtask architecture/workspace gates, GitNexus current graph/detect_changes and verify_engineering all pass. The architecture oracle was correctly updated for the new Navigation component rather than adding dead compatibility code. Production Developer/Preview were not mutated and Phase 11 was not started.",
+      "completedAt": "2026-10-24T02:07:59.125Z"
+    },
+    {
+      "id": "0ffb41c6-da85-4126-a083-e47add10431a",
+      "name": "Phase 11 — Build WinUI 3 desktop shell and Windows integrations",
+      "description": "Create the native Windows shell around shared UI assets: WinUI 3, native title/window behavior, WebView2 packaged content, secure bridge, tray, single-instance activation, notifications, theme/lifecycle handling, folder picker and offline-local usability.",
+      "notes": "Phase 11 is source-complete: native WinUI 3/Desktop source wraps the shared Phase 10 UI, with per-instance WebView2 state, custom title/window behavior, single-instance activation, tray, notifications, theme sync, folder picker, exact current-instance loopback relay, and an allowlisted WebView bridge into the existing DPAPI-authenticated Agent IPC. No second backend/settings/health/runtime/credential authority was introduced. Desktop local health preserves the Phase 7 vocabulary without falsely claiming Online when only local cloudflared evidence exists. Windows/WSL picker preserves exact selected path and distro context; Runner remains the path-translation authority. Application proxy mutation supports a non-persisted preserve_manual flag so System/Direct/Manual mode switching retains the private manual profile/Vault secret without reflecting credentials. Central GitHub Worker secret stays Online-owned. Provider pins were verified current: Windows App SDK 2.5.1 and WebView2 SDK 1.0.4258.31; mapped origin is developer.invalid following WebView2 guidance to avoid .local delay. Final UI build, full Runner tests/clippy, x86_64-pc-windows-gnu Runner compile/clippy, fmt/xtask/diff gates, native XML/source oracles, rendered bridge QA, GitNexus and verify_engineering are green. Current environment has no dotnet/MSBuild/PowerShell/cmd interop, so no native WinUI binary/package/live claim is made; real Windows build/install/signing acceptance remains Phase 12. Production Developer and Developer Preview were not mutated; Phase 12 was not started.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "96dc49d1-c33a-4a56-b17d-d45bd4077f3f"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:46.851Z",
+      "updatedAt": "2026-10-24T02:37:12.309Z",
+      "implementationGuide": "DesktopTransport talks to native Agent via IPC. Native shell must reinforce, not duplicate, shared navigation. Add repository folder picking that understands Windows paths and WSL locations/distro context.",
+      "verificationCriteria": "Desktop behaves like a conventional polished Windows app; shared UI and native shell are visibly coherent; Windows and WSL repositories can be selected/configured without path confusion.",
+      "analysisResult": "Continue the corrected 12-phase roadmap. Visual quality is an explicit release gate. Execution environment is selectable Windows PowerShell vs WSL2 with native Windows Agent authority and repository-level runtime binding. Execute exactly one fully verified phase per user turn.",
+      "relatedFiles": [
+        {
+          "path": "desktop/Developer.Desktop/Developer.Desktop.csproj",
+          "type": "CREATE",
+          "description": "Unpackaged WinUI 3 project with current stable Windows App SDK/WebView2 pins, x64/ARM64 and packaged shared UI content."
+        },
+        {
+          "path": "desktop/Developer.Desktop/Program.cs",
+          "type": "CREATE",
+          "description": "Per-instance single-instance AppInstance startup and native app launch."
+        },
+        {
+          "path": "desktop/Developer.Desktop/MainWindow.xaml",
+          "type": "CREATE",
+          "description": "Native titlebar/WebView2/error shell."
+        },
+        {
+          "path": "desktop/Developer.Desktop/MainWindow.xaml.cs",
+          "type": "CREATE",
+          "description": "Native window lifecycle, Mica/titlebar, WebView2 profile, tray close behavior, theme and FolderPicker."
+        },
+        {
+          "path": "desktop/Developer.Desktop/DesktopConfiguration.cs",
+          "type": "CREATE",
+          "description": "Per-instance config and loopback-only listener validation."
+        },
+        {
+          "path": "desktop/Developer.Desktop/AgentControlClient.cs",
+          "type": "CREATE",
+          "description": "Existing DPAPI-authenticated per-instance Agent named-pipe client."
+        },
+        {
+          "path": "desktop/Developer.Desktop/LocalOwnerTransport.cs",
+          "type": "CREATE",
+          "description": "Exact current-instance owner/MCP relay and developer.invalid mapped local origin."
+        },
+        {
+          "path": "desktop/Developer.Desktop/DesktopBridge.cs",
+          "type": "CREATE",
+          "description": "Versioned origin-validated allowlisted native WebView bridge."
+        },
+        {
+          "path": "desktop/Developer.Desktop/TrayController.cs",
+          "type": "CREATE",
+          "description": "Native tray/open/reconnect/exit behavior."
+        },
+        {
+          "path": "ui/src/app/desktop.ts",
+          "type": "CREATE",
+          "description": "Shared UI Desktop bridge adapter."
+        },
+        {
+          "path": "ui/src/app/theme.ts",
+          "type": "CREATE",
+          "description": "System/light/dark shared theme state with native sync."
+        },
+        {
+          "path": "ui/src/features/machine/DesktopHostPanel.tsx",
+          "type": "CREATE",
+          "description": "Desktop-only local Agent lifecycle and notification surface."
+        },
+        {
+          "path": "runner/src/network.rs",
+          "type": "TO_MODIFY",
+          "description": "Backward-compatible preserve_manual mutation semantics and focused tests."
+        },
+        {
+          "path": "ui/src/api/connection.ts",
+          "type": "TO_MODIFY",
+          "description": "Desktop local connection projection using existing Phase 7 vocabulary."
+        },
+        {
+          "path": "ui/src/features/machine/ConnectionHealthPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Desktop local health/reconnect behavior while Online route remains unchanged."
+        },
+        {
+          "path": "ui/src/features/machine/NetworkProxyPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Desktop-local proxy mutation UI over existing Agent authority."
+        },
+        {
+          "path": "ui/src/features/machine/GitHubTokenPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Explicit Online-owned GitHub credential boundary on Desktop."
+        },
+        {
+          "path": "ui/src/features/workspace/WorkspacePanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Native Windows/WSL folder picker integration with exact path preservation."
+        },
+        {
+          "path": "ui/src/pages/ManagePage.tsx",
+          "type": "TO_MODIFY",
+          "description": "Native host panel and shared theme controls inside existing IA."
+        },
+        {
+          "path": "ui/src/index.tsx",
+          "type": "TO_MODIFY",
+          "description": "Theme initialization before shared UI render."
+        },
+        {
+          "path": "ui/src/design/commercial.css",
+          "type": "TO_MODIFY",
+          "description": "Explicit theme overrides and Desktop-native form layout."
+        },
+        {
+          "path": "ui/src/design/primitives/TextInput.tsx",
+          "type": "TO_MODIFY",
+          "description": "Password/autocomplete support for local proxy credential entry."
+        },
+        {
+          "path": "xtask/src/gates.rs",
+          "type": "TO_MODIFY",
+          "description": "Phase 11 native shell/bridge architecture oracle."
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "TO_MODIFY",
+          "description": "Phase 11 realized authority and native verification boundary."
+        },
+        {
+          "path": "DESIGN.md",
+          "type": "TO_MODIFY",
+          "description": "Native Desktop realization of the Quiet Native Workbench."
+        },
+        {
+          "path": "docs/native-integration-decision.md",
+          "type": "TO_MODIFY",
+          "description": "Desktop host boundary and no-second-backend decision."
+        }
+      ],
+      "summary": "Phase 11 is source-complete. A native WinUI 3 Desktop shell now wraps the Phase 10 shared UI with custom native window/title behavior, per-instance WebView2 state, single-instance activation, tray/notifications/theme/folder picker, an exact-instance loopback owner/MCP relay, and a versioned origin-validated allowlisted bridge into the existing DPAPI-authenticated Agent IPC. Desktop adds local Agent/Tunnel lifecycle, proxy mutation, notifications and Windows/WSL folder selection inside the existing shared surfaces without creating a second navigation or state authority. Proxy mode switching can preserve the private manual profile/Vault secret without reflecting credentials, and central GitHub credential authority remains Online-only. Current stable provider pins were verified (Windows App SDK 2.5.1, WebView2 1.0.4258.31), with developer.invalid selected for the mapped local origin. Final shared UI build, full Runner tests/clippy, Windows-target Rust compile/clippy, fmt/xtask/diff gates, native source oracles, rendered bridge QA, GitNexus and verify_engineering all pass. The explicit remaining limitation is environmental: no dotnet/MSBuild/Windows interop is available here, so Phase 11 does not claim a compiled/launched WinUI package; real Windows build/install/signing acceptance remains Phase 12. Production Developer and the isolated Developer Preview were not mutated, and Phase 12 was not started.",
+      "completedAt": "2026-10-24T02:37:12.307Z"
+    },
+    {
+      "id": "848f9334-f697-4f95-978a-a3b72af3026d",
+      "name": "Phase 12 — Build installer, onboarding, release lifecycle, and acceptance",
+      "description": "Build Windows installation, first-run/on-demand Cloudflare onboarding, signed x64/ARM64 artifacts, update/uninstall lifecycle and final commercial acceptance. Installer installs software only; product onboarding handles network, Cloudflare, Runtime execution environment readiness and optional WSL setup where selected.",
+      "notes": "Historical umbrella only. Current concrete closure path additionally includes QA1 agile verification, LIVE1 resilient Activity, UX1 Active work/repository IA, and COMP1 updateable component lifecycle. Do not create parallel umbrella implementations.",
+      "status": "in_progress",
+      "dependencies": [
+        {
+          "taskId": "0ffb41c6-da85-4126-a083-e47add10431a"
+        }
+      ],
+      "createdAt": "2026-10-23T17:04:46.851Z",
+      "updatedAt": "2026-10-24T23:08:38.623Z",
+      "implementationGuide": "If user selects WSL and WSL is absent, guide explicit elevation/install/reboot/resume inside product onboarding; do not make WSL mandatory for Windows mode. Verify reboot continuation, mixed target repositories, update safety, uninstall preservation, diagnostics redaction and permanent Online UI parity.",
+      "verificationCriteria": "Fresh Windows user can complete setup without WSL, optionally enable WSL through a guided resumable flow, and switch repository targets safely. Signed release passes install/update/uninstall, visual/UX acceptance, connection/capability matrices, accessibility and live Cloudflare/MCP verification.",
+      "analysisResult": "Continue the corrected 12-phase roadmap. Visual quality is an explicit release gate. Execution environment is selectable Windows PowerShell vs WSL2 with native Windows Agent authority and repository-level runtime binding. Execute exactly one fully verified phase per user turn."
+    },
+    {
+      "id": "71025738-e191-4a63-89b1-4329a03cc78d",
+      "name": "T1 — Verify long-running MCP Tasks signaling and safe fallback",
+      "description": "Verify the real OpenAI/ChatGPT -> Developer MCP handshake for long-running managed_execution. Confirm whether client capabilities advertise MCP Tasks. Ensure managed_execution run projects to resultType=task only when negotiated, tasks/get and tasks/cancel project the existing host_job authority, terminal command completion/failure is observable, and the non-Tasks fallback releases the model immediately without inventing a proprietary push protocol. Do not add polling/retry layers without demonstrated need.",
+      "notes": "Rapid-development rule: no broad suite, packaging, download, or release rebuild. Preserve host_job as the single execution state authority.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-24T19:53:27.907Z",
+      "updatedAt": "2026-10-24T20:01:06.476Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/mcp_server.rs",
+          "type": "TO_MODIFY",
+          "description": "MCP task negotiation and task projection"
+        },
+        {
+          "path": "runner/src/host_job.rs",
+          "type": "REFERENCE",
+          "description": "Durable managed job state authority"
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "REFERENCE",
+          "description": "manage_execution result projection"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "Public result contract"
+        }
+      ],
+      "implementationGuide": "Inspect current rmcp 3.5.0 task support and mcp_server call_tool branch. Add minimal diagnostic/acceptance evidence for client capabilities if missing. Exercise a short managed job through both Tasks-capable and non-Tasks test clients. Fix only the smallest signaling/projection defect found. Use focused tests only.",
+      "verificationCriteria": "Focused tests prove Tasks-capable clients receive a task handle and terminal tasks/get result; non-Tasks clients receive the existing immediate running result without blocking; a command failure is represented according to existing transport/result semantics; no duplicate execution state machine or proprietary push protocol is introduced.",
+      "analysisResult": "Windows Desktop release blockers requested by the owner. Fast-development policy: execute one task per turn, evidence first, smallest complete change, focused verification only; no repeated broad gates/downloads/package rebuilds until final acceptance. Preserve Developer/mcp-dev production until desktop is accepted.",
+      "summary": "T1 completed with standards-native MCP Tasks projection gated strictly by negotiated client capability, existing host_job retained as the only durable execution-state authority, tasks/get and cancellation mapped to that authority, and immediate non-Tasks fallback preserved without proprietary push or duplicate polling state. Focused repository-runner tests cover Tasks-capable run, non-Tasks fallback, successful terminal completion, command failure, and interruption/cancellation: 4 passed, 0 failed. git diff --check passed. Current public OpenAI plugin documentation does not explicitly promise MCP Tasks negotiation, so runtime host support is intentionally treated as external capability; the implementation is safe in either mode and final deployed-host observation remains part of release acceptance.",
+      "completedAt": "2026-10-24T20:01:06.471Z"
+    },
+    {
+      "id": "f07f6659-9a46-4390-bfda-95ac601be019",
+      "name": "T2 — Add Desktop Credential Center for GitHub and Cloudflare",
+      "description": "Make GitHub token, Cloudflare API token, and Cloudflare Tunnel token fully owner-manageable from Desktop UI. Values remain securely stored with DPAPI/Vault authority but are masked by default and can be revealed, copied, replaced, and validated. Show Cloudflare Account ID, Zone ID/name, Tunnel ID/name, Worker script, public URL, Runner URL, and local listen endpoint. ENV must not be credential authority.",
+      "notes": "Implemented Desktop Credential Center without a second credential store. Cloudflare API and Tunnel tokens remain in the existing DPAPI files; Desktop reveals them owner-only and replacements are committed through the existing Agent remote_access_apply transaction. GitHub remains the single central Worker GITHUB_TOKEN secret; Desktop reads it through the existing machine endpoint and replaces the exact Worker secret through Cloudflare API using the already-stored Cloudflare API credential. UI provides masked-by-default Reveal, Copy, Validate, Replace controls and shows Account/Zone/Worker/Tunnel/Public URL/Runner URL/local listen/slug metadata. Verification: WSL TypeScript check passed using installed node_modules/typescript directly (zero download); Desktop x64 focused compile job fd65a4db9d804e0fa0295f51ba1699ec succeeded with 0 warnings/0 errors; runtime non-secret probe confirmed current Cloudflare API token valid (HTTP 200), current Tunnel token structure/Tunnel ID valid, GitHub machine endpoint reachable (HTTP 200) with no GitHub token currently configured, so UI correctly reports Missing. git diff --check passed. No package/release rebuild performed.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-24T19:53:27.907Z",
+      "updatedAt": "2026-10-24T20:22:29.132Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/machine/CloudflareOnboardingPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Cloudflare credential UI"
+        },
+        {
+          "path": "ui/src/features/machine/GitHubTokenPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "GitHub credential UI"
+        },
+        {
+          "path": "desktop/Developer.Desktop/DesktopBridge.cs",
+          "type": "TO_MODIFY",
+          "description": "Owner credential bridge"
+        },
+        {
+          "path": "desktop/Developer.Desktop/CloudflareOnboardingClient.cs",
+          "type": "TO_MODIFY",
+          "description": "Cloudflare secret handling"
+        }
+      ],
+      "implementationGuide": "Extend Desktop bridge/Agent credential surfaces using existing DPAPI/Vault mechanisms. Reuse current Cloudflare onboarding and capability credential APIs. Add owner-only UI controls with explicit reveal/copy/replace/validate actions and clear saved/missing/invalid states.",
+      "verificationCriteria": "Desktop owner can view masked state, reveal, copy, replace and validate all three tokens; provider/account metadata is visible; secrets remain DPAPI/Vault protected at rest and are not moved to ENV authority.",
+      "analysisResult": "Windows Desktop release blockers requested by the owner. Fast-development policy: execute one task per turn, evidence first, smallest complete change, focused verification only; no repeated broad gates/downloads/package rebuilds until final acceptance. Preserve Developer/mcp-dev production until desktop is accepted.",
+      "summary": "Desktop Credential Center is implemented with the requested owner controls and existing authorities. GitHub remains the single Worker secret; Cloudflare API/Tunnel remain DPAPI-protected. Reveal, copy, replace and validation flows are present; provider metadata is visible. Focused TypeScript and Desktop x64 compilation passed, runtime credential probes matched expected current state, and no duplicate store, ENV authority, package rebuild or download was introduced.",
+      "completedAt": "2026-10-24T20:22:29.127Z"
+    },
+    {
+      "id": "17e6b111-edf5-4d75-84de-935b12ce73ae",
+      "name": "T3 — Polish live professional connection health",
+      "description": "Upgrade the existing multi-layer Connection health UI into a professional live status surface. Preserve Agent/Tunnel/Edge/End-to-end MCP/Auth/Network/Runtime layers and overall Online/Degraded/Offline states. Add automatic or event-driven refresh, last-checked time, useful uptime/connection details, credential health, and concise remediation actions without redesigning the whole UI.",
+      "notes": "Implemented T3 live professional connection health without adding a second remote-health authority. Desktop now obtains the same Edge deriveConnectionHealth projection through an authenticated read-only /r/<slug>/connection-machine route using the already-installed Cloudflare API credential via the Agent. The Agent transports that snapshot over existing authenticated local IPC and uses network::client_builder so current app proxy settings remain authoritative. Only when remote access is explicitly not_configured does Desktop use a minimal local-only fallback; configured remote outages retain the last known Edge snapshot and surface refresh failure instead of being misclassified. Store now records connectionHealthCheckedAt, supports background refresh without UI flicker, and preserves the previous snapshot on refresh failure. ConnectionHealthPanel refreshes every 30s only while visible plus focus/online/visibility events, shows last checked time, tunnel connection count, MCP HTTP status, Cloudflare observability, Desktop credential presence, all existing Agent/Tunnel/Edge/MCP/Auth/Network/Runtime layers, and concise Settings/Diagnostics/Reconnect remediation. No transport retry scheduler was introduced. Verification: UI and Edge TypeScript typechecks passed using installed node_modules directly; focused Edge health/boundary tests 7/7 passed using existing esbuild with temporary outputs on D:; Rust control wire-name test passed after disabling incremental compilation for UNC; Desktop x64 source compile job df9216e7e2d549678426d51443aa65a1 succeeded; git diff --check passed. No downloads, package rebuilds, or production deployment performed.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-24T19:53:27.907Z",
+      "updatedAt": "2026-10-24T20:33:42.282Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/machine/ConnectionHealthPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Primary connection health UI"
+        },
+        {
+          "path": "ui/src/features/machine/DesktopHostPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Local Agent/Tunnel details"
+        },
+        {
+          "path": "runner/src/connection.rs",
+          "type": "REFERENCE",
+          "description": "Connection health authority if present"
+        }
+      ],
+      "implementationGuide": "Reuse the existing ConnectionHealthPanel/store projection and Desktop Agent status. Prefer event/provider-native updates where already available; otherwise use the smallest justified refresh mechanism. Keep one connection-health authority.",
+      "verificationCriteria": "UI updates connection state without requiring manual refresh for normal transitions, shows last checked and meaningful details, retains all current health layers, and presents accurate remediation for degraded/offline states.",
+      "analysisResult": "Windows Desktop release blockers requested by the owner. Fast-development policy: execute one task per turn, evidence first, smallest complete change, focused verification only; no repeated broad gates/downloads/package rebuilds until final acceptance. Preserve Developer/mcp-dev production until desktop is accepted.",
+      "summary": "T3 is complete. Desktop now consumes the same Edge connection-health authority through a credential-authenticated machine-read route, retains Local-only fallback only when remote access is explicitly not configured, refreshes live without a retry scheduler, preserves stale snapshots on transient refresh failure, shows last checked/evidence/credential health, and provides concise remediation while retaining all seven health layers. Focused Edge tests passed 7/7, UI and Edge typechecks passed, Rust control contract passed, Desktop x64 compile passed, and diff check passed with no downloads or release rebuild.",
+      "completedAt": "2026-10-24T20:33:42.278Z"
+    },
+    {
+      "id": "65fb0677-b55c-4b6b-8574-d5f2c72421af",
+      "name": "T4 — Prove repeatable fresh-machine Windows installation",
+      "description": "Prove the Windows Desktop release installs cleanly on a fresh compatible Windows machine with minimal interaction. Decide the final standard artifact surface: prefer native signed MSIXBundle/AppInstaller unless a single EXE is a hard product requirement that justifies a bootstrapper. Verify packaged product-critical runtimes work without development toolchains and only missing prerequisites are installed.",
+      "notes": "T4 evidence completed 2026-10-25 with no T1/T2/T3 reruns, no broad gate, no rebuild, and no network download. Final standard Windows distribution surface remains native signed MSIXBundle + AppInstaller; no wrapper EXE is justified. Reused existing signed Preview artifact C:\\Users\\arsha\\AppData\\Local\\DeveloperBuild\\preview-source-final-20.5.3.5\\dist\\windows\\Developer-20.5.3-Preview.msixbundle (SHA256 6862ceb4d76a882793447b6330fa36adb716ac79fe58da9a370003f4850d8f4a, Authenticode Valid, signer CN=Developer Preview) and its existing package staging cache. Fresh-user registration proof: managed job 5dc0c69c31644ae1b93e68c6d6b5afaf created a temporary local Windows user, trusted only the Preview test certificate in that user's CurrentUser store, installed the same staged bundle via Add-AppxPackage, and observed Developer.Preview_20.5.3.5_x64__drdw6atqg410j plus Desktop, repository-runner, Browser, Node, Git, cloudflared, WebView2 bootstrapper, and WSL node/mcpls payloads. PATH was reduced to Windows system locations and node/git/cargo/rustc/dotnet were all absent. The temporary user/profile was deleted after the proof. Clean first-launch proof: managed job 98997b3014464e18a8dbd4e545fcb5d7 backed up both DeveloperDesktop logical state and the AppX LocalCache overlay, launched the installed Preview through normal shell:AppsFolder activation, and proved fresh install.json creation in the physical AppX overlay, slug desktop, listener 127.0.0.1:57722, packaged repository-runner PID equal to listener owner, and WebView2 profile creation. It then executed a real headless packaged-Chrome DOM smoke (Chrome 156.0.8078.47), packaged Node v24.18.1, Git 2.56.0.windows.3, and cloudflared 2026.8.1+developer.proxy1 under the system-only PATH; installed critical payload SHA256 values matched the existing package staging payload. Existing source evidence in WebView2RuntimeBootstrapper confirms compatible system WebView2 is reused and packaged MicrosoftEdgeWebview2Setup.exe is invoked only when unavailable. Windows execution remains the default PowerShell target by runner execution-target authority; optional WSL is not required for Windows startup, and prior completed Phase 4 native Windows acceptance already proved deliberate Windows/WSL2 target selection and WSL execution, so it was intentionally not rerun. Both logical and physical Preview state layers were restored after acceptance. Production preservation is exact: Developer_20.5.3.4_x64__1b7q5sa4bwdpa remained installed and 127.0.0.1:57720 remained listening before and after; mcp-dev lease stayed active. Worktree is unchanged from T4 entry (main@bc74158, 110 status entries = 63 tracked changes + 47 untracked), with no reset/clean/stash. The existing Preview AppInstaller intentionally contains desktop.invalid test URIs; generating final real distribution URIs and a final post-T2/T3 release artifact belongs to T6, not T4.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-24T19:53:27.907Z",
+      "updatedAt": "2026-10-24T21:02:40.840Z",
+      "relatedFiles": [
+        {
+          "path": "desktop/packaging/Build-WindowsRelease.ps1",
+          "type": "REFERENCE",
+          "description": "Windows release package"
+        },
+        {
+          "path": "desktop/packaging/AppxManifest.xml.in",
+          "type": "REFERENCE",
+          "description": "MSIX manifest"
+        },
+        {
+          "path": "desktop/Developer.Desktop/WebView2RuntimeBootstrapper.cs",
+          "type": "REFERENCE",
+          "description": "System prerequisite reuse"
+        }
+      ],
+      "implementationGuide": "Audit current package contents and bootstrap behavior. Create a focused fresh-machine acceptance procedure and automate only what is necessary. Reuse installed WebView2 when compatible; packaged Node/Chrome/Git/cloudflared remain deterministic product-owned runtimes unless evidence supports safe reuse.",
+      "verificationCriteria": "Documented/automated acceptance proves install, first launch, local Agent, packaged Browser, PowerShell target and optional WSL target on a fresh compatible machine without requiring Node/Git/Rust/.NET SDK development installs; existing compatible prerequisites are reused.",
+      "analysisResult": "Windows Desktop release blockers requested by the owner. Fast-development policy: execute one task per turn, evidence first, smallest complete change, focused verification only; no repeated broad gates/downloads/package rebuilds until final acceptance. Preserve Developer/mcp-dev production until desktop is accepted.",
+      "summary": "T4 is complete with repeatable evidence using the existing signed Preview MSIXBundle and caches only. Fresh-user Add-AppxPackage registration succeeded without any Node/Git/Rust/.NET SDK on PATH and exposed every required packaged payload. A separate official Shell activation with both logical and AppX-overlay Preview state layers cleared proved first-run install.json creation, local packaged Agent/listener ownership, WebView2 profile initialization, packaged Browser headless DOM execution, Node/Git/cloudflared execution, and installed/staging hash identity. Existing Phase 4 evidence supplies the already-verified PowerShell default and optional WSL2 execution behavior without rerunning T1-T3. Preview state was restored, temp user removed, worktree counts stayed exactly unchanged, and production Developer 20.5.3.4/mcp-dev port 57720 remained healthy. Standard artifact choice is MSIXBundle + AppInstaller; final real AppInstaller endpoint/release rebuild remains correctly deferred to T6.",
+      "completedAt": "2026-10-24T21:02:40.835Z"
+    },
+    {
+      "id": "4d8f4599-943e-4591-8a6f-ff2d594c07eb",
+      "name": "T5 — Audit dependency reuse and standard paths",
+      "description": "Audit build/install/runtime dependency acquisition for duplicate downloads, hidden ad-hoc layers, nonstandard paths, and unnecessary permanent bundling. Preserve only true core requirements in DeveloperSetup.exe. Secondary capability tooling must move toward the COMP1 workload/component lifecycle: reuse a compatible system installation where safe, otherwise verified persistent cache/download, with exact catalog version/integrity and later UI updateability. Keep reproducibility-critical core payloads deterministic and document patched cloudflared as the explicit transport exception.",
+      "notes": "Owner storage policy added 2026-10-24: C: currently has only ~4.11 GB free; measured DeveloperBuild alone is ~15.06 GB while Developer/DeveloperDesktop state and normal package-manager caches are comparatively small. For future build/cache/staging and MCP payload preparation, prefer D: (for example a configurable Developer build/cache root) and reuse/copy already-present artifacts instead of re-downloading. Do not manually relocate WindowsApps/MSIX-managed files; keep OS-managed install locations standard. Preserve production mcp-dev and existing credentials/state.",
+      "status": "pending",
+      "dependencies": [],
+      "createdAt": "2026-10-24T19:53:27.907Z",
+      "updatedAt": "2026-10-24T23:08:35.374Z",
+      "relatedFiles": [
+        {
+          "path": "desktop/packaging/Build-WindowsRelease.ps1",
+          "type": "TO_MODIFY",
+          "description": "Download/cache/reuse policy"
+        },
+        {
+          "path": "desktop/Developer.Desktop/WebView2RuntimeBootstrapper.cs",
+          "type": "REFERENCE",
+          "description": "Good reuse pattern"
+        },
+        {
+          "path": "patches/cloudflared-edge-proxy.patch",
+          "type": "REFERENCE",
+          "description": "Documented upstream exception"
+        }
+      ],
+      "implementationGuide": "Review Build-WindowsRelease Download/Node/Git/Chrome/WebView/SDK and current runtime/node-tools bundling. Classify each payload as core vs component. Remove only demonstrated redundant downloads/wrappers. For component candidates (Git, Browser/DevTools MCP, GitNexus, LSP/Pyright, Shrimp, Octofs, terminal, cloudflared) record safe system-reuse rules and the authoritative download/integrity source consumed by COMP1. Keep SHA/version/signature verification. Prefer D: for build/cache staging where configurable. Do not download a newer component merely for this audit.",
+      "verificationCriteria": "Audit proves every release payload has a justified core/component classification. Repeated preparation with valid cache/system prerequisite performs no redundant download. Component candidates have a standard reuse/download/verify/update path and are not required to remain permanently embedded in the Setup EXE. Core reproducibility remains deterministic; no duplicate state/cache/compatibility layer is introduced.",
+      "analysisResult": "Windows Desktop release blockers requested by the owner. Fast-development policy: execute one task per turn, evidence first, smallest complete change, focused verification only; no repeated broad gates/downloads/package rebuilds until final acceptance. Preserve Developer/mcp-dev production until desktop is accepted."
+    },
+    {
+      "id": "b6284672-7e8b-4714-ab1c-79fce95d1fdd",
+      "name": "T6 — Final Desktop acceptance and release",
+      "description": "Run one final end-to-end Windows Desktop acceptance after T1-T5: public Runner desktop, PowerShell/WSL switching, packaged Browser, MCP/tools, credential management, live connection health, Desktop lifecycle, installation path and final signed release artifact. Keep mcp-dev production intact until this acceptance passes.",
+      "notes": "FINAL Windows acceptance remains one signed DeveloperSetup.exe and all previously recorded requirements. Add final agile gate policy: reuse valid focused evidence, avoid overlapping reruns, then run one coherent final build/package/fresh-machine acceptance. UI acceptance is functional/user-centered: three simultaneous semantic sessions visibly map to repositories/targets; repository selection is persistent and inspection requires no runtime-open ceremony; secondary model-visibility action is not adjacent to primary selection; exact current Activity malformed/mismatch regression is fixed; forced live disconnect preserves last-good state and resumes without duplicate/gap; transport/data/origin states remain distinct. Component acceptance: recommended defaults are owner-editable, one optional component can be skipped then installed later, and one compatible component update can be detected/staged/verified/activated from UI without full Developer reinstall. PORT1 future Ubuntu seam still applies; .deb is not part of current release.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "71025738-e191-4a63-89b1-4329a03cc78d"
+        },
+        {
+          "taskId": "f07f6659-9a46-4390-bfda-95ac601be019"
+        },
+        {
+          "taskId": "17e6b111-edf5-4d75-84de-935b12ce73ae"
+        },
+        {
+          "taskId": "65fb0677-b55c-4b6b-8574-d5f2c72421af"
+        },
+        {
+          "taskId": "4d8f4599-943e-4591-8a6f-ff2d594c07eb"
+        },
+        {
+          "taskId": "cdbc9755-d8af-4d81-aa80-577ba9f6b903"
+        },
+        {
+          "taskId": "4d9eed20-7fe0-4e3f-8ebe-c73daf10541c"
+        },
+        {
+          "taskId": "0807ac6f-bd5b-4ce8-8675-3cd4922cd17e"
+        },
+        {
+          "taskId": "e6ace384-225b-4dca-be7f-2a6ed1dbdaea"
+        },
+        {
+          "taskId": "11c8335b-bf7d-4c3d-b36f-1bde993193aa"
+        },
+        {
+          "taskId": "b1042180-3b13-4153-b8c4-5d7daf749ced"
+        },
+        {
+          "taskId": "bf26be62-9c0f-45fd-b00e-10e27ad20d65"
+        },
+        {
+          "taskId": "367d6624-c60e-45c5-909b-a077c448444b"
+        },
+        {
+          "taskId": "2f7db675-02ca-4c97-85fb-c4d7e2fb9e14"
+        },
+        {
+          "taskId": "689032e3-4924-40d6-9e4f-39260d1d48a7"
+        },
+        {
+          "taskId": "c8881f35-7c32-4dde-a251-94e9e109187a"
+        },
+        {
+          "taskId": "c08158ed-b919-4b9b-bf17-f16f4d1ce037"
+        },
+        {
+          "taskId": "fb746323-92b0-4b62-80d4-f55c0d64ff94"
+        },
+        {
+          "taskId": "cdf2e76a-158e-4583-8780-c52151bd32bf"
+        },
+        {
+          "taskId": "d3850609-4426-4afa-bbcb-0bfae1a696f9"
+        },
+        {
+          "taskId": "6336dab2-e848-43b1-843b-610de71f462f"
+        },
+        {
+          "taskId": "f19f9679-43c6-40b4-adcc-733e18356ea5"
+        },
+        {
+          "taskId": "171539c8-1e1f-49e7-a68d-7d7105ecd0e3"
+        }
+      ],
+      "createdAt": "2026-10-24T19:53:27.907Z",
+      "updatedAt": "2026-10-24T23:08:47.484Z",
+      "relatedFiles": [
+        {
+          "path": "HANDOFF_WINDOWS_PRODUCTION_2026-10-24.md",
+          "type": "REFERENCE",
+          "description": "Current Windows release authority"
+        },
+        {
+          "path": "desktop/packaging/Build-WindowsRelease.ps1",
+          "type": "REFERENCE",
+          "description": "Final package build"
+        }
+      ],
+      "implementationGuide": "Use prior focused evidence where covered code did not change. Run only the final milestone gate and one final package/release build if source changes require it. Verify public health and representative real tool calls through desktop.",
+      "verificationCriteria": "All five prerequisite tasks are verified; desktop Runner is healthy; representative PowerShell and WSL commands, packaged Browser and MCP tools work; connection/credential UI is correct; lifecycle behavior is correct; final signed artifact installs successfully; mcp-dev remains untouched until explicit cutover.",
+      "analysisResult": "Windows Desktop release blockers requested by the owner. Fast-development policy: execute one task per turn, evidence first, smallest complete change, focused verification only; no repeated broad gates/downloads/package rebuilds until final acceptance. Preserve Developer/mcp-dev production until desktop is accepted."
+    },
+    {
+      "id": "e6ace384-225b-4dca-be7f-2a6ed1dbdaea",
+      "name": "OBS1 — Capture full-fidelity Activity and client/transport context",
+      "description": "For the NEW Developer version, make Activity the single owner observability + continuity evidence system behind semantic Developer sessions. Record titled work-segment/client-context boundaries plus exact full-fidelity request/response lifecycle across Edge ingress/forward, Runner ingress, session tool dispatch, child-provider request/response, result serialization/send, cancellation and managed_execution linkage. Preserve useful host metadata (including hashed ChatGPT openai/session when present) for correlation only; never treat it as authorization. No separate Logs/Handoff authority.",
+      "notes": "Current Edge already forwards the raw request body unchanged, so ChatGPT `_meta` reaches Runner transport; current mcp_server then constructs ToolCall from name+arguments only and drops it before native/Activity. MCP 2026-07-28 SDK docs say request envelope/client metadata is per-request and clientInfo is self-reported for display/logging, not security. OpenAI documents openai/session as an anonymized conversation id.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "cdbc9755-d8af-4d81-aa80-577ba9f6b903"
+        }
+      ],
+      "createdAt": "2026-10-24T21:05:35.073Z",
+      "updatedAt": "2026-10-24T21:42:06.506Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Existing Activity authority and safe metadata journal; extend rather than replace."
+        },
+        {
+          "path": "runner/src/server.rs",
+          "type": "TO_MODIFY",
+          "description": "HTTP/MCP ingress and response boundary for request lifecycle correlation."
+        },
+        {
+          "path": "runner/src/mcp_server.rs",
+          "type": "TO_MODIFY",
+          "description": "Tool dispatch/cancellation/task lifecycle correlation."
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "Native invoke and managed_execution job correlation."
+        },
+        {
+          "path": "runner/src/host_job.rs",
+          "type": "REFERENCE",
+          "description": "Existing durable complete managed job/output authority; reference by job ID rather than duplicate."
+        }
+      ],
+      "implementationGuide": "Extend the existing per-repository Activity journal. A start_session call appends a semantic work-segment record (title, host/client context hash, project, current task/continuity revision) while reusing the internal runtime lease. Add correlation ids and exact payload refs/hashes/sizes at each Developer-owned boundary. Preserve raw MCP body/extension metadata end-to-end; capture 2026 reserved envelope fields from RequestContext where the SDK lifts them. Never copy Authorization/Cookie/CF Access credentials into Activity. Large payloads remain owner-only blobs/pages; managed job output remains in host_job and is referenced by job_id.",
+      "verificationCriteria": "End-to-end fixtures with ChatGPT-like `_meta`, generic MCP client metadata, >64KiB payloads, child calls, cancellation and failures prove byte/hash continuity at every Developer-owned boundary and exact full payload retrieval without truncation. Activity can distinguish Edge received / Runner received / provider running / provider completed / response serialized / Edge returned; beyond-host/UI delivery is explicitly unknown. No auth secret is persisted and no separate log authority is introduced.",
+      "analysisResult": "Owner decision: full request/response logging must be merged into the existing Activity system, not implemented as a parallel Logs authority. Activity remains the single source of user-visible/model-visible execution history. Current evidence shows Activity already persists session/span lifecycle but explicitly excludes raw payloads; manage_execution persists exact job output separately; Cloudflare get_logs is sanitized. The new slices extend Activity to retain exact owner-only post-auth request/response material, correlate all boundaries, expose explicit full-detail retrieval to models, and render the same evidence in the existing Activity UI."
+    },
+    {
+      "id": "367d6624-c60e-45c5-909b-a077c448444b",
+      "name": "OBS2 — Deliver Activity continuity bootstrap and paginated resume",
+      "description": "Make Activity the model-facing resume memory returned by start_session. A new ChatGPT chat or another MCP host should receive a compact repo-specific continuity bootstrap plus the semantic capability directory before any project mutation. The bootstrap derives current truth from Activity checkpoints + Shrimp + repository/runtime/job authorities; raw history and full trace payloads are never injected eagerly.",
+      "notes": "Continuity bootstrap must include running/deferred operations and their exact status/result availability from EXEC1 so a new chat can continue useful work without blocking or restarting commands. annotationProjection remains owner-fixed and unchanged.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "e6ace384-225b-4dca-be7f-2a6ed1dbdaea"
+        },
+        {
+          "taskId": "4d9eed20-7fe0-4e3f-8ebe-c73daf10541c"
+        },
+        {
+          "taskId": "11c8335b-bf7d-4c3d-b36f-1bde993193aa"
+        }
+      ],
+      "createdAt": "2026-10-24T21:05:35.073Z",
+      "updatedAt": "2026-10-24T22:07:10.262Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Read/verify exact trace payloads by Activity identity."
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "Developer-native diagnostic read capability."
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "Schema/contract for complete Activity trace lookup."
+        },
+        {
+          "path": "edge/src/contract.ts",
+          "type": "TO_MODIFY",
+          "description": "Keep generated/public contract projection aligned where applicable."
+        }
+      ],
+      "implementationGuide": "Add continuity to start_session output: objective, current task, material completed milestones, constraints/decisions, do_not_repeat, unresolved items, running jobs/artifact refs, next_action, bootstrap_revision and capability_directory. If more evidence is needed return an opaque revision-pinned cursor; pages must not gap/duplicate while Activity changes. Semantic checkpoints are compression hints with covers_through/source revisions, never correctness authority. If checkpoint is stale/missing, reconstruct mechanically. ChatGPT openai/session may suppress redundant bootstrap within the same conversation; generic hosts remain correct by safely returning the compact bootstrap on start_session.",
+      "verificationCriteria": "From a new client with only Runner+project and one short user sentence, start_session yields enough context to identify current goal/task, completed work, constraints, do_not_repeat and next action. A deliberately stale/missing semantic checkpoint reconstructs correctly. Revision-pinned pagination reaches complete=true without gaps/duplicates. Same ChatGPT conversation avoids redundant full bootstrap when correlation metadata is available; generic clients remain correct without it.",
+      "analysisResult": "Owner decision: full request/response logging must be merged into the existing Activity system, not implemented as a parallel Logs authority. Activity remains the single source of user-visible/model-visible execution history. Current evidence shows Activity already persists session/span lifecycle but explicitly excludes raw payloads; manage_execution persists exact job output separately; Cloudflare get_logs is sanitized. The new slices extend Activity to retain exact owner-only post-auth request/response material, correlate all boundaries, expose explicit full-detail retrieval to models, and render the same evidence in the existing Activity UI."
+    },
+    {
+      "id": "2f7db675-02ca-4c97-85fb-c4d7e2fb9e14",
+      "name": "OBS3 — Show semantic Activity sessions and stall diagnostics",
+      "description": "Extend the existing Activity UI into the single owner-visible semantic work/session, continuity and diagnostics surface within the new Active work + repository IA. Show human work titles, repository and execution target prominently; technical IDs only in diagnostics. Present live/reconnecting/origin unavailable/unauthorized/data incompatible/history distinctly, preserve last-good Activity through reconnects, and keep current task/next action/checkpoint freshness/provider/client boundaries available without exposing implementation jargon.",
+      "notes": "Owner currently sees 'Malformed or mismatched repository Activity response.' and 'Plan details are unavailable. Recorded exact task IDs remain visible.' These are explicit regressions to cover. Plan unavailability must not erase or falsely disconnect Activity. Session title/repository/target are primary user identity; lease/session IDs are diagnostics only.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "367d6624-c60e-45c5-909b-a077c448444b"
+        },
+        {
+          "taskId": "6336dab2-e848-43b1-843b-610de71f462f"
+        },
+        {
+          "taskId": "f19f9679-43c6-40b4-adcc-733e18356ea5"
+        }
+      ],
+      "createdAt": "2026-10-24T21:05:35.073Z",
+      "updatedAt": "2026-10-24T23:08:36.168Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/api/activity.ts",
+          "type": "TO_MODIFY",
+          "description": "Activity diagnostic trace API client."
+        },
+        {
+          "path": "ui/src/features/activity/ActivityPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Existing Activity owner controls and export surface."
+        },
+        {
+          "path": "ui/src/features/activity/ActivityView.tsx",
+          "type": "TO_MODIFY",
+          "description": "Activity timeline/detail presentation."
+        },
+        {
+          "path": "ui/src/features/activity/model.ts",
+          "type": "TO_MODIFY",
+          "description": "Diagnostic trace types and stall-state projection."
+        }
+      ],
+      "implementationGuide": "Keep one Activity navigation concept. Group events by semantic start_session work segments, with title, project, host, last activity, resumed-from relation and derived status. Progressive disclosure exposes correlation IDs, exact request/response sizes/hashes, full payload paging and linked managed jobs. Clearly label fresh/stale/missing checkpoint and configured/not-started/ready/degraded/unavailable providers. Do not create separate Logs, Handoff or Session admin pages.",
+      "verificationCriteria": "Owner can identify work by semantic titles, inspect continuity freshness/provider readiness, follow exact Activity evidence and export a complete diagnostic bundle. Opaque technical IDs are not the main UI label. Abruptly terminated work remains reconstructible and understandable. Keyboard/focus/accessibility and large-payload pagination are verified.",
+      "analysisResult": "Owner decision: full request/response logging must be merged into the existing Activity system, not implemented as a parallel Logs authority. Activity remains the single source of user-visible/model-visible execution history. Current evidence shows Activity already persists session/span lifecycle but explicitly excludes raw payloads; manage_execution persists exact job output separately; Cloudflare get_logs is sanitized. The new slices extend Activity to retain exact owner-only post-auth request/response material, correlate all boundaries, expose explicit full-detail retrieval to models, and render the same evidence in the existing Activity UI."
+    },
+    {
+      "id": "cdbc9755-d8af-4d81-aa80-577ba9f6b903",
+      "name": "MCP1 — Replace repository/lease model with semantic Developer sessions",
+      "description": "For the NEW Developer version, replace model-facing open_repository/lease semantics with one clear start_session entrypoint and make the repository execution environment a first-class semantic session property that the model can change only on explicit owner intent. start_session accepts Runner/project plus optional semantic title, resolves or reuses the existing internal repository runtime, records a titled Activity work segment, and returns one session_ref plus compact current-work context including effective execution target. The internal lease remains a routing implementation detail. Add one focused model-facing execution-target mutation for the active project/session that writes the same existing execution-environment authority used by the owner UI, then safely transitions future work to the requested target.",
+      "notes": "Target is the new version only; deployed production mcp-dev is evidence/reference and must remain intact. OpenAI current guidance: human-readable action-oriented names, focused operations rather than unrelated action unions, descriptions explaining when to use, explicit schemas, and first 512 chars of server instructions self-contained. MCP 2026-07-28 is stateless, so Developer session is application state, not protocol session. Do not expose both open_repository/close_repository and start_session/end_session to the model unless a verified live consumer forces a compatibility surface; a hidden compatibility shim is preferable to two model mental models.",
+      "status": "pending",
+      "dependencies": [],
+      "createdAt": "2026-10-24T21:41:30.623Z",
+      "updatedAt": "2026-10-24T22:46:52.461Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "Semantic session entrypoint over existing repository runtime."
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "Public start_session/session_ref schemas and concise instructions."
+        },
+        {
+          "path": "edge/src/contract.ts",
+          "type": "TO_MODIFY",
+          "description": "Mirrored public contract."
+        },
+        {
+          "path": "edge/src/routing.ts",
+          "type": "TO_MODIFY",
+          "description": "Route opaque session_ref internally without model-visible lease semantics."
+        },
+        {
+          "path": "runner/src/lease.rs",
+          "type": "REFERENCE",
+          "description": "Existing internal runtime authority to reuse, not duplicate."
+        }
+      ],
+      "implementationGuide": "Keep the existing runtime/lease and execution_environment authorities internally; do not create a second shell/session state machine. Target common model surface: list_runners only when unknown, list_projects only when project unknown, start_session, find_capabilities, call_session_tool, a focused set_execution_environment/session-target operation, diagnose_runner only on failure, and optional end_session. The execution mutation requires explicit user intent and targets exactly the current project/session. On Windows, supported choices are native Windows/PowerShell or WSL 2 with an exact installed distribution. Persist the per-project override in the existing project execution_target authority, then perform/coordinate the necessary semantic session/runtime reopen so subsequent tool calls use the new target. Already-running durable jobs remain on the target captured when they started and are not restarted. Return the new effective target and whether any old jobs remain on the previous target. For future non-Windows hosts, the public concept is host-native execution rather than a hard-coded 'Windows' concept; Ubuntu initially exposes native Linux only. Wrong/stale refs return explicit mismatch.",
+      "verificationCriteria": "Fresh ChatGPT and a generic MCP host can start/continue work without lease jargon. Given explicit owner requests such as 'switch this repo to WSL Ubuntu-24.04', 'use PowerShell for this repo', or 'switch back to the machine default', the model selects the focused execution-environment operation, changes only that repository, and subsequent commands run on the requested target without restarting already-running jobs. A different repository retains its own override. A stale/wrong session_ref is rejected. The same semantic contract can represent a future Ubuntu host where native Linux is the only initial execution choice, without exposing PowerShell/WSL controls there.",
+      "analysisResult": "New-version architecture review: model comprehensibility and failure isolation are correctness requirements. Public semantics become start_session/session_ref; internal lease stays private. Optional child MCPs must not gate session startup."
+    },
+    {
+      "id": "4d9eed20-7fe0-4e3f-8ebe-c73daf10541c",
+      "name": "MCP2 — Lazy-start and failure-isolate child MCP capabilities",
+      "description": "Make session startup independent of every optional child MCP. The session kernel must start successfully from project/config/repository/core native state even when Browser, GitNexus, Shrimp, LSP or another configured child is broken, missing, slow or unavailable. Represent configured capabilities separately from provider process readiness, and activate only the provider needed by the current capability search/call.",
+      "notes": "Current source evidence: Runtime::build loops every configured server and start_child(...).await?; any startup/list_tools/allowlist/collision failure aborts the whole runtime. start_child has no dedicated timeout around client.serve/list_tools. Current live lease also demonstrated GitNexus can be not-enabled while Browser/Shrimp/LSP are present. Provider intent must therefore be discoverable independently of provider liveness.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "cdbc9755-d8af-4d81-aa80-577ba9f6b903"
+        }
+      ],
+      "createdAt": "2026-10-24T21:41:30.623Z",
+      "updatedAt": "2026-10-24T21:41:30.623Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Split kernel build from lazy provider activation."
+        },
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "TO_MODIFY",
+          "description": "Configured provider intent without requiring live process."
+        },
+        {
+          "path": "runner/src/readiness.rs",
+          "type": "TO_MODIFY",
+          "description": "Provider readiness remains separate from configuration."
+        }
+      ],
+      "implementationGuide": "Refactor Runtime::build into a lightweight session kernel plus provider manager. Do not start all configured_servers in start_session. Build a compact provider/capability directory from configuration and first-party semantics; states include configured/not-started/ready/degraded/unavailable/disabled. find_capabilities searches native tools + provider cards; exact provider/tool use initializes only that provider. Child startup/list_tools failures are captured on that provider and never close unrelated providers or the session. Respect request cancellation/provider contracts; do not invent retries, supervisors or arbitrary timeout values without evidence.",
+      "verificationCriteria": "Inject failures/hangs/missing executable/malformed tool list independently into Browser/GitNexus/Shrimp/LSP test providers: start_session and unrelated native/provider work still succeed. find_capabilities reports the failed provider state/remediation while other providers remain usable. A provider is not started until a relevant search/exact call requires it; no blanket startup occurs.",
+      "analysisResult": "New-version architecture review: model comprehensibility and failure isolation are correctness requirements. Public semantics become start_session/session_ref; internal lease stays private. Optional child MCPs must not gate session startup."
+    },
+    {
+      "id": "689032e3-4924-40d6-9e4f-39260d1d48a7",
+      "name": "MCP3 — Gate model comprehension and context efficiency with evals",
+      "description": "Turn model understandability into a release gate. Define a compact session capability directory and a golden prompt suite covering direct, indirect and negative selection for session start, Browser, GitNexus/code graph, Shrimp/tasks, LSP, shell vs managed execution, Windows vs WSL, multi-Runner selection, stale session refs, provider failure and resume after a new chat. Prevent duplicate model-visible payload injection and regressions in bootstrap/catalog size.",
+      "notes": "Owner-fixed annotationProjection remains exactly unchanged. Add golden cases for explicit per-repository execution switching: model must change only the current repo target when the owner says switch this repo to WSL/PowerShell, then continue on the new effective target without restarting existing jobs. Add platform-capability cases: Windows host exposes Native Windows + WSL where ready; future Ubuntu host exposes Native Linux only and must not hallucinate PowerShell/WSL controls. Keep GitHub catalog and async behavior cases already specified.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "4d9eed20-7fe0-4e3f-8ebe-c73daf10541c"
+        },
+        {
+          "taskId": "367d6624-c60e-45c5-909b-a077c448444b"
+        },
+        {
+          "taskId": "0807ac6f-bd5b-4ce8-8675-3cd4922cd17e"
+        },
+        {
+          "taskId": "11c8335b-bf7d-4c3d-b36f-1bde993193aa"
+        },
+        {
+          "taskId": "b1042180-3b13-4153-b8c4-5d7daf749ced"
+        },
+        {
+          "taskId": "bf26be62-9c0f-45fd-b00e-10e27ad20d65"
+        },
+        {
+          "taskId": "c08158ed-b919-4b9b-bf17-f16f4d1ce037"
+        },
+        {
+          "taskId": "cdf2e76a-158e-4583-8780-c52151bd32bf"
+        }
+      ],
+      "createdAt": "2026-10-24T21:41:43.897Z",
+      "updatedAt": "2026-10-24T22:47:13.324Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/mcp.rs",
+          "type": "TO_MODIFY",
+          "description": "Remove duplicate structuredContent/content transcript payload."
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "Model-readable public metadata and schemas."
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Compact capability directory/search."
+        },
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "REFERENCE",
+          "description": "Measured baseline for regression comparison."
+        }
+      ],
+      "implementationGuide": "Use current OpenAI metadata guidance: human-readable action names, 'Use this when...' descriptions, precise parameter docs, accurate annotations and focused operations. Keep server instructions stable/short; dynamic project state belongs to start_session. Add compact provider cards such as browser/code_graph/tasks/language_intelligence with state and discover query, never full child schemas. Fix structured_result so structuredContent is not serialized again verbatim into content; content is empty or a short human summary consistent with 2026 clients/host compatibility. Measure serialized chars and actual token telemetry where available; page continuity instead of silently truncating. Re-run the existing token-efficiency benchmarks and golden selection set after each contract change.",
+      "verificationCriteria": "Golden prompt evaluation records selected public tool/capability/arguments for direct, indirect, negative and failure cases across at least ChatGPT plus MCP Inspector/generic client. No tested prompt selects a wrong Runner/session or shells out instead of an advertised Browser/GitNexus capability. Initial session/bootstrap and discovery sizes are measured against the existing audit; any material regression requires demonstrated selection/continuity benefit. No identical structured payload is emitted in both structuredContent and content.",
+      "analysisResult": "New-version architecture review adds explicit release gates for model selection/token efficiency and transport fast-path correctness. Existing token savings must be preserved; ordinary Cloudflare routing must remain control-plane-free."
+    },
+    {
+      "id": "c8881f35-7c32-4dde-a251-94e9e109187a",
+      "name": "NET1 — Harden the portable MCP transport fast path and diagnostics",
+      "description": "Keep one portable standard MCP HTTPS data path for ChatGPT and other hosts and prove that ordinary tool calls do not invoke Cloudflare control-plane APIs or unnecessary health probes. Separate fast operational health from deep tunnel diagnostics. Preserve end-to-end request/response metadata and correlation through Edge to Runner. Evaluate, but do not adopt by default, OpenAI Secure MCP Tunnel or Cloudflare Workers VPC unless measured evidence outweighs portability/maturity costs.",
+      "notes": "Current source already has a good ordinary routing core: edge forward() does one fetch and no Cloudflare API. Current routeOwnerConnection always combines tunnelState (two CF API calls), Runner probe and execution probe and is triggered from multiple UI views. Live audit observed tunnel Healthy with Runner HTTP 502, matching Cloudflare docs that Healthy proves cloudflared-to-Cloudflare connectivity, not origin health. Cloudflare exposes local Prometheus/diag metrics; use them before remote control-plane queries when they answer the question.",
+      "status": "pending",
+      "dependencies": [],
+      "createdAt": "2026-10-24T21:41:43.897Z",
+      "updatedAt": "2026-10-24T21:41:43.897Z",
+      "relatedFiles": [
+        {
+          "path": "edge/src/routing.ts",
+          "type": "TO_MODIFY",
+          "description": "Fast path, correlation and diagnostics separation."
+        },
+        {
+          "path": "edge/src/observability.ts",
+          "type": "TO_MODIFY",
+          "description": "Deep diagnostics/control-plane queries only."
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Avoid costly health fetches on unrelated view navigation."
+        },
+        {
+          "path": "patches/cloudflared-edge-proxy.patch",
+          "type": "REFERENCE",
+          "description": "Conditional manual-proxy transport extension."
+        }
+      ],
+      "implementationGuide": "Normal route invariant: host -> public Edge -> exactly one downstream Runner fetch -> long-lived Cloudflare Tunnel -> Runner, with zero tunnel-state/connections/telemetry API calls. Keep CF Access origin authentication unless an equally strong replacement is selected. Build fast health from actual end-to-end probe/passive request evidence and local cloudflared metrics where useful; call Cloudflare tunnel/connection APIs only for explicit deep diagnostics/owner refresh, not routine navigation. Preserve raw MCP body and extension metadata; add one correlation id across Edge/Runner/Activity. Keep TUNNEL_EDGE_PROXY/custom cloudflared patch conditional only when Manual proxy is selected. Compare Secure MCP Tunnel and Workers VPC as evidence-only alternatives: Secure Tunnel is OpenAI-specific; Workers VPC is beta as of Oct 2026.",
+      "verificationCriteria": "Instrumented tests prove N ordinary MCP calls cause N downstream Runner forwards and zero Cloudflare control-plane API calls; deep diagnostics are explicit. A Healthy-tunnel/origin-down fixture reports origin failure correctly. Metadata/correlation survives Edge->Runner round trip. Manual proxy path is dormant when not selected. Transport decision record documents why standard HTTPS remains primary and why Secure MCP Tunnel/Workers VPC are not added to the release path absent measured need.",
+      "analysisResult": "New-version architecture review adds explicit release gates for model selection/token efficiency and transport fast-path correctness. Existing token savings must be preserved; ordinary Cloudflare routing must remain control-plane-free."
+    },
+    {
+      "id": "0807ac6f-bd5b-4ce8-8675-3cd4922cd17e",
+      "name": "MCP4 — Make all MCP providers Runner-global",
+      "description": "For the NEW Developer version, eliminate per-repository MCP membership and make every configured MCP provider a Runner-global capability. A provider is installed/configured/enabled once per Runner and becomes discoverable from every Developer session. Project/repository state must not duplicate provider membership or lifecycle. Repository context may still be passed to a provider when the provider/tool semantically needs a workspace, and execution binding may still resolve against the session's Windows/WSL target, but provider existence/configuration is Runner-global.",
+      "notes": "Owner explicitly rejected per-repo MCP membership as unnecessary complexity. Current source has ProjectConfig.servers, default_servers, manage_projects set_server and project_servers(), which should be treated as legacy/new-version migration surface only.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "cdbc9755-d8af-4d81-aa80-577ba9f6b903"
+        },
+        {
+          "taskId": "4d9eed20-7fe0-4e3f-8ebe-c73daf10541c"
+        }
+      ],
+      "createdAt": "2026-10-24T21:46:45.919Z",
+      "updatedAt": "2026-10-24T21:46:45.919Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "TO_MODIFY",
+          "description": "Remove per-project provider membership authority."
+        },
+        {
+          "path": "runner/src/projects.rs",
+          "type": "TO_MODIFY",
+          "description": "Remove project-level set_server/default membership surface."
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Build provider directory from Runner-global definitions and bind repository at activation."
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "New public/provider management contract."
+        },
+        {
+          "path": "ui/src/features/capabilities/McpServersPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Present MCPs as Runner-global capabilities."
+        }
+      ],
+      "implementationGuide": "Refactor runtime.json and model/UI contracts so servers are owned at Runner scope only. Remove ProjectConfig.servers/default_servers membership semantics and set_server project mutation from the new public model. start_session reads the Runner-global provider directory and exposes provider state without cloning membership into the project. Lazy provider activation from MCP2 remains: global does NOT mean eager-start. For repository-bound stdio providers, activation receives the active session repository/execution target at call time. For providers that cannot safely multiplex repositories, manage per-session process instances internally while keeping one Runner-global provider definition. Migrate existing config deterministically, preserving credentials and provider settings.",
+      "verificationCriteria": "A provider configured once on a Runner is visible from two different project sessions without duplicate project configuration. Removing/adding/enabling a provider is Runner-global. Repository-bound provider calls receive the correct active session repository and Windows/WSL execution target without leaking context across sessions. A broken provider remains failure-isolated and lazy. Existing credentials/settings survive migration, and no ProjectConfig.servers/default_servers membership remains in the new-version persisted model or UI.",
+      "analysisResult": "Owner architecture decision for NEW Developer version: child MCP servers are Runner-global capabilities, not per-repository memberships. Remove per-project MCP membership as a product concept; repositories may still supply execution/workspace context and optional policy, but provider install/config/lifecycle/discovery belongs to the Runner."
+    },
+    {
+      "id": "11c8335b-bf7d-4c3d-b36f-1bde993193aa",
+      "name": "EXEC1 — Make long work nonblocking with unified deferred operations",
+      "description": "For the NEW Developer version, make long-running work nonblocking by default. Keep host_job as the sole durable command/process authority, but replace the normal model path of manage_execution wait/poll loops with one unified deferred-operation contract. Commands and eligible long child-MCP calls start once, return either a fast final result or a task/operation handle, continue independently while the model performs other work, and expose completion/failure/cancellation through Activity and MCP Tasks. The same mechanism must support background Chrome DevTools wait_for/evaluate calls without creating a separate browser watcher engine.",
+      "notes": "Current source already has durable host_job, Task projection for managed_execution run, process/directory event observation, and concurrent child Peer.call_tool. Missing pieces are generic deferred child calls and task subscription push. Current manage_execution wait blocks a tool call 1-10 seconds and sends progress every 2 seconds; that behavior is explicitly not the normal new-version model path. CONTRACT annotationProjection remains exactly owner-fixed and untouched.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "cdbc9755-d8af-4d81-aa80-577ba9f6b903"
+        },
+        {
+          "taskId": "4d9eed20-7fe0-4e3f-8ebe-c73daf10541c"
+        },
+        {
+          "taskId": "e6ace384-225b-4dca-be7f-2a6ed1dbdaea"
+        }
+      ],
+      "createdAt": "2026-10-24T22:07:02.484Z",
+      "updatedAt": "2026-10-24T22:07:02.484Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/mcp_server.rs",
+          "type": "TO_MODIFY",
+          "description": "Complete MCP Tasks and task notification/subscription behavior."
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "New nonblocking execute/operation surface; demote blocking wait."
+        },
+        {
+          "path": "runner/src/host_job.rs",
+          "type": "REFERENCE",
+          "description": "Remain sole durable native process/job authority."
+        },
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Operation lifecycle/result event spine for deferred provider calls."
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Detach eligible child tool invocation into one deferred-operation mechanism."
+        }
+      ],
+      "implementationGuide": "Add a Developer operation layer backed by existing authorities rather than a new job database: native command operations derive state/output from host_job; deferred child-provider operations append lifecycle/result references to Activity and keep only active futures in memory. On tasks-capable MCP 2026-07-28 clients, return standard Task handles, implement tasks/get/update/cancel fully, advertise sensible pollIntervalMs, and implement subscriptions/listen + notifications/tasks for subscribed task IDs. On clients without Tasks, return an operation_ref and provide immediate nonblocking status/output/cancel fallback. The model-facing wait action must be removed/hidden from the normal contract; retain only a compatibility/internal path if evidence requires it. Do not tight-poll: after a deferred result the model continues independent work and checks only when needed if push is unavailable. Allow call_session_tool to explicitly/automatically defer eligible provider calls; cancellation must never duplicate/restart the underlying action.",
+      "verificationCriteria": "A 30+ second command returns control quickly and the model can complete unrelated tool calls while it runs; the command starts exactly once. The same is demonstrated with a long chrome-devtools wait_for/evaluate call. Tasks-capable clients receive Task + subscribed notifications/tasks without polling; a non-Tasks client receives operation_ref and can query status/output/cancel without blocking. Disconnect/reconnect preserves native jobs and never starts duplicates; deferred child calls interrupted by Runner/provider restart become explicit interrupted/unknown rather than false success. No model-facing tight wait loop remains.",
+      "analysisResult": "Final new-version execution architecture: event-driven, nonblocking, one execution authority. Reuse Developer host_job and Activity; use MCP Tasks/subscriptions for portable async completion, OpenAI MCP Events only as optional ChatGPT wake adapter, Octofs only for file/edit/search, and mcp-shell-server only for PTY. No provider-specific watcher/scheduler stores and no blocking wait in normal model workflow."
+    },
+    {
+      "id": "b1042180-3b13-4153-b8c4-5d7daf749ced",
+      "name": "CAP2 — Add host-native Octofs files and target-aware interactive PTY without duplicate execution",
+      "description": "Integrate the strongest ready-made commodity capabilities while preserving one execution authority and platform portability. Add Octofs as a Runner-global lazy file/view/search/edit provider that runs natively on the host OS against the canonical host repository path. On Windows this means native Windows Octofs against the Windows-canonical repository even when shell target is WSL. On a future Ubuntu build this means native Linux Octofs against the native Linux repository. Add mcp-shell-server only as the Runner-global lazy interactive-terminal/PTY provider and bind PTY to the selected execution environment. Browser remains host-native.",
+      "notes": "Owner clarified the final architecture: repositories and model file workspace are Windows-canonical; WSL is normally only the shell/toolchain execution environment. This supersedes the earlier CAP2 wording that placed Octofs inside WSL whenever the session target was WSL. Microsoft documents cross-filesystem overhead, so storage-bound file operations should stay native Windows while WSL receives only translated cwd for Linux execution. annotationProjection remains unchanged.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "4d9eed20-7fe0-4e3f-8ebe-c73daf10541c"
+        },
+        {
+          "taskId": "0807ac6f-bd5b-4ce8-8675-3cd4922cd17e"
+        }
+      ],
+      "createdAt": "2026-10-24T22:07:02.484Z",
+      "updatedAt": "2026-10-24T22:46:57.772Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "TO_MODIFY",
+          "description": "Runner-global provider definitions/allowlists."
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Repository-target activation and provider tool filtering."
+        },
+        {
+          "path": "xtask/src/build_release.rs",
+          "type": "TO_MODIFY",
+          "description": "Package pinned Octofs and terminal provider artifacts."
+        },
+        {
+          "path": "desktop/packaging/Build-WindowsRelease.ps1",
+          "type": "TO_MODIFY",
+          "description": "Include verified provider payloads without runtime downloads."
+        }
+      ],
+      "implementationGuide": "Package the host-native Octofs binary and pinned mcp-shell-server/node-pty dependencies for each release platform; no runtime network install. Configure globally per MCP4 and activate lazily. Octofs is storage-bound, not shell-bound: use the canonical host repository path. Disable Octofs shell/workdir mutation if it conflicts with Developer ownership. Disable mcp-shell-server normal shell_execute/background/detached execution so Developer execute/host_job remains the only normal command authority. PTY follows execution target: on Windows, native PowerShell/terminal or selected WSL distro with translated cwd; on future Ubuntu, native Linux PTY only initially. Browser is host-native: Windows Chrome on Windows, future Linux Chromium/Chrome on Ubuntu.",
+      "verificationCriteria": "Windows: Octofs edits/searches the exact Windows repository natively whether shell target is Windows or WSL; WSL PTY opens in the selected distro against the translated same repository with no mirror. Future portability gate: the provider binding model has no Windows-only assumption that prevents host-native Linux Octofs/PTy. Octofs shell and mcp-shell shell_execute are absent from model discovery. Provider crashes remain isolated.",
+      "analysisResult": "Final new-version execution architecture: event-driven, nonblocking, one execution authority. Reuse Developer host_job and Activity; use MCP Tasks/subscriptions for portable async completion, OpenAI MCP Events only as optional ChatGPT wake adapter, Octofs only for file/edit/search, and mcp-shell-server only for PTY. No provider-specific watcher/scheduler stores and no blocking wait in normal model workflow."
+    },
+    {
+      "id": "bf26be62-9c0f-45fd-b00e-10e27ad20d65",
+      "name": "EVT1 — Wake supported hosts from Activity completion events",
+      "description": "Deliver completion/trigger events to hosts without creating another event authority. Activity remains the persisted event sequence; delivery adapters project selected events outward. Support portable live MCP task notifications for connected subscribed clients and add OpenAI MCP Events as an optional ChatGPT wake adapter for Work chats/desktop Cloud/dots, so operations or watches can cause ChatGPT to resume when the user has subscribed. Generic Developer correctness must not depend on ChatGPT-specific events.",
+      "notes": "MCP 2026-07-28 removed the portable server-to-client request channel and deprecated sampling; Developer must not implement a private 'call the model' backchannel. OpenAI MCP Events is currently available to Work chats on web, desktop Work+Cloud, and dots. The adapter is optional and fail-open for normal tools.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "11c8335b-bf7d-4c3d-b36f-1bde993193aa"
+        },
+        {
+          "taskId": "e6ace384-225b-4dca-be7f-2a6ed1dbdaea"
+        }
+      ],
+      "createdAt": "2026-10-24T22:07:02.484Z",
+      "updatedAt": "2026-10-24T22:07:02.484Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Stable event IDs/source sequence."
+        },
+        {
+          "path": "runner/src/mcp_server.rs",
+          "type": "TO_MODIFY",
+          "description": "Portable subscribed task notifications."
+        },
+        {
+          "path": "edge/src/routing.ts",
+          "type": "TO_MODIFY",
+          "description": "OpenAI MCP Events methods/webhook delivery boundary if hosted at Edge."
+        },
+        {
+          "path": "edge/src/contract.ts",
+          "type": "TO_MODIFY",
+          "description": "Events capability and method schemas."
+        }
+      ],
+      "implementationGuide": "Define a minimal event vocabulary derived from Activity transitions, initially operation.completed, operation.failed, operation.input_required and watch.triggered. MCP Tasks subscriptions use the standard subscriptions/listen/notifications/tasks path from EXEC1. For ChatGPT, implement events/list, events/subscribe, events/unsubscribe on the same authenticated MCP endpoint and signed webhook delivery according to current OpenAI MCP Events requirements. Persist only subscription metadata, signing secret references and delivery cursor/retry state; event payload/source remains Activity sequence. Use Activity sequence/event id for dedupe/replay. Do not send output-line event floods. If ChatGPT Events is unavailable (ordinary chat/unsupported host), fall back to Tasks notification or on-demand task status; never claim the model was awakened.",
+      "verificationCriteria": "A subscribed MCP 2026 client receives task completion exactly once without polling. A supported ChatGPT Work/dot subscription receives a signed operation.completed event and launches the configured event-triggered run; retries are idempotent and survive Runner/Edge restart according to persisted cursor/subscription state. Unsupported hosts continue to work with task/status fallback. No duplicate event database is introduced and Activity remains the source of event truth.",
+      "analysisResult": "Final new-version execution architecture: event-driven, nonblocking, one execution authority. Reuse Developer host_job and Activity; use MCP Tasks/subscriptions for portable async completion, OpenAI MCP Events only as optional ChatGPT wake adapter, Octofs only for file/edit/search, and mcp-shell-server only for PTY. No provider-specific watcher/scheduler stores and no blocking wait in normal model workflow."
+    },
+    {
+      "id": "c08158ed-b919-4b9b-bf17-f16f4d1ce037",
+      "name": "REPO1 — Windows-canonical repository root and GitHub catalog/clone workflow",
+      "description": "Make Windows storage the default/canonical repository authority for the NEW Windows product, independent of whether execution uses PowerShell or WSL. Add one owner-selectable Windows repository root on any suitable local drive/folder (for example D:\\Developer\\Repositories). GitHub authentication must expose a metadata-only catalog of repositories accessible to the configured token. From UI or explicit model intent, Developer can clone/materialize a selected repository into that Windows root, register it, open a session, pull/fetch it later, and continue work. WSL mode translates the same Windows path via wslpath and never creates a hidden mirror or mandatory Linux copy.",
+      "notes": "Owner preference is explicit: repositories live on Windows at a folder/drive the owner selects; WSL is normally only the shell/execution target. Microsoft WSL docs confirm Windows drives are accessible under /mnt/<drive> but recommend same-OS storage/tooling for best I/O; preserve the owner preference and warn rather than silently relocating. GitHub Docs support listing repositories for the authenticated user and GitHub Desktop uses an explicit Local Path chooser for cloning.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "cdbc9755-d8af-4d81-aa80-577ba9f6b903"
+        }
+      ],
+      "createdAt": "2026-10-24T22:37:33.820Z",
+      "updatedAt": "2026-10-24T22:37:33.820Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/projects.rs",
+          "type": "TO_MODIFY",
+          "description": "Windows repository-root materialization, local registration and clone/pull/fetch lifecycle."
+        },
+        {
+          "path": "runner/src/execution_target.rs",
+          "type": "TO_MODIFY",
+          "description": "Preserve Windows canonical path and WSL translation/performance note."
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "GitHub catalog and explicit repository materialization model operations."
+        },
+        {
+          "path": "ui/src/features/workspace/WorkspacePanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Repository root, local repositories and GitHub catalog/clone UX."
+        },
+        {
+          "path": "desktop/Developer.Desktop/DesktopBridge.cs",
+          "type": "TO_MODIFY",
+          "description": "Native Windows folder chooser for repository root."
+        }
+      ],
+      "implementationGuide": "Persist one machine repository-root setting as a Windows path, selectable in onboarding and Settings. Use packaged/native Windows Git for product-owned clone/fetch/pull/materialization into that root so the storage OS matches the Git process. Store GitHub credentials in existing secure Windows credential authority; never put tokens in origin URLs, logs, command lines or Activity raw auth fields. Add a GitHub catalog endpoint/tool backed by GET /user/repos (fine-grained PAT Metadata:read is sufficient for listing) with pagination/filtering and no auto-clone. Add explicit model operations such as list_remote_repositories and clone/ensure_repository; only clone when user intent or UI action is explicit. Existing local repositories can be added from arbitrary Windows folders. When execution target is WSL, translate the canonical Windows repository path using the existing wslpath resolver and show the Microsoft-documented cross-filesystem performance note; do not auto-migrate. Prefer Windows-native Git for repository lifecycle operations even when shell target is WSL. Include collision-safe destination naming and detect an already-cloned matching origin before cloning.",
+      "verificationCriteria": "Owner can choose a repository root on C:, D:, or another writable local Windows drive/folder. GitHub token validation yields the accessible repository list without cloning anything. UI multi-select and model explicit request can clone selected repos into that root, register them, then start/continue work. A later pull/fetch uses the same canonical local clone. With WSL selected, commands run in the selected distro against the translated /mnt/<drive>/... path while the canonical path remains Windows and no second clone appears. Windows/WSL switching does not move repositories. GitHub token never appears in remote URL, process args, logs, Activity payloads, or git config. Performance warning is visible but does not override owner choice.",
+      "analysisResult": "Owner final Windows product contract: one signed Setup EXE with owner-selected install folder; canonical repositories live on Windows in an owner-selected root regardless of WSL shell choice; GitHub token provides a metadata-only repository catalog and explicit clone/materialize workflow; setup/onboarding is one seamless professional journey but keeps installer and secret-bearing product onboarding as separate internal authorities; Cloudflare supports multiple credential profiles with account/zone/tunnel discovery and safe reuse-or-create behavior; same shared ui/ source powers Online and Desktop."
+    },
+    {
+      "id": "fb746323-92b0-4b62-80d4-f55c0d64ff94",
+      "name": "SETUP1 — Ship one signed commercial Setup EXE and unified first-run provisioning",
+      "description": "Ship one signed DeveloperSetup.exe with owner-selected install folder, then continue into the same professional shared-UI onboarding. The EXE contains true Developer core only; secondary capabilities are handled by COMP1 as selectable/updateable components. Onboarding configures workspace/execution, GitHub catalog/clones, component selection (recommended checked by default), Cloudflare profiles/account/zone/tunnel, and final verification. Installer mechanics and secret/component authorities remain separate internally while the user experiences one resumable journey.",
+      "notes": "T4 runtime/install evidence remains reusable but MSIX artifact choice is historical. Final EXE must not permanently freeze GitNexus/LSP/Shrimp/Browser tooling solely for convenience. Component downloads occur only when selected and missing/incompatible, use verified sources/cache, and later updates occur from shared Settings > Components.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "4d8f4599-943e-4591-8a6f-ff2d594c07eb"
+        },
+        {
+          "taskId": "c08158ed-b919-4b9b-bf17-f16f4d1ce037"
+        },
+        {
+          "taskId": "b1042180-3b13-4153-b8c4-5d7daf749ced"
+        },
+        {
+          "taskId": "c8881f35-7c32-4dde-a251-94e9e109187a"
+        },
+        {
+          "taskId": "171539c8-1e1f-49e7-a68d-7d7105ecd0e3"
+        }
+      ],
+      "createdAt": "2026-10-24T22:37:33.820Z",
+      "updatedAt": "2026-10-24T23:08:36.733Z",
+      "relatedFiles": [
+        {
+          "path": "desktop/packaging/",
+          "type": "TO_MODIFY",
+          "description": "Single-EXE installer, sparse identity registration and payload packaging."
+        },
+        {
+          "path": "desktop/Developer.Desktop/Developer.Desktop.csproj",
+          "type": "REFERENCE",
+          "description": "Existing unpackaged/self-contained WinUI foundation and shared ui/dist content."
+        },
+        {
+          "path": "ui/",
+          "type": "TO_MODIFY",
+          "description": "Single shared first-run onboarding source used by Desktop and Online."
+        },
+        {
+          "path": "runner/src/remote_access.rs",
+          "type": "TO_MODIFY",
+          "description": "Cloudflare profile/active-identity orchestration through existing secure authorities."
+        },
+        {
+          "path": "setup/src/plan.rs",
+          "type": "TO_MODIFY",
+          "description": "Reusable Cloudflare account/zone/tunnel discovery and setup planning logic."
+        },
+        {
+          "path": "setup/src/tunnel.rs",
+          "type": "TO_MODIFY",
+          "description": "Safe explicit reuse-or-create tunnel behavior."
+        },
+        {
+          "path": "xtask/src/build_release.rs",
+          "type": "TO_MODIFY",
+          "description": "Build/sign one final DeveloperSetup.exe and reuse pinned cached payloads."
+        }
+      ],
+      "implementationGuide": "Use a mature standard Windows installer rather than hand-rolling. Prefer a pinned/verified Inno Setup 7.x single-EXE installer unless a focused proof shows WiX/Burn is materially required; Inno already supports single EXE, x64/Arm64, signing, uninstall, dark/custom wizard styling and is used by products such as VS Code/Git for Windows. Package the existing self-contained WinUI output plus product runtimes/providers. Preserve package identity where needed using Microsoft's official package-with-external-location/sparse-identity pattern registered against the selected install directory; full MSIX is no longer the final install-location authority. Installer pages stay minimal: install location, shortcuts/startup where appropriate, progress, then launch Developer in onboarding mode. The shared ui/ onboarding is the professional setup surface and resumes after interruption/reboot. Onboarding steps: (1) Workspace: choose Windows repository root and default PowerShell/WSL + distro, showing the cross-filesystem performance note; (2) GitHub: enter/validate token, securely store it, load accessible repo catalog, optionally multi-select initial clones into the Windows root; (3) Cloudflare: add/edit multiple named credential profiles, each with token and account identity/discovery, validate permissions, choose account and active zone, enumerate existing tunnels, recommend reuse only for a compatible/Developer-owned or empty tunnel, otherwise offer create-new; configure ingress/DNS/Access/Worker through existing authorities; (4) Review & Verify: summarize install path/repo root/execution target/non-secret provider identities, run focused local/remote health, and enter the product. Additional Cloudflare profiles remain stored for later switching/recovery rather than becoming simultaneous tunnel authorities. Other provider/AI credentials remain ordinary capability credentials. Never pass secret values via installer command line or durable plain-text setup state.",
+      "verificationCriteria": "One Authenticode-signed DeveloperSetup.exe installs on at least C: and D: chosen folders, uninstalls cleanly, and the installed app launches from that exact path with required Windows identity/features. No full-MSIX path restriction remains. First launch automatically resumes the same shared-UI onboarding and can be resumed after app close/reboot. User can choose Windows repo root, PowerShell/WSL+distro, add GitHub token and see repository list, optionally clone multiple repos, add at least two Cloudflare credential profiles, select account/zone, reuse a proven-compatible existing tunnel or create a new one, and reach a verified Online or valid Local-only state. Existing Cloudflare resources are discovered before mutation and are never silently taken over. Online UI and Desktop onboarding/pages are generated from the same ui/ source. Secrets are DPAPI/Vault protected and absent from installer logs/CLI. Fresh-machine acceptance proves no development SDK/toolchain is required.",
+      "analysisResult": "Owner final Windows product contract: one signed Setup EXE with owner-selected install folder; canonical repositories live on Windows in an owner-selected root regardless of WSL shell choice; GitHub token provides a metadata-only repository catalog and explicit clone/materialize workflow; setup/onboarding is one seamless professional journey but keeps installer and secret-bearing product onboarding as separate internal authorities; Cloudflare supports multiple credential profiles with account/zone/tunnel discovery and safe reuse-or-create behavior; same shared ui/ source powers Online and Desktop."
+    },
+    {
+      "id": "cdf2e76a-158e-4583-8780-c52151bd32bf",
+      "name": "PORT1 — Preserve Ubuntu/.deb portability seam without expanding the Windows release scope",
+      "description": "Freeze and verify the cross-platform architecture needed for a future Ubuntu `.deb` edition without shipping that Linux edition in the current Windows release. The semantic product/core must use host-native concepts rather than hard-coded Windows assumptions: native execution target, host-native repository root, host-native Octofs/browser/runtime/provider packaging, platform credential/lifecycle abstractions, and one shared UI source. Windows keeps per-repository Native Windows/PowerShell or WSL 2 choices; a future Ubuntu package initially exposes native Linux shell only, with no PowerShell or WSL controls.",
+      "notes": "Owner explicitly wants a future Ubuntu `.deb` equivalent of the Windows product. This task is deliberately a portability seam/review only, not a second platform implementation now. Ubuntu's current official packaging documentation uses Debian packaging (`debian/`, dpkg-buildpackage/debhelper) and APT for installation/update; a later Linux release can implement that packaging layer independently of the Windows Setup EXE.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "cdbc9755-d8af-4d81-aa80-577ba9f6b903"
+        },
+        {
+          "taskId": "0807ac6f-bd5b-4ce8-8675-3cd4922cd17e"
+        },
+        {
+          "taskId": "b1042180-3b13-4153-b8c4-5d7daf749ced"
+        },
+        {
+          "taskId": "c08158ed-b919-4b9b-bf17-f16f4d1ce037"
+        }
+      ],
+      "createdAt": "2026-10-24T22:47:08.690Z",
+      "updatedAt": "2026-10-24T22:47:08.690Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/execution_target.rs",
+          "type": "TO_MODIFY",
+          "description": "Keep semantic native execution portable; migrate/alias Windows-specific config where needed."
+        },
+        {
+          "path": "runner/src/platform.rs",
+          "type": "REFERENCE",
+          "description": "Existing host-platform seam."
+        },
+        {
+          "path": "runner/src/platform_windows.rs",
+          "type": "REFERENCE",
+          "description": "Windows-specific implementation stays isolated."
+        },
+        {
+          "path": "ui/src/features/machine/ExecutionEnvironmentPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Render controls from host capabilities rather than assuming Windows/WSL everywhere."
+        },
+        {
+          "path": "PRODUCT.md",
+          "type": "TO_MODIFY",
+          "description": "Current Windows + future Ubuntu platform contract."
+        },
+        {
+          "path": "docs/CODEX_SETUP_REPOSITORY_PRODUCT_RESEARCH_2026-10-24.md",
+          "type": "TO_MODIFY",
+          "description": "Record official future Debian packaging path."
+        }
+      ],
+      "implementationGuide": "Do not build a `.deb` in the current release. Audit all new MCP/session/repository/provider/setup interfaces added by pending tasks and keep platform-specific behavior behind existing/new platform/host seams. Prefer the public/config semantic target `native` plus optional platform-specific targets over a permanent public enum that equates native with `windows`; preserve backward compatibility/migration for existing persisted Windows values if needed. On non-Windows, `start_session` should naturally report host=native Linux and not expose WSL setup/recovery UI. Keep WinUI/DPAPI/Inno/sparse identity under Windows host/packaging layers; future Ubuntu will substitute a Linux desktop host or local shared-UI host, Secret Service/libsecret-compatible credential backend, native Linux browser, service/lifecycle integration, and Debian packaging without changing core MCP/session/UI contracts. Add a focused Linux compile/contract test where feasible to catch Windows-only leakage from the new architecture.",
+      "verificationCriteria": "The NEW semantic session/execution contract can represent Windows Native, Windows WSL, and future Ubuntu Native without lease/shell-contract redesign. Current Windows behavior remains unchanged. Linux builds/tests for the portable Runner/core contract do not require WinUI, PowerShell, WSL, DPAPI, Inno Setup, or Windows package APIs. Shared `ui/` does not hard-code PowerShell/WSL controls when platform capabilities say native Linux only. No `.deb` artifact is required now. The handoff documents the future Ubuntu package contract and official Debian/Ubuntu packaging path.",
+      "analysisResult": "Final platform contract: per-repository execution selection is persistent and user-controlled; the model must be able to change the current repository's target on explicit owner request using the same execution-environment authority. Current Windows edition supports native Windows/PowerShell and WSL2 per repository. Future Ubuntu edition will package the same core/shared UI as .deb and initially expose native Linux shell only. Current release must preserve a platform-neutral seam but must not expand scope into building the .deb now."
+    },
+    {
+      "id": "d3850609-4426-4afa-bbcb-0bfae1a696f9",
+      "name": "QA1 — Enforce change-scoped verification and milestone-only broad gates",
+      "description": "Make the remaining Codex implementation follow the repository's evidence-first agile verification method: every small change gets the narrowest meaningful proof, each Shrimp task gets focused boundary verification, broader integration/package checks run only at coherent milestones or when a high-fan-in contract changed, and the complete build/installer/fresh-machine/UI acceptance runs once at T6. Prevent redundant reruns, overlapping equivalent tests, unnecessary rebuilds and repeated downloads.",
+      "status": "pending",
+      "dependencies": [],
+      "createdAt": "2026-10-24T23:08:07.158Z",
+      "updatedAt": "2026-10-24T23:08:07.158Z",
+      "implementationGuide": "Codify a verification matrix in the existing handoff/research/task notes rather than creating a test-state system. Level A: changed-module unit/contract/type/lint/diff checks. Level B: task-boundary integration and task-specific failure/recovery checks. Level C: milestone/package/MCP Inspector checks only for changed cross-cutting surfaces. Level D: final T6 acceptance. Before rerunning any expensive check, identify what changed since the last passing evidence and whether the check covers that change. Reuse valid T1–T4/phase evidence. For interrupted jobs inspect status/output before retry. For UI use one bounded rendered defect pass, batch fixes, at most one confirmation pass unless a material defect remains.",
+      "verificationCriteria": "Codex task evidence shows focused checks after implementation slices without repeated whole-product builds. At least one task records an explicitly skipped overlapping/broad gate because unchanged evidence remained valid. Expensive build/package/download jobs are not duplicated. T6 remains the only mandatory complete release/fresh-machine acceptance after all prerequisites.",
+      "analysisResult": "Remaining work must use incremental agile verification, not broad rebuild/test loops. Activity reliability must distinguish application data-contract failures from network disconnects and use standard resumable one-way live transport. Cloudflare provides built-in tunnel HA but does not guarantee a client connection stays open forever; Developer must reconnect/resume rather than promise permanent connection."
+    },
+    {
+      "id": "6336dab2-e848-43b1-843b-610de71f462f",
+      "name": "LIVE1 — Make Activity contract-safe and resumable over Cloudflare",
+      "description": "Fix the owner-reported Activity reliability failure and replace fragile long-JSON observation with a standard resumable live projection. Keep Activity as the sole authority. Separate transport/origin/auth failures from schema/data incompatibility, preserve the last known-good Activity while reconnecting, and use SSE/EventSource for server-to-owner live updates with revision/event identity plus JSON snapshot recovery.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "e6ace384-225b-4dca-be7f-2a6ed1dbdaea"
+        },
+        {
+          "taskId": "c8881f35-7c32-4dde-a251-94e9e109187a"
+        }
+      ],
+      "createdAt": "2026-10-24T23:08:07.158Z",
+      "updatedAt": "2026-10-24T23:08:32.806Z",
+      "implementationGuide": "First reproduce/localize the exact 'Malformed or mismatched repository Activity response.' against current DTOs. Remove raw repository display/path-string equality as cross-layer identity; use stable project/session identity and canonical path only as metadata. Align UI and Runner through one typed/versioned Activity contract using existing codegen/schema mechanisms where practical. Keep normal JSON snapshot endpoint. Add a text/event-stream endpoint from Runner through Edge, streaming Activity-derived transitions/revisions with stable event/revision identity. Client uses EventSource-native reconnect and resumes from last applied event/revision; if cursor cannot be reconciled, fetch one fresh snapshot. Do not add a second event store, generic retry scheduler, default extra cloudflared replica, or heartbeat without measured need. Distinguish live/reconnecting/origin unavailable/unauthorized/data incompatible/history. Keep last-good data visible during reconnect/data error.",
+      "verificationCriteria": "Regression reproducing the exact owner-visible malformed/mismatch failure passes after fix. A forced Activity transport disconnect preserves the last good timeline, transitions to reconnecting, resumes or snapshot-reconciles, and reaches live again without duplicate/gap within the supported revision contract. A deliberately malformed response shows Data incompatible, not Disconnected. Plan failure does not hide Activity evidence. Edge forwards SSE streaming without buffering and ordinary Activity traffic uses no Cloudflare control-plane API. Tunnel Healthy with origin failure is shown as origin/Activity failure, not healthy Activity.",
+      "analysisResult": "Remaining work must use incremental agile verification, not broad rebuild/test loops. Activity reliability must distinguish application data-contract failures from network disconnects and use standard resumable one-way live transport. Cloudflare provides built-in tunnel HA but does not guarantee a client connection stays open forever; Developer must reconnect/resume rather than promise permanent connection.",
+      "notes": "Cloudflare built-in Tunnel HA is not a substitute for application reconnect. Use SSE/EventSource because Activity is one-way owner telemetry; preserve JSON snapshot fallback and Activity as the only event authority. Do not add heartbeat/retry scheduler/replica without measured need."
+    },
+    {
+      "id": "f19f9679-43c6-40b4-adcc-733e18356ea5",
+      "name": "UX1 — Center the shared UI on Active work and persistent repository context",
+      "description": "Redesign the existing shared `ui/` information architecture around the owner's real tasks. Home surfaces active semantic sessions first, including which repository each chat/session is working on. A persistent current-repository selector makes local/active/recent/remote repositories easy to switch. Selecting a repository immediately exposes Overview, Activity, Plan, Runs and Settings for inspection without requiring a separate runtime-open ceremony. Move secondary/privacy commands such as Hide from model away from the primary repository selection action.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "cdbc9755-d8af-4d81-aa80-577ba9f6b903"
+        },
+        {
+          "taskId": "367d6624-c60e-45c5-909b-a077c448444b"
+        },
+        {
+          "taskId": "6336dab2-e848-43b1-843b-610de71f462f"
+        },
+        {
+          "taskId": "c08158ed-b919-4b9b-bf17-f16f4d1ce037"
+        }
+      ],
+      "createdAt": "2026-10-24T23:08:18.141Z",
+      "updatedAt": "2026-10-24T23:08:33.383Z",
+      "implementationGuide": "Preserve the approved Quiet Native Workbench visual language and one shared Online/Desktop UI source. Build Active sessions from semantic session/Activity authorities, not a new session database. Show title, repository, execution target, host/client when known, current task/next action, status, last activity and deferred/running indicator. On wide layouts make repository context persistently visible; on narrow layouts provide one obvious selector. Repository list row/click or one clear primary Select/Open action changes UI context only. Read-only pages must work without a live execution runtime; start/reuse runtime only at an action that needs execution. Put Hide/Show to model, remove registration, copy path and diagnostics into overflow/details/context menu. Follow Windows command hierarchy, keyboard/focus/accessibility, responsive behavior, and user-visible Playwright journeys.",
+      "verificationCriteria": "With three active semantic sessions on different repositories, Home shows all three with correct title/repo/target/state without opening each repo. Owner can select/search/switch repository from a first-class selector and move Overview/Activity/Plan/Runs/Settings without repeated Open-runtime actions. Repository inspection does not start execution. Hide from model is not adjacent to the primary repository action and remains discoverable in secondary commands. Keyboard/focus and 1440px/390px plus resizable Desktop behavior pass. Desktop and Online consume the same `ui/` implementation.",
+      "analysisResult": "The shared product UI must be user-centered: global Active work/session visibility, persistent repository context, no repeated runtime-open ceremony, safe primary/secondary command hierarchy, and user-visible functional tests. The Windows commercial installer should follow a workload/component lifecycle for secondary tooling rather than permanently bundling GitNexus/LSP/Shrimp/browser tooling with no update path.",
+      "notes": "User-centered commercial UX is binding. Reference patterns: GitHub Desktop persistent Current Repository; Windows primary/secondary commanding. Preserve current Quiet Native Workbench visual quality and one shared ui/ implementation."
+    },
+    {
+      "id": "171539c8-1e1f-49e7-a68d-7d7105ecd0e3",
+      "name": "COMP1 — Add updateable component/workload lifecycle for secondary capabilities",
+      "description": "Move non-core tooling out of the permanently frozen Setup EXE payload into a commercial component/workload lifecycle. The Setup EXE contains only Developer core required to launch and manage components. During onboarding, recommended capabilities are selected by default but can be deselected; compatible system tools are reused, otherwise verified Developer-managed components are downloaded/installed. Later Settings > Components allows install/update/update-all/remove optional capabilities without reinstalling Developer.",
+      "status": "pending",
+      "dependencies": [
+        {
+          "taskId": "4d8f4599-943e-4591-8a6f-ff2d594c07eb"
+        },
+        {
+          "taskId": "0807ac6f-bd5b-4ce8-8675-3cd4922cd17e"
+        },
+        {
+          "taskId": "b1042180-3b13-4153-b8c4-5d7daf749ced"
+        },
+        {
+          "taskId": "cdf2e76a-158e-4583-8780-c52151bd32bf"
+        }
+      ],
+      "createdAt": "2026-10-24T23:08:18.141Z",
+      "updatedAt": "2026-10-24T23:08:34.436Z",
+      "implementationGuide": "Create one signed/versioned component catalog authority with component ID/name/workload, exact version, platform/arch, Developer/protocol compatibility, authoritative source, SHA/integrity/signature policy, dependencies and core/recommended/optional class. Candidate components: Git, controlled Browser + Chrome DevTools MCP, GitNexus, LSP/Pyright/adapters, Shrimp, Octofs, interactive terminal/node-pty, cloudflared when remote access selected; shared Node runtime installed once only if selected components require it. Acquisition order: compatible system installation when safe -> verified Developer cache -> authoritative download -> integrity/signature/version verify -> Developer-managed versioned install -> health check -> activation. Never use arbitrary latest. Stage updates before activation and do not replace active provider instances in place. Integrate component selection into shared onboarding and Settings > Components. Preserve offline/local core usability where possible.",
+      "verificationCriteria": "Fresh setup can deselect at least one optional/recommended component and still launch functional core. A missing selected component downloads exactly once, verifies integrity and installs; repeated setup/update reuses a compatible system/cache artifact without redownload. An optional component can be installed later from UI. One controlled newer compatible catalog version is detected, staged, verified and activated from UI without full app reinstall; active old provider instance is not corrupted. Settings shows system-managed vs Developer-managed, version, update state and compatibility. No secondary provider is permanently frozen solely because it shipped in DeveloperSetup.exe.",
+      "analysisResult": "The shared product UI must be user-centered: global Active work/session visibility, persistent repository context, no repeated runtime-open ceremony, safe primary/secondary command hierarchy, and user-visible functional tests. The Windows commercial installer should follow a workload/component lifecycle for secondary tooling rather than permanently bundling GitNexus/LSP/Shrimp/browser tooling with no update path.",
+      "notes": "Visual Studio Installer workload/component lifecycle is the product reference pattern. Recommended selected by default, optional owner-deselectable, reusable compatible system tooling first, otherwise verified component cache/download. Updates remain exact/compatible/catalog-controlled, never arbitrary latest."
+    }
+  ]
+}

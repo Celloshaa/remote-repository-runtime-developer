@@ -1,0 +1,272 @@
+//! GitNexus owns index freshness. Developer exposes its existing read-only assessment.
+use crate::core::runtime_config::ServerConfig;
+use serde_json::{Value, json};
+use std::path::Path;
+use tokio_util::sync::CancellationToken;
+
+pub fn project_has_gitnexus(
+    config: &crate::core::runtime_config::RuntimeConfig,
+    project: &str,
+) -> bool {
+    config.projects.contains_key(project)
+        && config
+            .servers
+            .get("gitnexus")
+            .is_some_and(|server| server.enabled)
+}
+
+pub async fn status(
+    config_dir: &Path,
+    repository: &Path,
+    server: Option<&ServerConfig>,
+    cancellation: &CancellationToken,
+) -> Value {
+    let remediation = "Run the configured official GitNexus CLI analyze --index-only in this repository when missing/stale, then repeat readiness. Never reindex a healthy graph merely to open a lease. LSP complements the graph.";
+    let Some(server) = server else {
+        return json!({"state":"not-enabled","repository":repository,"remediation":"Enable the existing GitNexus server for this project; no capability was removed."});
+    };
+    let Some(command) = &server.command else {
+        return json!({"state":"unknown","repository":repository,"remediation":"This remote configuration has no local official CLI. Use its native index/context resource to establish freshness."});
+    };
+    let mut args = server.args.clone();
+    if args.last().is_none_or(|arg| arg != "mcp") {
+        return json!({"state":"unknown","repository":repository,"remediation":"Configured launch command is not the official CLI mcp invocation; inspect its supported status path."});
+    };
+    args.pop();
+    args.extend(["status".into(), "--json".into()]);
+    let mut process = tokio::process::Command::new(command);
+    process
+        .args(args)
+        .envs(&server.env)
+        .current_dir(repository)
+        .kill_on_drop(true);
+    for (name, id) in &server.env_credentials {
+        let value = match crate::vault::read(config_dir, id) {
+            Ok(v) => v,
+            Err(_) => {
+                return json!({"state":"unknown","repository":repository,"remediation":"Configured credential reference is unavailable; inspect Vault metadata."});
+            }
+        };
+        process.env(name, value);
+    }
+    let output = tokio::select! {
+        _=cancellation.cancelled()=>return json!({"state":"unknown","repository":repository,"remediation":"Readiness was cancelled; repeat the read-only query."}),
+        output=process.output()=>output,
+    };
+    let Ok(output) = output else {
+        return json!({"state":"unknown","repository":repository,"remediation":"The configured official CLI could not start; inspect its installation."});
+    };
+    let Ok(receipt) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return json!({"state":"unknown","repository":repository,"remediation":"Official status did not return a JSON receipt; inspect the configured CLI version."});
+    };
+    project_receipt(repository, command, &receipt, remediation)
+}
+
+fn project_receipt(repository: &Path, command: &str, receipt: &Value, remediation: &str) -> Value {
+    let state = match receipt.get("status").and_then(Value::as_str) {
+        Some("up-to-date") => "ready",
+        Some("stale") => "stale",
+        _ => match receipt.get("error").and_then(Value::as_str) {
+            Some("not-indexed") => "missing",
+            Some("stale-kuzu-index") => "indexing-required",
+            _ => "unknown",
+        },
+    };
+    json!({"state":state,"repository":repository,"cli_command":command,"provider_status":receipt.get("status"),"index_commit":receipt.pointer("/index/commit"),"indexed_at":receipt.pointer("/index/indexedAt"),"analyzer_status":receipt.pointer("/index/runnerIdentityStatus"),"index_artifact":receipt.pointer("/index/runnerIdentity/invokedArtifact"),"current_artifact":receipt.pointer("/current/runnerIdentity/invokedArtifact"),"incomplete_reasons":receipt.pointer("/index/incompleteReasons"),"content_drift":receipt.get("contentDrift"),"remediation":remediation})
+}
+
+#[cfg(windows)]
+fn windows_browser_managed(
+    config_dir: &Path,
+    server: &ServerConfig,
+    skill_available: bool,
+) -> bool {
+    let Some(command) = server.command.as_deref() else {
+        return false;
+    };
+    let Some(("browser", activation_digest)) =
+        crate::windows_release::parse_logical_command(command)
+    else {
+        return false;
+    };
+    let browser_available = crate::components::read_activation(config_dir, activation_digest)
+        .ok()
+        .and_then(|activation| activation.resources.get("chrome").cloned())
+        .is_some_and(|path| Path::new(&path).is_file());
+    server.args.is_empty()
+        && server.execution_binding
+            == Some(crate::core::runtime_config::ServerExecutionBinding::Host)
+        && skill_available
+        && browser_available
+}
+
+pub async fn browser(
+    config_dir: &Path,
+    server: Option<&ServerConfig>,
+    instance: &str,
+    _cancellation: &CancellationToken,
+) -> Value {
+    let Some(server) = server else {
+        return json!({"configured":false,"state":"not-enabled"});
+    };
+    #[cfg(not(windows))]
+    let _ = config_dir;
+    #[cfg(windows)]
+    {
+        let _ = instance;
+        let managed = windows_browser_managed(
+            config_dir,
+            server,
+            crate::windows_release::packaged_skill_path("chrome-devtools").is_some(),
+        );
+        json!({
+            "configured": true,
+            "state": if managed {"ready"} else {"misconfigured"},
+            "launcher": "Developer component browser",
+            "mcp_launcher": server.command,
+            "remediation": if managed {
+                "The verified Browser component owns Chrome for Testing and the Chrome DevTools MCP runtime; repository execution target does not affect Browser ownership."
+            } else {
+                "Install or repair the Browser component from Settings > Components, then reconcile this Runner."
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let expected_launcher = format!("/usr/local/bin/developer-browser-{instance}");
+        let expected_mcp = format!("/usr/local/bin/developer-browser-mcp-{instance}");
+        let managed = server.command.as_deref() == Some(expected_mcp.as_str())
+            && server.args.is_empty()
+            && Path::new(&expected_launcher).is_file()
+            && Path::new(&expected_mcp).is_file();
+        json!({
+            "configured": true,
+            "state": if managed {"ready"} else {"misconfigured"},
+            "launcher": expected_launcher,
+            "mcp_launcher": expected_mcp,
+            "remediation": if managed {
+                "The first Chrome DevTools tool call reuses a healthy dedicated persistent browser or starts it automatically. Stale endpoint metadata is discarded when no live profile process exists; manual sign-in remains explicit and mutually exclusive."
+            } else {
+                "Reconcile this Runner with the current release so the Browser lifecycle launcher owns reuse/start selection and the official chrome-devtools-mcp provider owns the CDP session."
+            }
+        })
+    }
+}
+
+pub async fn preflight(
+    config_dir: &Path,
+    repository: &Path,
+    project: &str,
+    gitnexus: Value,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<Value> {
+    let config = crate::core::runtime_config::RuntimeConfig::load(config_dir)?;
+    let browser_server = config
+        .servers
+        .get("chrome-devtools")
+        .filter(|server| server.enabled);
+    let browser = browser(
+        config_dir,
+        browser_server,
+        config_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default(),
+        cancellation,
+    )
+    .await;
+    let git = tokio::process::Command::new(crate::platform::git_program(Some(config_dir)))
+        .args(["config", "--get-all", "credential.helper"])
+        .current_dir(repository)
+        .output()
+        .await?;
+    // Do not disclose helper strings: custom helpers may contain credentials.
+    let git_auth = json!({"configured":git.status.success() && !git.stdout.is_empty(),"state":"configured-not-auth-probed","remediation":"For a genuine remote Git task use git ls-remote origin HEAD to verify the existing helper; no token rotation or copying is required."});
+    let servers = config.servers.iter().map(|(name, server)| json!({"name":name,"configured":server.enabled,"state":"configured-not-probed","remediation":"Use a representative read-only native tool when relevant; configuration is not live readiness."})).collect::<Vec<_>>();
+    Ok(
+        json!({"gitnexus":gitnexus,"browser":browser,"git_auth":git_auth,"servers":servers,"skills":crate::skills::inventory(config_dir, project)?["skills"]}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn official_current_receipt_is_ready_and_retains_provider_identity() {
+        let receipt = json!({"status":"up-to-date","index":{"runnerIdentityStatus":"current"},"contentDrift":{"status":"current","coveredFiles":166}});
+        let result = project_receipt(Path::new("/repo"), "/official/gitnexus", &receipt, "none");
+        assert_eq!(result["state"], "ready");
+        assert_eq!(result["provider_status"], "up-to-date");
+        assert_eq!(result["content_drift"], receipt["contentDrift"]);
+        assert_eq!(result["cli_command"], "/official/gitnexus");
+    }
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn browser_requires_managed_lifecycle_launcher() {
+        let old: ServerConfig = serde_json::from_value(json!({"command":"chrome-devtools-mcp","args":["--auto-connect","--user-data-dir","/nonexistent-profile"]})).unwrap();
+        let old_result = browser(
+            Path::new("/tmp"),
+            Some(&old),
+            "test",
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(old_result["state"], "misconfigured");
+
+        let launcher = "/usr/local/bin/developer-browser-test";
+        let mcp_launcher = "/usr/local/bin/developer-browser-mcp-test";
+        std::fs::write(launcher, b"#!/bin/sh\n").unwrap();
+        std::fs::write(mcp_launcher, b"#!/bin/sh\n").unwrap();
+        let current: ServerConfig =
+            serde_json::from_value(json!({"command":mcp_launcher,"args":[]})).unwrap();
+        let current_result = browser(
+            Path::new("/tmp"),
+            Some(&current),
+            "test",
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(current_result["state"], "ready");
+        assert_eq!(current_result["launcher"], launcher);
+        assert_eq!(current_result["mcp_launcher"], mcp_launcher);
+        std::fs::remove_file(launcher).unwrap();
+        std::fs::remove_file(mcp_launcher).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_browser_requires_host_binding_and_verified_component_activation() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-browser-component-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let chrome = root.join("chrome.exe");
+        std::fs::write(&chrome, b"fixture").unwrap();
+        let activation = crate::components::write_activation(
+            &root,
+            "browser",
+            std::collections::BTreeMap::from([("chrome".into(), chrome)]),
+        )
+        .unwrap();
+        let command = crate::windows_release::logical_command("browser", &activation);
+
+        let current: ServerConfig = serde_json::from_value(json!({
+            "command": command,
+            "args": [],
+            "execution_binding": "host"
+        }))
+        .unwrap();
+        assert!(windows_browser_managed(&root, &current, true));
+        assert!(!windows_browser_managed(&root, &current, false));
+
+        let repository_bound: ServerConfig = serde_json::from_value(json!({
+            "command": crate::windows_release::logical_command("browser", &activation),
+            "args": [],
+            "execution_binding": "repository"
+        }))
+        .unwrap();
+        assert!(!windows_browser_managed(&root, &repository_bound, true));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

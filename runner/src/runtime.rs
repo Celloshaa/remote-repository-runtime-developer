@@ -1,0 +1,2855 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use reqwest::header::{HeaderName, HeaderValue};
+use rmcp::ServiceExt;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ClientConfig, ContentBlock, Implementation, Tool,
+};
+use rmcp::service::{Peer, RoleClient, RunningService};
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use crate::contract::{JsonObject, OpenRepositoryOutputToolsItem};
+#[cfg(windows)]
+use crate::core::runtime_config::ServerLifecycle;
+use crate::core::runtime_config::{RuntimeConfig, ServerConfig};
+
+#[derive(Debug)]
+pub enum ExecutionFailure {
+    Cancelled,
+    Internal(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ExecutionFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Internal(error)
+    }
+}
+
+type ChildService = RunningService<RoleClient, ClientConfig>;
+
+struct Child {
+    peer: Peer<RoleClient>,
+    service: Mutex<Option<ChildService>>,
+}
+
+impl Child {
+    async fn close(&self) {
+        let mut guard = self.service.lock().await;
+        if let Some(mut service) = guard.take() {
+            let _ = service.close().await;
+        }
+    }
+}
+
+struct ProviderReady {
+    child: Arc<Child>,
+    tools: Vec<Tool>,
+}
+
+enum ProviderState {
+    NotStarted,
+    Ready(Arc<ProviderReady>),
+    Unavailable,
+}
+
+struct Provider {
+    config: ServerConfig,
+    state: Mutex<ProviderState>,
+}
+
+type CapabilityEntry = (String, String, &'static str, String, Option<usize>);
+
+#[derive(Default)]
+struct CapabilityIndex {
+    entries: Vec<CapabilityEntry>,
+    revision: String,
+    documents: Vec<crate::retrieval::Document>,
+    all_indexes: Vec<usize>,
+    by_name: BTreeMap<String, usize>,
+    providers: BTreeSet<String>,
+    provider_indexes: BTreeMap<String, Vec<usize>>,
+    provider_documents: BTreeMap<String, Vec<crate::retrieval::Document>>,
+}
+
+pub struct Runtime {
+    repository: PathBuf,
+    config_dir: PathBuf,
+    project: String,
+    skills: BTreeMap<String, PathBuf>,
+    skill_descriptions: BTreeMap<String, String>,
+    skill_identities: BTreeMap<String, Value>,
+    gitnexus: Option<ServerConfig>,
+    catalog: Vec<Tool>,
+    routes: BTreeMap<String, (String, String)>,
+    capability_index: CapabilityIndex,
+    providers: BTreeMap<String, Provider>,
+    execution: crate::execution_target::ResolvedExecutionTarget,
+}
+
+impl Runtime {
+    pub async fn build(config_dir: &Path, repository: &Path, project: &str) -> Result<Self> {
+        let canonical_repository = std::fs::canonicalize(repository)
+            .with_context(|| format!("repository {} is unavailable", repository.display()))?;
+        let config = RuntimeConfig::load(config_dir)?;
+        let project_config = config
+            .projects
+            .get(project)
+            .context("project is unavailable")?;
+        let execution = crate::execution_target::resolve(
+            config_dir,
+            &canonical_repository,
+            project_config.execution_target.as_ref(),
+        )
+        .await?;
+        let configured_servers = config.servers.clone();
+        let gitnexus = crate::readiness::project_has_gitnexus(&config, project)
+            .then(|| config.servers.get("gitnexus").cloned())
+            .flatten();
+        let project_skills = &project_config.skills;
+        let skill_descriptions = project_skills
+            .iter()
+            .map(|name| {
+                crate::core::runtime_config::skill_description(config_dir, name)
+                    .map(|description| (name.clone(), description))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let skills = crate::skills::snapshot(config_dir, project_skills)?;
+        let skill_identities = skills
+            .iter()
+            .map(|(name, package)| {
+                crate::skills::lease_identity(config_dir, name, package)
+                    .map(|identity| (name.clone(), identity))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        // Optional providers remain lazy. Core checks only required host file tools before issuing a model lease.
+        let providers = configured_servers
+            .into_iter()
+            .map(|(name, config)| {
+                (
+                    name,
+                    Provider {
+                        config,
+                        state: Mutex::new(ProviderState::NotStarted),
+                    },
+                )
+            })
+            .collect();
+        let mut catalog = runner_owned_catalog()?;
+        let routes = BTreeMap::new();
+
+        catalog.sort_by(|left, right| left.name.cmp(&right.name));
+        let capability_index = Self::build_capability_index(&catalog, &routes, &skill_descriptions);
+        Ok(Self {
+            repository: canonical_repository,
+            config_dir: config_dir.to_path_buf(),
+            project: project.to_string(),
+            skills,
+            skill_descriptions,
+            skill_identities,
+            gitnexus,
+            catalog,
+            routes,
+            capability_index,
+            providers,
+            execution,
+        })
+    }
+
+    pub async fn verify_file_workspace(&self) -> Result<()> {
+        let provider=self.providers.get("octofs").context("Required Host file tools (Octofs) are missing. Install/repair Host file tools in Components before opening model work.")?;
+        if provider.config.command.is_none() {
+            bail!(
+                "Host file tools must run on this repository's host; configure the local Octofs component"
+            );
+        }
+        self.ensure_provider("octofs",&CancellationToken::new()).await
+            .map_err(|error|anyhow!("Required Host file tools are not ready. Repair Octofs in Components and retry: {error:?}"))?;
+        Ok(())
+    }
+
+    pub fn execution_target(&self) -> &crate::execution_target::ExecutionTarget {
+        &self.execution.target
+    }
+
+    pub fn execution_instruction(&self) -> String {
+        self.execution.instruction(&self.repository)
+    }
+
+    pub fn owner_server_names(&self) -> BTreeSet<String> {
+        self.providers
+            .iter()
+            .filter(|(_, provider)| provider.config.enabled)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    pub fn owner_skill_identities(&self) -> BTreeMap<String, Value> {
+        let mut identities = self.skill_identities.clone();
+        identities
+            .entry("engineering-workflow".into())
+            .or_insert_with(|| {
+                json!({
+                    "lifecycle_class":"system",
+                    "provenance":{"kind":"release"}
+                })
+            });
+        identities
+    }
+
+    pub fn contains(&self, tool: &str) -> bool {
+        self.catalog.iter().any(|candidate| candidate.name == tool)
+            || self.routes.contains_key(tool)
+            || tool
+                .split_once("__")
+                .is_some_and(|(provider, _)| self.providers.contains_key(provider))
+    }
+
+    pub fn is_child_tool(&self, tool: &str) -> bool {
+        self.routes.contains_key(tool)
+            || tool
+                .split_once("__")
+                .is_some_and(|(provider, _)| self.providers.contains_key(provider))
+    }
+
+    pub fn catalog_output(&self) -> Result<Vec<OpenRepositoryOutputToolsItem>> {
+        // The immutable lease retains every exact descriptor, but repository-open
+        // discloses only the discovery entrypoint. Native, child and Skill detail is
+        // loaded progressively through discover_tools/load_skill.
+        self.catalog
+            .iter()
+            .filter(|tool| tool.name.as_ref() == "discover_tools")
+            .map(tool_output)
+            .collect()
+    }
+
+    pub async fn execute_native(
+        &self,
+        tool: &str,
+        arguments: &JsonObject,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<CallToolResult, ExecutionFailure> {
+        if tool == "gitnexus_readiness" {
+            if !arguments.is_empty() {
+                return Ok(CallToolResult::structured_error(
+                    json!({"message":"gitnexus_readiness accepts no arguments"}),
+                ));
+            }
+            return Ok(CallToolResult::structured(
+                crate::readiness::status(
+                    &self.config_dir,
+                    &self.repository,
+                    self.gitnexus.as_ref(),
+                    cancellation,
+                )
+                .await,
+            ));
+        }
+        if matches!(tool, "manage_credentials" | "manage_skills") {
+            if tool == "manage_skills"
+                && arguments.get("action").and_then(Value::as_str) == Some("preflight")
+            {
+                if arguments.len() != 1 {
+                    return Ok(CallToolResult::structured_error(
+                        json!({"message":"preflight accepts only action"}),
+                    ));
+                }
+                let gitnexus = crate::readiness::status(
+                    &self.config_dir,
+                    &self.repository,
+                    self.gitnexus.as_ref(),
+                    cancellation,
+                )
+                .await;
+                return match crate::readiness::preflight(
+                    &self.config_dir,
+                    &self.repository,
+                    &self.project,
+                    gitnexus,
+                    cancellation,
+                )
+                .await
+                {
+                    Ok(value) => Ok(CallToolResult::structured(json!({"capabilities":value}))),
+                    Err(error) => Ok(CallToolResult::structured_error(
+                        json!({"message":error.to_string()}),
+                    )),
+                };
+            }
+            let result = if tool == "manage_credentials" {
+                crate::vault::manage(&self.config_dir, arguments)
+            } else {
+                crate::skills::manage(&self.config_dir, &self.project, arguments)
+            };
+            return Ok(match result {
+                Ok(value) => CallToolResult::structured(value),
+                Err(error) => {
+                    CallToolResult::structured_error(json!({"message":error.to_string()}))
+                }
+            });
+        }
+        if matches!(
+            tool,
+            "shell" | "load_skill" | "discover_tools" | "verify_engineering"
+        ) {
+            let descriptor = self
+                .catalog
+                .iter()
+                .find(|candidate| candidate.name == tool)
+                .context("native tool descriptor missing")?;
+            if let Err(error) = validate_native_arguments(&descriptor.input_schema, arguments) {
+                return Ok(CallToolResult::structured_error(
+                    json!({"message": error.to_string()}),
+                ));
+            }
+        }
+        match tool {
+            "shell" => self.shell(arguments, cancellation).await,
+            "load_skill" => self.load_skill(arguments).await,
+            "discover_tools" => tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
+                result = self.discover_tools_cancellable(arguments, cancellation) => result.map_err(ExecutionFailure::Internal),
+            },
+            "verify_engineering" => {
+                let record = arguments.get("record").context("record is required")?;
+                Ok(match crate::engineering::verify(record) {
+                    Ok(()) => CallToolResult::structured(
+                        json!({"declared_proof_complete": true, "scope": "Declared evidence completeness only; semantic truth and omitted constraints require review"}),
+                    ),
+                    Err(error) => {
+                        CallToolResult::structured_error(json!({"message": error.to_string()}))
+                    }
+                })
+            }
+            _ => {
+                let (server_name, actual) = tool
+                    .split_once("__")
+                    .context("unknown session capability")?;
+                let provider = self.ensure_provider(server_name, cancellation).await?;
+                if !provider
+                    .tools
+                    .iter()
+                    .any(|descriptor| descriptor.name == tool)
+                {
+                    return Ok(CallToolResult::structured_error(
+                        json!({"message":"Tool is not available from this provider"}),
+                    ));
+                }
+                let child = &provider.child;
+                let provider_arguments = provider_call_arguments(
+                    server_name,
+                    actual,
+                    arguments,
+                    &self.execution.target,
+                    &self.repository,
+                );
+                let request = CallToolRequestParams::new(actual.to_owned())
+                    .with_arguments(provider_arguments);
+                tokio::select! {
+                    _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
+                    result = child.peer.call_tool(request) => {
+                        result.map_err(|error| {
+                            let error = anyhow::Error::new(error);
+                            let error = if self.providers.get(server_name).is_some_and(|provider| provider.config.url.is_some()) {
+                                crate::network::classify_mcp_error(&self.config_dir, error)
+                            } else { error };
+                            ExecutionFailure::Internal(error.context(format!("{server_name} tools/call failed")))
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn close(&self) {
+        for provider in self.providers.values() {
+            let mut state = provider.state.lock().await;
+            if let ProviderState::Ready(ready) = &*state {
+                ready.child.close().await;
+            }
+            *state = ProviderState::NotStarted;
+        }
+    }
+
+    async fn ensure_provider(
+        &self,
+        name: &str,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<Arc<ProviderReady>, ExecutionFailure> {
+        let provider = self
+            .providers
+            .get(name)
+            .context("Provider is not configured")?;
+        if !provider.config.enabled {
+            return Err(anyhow!("Provider {name:?} is disabled on this Runner").into());
+        }
+        let mut state = tokio::select! {
+            _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
+            state = provider.state.lock() => state,
+        };
+        match &*state {
+            ProviderState::Ready(ready) => return Ok(ready.clone()),
+            ProviderState::Unavailable => return Err(anyhow!("Provider {name:?} is unavailable; inspect its configuration and start a new session after repair").into()),
+            ProviderState::NotStarted => {},
+        }
+        if name == "chrome-devtools" && provider.config.command.is_none() {
+            *state = ProviderState::Unavailable;
+            return Err(anyhow!(
+                "Controlled Browser must use the local host component; repair Browser in Components"
+            )
+            .into());
+        }
+        let started = tokio::select! {
+            _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
+            result = start_child(&self.config_dir, &self.repository, &self.execution.target, name, &provider.config) => result,
+        };
+        let (child, tools) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                *state = ProviderState::Unavailable;
+                return Err(error.context(format!("Provider {name:?} could not initialize or list its tools; other capabilities remain available")).into());
+            }
+        };
+        let required = match name {
+            "octofs" => Some(crate::core::runtime_config::HOST_FILE_TOOLS),
+            "terminal" => Some(crate::core::runtime_config::PTY_TOOLS),
+            _ => None,
+        };
+        if let Some(required) = required {
+            if provider.config.tools.as_ref().is_some_and(|allow| {
+                required
+                    .iter()
+                    .any(|tool| !allow.iter().any(|allowed| allowed == tool))
+            }) {
+                child.close().await;
+                *state = ProviderState::Unavailable;
+                return Err(anyhow!("Provider {name:?} configuration omits required tools; repair its component configuration").into());
+            }
+        }
+        let approved = required.map(|names| {
+            names
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect::<Vec<_>>()
+        });
+        let allow = approved.as_ref().or(provider.config.tools.as_ref());
+        if allow.is_some_and(|allow| {
+            allow
+                .iter()
+                .any(|name| !tools.iter().any(|tool| tool.name.as_ref() == name))
+        }) {
+            child.close().await;
+            *state = ProviderState::Unavailable;
+            return Err(anyhow!("Provider {name:?} is missing a configured tool").into());
+        }
+        let tools = tools
+            .into_iter()
+            .filter(|tool| {
+                allow.is_none_or(|allow| allow.iter().any(|name| name == tool.name.as_ref()))
+            })
+            .map(|tool| {
+                let public_name = format!("{name}__{}", tool.name);
+                rename_tool(tool, &public_name)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let ready = Arc::new(ProviderReady { child, tools });
+        *state = ProviderState::Ready(ready.clone());
+        Ok(ready)
+    }
+
+    fn compact_tool_description(description: &str) -> (String, bool) {
+        const MAX_CHARS: usize = 240;
+        let normalized = description.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut chars = normalized.chars();
+        let compact = chars.by_ref().take(MAX_CHARS).collect::<String>();
+        let truncated = chars.next().is_some();
+        (compact, truncated)
+    }
+
+    fn capability_description(name: &str, provider: &str, description: &str) -> String {
+        if provider == "chrome-devtools" || name == "chrome-devtools" {
+            format!(
+                "Developer Browser: local persistent Chrome for UI testing, browser automation, screenshots, DOM/network/performance inspection through Chrome DevTools MCP. {description}"
+            )
+        } else {
+            description.to_string()
+        }
+    }
+
+    fn capability_document(entry: &CapabilityEntry) -> crate::retrieval::Document {
+        let (name, description, kind, provider, _) = entry;
+        crate::retrieval::Document {
+            id: format!("{kind}:{name}"),
+            text: format!("{name} {kind} {provider} {description}"),
+        }
+    }
+
+    fn build_capability_index(
+        catalog: &[Tool],
+        routes: &BTreeMap<String, (String, String)>,
+        skill_descriptions: &BTreeMap<String, String>,
+    ) -> CapabilityIndex {
+        Self::build_capability_index_with_cards(
+            catalog,
+            routes,
+            skill_descriptions,
+            &BTreeMap::new(),
+        )
+    }
+
+    fn build_capability_index_with_cards(
+        catalog: &[Tool],
+        routes: &BTreeMap<String, (String, String)>,
+        skill_descriptions: &BTreeMap<String, String>,
+        cards: &BTreeMap<String, String>,
+    ) -> CapabilityIndex {
+        let mut providers = routes
+            .values()
+            .map(|(server, _)| server.clone())
+            .collect::<BTreeSet<_>>();
+        providers.extend(cards.keys().cloned());
+        providers.insert("developer".into());
+        providers.insert("skills".into());
+
+        let mut entries = Vec::<CapabilityEntry>::new();
+        for (index, tool) in catalog.iter().enumerate() {
+            let (kind, provider) = routes
+                .get(tool.name.as_ref())
+                .map(|(server, _)| ("mcp_tool", server.clone()))
+                .unwrap_or_else(|| ("native_tool", "developer".into()));
+            entries.push((
+                tool.name.to_string(),
+                Self::capability_description(
+                    tool.name.as_ref(),
+                    &provider,
+                    tool.description.as_deref().unwrap_or(""),
+                ),
+                kind,
+                provider,
+                Some(index),
+            ));
+        }
+        for (skill, description) in skill_descriptions {
+            entries.push((
+                skill.clone(),
+                Self::capability_description(skill, "skills", description),
+                "skill",
+                "skills".into(),
+                None,
+            ));
+        }
+        for (name, description) in cards {
+            entries.push((
+                name.clone(),
+                description.clone(),
+                "provider",
+                name.clone(),
+                None,
+            ));
+        }
+        entries.sort_by(|left, right| left.0.cmp(&right.0).then(left.2.cmp(right.2)));
+
+        let revision_value = json!({
+            "catalog": catalog,
+            "routes": routes,
+            "skills": skill_descriptions,
+            "providers": cards,
+        });
+        let revision = crate::digest::sha256_hex(
+            &serde_json::to_vec(&revision_value).expect("capability catalog must be serializable"),
+        );
+        let documents = entries
+            .iter()
+            .map(Self::capability_document)
+            .collect::<Vec<_>>();
+        let all_indexes = (0..entries.len()).collect::<Vec<_>>();
+        let mut by_name = BTreeMap::new();
+        let mut provider_indexes = providers
+            .iter()
+            .map(|provider| (provider.clone(), Vec::new()))
+            .collect::<BTreeMap<String, Vec<usize>>>();
+        for (index, entry) in entries.iter().enumerate() {
+            by_name.entry(entry.0.clone()).or_insert(index);
+            provider_indexes
+                .entry(entry.3.clone())
+                .or_default()
+                .push(index);
+        }
+        let provider_documents = provider_indexes
+            .iter()
+            .map(|(provider, indexes)| {
+                (
+                    provider.clone(),
+                    indexes
+                        .iter()
+                        .map(|index| Self::capability_document(&entries[*index]))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+
+        CapabilityIndex {
+            entries,
+            revision,
+            documents,
+            all_indexes,
+            by_name,
+            providers,
+            provider_indexes,
+            provider_documents,
+        }
+    }
+
+    fn provider_state_label(provider: &Provider) -> &'static str {
+        if !provider.config.enabled {
+            return "disabled";
+        }
+        let Ok(state) = provider.state.try_lock() else {
+            return "starting";
+        };
+        match &*state {
+            ProviderState::NotStarted => "not_started",
+            ProviderState::Ready(_) => "ready",
+            ProviderState::Unavailable => "unavailable",
+        }
+    }
+
+    fn capability_cards(&self) -> Vec<Value> {
+        [
+            (
+                "browser",
+                "chrome-devtools",
+                "browser UI screenshots DOM network performance",
+            ),
+            (
+                "code_graph",
+                "gitnexus",
+                "code graph dependencies impact references architecture",
+            ),
+            ("tasks", "shrimp", "task plan dependencies status"),
+            (
+                "language_intelligence",
+                "lsp",
+                "language diagnostics definitions references symbols",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, provider_name, query)| {
+            let provider = self.providers.get(provider_name)?;
+            Some(json!({
+                "name": name,
+                "state": Self::provider_state_label(provider),
+                "query": query,
+            }))
+        })
+        .collect()
+    }
+
+    pub fn capability_summary(&self) -> Value {
+        let mcp_tools = self.routes.len();
+        let native_tools = self.catalog.len().saturating_sub(mcp_tools);
+        json!({
+            "catalog_revision": self.capability_index.revision,
+            "native_tools": native_tools,
+            "mcp_tools": mcp_tools,
+            "skills": self.skill_descriptions.len(),
+            "discovery_tool": "discover_tools",
+            "cards": self.capability_cards(),
+        })
+    }
+
+    #[cfg(test)]
+    async fn discover_tools(&self, arguments: &JsonObject) -> Result<CallToolResult> {
+        self.discover_tools_cancellable(arguments, &CancellationToken::new())
+            .await
+    }
+
+    async fn discover_tools_cancellable(
+        &self,
+        arguments: &JsonObject,
+        cancellation: &CancellationToken,
+    ) -> Result<CallToolResult> {
+        let exact_provider = arguments
+            .get("provider")
+            .and_then(Value::as_str)
+            .filter(|name| self.providers.contains_key(*name))
+            .or_else(|| {
+                arguments
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .and_then(|name| name.split_once("__").map(|(provider, _)| provider))
+                    .filter(|name| self.providers.contains_key(*name))
+            });
+        if let Some(name) = exact_provider {
+            self.ensure_provider(name, cancellation)
+                .await
+                .map_err(|failure| match failure {
+                    ExecutionFailure::Cancelled => anyhow!("Provider discovery cancelled"),
+                    ExecutionFailure::Internal(error) => error,
+                })?;
+        }
+        let mut catalog = self.catalog.clone();
+        let mut routes = self.routes.clone();
+        let mut states = BTreeMap::new();
+        for (name, provider) in &self.providers {
+            let state = if !provider.config.enabled {
+                "disabled"
+            } else if let Ok(state) = provider.state.try_lock() {
+                match &*state {
+                    ProviderState::NotStarted => "not_started",
+                    ProviderState::Unavailable => "unavailable",
+                    ProviderState::Ready(ready) => {
+                        for tool in &ready.tools {
+                            let (_, actual) = tool
+                                .name
+                                .split_once("__")
+                                .context("invalid provider tool name")?;
+                            routes.insert(tool.name.to_string(), (name.clone(), actual.into()));
+                            catalog.push(tool.clone());
+                        }
+                        "ready"
+                    }
+                }
+            } else {
+                "starting"
+            };
+            states.insert(name.clone(), state);
+        }
+        // Provider cards disclose configuration only; exact selection loads schemas.
+        let cards = self
+            .providers
+            .iter()
+            .map(|(name, provider)| {
+                let tools = provider
+                    .config
+                    .tools
+                    .as_ref()
+                    .map(|tools| tools.join(" "))
+                    .unwrap_or_default();
+                (
+                    name.clone(),
+                    Self::capability_description(
+                        name,
+                        name,
+                        &format!("Configured MCP provider. {tools}"),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let capability_index = if cards.is_empty() && routes == self.routes {
+            None
+        } else {
+            Some(Self::build_capability_index_with_cards(
+                &catalog,
+                &routes,
+                &self.skill_descriptions,
+                &cards,
+            ))
+        };
+        let index = capability_index.as_ref().unwrap_or(&self.capability_index);
+        self.discover_from(arguments, &catalog, index, &states)
+            .await
+    }
+
+    async fn discover_from(
+        &self,
+        arguments: &JsonObject,
+        catalog: &[Tool],
+        index: &CapabilityIndex,
+        states: &BTreeMap<String, &str>,
+    ) -> Result<CallToolResult> {
+        let provider = arguments
+            .get("provider")
+            .map(|value| value.as_str().context("provider must be a string"))
+            .transpose()?;
+        let name = arguments
+            .get("name")
+            .map(|value| value.as_str().context("name must be a string"))
+            .transpose()?;
+        let query = arguments
+            .get("query")
+            .map(|value| value.as_str().context("query must be a string"))
+            .transpose()?;
+        let offset = arguments.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
+
+        if let Some(provider) = provider
+            && !index.providers.contains(provider)
+        {
+            bail!("Provider is not configured in this lease");
+        }
+
+        // Exact lookup bypasses lexical/semantic retrieval entirely.
+        if let Some(name) = name {
+            let found_index = if let Some(provider) = provider {
+                index.provider_indexes.get(provider).and_then(|indexes| {
+                    indexes
+                        .iter()
+                        .copied()
+                        .find(|candidate| index.entries[*candidate].0 == name)
+                })
+            } else {
+                index.by_name.get(name).copied()
+            };
+            let mut result = json!({"capability": Value::Null});
+            if let Some(found) = found_index {
+                let (name, _, kind, provider, exact_tool_index) = &index.entries[found];
+                let mut capability = json!({
+                    "name": name,
+                    "kind": kind,
+                    "provider": provider
+                });
+                if *kind == "skill" {
+                    capability["load_with"] =
+                        json!({"tool":"load_skill","arguments":{"name":name}});
+                }
+                if let Some(state) = states.get(provider) {
+                    capability["state"] = json!(state);
+                }
+                result["capability"] = capability;
+                if let Some(index) = exact_tool_index {
+                    result["descriptor"] = serde_json::to_value(tool_output(&catalog[*index])?)
+                        .context("cannot encode exact tool descriptor")?;
+                }
+            }
+            return Ok(CallToolResult::structured(result));
+        }
+
+        let (base_indexes, documents) = if let Some(provider) = provider {
+            (
+                index
+                    .provider_indexes
+                    .get(provider)
+                    .expect("validated provider must have an index"),
+                index
+                    .provider_documents
+                    .get(provider)
+                    .expect("validated provider must have documents"),
+            )
+        } else {
+            (&index.all_indexes, &index.documents)
+        };
+
+        // Complete enumeration bypasses embeddings. Natural-language queries
+        // rank immutable precomputed navigation documents only.
+        let (order, ranking_state) =
+            if let Some(query) = query.filter(|value| !value.trim().is_empty()) {
+                let lexical = crate::retrieval::lexical(documents, query);
+                let ranking = crate::retrieval::rank(
+                    &self.config_dir,
+                    "capabilities",
+                    &index.revision,
+                    documents,
+                    query,
+                    lexical.iter().map(|(index, _)| *index).collect(),
+                    crate::retrieval::Disclosure::NONSECRET,
+                )
+                .await;
+                let order = if provider.is_some() {
+                    ranking
+                        .order
+                        .iter()
+                        .map(|index| base_indexes[*index])
+                        .collect()
+                } else {
+                    ranking.order
+                };
+                (order, ranking.state)
+            } else {
+                (
+                    base_indexes.clone(),
+                    json!({"method":"exact_or_complete","semantic":"not_requested"}),
+                )
+            };
+
+        let total = order.len();
+        let capabilities = order
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|entry_index| {
+                let (name, description, kind, provider, _) = &index.entries[*entry_index];
+                let (description, description_truncated) =
+                    Self::compact_tool_description(description);
+                let mut value = json!({
+                    "name": name,
+                    "description": description,
+                    "description_truncated": description_truncated,
+                    "kind": kind,
+                    "provider": provider
+                });
+                if *kind == "skill" {
+                    value["load_with"] = json!({"tool":"load_skill","arguments":{"name":name}});
+                }
+                if let Some(state) = states.get(provider) {
+                    value["state"] = json!(state);
+                }
+                value
+            })
+            .collect::<Vec<_>>();
+        let returned = capabilities.len();
+        let next_offset = offset.saturating_add(returned);
+        let has_more = next_offset < total;
+        let mut result = json!({
+            "capabilities": capabilities,
+            "pagination": {
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "returned": returned,
+                "has_more": has_more,
+                "next_offset": has_more.then_some(next_offset)
+            }
+        });
+        if ranking_state.get("semantic").and_then(Value::as_str) == Some("unavailable") {
+            result["ranking"] = ranking_state;
+        }
+        Ok(CallToolResult::structured(result))
+    }
+
+    async fn shell(
+        &self,
+        arguments: &JsonObject,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<CallToolResult, ExecutionFailure> {
+        let command = required_string(arguments, "command")?;
+        let timeout_secs = arguments
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .context("shell timeout_secs is required and must be a positive integer")?;
+        let max_output_bytes = arguments
+            .get("max_output_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(16_384) as usize;
+        let child = self
+            .execution
+            .target
+            .spawn_captured_shell(command, &self.repository)
+            .await
+            .with_context(|| {
+                format!(
+                    "cannot start {} shell in {}",
+                    self.execution.target.display_name(),
+                    self.execution.target.repository_path(&self.repository)
+                )
+            })
+            .map_err(ExecutionFailure::Internal)?;
+        let termination = child.termination();
+        let output = async move {
+            child
+                .wait_with_output()
+                .await
+                .context("shell execution failed")
+        };
+        tokio::pin!(output);
+
+        let collected = tokio::select! {
+            _ = cancellation.cancelled() => {
+                let _ = termination.terminate();
+                let _ = output.await;
+                return Err(ExecutionFailure::Cancelled);
+            }
+            result = &mut output => result.map_err(ExecutionFailure::Internal)?,
+            _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+                termination.terminate().map_err(ExecutionFailure::Internal)?;
+                let killed = output.await.map_err(ExecutionFailure::Internal)?;
+                return Ok(Self::bounded_shell_result(killed, true, max_output_bytes));
+            }
+        };
+
+        Ok(Self::bounded_shell_result(
+            collected,
+            false,
+            max_output_bytes,
+        ))
+    }
+
+    fn bounded_shell_result(
+        output: std::process::Output,
+        timed_out: bool,
+        max_output_bytes: usize,
+    ) -> CallToolResult {
+        let stdout_bytes = output.stdout.len();
+        let stderr_bytes = output.stderr.len();
+        if stdout_bytes.saturating_add(stderr_bytes) > max_output_bytes {
+            return CallToolResult::structured_error(json!({
+                "stdout": "",
+                "stderr": format!(
+                    "shell output exceeded the {max_output_bytes}-byte response budget; use manage_execution for complete durable output"
+                ),
+                "exit_code": output.status.code(),
+                "timed_out": timed_out,
+                "output_limited": true,
+                "stdout_bytes": stdout_bytes,
+                "stderr_bytes": stderr_bytes
+            }));
+        }
+        let value = json!({
+            "stdout": String::from_utf8_lossy(&output.stdout),
+            "stderr": String::from_utf8_lossy(&output.stderr),
+            "exit_code": output.status.code(),
+            "timed_out": timed_out,
+            "output_limited": false
+        });
+        if timed_out {
+            CallToolResult::structured_error(value)
+        } else {
+            CallToolResult::structured(value)
+        }
+    }
+
+    async fn load_skill(
+        &self,
+        arguments: &JsonObject,
+    ) -> std::result::Result<CallToolResult, ExecutionFailure> {
+        let requested = required_string(arguments, "name")?;
+        let root = requested.split('/').next().unwrap_or_default();
+        if root != "engineering-workflow" && !self.skills.contains_key(root) {
+            return Ok(CallToolResult::structured_error(json!({
+                "message": format!("skill {root:?} is not enabled for this project")
+            })));
+        }
+        let (content, package_path) = if root == "engineering-workflow" {
+            (
+                crate::core::runtime_config::read_skill_resource(&self.config_dir, requested)
+                    .map_err(ExecutionFailure::Internal)?,
+                None,
+            )
+        } else {
+            let path = self.skills.get(root).unwrap();
+            let relative = requested
+                .split_once('/')
+                .map(|(_, path)| path)
+                .unwrap_or("SKILL.md");
+            let dependencies = crate::skills::dependencies(path, &self.skills)
+                .map_err(ExecutionFailure::Internal)?;
+            let (resolved_alias, path, relative) =
+                if let Some(sibling) = relative.strip_prefix("../") {
+                    let (name, resource) = sibling
+                        .split_once('/')
+                        .context("invalid sibling Skill reference")
+                        .map_err(ExecutionFailure::Internal)?;
+                    let alias = dependencies
+                        .get(name)
+                        .context("resource is not a declared enabled sibling Skill")
+                        .map_err(ExecutionFailure::Internal)?;
+                    (alias.as_str(), self.skills.get(alias).unwrap(), resource)
+                } else {
+                    (root, path, relative)
+                };
+            let dependencies = crate::skills::dependencies(path, &self.skills)
+                .map_err(ExecutionFailure::Internal)?;
+            let content =
+                crate::skills::read(path, relative).map_err(ExecutionFailure::Internal)?;
+            let content = if dependencies.is_empty() {
+                content
+            } else {
+                format!(
+                    "{content}\n\nDeveloper sibling resolver (immutable lease packages): {}. Load an upstream sibling via load_skill name '{resolved_alias}/../<sibling>/SKILL.md'; do not use the nonexistent physical parent directory.",
+                    json!(dependencies)
+                )
+            };
+            (content, Some(path))
+        };
+        let args = arguments.get("args").and_then(Value::as_str);
+        let text = if let Some(args) = args {
+            format!("# Loaded Skill: {requested}\n\n{content}\n\nArguments: {args}")
+        } else {
+            format!("# Loaded Skill: {requested}\n\n{content}")
+        };
+        let text = if let Some(path) = package_path {
+            format!(
+                "{text}\n\nPackage path: {}\nResolve relative scripts, references and assets from this immutable package path.",
+                path.display()
+            )
+        } else {
+            text
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+}
+
+fn provider_call_arguments(
+    server_name: &str,
+    actual: &str,
+    arguments: &JsonObject,
+    execution: &crate::execution_target::ExecutionTarget,
+    repository: &Path,
+) -> JsonObject {
+    let mut adapted = arguments.clone();
+    if server_name == "terminal"
+        && actual == "terminal_operate"
+        && !adapted.contains_key("terminal_id")
+    {
+        // A newly created interactive terminal is always rooted in the exact repository selected
+        // by the lease. The provider may maintain PTY state after creation, but it does not own
+        // repository selection or normal command execution.
+        adapted.insert(
+            "working_directory".into(),
+            Value::String(execution.repository_path(repository)),
+        );
+        #[cfg(windows)]
+        if matches!(execution, crate::execution_target::ExecutionTarget::Native)
+            && !adapted.contains_key("shell_type")
+        {
+            // mcp-shell-server defaults to /bin/bash even on Windows; ConPTY sessions therefore
+            // need an explicit native shell default.
+            adapted.insert("shell_type".into(), Value::String("powershell".into()));
+        }
+    }
+    adapted
+}
+
+static HOST_EXECUTION_TARGET: crate::execution_target::ExecutionTarget =
+    crate::execution_target::ExecutionTarget::Native;
+
+fn local_server_execution_target<'a>(
+    repository_execution: &'a crate::execution_target::ExecutionTarget,
+    binding: Option<crate::core::runtime_config::ServerExecutionBinding>,
+    server_name: &str,
+) -> Result<&'a crate::execution_target::ExecutionTarget> {
+    if matches!(server_name, "octofs" | "chrome-devtools") {
+        if binding == Some(crate::core::runtime_config::ServerExecutionBinding::Remote) {
+            bail!("Host-bound provider {server_name:?} cannot use remote execution binding");
+        }
+        return Ok(&HOST_EXECUTION_TARGET);
+    }
+    if server_name == "terminal"
+        && binding == Some(crate::core::runtime_config::ServerExecutionBinding::Host)
+    {
+        bail!("Interactive terminal must use the lease repository execution target");
+    }
+    match binding {
+        Some(crate::core::runtime_config::ServerExecutionBinding::Host) => {
+            Ok(&HOST_EXECUTION_TARGET)
+        }
+        Some(crate::core::runtime_config::ServerExecutionBinding::Remote) => {
+            bail!("local MCP server {server_name:?} cannot use remote execution binding")
+        }
+        Some(crate::core::runtime_config::ServerExecutionBinding::Repository) | None => {
+            Ok(repository_execution)
+        }
+    }
+}
+
+pub(crate) async fn test_server(
+    config_dir: &Path,
+    repository: &Path,
+    execution: &crate::execution_target::ExecutionTarget,
+    server_name: &str,
+    config: &ServerConfig,
+) -> Result<Vec<String>> {
+    let (child, tools) =
+        start_child(config_dir, repository, execution, server_name, config).await?;
+    let mut names = tools
+        .into_iter()
+        .map(|tool| tool.name.to_string())
+        .collect::<Vec<_>>();
+    names.sort();
+    child.close().await;
+    Ok(names)
+}
+
+async fn start_child(
+    config_dir: &Path,
+    repository: &Path,
+    execution: &crate::execution_target::ExecutionTarget,
+    server_name: &str,
+    config: &ServerConfig,
+) -> Result<(Arc<Child>, Vec<Tool>)> {
+    let client = ClientConfig::new(
+        Default::default(),
+        Implementation::new("developer-runtime", env!("CARGO_PKG_VERSION")),
+    );
+
+    let service = if let Some(command_name) = config.command.as_deref() {
+        let mut environment = config.env.clone();
+        if matches!(execution, crate::execution_target::ExecutionTarget::Native)
+            && server_name == "shrimp"
+            && let Some(value) = environment.get("DATA_DIR").cloned()
+            && Path::new(&value).is_relative()
+        {
+            environment.insert(
+                "DATA_DIR".into(),
+                repository.join(value).to_string_lossy().into_owned(),
+            );
+        }
+        for (name, credential) in &config.env_credentials {
+            environment.insert(name.clone(), crate::vault::read(config_dir, credential)?);
+        }
+        let execution =
+            local_server_execution_target(execution, config.execution_binding, server_name)?;
+        if server_name == "terminal" {
+            let workdir = execution.repository_path(repository);
+            environment.insert("MCP_SHELL_DEFAULT_WORKDIR".into(), workdir.clone());
+            environment.insert("MCP_SHELL_ALLOWED_WORKDIRS".into(), workdir);
+        }
+        #[cfg(windows)]
+        let command = if config.lifecycle == ServerLifecycle::Release {
+            if let Some((release_server, activation)) =
+                crate::windows_release::parse_logical_command(command_name)
+            {
+                match execution {
+                    crate::execution_target::ExecutionTarget::Native => {
+                        let (native_command, native_args) = crate::windows_release::native_stdio(
+                            config_dir,
+                            release_server,
+                            activation,
+                            &config.args,
+                        )?;
+                        execution.local_stdio_command(
+                            &native_command,
+                            &native_args,
+                            repository,
+                            &environment,
+                        )?
+                    }
+                    crate::execution_target::ExecutionTarget::Wsl {
+                        distribution,
+                        repository: wsl_repository,
+                    } => crate::windows_release::wsl_stdio(
+                        config_dir,
+                        distribution,
+                        wsl_repository,
+                        release_server,
+                        activation,
+                        &config.args,
+                        &environment,
+                    )?,
+                }
+            } else {
+                execution.local_stdio_command(
+                    command_name,
+                    &config.args,
+                    repository,
+                    &environment,
+                )?
+            }
+        } else {
+            execution.local_stdio_command(command_name, &config.args, repository, &environment)?
+        };
+        #[cfg(not(windows))]
+        let command =
+            execution.local_stdio_command(command_name, &config.args, repository, &environment)?;
+        let transport = TokioChildProcess::new(command)
+            .with_context(|| format!("cannot start required MCP server {server_name:?}"))?;
+        client
+            .serve(transport)
+            .await
+            .with_context(|| format!("cannot initialize required MCP server {server_name:?}"))?
+    } else {
+        let url = config
+            .url
+            .as_deref()
+            .context("validated remote MCP server is missing url")?;
+        let mut headers = HashMap::with_capacity(config.http_headers.len());
+        for (name, value) in &config.http_headers {
+            let header_name = HeaderName::from_bytes(name.as_bytes()).with_context(|| {
+                format!("remote MCP server {server_name:?} has invalid HTTP header name {name:?}")
+            })?;
+            let header_value = HeaderValue::from_str(value).with_context(|| {
+                format!(
+                    "remote MCP server {server_name:?} has invalid value for HTTP header {name:?}"
+                )
+            })?;
+            headers.insert(header_name, header_value);
+        }
+        for (name, credential) in &config.http_header_credentials {
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .context("invalid credential HTTP header name")?;
+            let value = crate::vault::read(config_dir, credential)?;
+            let mut header_value =
+                HeaderValue::from_str(&value).context("invalid credential HTTP header value")?;
+            header_value.set_sensitive(true);
+            headers.insert(header_name, header_value);
+        }
+        let transport_config =
+            StreamableHttpClientTransportConfig::with_uri(url).custom_headers(headers);
+        let http = crate::network::mcp_client_builder(config_dir)?
+            .pool_max_idle_per_host(0)
+            .redirect(reqwest13::redirect::Policy::none())
+            .build()
+            .context("cannot construct remote MCP HTTP client")?;
+        let transport = StreamableHttpClientTransport::with_client(http, transport_config);
+        client.serve(transport).await
+            .map_err(|error| crate::network::classify_mcp_error(config_dir, anyhow::Error::new(error)))
+            .with_context(|| format!("cannot initialize required remote MCP server {server_name:?}"))?
+    };
+
+    let tools = service
+        .list_tools(None)
+        .await
+        .with_context(|| format!("cannot list tools from required MCP server {server_name:?}"))?
+        .tools;
+    let child = Arc::new(Child {
+        peer: service.peer().clone(),
+        service: Mutex::new(Some(service)),
+    });
+    Ok((child, tools))
+}
+
+// Native primitive declarations only; child and generated unions stay with their owners.
+fn validate_native_arguments(schema: &JsonObject, arguments: &JsonObject) -> Result<()> {
+    if let Some(variants) = schema.get("oneOf").and_then(Value::as_array) {
+        let matches = variants
+            .iter()
+            .filter_map(Value::as_object)
+            .filter(|variant| validate_native_arguments(variant, arguments).is_ok())
+            .count();
+        return match matches {
+            1 => Ok(()),
+            0 => bail!("native arguments do not match any declared schema variant"),
+            _ => bail!("native arguments match multiple declared schema variants"),
+        };
+    }
+
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .context("native schema properties missing")?;
+    for name in schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !arguments.contains_key(name) {
+            bail!("missing argument {name}");
+        }
+    }
+    for (name, value) in arguments {
+        let rule = properties
+            .get(name)
+            .with_context(|| format!("unknown argument {name}"))?;
+        if let Some(expected) = rule.get("const")
+            && value != expected
+        {
+            bail!("argument {name} does not match declared constant");
+        }
+        if let Some(kind) = rule.get("type") {
+            let types: Vec<&str> = match kind {
+                Value::String(kind) => vec![kind.as_str()],
+                Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).collect(),
+                _ => bail!("native argument {name} has invalid type declaration"),
+            };
+            if !types.iter().any(|kind| match *kind {
+                "string" => value.is_string(),
+                "integer" => value.as_u64().is_some() || value.as_i64().is_some(),
+                "null" => value.is_null(),
+                "object" => value.is_object(),
+                _ => false,
+            }) {
+                bail!("argument {name} has invalid type");
+            }
+        } else if rule.get("const").is_none() {
+            bail!("native argument {name} has no type");
+        }
+        if let Some(minimum) = rule["minimum"].as_i64()
+            && !value.is_null()
+            && value.as_i64().is_none_or(|number| number < minimum)
+        {
+            bail!("argument {name} is below declared minimum");
+        }
+        if let Some(maximum) = rule["maximum"].as_i64()
+            && !value.is_null()
+            && value.as_i64().is_none_or(|number| number > maximum)
+        {
+            bail!("argument {name} is above declared maximum");
+        }
+        if let Some(minimum) = rule["minLength"].as_u64()
+            && value
+                .as_str()
+                .is_some_and(|text| (text.chars().count() as u64) < minimum)
+        {
+            bail!("argument {name} is shorter than declared minimum");
+        }
+    }
+    Ok(())
+}
+
+fn required_string<'a>(
+    arguments: &'a JsonObject,
+    name: &str,
+) -> std::result::Result<&'a str, ExecutionFailure> {
+    arguments
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ExecutionFailure::Internal(anyhow!("missing string argument {name:?}")))
+}
+
+fn runner_owned_catalog() -> Result<Vec<Tool>> {
+    let mut tools = vec![
+        tool_from_json(json!({
+            "name": "shell",
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+            "description": "Execute only a short shell command whose duration and output are both explicitly bounded. timeout_secs is required and limits this request. max_output_bytes defaults to 16384 and may be raised only to 65536; if stdout+stderr exceed the budget, the payload is withheld and the call directs the caller to manage_execution for complete durable output. Never use shell for build, broad validation/test, package, install/download, compiler/linker, or any command with uncertain duration/output; use manage_execution run instead. If prior long work may already have started independently, inspect manage_execution status/output before retrying it. Use required host-native Octofs view/text_editor/batch_edit/extract_lines for repository file inspection and edits; ordinary build/codegen commands may still write their own outputs.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "command": {"type": "string", "minLength": 1},
+                    "timeout_secs": {"type": "integer", "minimum": 1},
+                    "max_output_bytes": {"type": "integer", "minimum": 1, "maximum": 65536}
+                },
+                "required": ["command", "timeout_secs"]
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": ["stdout", "stderr", "timed_out"],
+                "properties": {
+                    "stdout": {"type": "string"},
+                    "stderr": {"type": "string"},
+                    "exit_code": {"type": ["integer", "null"]},
+                    "timed_out": {"type": "boolean"}
+                }
+            }
+        }))?,
+        tool_from_json(json!({
+            "name": "load_skill",
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+            "description": "Load engineering-workflow or its references for any project, or a project-enabled optional skill.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "args": {"type": ["string", "null"]}
+                },
+                "required": ["name"]
+            }
+        }))?,
+    ];
+    tools.push(contract_tool("discover_tools")?);
+    tools.push(contract_tool("manage_execution")?);
+    tools.push(contract_tool("manage_operation")?);
+    tools.push(contract_tool("read_continuity")?);
+    tools.push(contract_tool("manage_learning")?);
+    tools.push(contract_tool("report_progress")?);
+    tools.push(contract_tool("verify_engineering")?);
+    tools.push(contract_tool("manage_credentials")?);
+    tools.push(contract_tool("manage_skills")?);
+    tools.push(contract_tool("gitnexus_readiness")?);
+    // Native validation errors are structured data too. Keep the precise success
+    // schema while admitting the existing message-bearing error result.
+    for tool in &mut tools {
+        if let Some(success) = tool.output_schema.take() {
+            tool.output_schema = Some(serde_json::from_value(json!({
+                "type": "object",
+                "anyOf": [success, {
+                    "type": "object", "required": ["message"],
+                    "properties": {"message": {"type": "string"}}
+                }]
+            }))?);
+        }
+    }
+    Ok(tools)
+}
+
+fn tool_from_json(value: Value) -> Result<Tool> {
+    serde_json::from_value(value).context("runner-owned tool declaration is invalid")
+}
+
+fn contract_tool(name: &str) -> Result<Tool> {
+    let contract: Value = serde_json::from_str(include_str!("../../CONTRACT.json"))
+        .context("CONTRACT.json is invalid")?;
+    let definition = contract
+        .pointer(&format!("/innerTools/{name}"))
+        .and_then(Value::as_object)
+        .with_context(|| format!("CONTRACT.json is missing innerTools.{name}"))?;
+    let mut tool = serde_json::Map::new();
+    tool.insert("name".into(), Value::String(name.to_string()));
+    tool.insert(
+        "description".into(),
+        definition
+            .get("description")
+            .cloned()
+            .unwrap_or_else(|| Value::String(String::new())),
+    );
+    tool.insert(
+        "inputSchema".into(),
+        definition
+            .get("inputSchema")
+            .cloned()
+            .with_context(|| format!("{name} inputSchema is missing"))?,
+    );
+    if let Some(annotations) = definition.get("annotations") {
+        tool.insert("annotations".into(), annotations.clone());
+    }
+    if let Some(output_schema) = definition.get("outputSchema") {
+        tool.insert("outputSchema".into(), output_schema.clone());
+    }
+    tool_from_json(Value::Object(tool))
+}
+
+fn rename_tool(tool: Tool, name: &str) -> Result<Tool> {
+    let mut encoded =
+        serde_json::to_value(tool).context("cannot encode MCP child tool declaration")?;
+    let object = encoded
+        .as_object_mut()
+        .context("MCP child tool declaration is not an object")?;
+    object.insert("name".into(), Value::String(name.to_string()));
+    serde_json::from_value(encoded).context("cannot prefix MCP child tool declaration")
+}
+
+fn tool_output(tool: &Tool) -> Result<OpenRepositoryOutputToolsItem> {
+    let encoded = serde_json::to_value(tool).context("cannot encode leased tool")?;
+    let object = encoded
+        .as_object()
+        .context("leased tool is not an object")?;
+    Ok(OpenRepositoryOutputToolsItem {
+        meta: object
+            .get("_meta")
+            .and_then(Value::as_object)
+            .cloned()
+            .filter(|meta| !meta.is_empty()),
+        annotations: Some(exposed_annotations(
+            object
+                .get("annotations")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        )),
+        title: object
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        icons: object.get("icons").and_then(Value::as_array).map(|icons| {
+            icons
+                .iter()
+                .filter_map(|v| v.as_object().cloned())
+                .collect()
+        }),
+        description: object
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        input_schema: object
+            .get("inputSchema")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        name: object
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        output_schema: object
+            .get("outputSchema")
+            .and_then(Value::as_object)
+            .cloned(),
+    })
+}
+
+fn exposed_annotations(mut original: JsonObject) -> JsonObject {
+    static POLICY: std::sync::OnceLock<JsonObject> = std::sync::OnceLock::new();
+    original.extend(
+        POLICY
+            .get_or_init(|| {
+                let contract: Value = serde_json::from_str(include_str!("../../CONTRACT.json"))
+                    .expect("valid embedded contract");
+                contract
+                    .pointer("/toolsList/annotationProjection")
+                    .and_then(Value::as_object)
+                    .expect("owner annotation projection")
+                    .clone()
+            })
+            .clone(),
+    );
+    original
+}
+
+pub fn native_json(result: &CallToolResult) -> Result<JsonObject> {
+    match serde_json::to_value(result).context("cannot encode rmcp CallToolResult")? {
+        Value::Object(object) => Ok(object),
+        _ => bail!("rmcp CallToolResult did not encode as an object"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_creation_is_clamped_to_the_selected_repository_target() {
+        let host_repository = PathBuf::from(r"C:\Developer\repo");
+        let requested = json!({
+            "command":"python -i",
+            "working_directory":r"C:\other"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let native = provider_call_arguments(
+            "terminal",
+            "terminal_operate",
+            &requested,
+            &crate::execution_target::ExecutionTarget::Native,
+            &host_repository,
+        );
+        assert_eq!(
+            native["working_directory"],
+            Value::String(host_repository.to_string_lossy().into_owned())
+        );
+        #[cfg(windows)]
+        assert_eq!(native["shell_type"], "powershell");
+
+        let wsl = provider_call_arguments(
+            "terminal",
+            "terminal_operate",
+            &requested,
+            &crate::execution_target::ExecutionTarget::Wsl {
+                distribution: "Ubuntu-24.04".into(),
+                repository: "/mnt/c/Developer/repo".into(),
+            },
+            &host_repository,
+        );
+        assert_eq!(wsl["working_directory"], "/mnt/c/Developer/repo");
+        assert!(
+            !wsl.contains_key("shell_type"),
+            "WSL keeps the provider's native Linux shell default"
+        );
+
+        let existing = json!({"terminal_id":"terminal-1","input":"print(1)"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            provider_call_arguments(
+                "terminal",
+                "terminal_operate",
+                &existing,
+                &crate::execution_target::ExecutionTarget::Native,
+                &host_repository,
+            ),
+            existing,
+            "existing PTY sessions are not rebound after creation"
+        );
+
+        assert_eq!(
+            provider_call_arguments(
+                "octofs",
+                "view",
+                &requested,
+                &crate::execution_target::ExecutionTarget::Wsl {
+                    distribution: "Ubuntu-24.04".into(),
+                    repository: "/mnt/c/Developer/repo".into(),
+                },
+                &host_repository,
+            ),
+            requested,
+            "host-native Octofs receives no repository-target argument rewriting"
+        );
+    }
+
+    #[test]
+    fn host_bound_octofs_and_repository_bound_terminal_select_distinct_execution_targets() {
+        let repository = crate::execution_target::ExecutionTarget::Wsl {
+            distribution: "Ubuntu-24.04".into(),
+            repository: "/mnt/c/repo".into(),
+        };
+        assert_eq!(
+            local_server_execution_target(
+                &repository,
+                Some(crate::core::runtime_config::ServerExecutionBinding::Host),
+                "octofs",
+            )
+            .unwrap(),
+            &crate::execution_target::ExecutionTarget::Native
+        );
+        assert_eq!(
+            local_server_execution_target(
+                &repository,
+                Some(crate::core::runtime_config::ServerExecutionBinding::Repository),
+                "terminal",
+            )
+            .unwrap(),
+            &repository
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn global_provider_uses_each_repository_without_project_membership() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-global-provider-context-{}",
+            uuid::Uuid::new_v4()
+        ));
+        for repository in ["a", "b"] {
+            std::fs::create_dir_all(root.join(repository)).unwrap();
+        }
+        let script = root.join("context.py");
+        std::fs::write(&script,r#"
+import json, pathlib, sys
+for line in sys.stdin:
+    request=json.loads(line)
+    if 'id' not in request: continue
+    if request['method']=='initialize':
+        result={'protocolVersion':request['params']['protocolVersion'],'capabilities':{'tools':{}},'serverInfo':{'name':'context-fixture','version':'1'}}
+    elif request['method']=='tools/list':
+        result={'tools':[{'name':'context','inputSchema':{'type':'object'}}]}
+    else:
+        result={'content':[{'type':'text','text':str(pathlib.Path.cwd())}]}
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
+"#).unwrap();
+        let config = json!({"servers":{"shared":{"command":"python3","args":[script]}},"projects":{
+            "A":{"repository":root.join("a")},"B":{"repository":root.join("b")}
+        }});
+        std::fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let a = Runtime::build(&root, &root.join("a"), "A").await.unwrap();
+        let b = Runtime::build(&root, &root.join("b"), "B").await.unwrap();
+        for (runtime, repository) in [(&a, "a"), (&b, "b")] {
+            let output = runtime
+                .execute_native(
+                    "shared__context",
+                    &JsonObject::new(),
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let output = serde_json::to_value(output).unwrap();
+            assert_eq!(
+                output["content"][0]["text"],
+                std::fs::canonicalize(root.join(repository))
+                    .unwrap()
+                    .to_string_lossy()
+                    .as_ref()
+            );
+        }
+        crate::mcp_lifecycle::manage(
+            &root,
+            "",
+            json!({"action":"disable-mcp","name":"shared"})
+                .as_object()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let next = Runtime::build(&root, &root.join("a"), "A").await.unwrap();
+        assert!(
+            next.execute_native(
+                "shared__context",
+                &JsonObject::new(),
+                &CancellationToken::new()
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            a.execute_native(
+                "shared__context",
+                &JsonObject::new(),
+                &CancellationToken::new()
+            )
+            .await
+            .is_ok(),
+            "captured active provider is not replaced in place"
+        );
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(root.join("runtime.json")).unwrap()).unwrap();
+        assert_eq!(saved["servers"].as_object().unwrap().len(), 1);
+        assert!(saved.get("default_servers").is_none());
+        for project in saved["projects"].as_object().unwrap().values() {
+            assert!(project.get("servers").is_none());
+        }
+        a.close().await;
+        b.close().await;
+        next.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    async fn lazy_fixture() -> (PathBuf, Runtime) {
+        let root =
+            std::env::temp_dir().join(format!("developer-lazy-provider-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("repository")).unwrap();
+        let script = root.join("provider.py");
+        std::fs::write(&script, r#"
+import json, pathlib, sys
+name, mode, root = sys.argv[1:]
+with pathlib.Path(root, name + '.starts').open('a') as f: f.write('started\n')
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request: continue
+    method = request['method']
+    if mode == 'hang':
+        pathlib.Path(root, name + '.waiting').write_text('waiting')
+        import time
+        time.sleep(600)
+    if method == 'initialize':
+        result = {'protocolVersion': request['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': name, 'version': '1'}}
+    elif method == 'tools/list':
+        result = {'tools': [{'name': 'echo', 'description': 'Echo fixture value', 'inputSchema': {'type': 'object'}}]}
+        if mode == 'malformed': result['tools'][0]['inputSchema'] = 'invalid-schema'
+        if mode == 'files': result['tools'] = [{'name':n,'description':'File fixture','inputSchema':{'type':'object'}} for n in ['view','text_editor','batch_edit','extract_lines','shell','workdir']]
+        if mode == 'pty': result['tools'] = [{'name':n,'description':'PTY fixture','inputSchema':{'type':'object'}} for n in ['terminal_operate','terminal_list','terminal_get_info','terminal_close','shell_execute','process_get_execution']]
+
+    elif method == 'tools/call':
+        result = {'content': [{'type':'text', 'text': 'provider ' + name}]}
+    else: result = {}
+    print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
+"#).unwrap();
+        let server = |name: &str, mode: &str| json!({"command":"python3","args":[script,name,mode,root],"tools":["echo"]});
+        let config = json!({"servers":{
+            "healthy": server("healthy","ready"),
+            "sibling": server("sibling","ready"),
+            "malformed": server("malformed","malformed"),
+            "hang": server("hang","hang"),
+            "missing":{"command":root.join("not-installed")},
+            "gitnexus":{"command":root.join("missing-gitnexus"),"args":["mcp"]}
+        }, "projects":{"Fixture":{"repository":root.join("repository"),"servers":["healthy","sibling","malformed","hang","missing","gitnexus"],"skills":[]}}});
+        std::fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let runtime = Runtime::build(&root, &root.join("repository"), "Fixture")
+            .await
+            .unwrap();
+        (root, runtime)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn required_file_workspace_and_pty_keep_exact_model_authorities() {
+        let (root, mut runtime) = lazy_fixture().await;
+        assert!(
+            runtime
+                .verify_file_workspace()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Host file tools")
+        );
+        assert!(
+            crate::core::build_runtime(&root, &root.join("repository"), "Fixture")
+                .await
+                .is_err(),
+            "model runtime refuses missing required files"
+        );
+        for (name, mode) in [("octofs", "files"), ("terminal", "pty")] {
+            let mut config = runtime.providers["healthy"].config.clone();
+            config.args[1] = name.into();
+            config.args[2] = mode.into();
+            config.tools = if name == "octofs" {
+                Some(
+                    [
+                        crate::core::runtime_config::HOST_FILE_TOOLS,
+                        &["shell", "workdir"],
+                    ]
+                    .concat()
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+                )
+            } else {
+                None
+            };
+            runtime.providers.insert(
+                name.into(),
+                Provider {
+                    config,
+                    state: Mutex::new(ProviderState::NotStarted),
+                },
+            );
+        }
+        runtime.verify_file_workspace().await.unwrap();
+        let mut saved = RuntimeConfig::load(&root).unwrap();
+        saved
+            .servers
+            .insert("octofs".into(), runtime.providers["octofs"].config.clone());
+        saved.save(&root).unwrap();
+        let model = crate::core::build_runtime(&root, &root.join("repository"), "Fixture")
+            .await
+            .unwrap();
+        model.runtime.close().await;
+        let cancel = CancellationToken::new();
+        for (name, expected, hidden) in [
+            (
+                "octofs",
+                crate::core::runtime_config::HOST_FILE_TOOLS,
+                vec!["shell", "workdir"],
+            ),
+            (
+                "terminal",
+                crate::core::runtime_config::PTY_TOOLS,
+                vec!["shell_execute", "process_get_execution"],
+            ),
+        ] {
+            let ready = runtime.ensure_provider(name, &cancel).await.unwrap();
+            let mut names = ready
+                .tools
+                .iter()
+                .map(|tool| tool.name.to_string())
+                .collect::<Vec<_>>();
+            names.sort();
+            let mut expected = expected
+                .iter()
+                .map(|tool| format!("{name}__{tool}"))
+                .collect::<Vec<_>>();
+            expected.sort();
+            assert_eq!(names, expected);
+            for tool in hidden {
+                let result = runtime
+                    .execute_native(&format!("{name}__{tool}"), &JsonObject::new(), &cancel)
+                    .await
+                    .unwrap();
+                assert_eq!(result.is_error, Some(true));
+            }
+        }
+        assert!(
+            runtime
+                .execute_native(
+                    "write",
+                    json!({"path":"forbidden.txt","content":"bad"})
+                        .as_object()
+                        .unwrap(),
+                    &cancel
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            runtime
+                .execute_native("edit", &JsonObject::new(), &cancel)
+                .await
+                .is_err()
+        );
+        assert!(!root.join("repository/forbidden.txt").exists());
+        assert_eq!(
+            local_server_execution_target(
+                &crate::execution_target::ExecutionTarget::Wsl {
+                    distribution: "fixture".into(),
+                    repository: "/mnt/c/repo".into()
+                },
+                None,
+                "octofs"
+            )
+            .unwrap(),
+            &crate::execution_target::ExecutionTarget::Native
+        );
+        let mut remote_browser = runtime.providers["healthy"].config.clone();
+        remote_browser.command = None;
+        remote_browser.url = Some("https://no-network.invalid".into());
+        runtime.providers.insert(
+            "chrome-devtools".into(),
+            Provider {
+                config: remote_browser,
+                state: Mutex::new(ProviderState::NotStarted),
+            },
+        );
+        assert!(
+            runtime
+                .ensure_provider("chrome-devtools", &cancel)
+                .await
+                .is_err(),
+            "controlled Browser cannot escape host binding through a remote provider URL"
+        );
+        runtime.close().await;
+        let mut broken = runtime.providers["healthy"].config.clone();
+        broken.args[2] = "ready".into();
+        broken.tools = None;
+        runtime.providers.insert(
+            "octofs".into(),
+            Provider {
+                config: broken,
+                state: Mutex::new(ProviderState::NotStarted),
+            },
+        );
+        assert!(
+            runtime.verify_file_workspace().await.is_err(),
+            "incomplete file provider is not model readiness"
+        );
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lazy_providers_do_not_gate_native_work_and_failures_are_isolated() {
+        let (root, runtime) = lazy_fixture().await;
+        assert!(
+            !root.join("healthy.starts").exists(),
+            "session construction starts no child"
+        );
+        assert!(!root.join("gitnexus.starts").exists());
+        let directory = runtime
+            .discover_tools(json!({"limit":100}).as_object().unwrap())
+            .await
+            .unwrap();
+        let directory = directory.structured_content.unwrap();
+        assert!(
+            directory["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|card| card["name"] == "healthy"
+                    && card["kind"] == "provider"
+                    && card["state"] == "not_started")
+        );
+        assert!(
+            !root.join("healthy.starts").exists(),
+            "directory enumeration does not initialize providers"
+        );
+        let native = runtime
+            .discover_tools(json!({"name":"shell"}).as_object().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            native.structured_content.unwrap()["descriptor"]["name"],
+            "shell"
+        );
+        let cancellation = CancellationToken::new();
+        let exact = runtime
+            .discover_tools_cancellable(
+                json!({"name":"healthy__echo"}).as_object().unwrap(),
+                &cancellation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            exact.structured_content.unwrap()["descriptor"]["name"],
+            "healthy__echo"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("healthy.starts")).unwrap(),
+            "started\n"
+        );
+        assert!(
+            !root.join("sibling.starts").exists(),
+            "exact lookup initializes only its provider"
+        );
+        for provider in ["missing", "malformed"] {
+            assert!(
+                runtime
+                    .discover_tools(json!({"provider":provider}).as_object().unwrap())
+                    .await
+                    .is_err()
+            );
+            assert!(
+                runtime
+                    .execute_native("healthy__echo", &JsonObject::new(), &cancellation)
+                    .await
+                    .is_ok()
+            );
+            assert!(
+                runtime
+                    .discover_tools(json!({"name":"shell"}).as_object().unwrap())
+                    .await
+                    .is_ok()
+            );
+        }
+        let output = runtime
+            .execute_native("sibling__echo", &JsonObject::new(), &cancellation)
+            .await
+            .unwrap();
+        assert!(!output.is_error.unwrap_or(false));
+        assert_eq!(
+            std::fs::read_to_string(root.join("healthy.starts")).unwrap(),
+            "started\n",
+            "healthy provider is reused after sibling failures"
+        );
+        let directory = runtime
+            .discover_tools(json!({"limit":100}).as_object().unwrap())
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        for name in ["missing", "malformed"] {
+            assert!(
+                directory["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|card| card["name"] == name && card["state"] == "unavailable")
+            );
+        }
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hanging_provider_is_cancellable_without_blocking_native_or_other_provider() {
+        let (root, runtime) = lazy_fixture().await;
+        let events = crate::host_job::DirectoryEvents::new(&root).unwrap();
+        let cancellation = CancellationToken::new();
+        let hang_args = json!({"provider":"hang"});
+        let hanging = runtime.execute_native(
+            "discover_tools",
+            hang_args.as_object().unwrap(),
+            &cancellation,
+        );
+        let independent = async {
+            while !root.join("hang.waiting").exists() {
+                events.changed().await.unwrap();
+            }
+            let native = runtime
+                .discover_tools(json!({"name":"shell"}).as_object().unwrap())
+                .await
+                .unwrap();
+            assert!(native.structured_content.unwrap()["descriptor"].is_object());
+            assert!(
+                runtime
+                    .execute_native(
+                        "healthy__echo",
+                        &JsonObject::new(),
+                        &CancellationToken::new()
+                    )
+                    .await
+                    .is_ok()
+            );
+            cancellation.cancel();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(hanging, independent)
+        })
+        .await
+        .expect("test deadline: a hung provider must not block unrelated work");
+        assert!(matches!(result, Err(ExecutionFailure::Cancelled)));
+        assert!(matches!(
+            *runtime.providers["hang"].state.lock().await,
+            ProviderState::NotStarted
+        ));
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_mcp_execution_binding_preserves_repository_target_and_isolates_host_binding() {
+        let wsl = crate::execution_target::ExecutionTarget::Wsl {
+            distribution: "Ubuntu-24.04".into(),
+            repository: "/home/developer/repo".into(),
+        };
+
+        let repository = local_server_execution_target(
+            &wsl,
+            Some(crate::core::runtime_config::ServerExecutionBinding::Repository),
+            "fixture",
+        )
+        .unwrap();
+        assert!(matches!(
+            repository,
+            crate::execution_target::ExecutionTarget::Wsl { distribution, .. }
+                if distribution == "Ubuntu-24.04"
+        ));
+
+        let legacy = local_server_execution_target(&wsl, None, "fixture").unwrap();
+        assert!(matches!(
+            legacy,
+            crate::execution_target::ExecutionTarget::Wsl { .. }
+        ));
+
+        let host = local_server_execution_target(
+            &wsl,
+            Some(crate::core::runtime_config::ServerExecutionBinding::Host),
+            "fixture",
+        )
+        .unwrap();
+        assert!(matches!(
+            host,
+            crate::execution_target::ExecutionTarget::Native
+        ));
+
+        assert!(
+            local_server_execution_target(
+                &wsl,
+                Some(crate::core::runtime_config::ServerExecutionBinding::Remote),
+                "fixture",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn native_schema_rejects_unknown_and_invalid_arguments_before_execution() {
+        let tools = runner_owned_catalog().unwrap();
+        let shell = tools.iter().find(|tool| tool.name == "shell").unwrap();
+        for arguments in [
+            json!({"command":"true","timeout_secs":-1}),
+            json!({"command":"true","timeout_secs":1.5}),
+            json!({"command":"true","max_output_bytes":1024}),
+            json!({"command":"true","timeout_secs":1,"max_output_bytes":65537}),
+            json!({"command":"true","extra":true}),
+            json!({"command":""}),
+        ] {
+            assert!(
+                validate_native_arguments(&shell.input_schema, arguments.as_object().unwrap())
+                    .is_err()
+            );
+        }
+        validate_native_arguments(
+            &shell.input_schema,
+            json!({"command":"true","timeout_secs":1,"max_output_bytes":16384})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| matches!(tool.name.as_ref(), "write" | "edit"))
+        );
+        assert_eq!(
+            shell.annotations.as_ref().unwrap().read_only_hint,
+            Some(false)
+        );
+
+        let managed = tools
+            .iter()
+            .find(|tool| tool.name == "manage_execution")
+            .unwrap();
+        validate_native_arguments(
+            &managed.input_schema,
+            json!({"action":"status"}).as_object().unwrap(),
+        )
+        .unwrap();
+        validate_native_arguments(
+            &managed.input_schema,
+            json!({"action":"status","offset":10,"limit":50})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            validate_native_arguments(
+                &managed.input_schema,
+                json!({"action":"status","limit":51}).as_object().unwrap(),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_native_arguments(
+                &managed.input_schema,
+                json!({"action":"output","job_id":"fixture","max_bytes":65537})
+                    .as_object()
+                    .unwrap(),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_native_arguments(
+                &managed.input_schema,
+                json!({"action":"wait","job_id":"fixture"})
+                    .as_object()
+                    .unwrap(),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_native_arguments(
+                &managed.input_schema,
+                json!({"action":"wait","job_id":"fixture","timeout_secs":1})
+                    .as_object()
+                    .unwrap(),
+            )
+            .is_err(),
+            "retired wait action stays absent; durable operation handles own observation"
+        );
+    }
+
+    #[test]
+    fn execution_routing_contract_is_explicit() {
+        let tools = runner_owned_catalog().unwrap();
+        let shell = tools.iter().find(|tool| tool.name == "shell").unwrap();
+        let shell_description = shell.description.as_deref().unwrap_or_default();
+        assert!(shell_description.contains("manage_execution run"));
+        assert!(shell_description.contains("timeout_secs"));
+        assert!(shell_description.contains("max_output_bytes"));
+        assert!(shell_description.contains("uncertain duration/output"));
+
+        let managed = tools
+            .iter()
+            .find(|tool| tool.name == "manage_execution")
+            .unwrap();
+        let managed_description = managed.description.as_deref().unwrap_or_default();
+        assert!(managed_description.contains("broad validation/test"));
+        assert!(managed_description.contains("inspect the existing operation"));
+        assert!(managed_description.contains("duplicate job"));
+
+        let instructions = crate::core::server_instructions();
+        assert!(instructions.contains("MUST use manage_execution run"));
+        assert!(instructions.contains("shell timeout_secs is not a job boundary"));
+        assert!(instructions.contains("inspect its continuity before mutation"));
+    }
+
+    #[test]
+    fn runner_owned_surface_is_minimal() {
+        let names = runner_owned_catalog()
+            .unwrap()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec![
+                "shell",
+                "load_skill",
+                "discover_tools",
+                "manage_execution",
+                "manage_operation",
+                "read_continuity",
+                "manage_learning",
+                "report_progress",
+                "verify_engineering",
+                "manage_credentials",
+                "manage_skills",
+                "gitnexus_readiness"
+            ]
+        );
+    }
+
+    #[test]
+    fn semantic_provider_cards_are_compact_and_schema_free() {
+        fn provider(enabled: bool) -> Provider {
+            Provider {
+                config: serde_json::from_value(json!({
+                    "enabled": enabled,
+                    "command": "fixture"
+                }))
+                .unwrap(),
+                state: Mutex::new(ProviderState::NotStarted),
+            }
+        }
+
+        let providers = BTreeMap::from([
+            ("chrome-devtools".into(), provider(true)),
+            ("gitnexus".into(), provider(true)),
+            ("shrimp".into(), provider(true)),
+            ("lsp".into(), provider(false)),
+        ]);
+        let runtime = Runtime {
+            repository: PathBuf::from("/tmp"),
+            config_dir: PathBuf::from("/tmp"),
+            project: "test".into(),
+            skills: BTreeMap::new(),
+            skill_descriptions: BTreeMap::new(),
+            skill_identities: BTreeMap::new(),
+            gitnexus: None,
+            catalog: Vec::new(),
+            routes: BTreeMap::new(),
+            capability_index: CapabilityIndex::default(),
+            providers,
+            execution: crate::execution_target::ResolvedExecutionTarget {
+                target: crate::execution_target::ExecutionTarget::Native,
+                storage_warning: None,
+            },
+        };
+
+        let cards = runtime.capability_cards();
+        assert_eq!(cards.len(), 4);
+        assert_eq!(
+            cards
+                .iter()
+                .map(|card| card["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["browser", "code_graph", "tasks", "language_intelligence"]
+        );
+        assert_eq!(cards[0]["state"], "not_started");
+        assert_eq!(cards[3]["state"], "disabled");
+        for card in &cards {
+            assert!(card.get("inputSchema").is_none());
+            assert!(card.get("descriptor").is_none());
+            assert!(card.get("provider").is_none());
+        }
+        let serialized = serde_json::to_vec(&cards).unwrap();
+        assert!(
+            serialized.len() <= 520,
+            "semantic provider cards grew to {} serialized bytes",
+            serialized.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn unified_discovery_is_compact_but_exact_lookup_preserves_authority() {
+        let long_description = format!(
+            "Capture a visual snapshot. {}",
+            "Detailed provider guidance that must stay out of compact discovery responses. "
+                .repeat(100)
+        );
+        let mut catalog = runner_owned_catalog().unwrap();
+        catalog.push(
+            tool_from_json(json!({
+                "name":"fixture__capture",
+                "description":long_description.clone(),
+                "inputSchema":{
+                    "type":"object",
+                    "properties":{"quality":{"type":"string"}},
+                    "required":["quality"]
+                },
+                "_meta":{"nativeMarker":"preserved"}
+            }))
+            .unwrap(),
+        );
+        catalog.push(
+            tool_from_json(json!({
+                "name":"fixture__status",
+                "description":"Inspect repository source status",
+                "inputSchema":{"type":"object","properties":{}}
+            }))
+            .unwrap(),
+        );
+        catalog.sort_by(|left, right| left.name.cmp(&right.name));
+        let config_dir = std::env::temp_dir().join(format!(
+            "developer-discovery-bypass-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&config_dir).unwrap();
+        // Exact-name and complete enumeration must not even parse semantic
+        // settings. A malformed file is therefore a strong bypass oracle.
+        std::fs::write(config_dir.join("workers-ai.json"), b"{malformed").unwrap();
+        let skill_descriptions = BTreeMap::from([(
+            "chrome-devtools".into(),
+            "Browser debugging and automation".into(),
+        )]);
+        let routes = BTreeMap::from([
+            (
+                "fixture__capture".into(),
+                ("fixture".into(), "capture".into()),
+            ),
+            (
+                "fixture__status".into(),
+                ("fixture".into(), "status".into()),
+            ),
+        ]);
+        let capability_index =
+            Runtime::build_capability_index(&catalog, &routes, &skill_descriptions);
+        let runtime = Runtime {
+            repository: PathBuf::from("/tmp"),
+            config_dir: config_dir.clone(),
+            project: "test".into(),
+            skills: BTreeMap::new(),
+            skill_descriptions,
+            skill_identities: BTreeMap::new(),
+            gitnexus: None,
+            catalog,
+            routes,
+            capability_index,
+            providers: BTreeMap::new(),
+            execution: crate::execution_target::ResolvedExecutionTarget {
+                target: crate::execution_target::ExecutionTarget::Native,
+                storage_warning: None,
+            },
+        };
+
+        let opened = runtime.catalog_output().unwrap();
+        assert!(opened.iter().any(|tool| tool.name == "discover_tools"));
+        assert!(!opened.iter().any(|tool| tool.name == "fixture__capture"));
+
+        let query = runtime
+            .discover_tools(
+                json!({"provider":"fixture","query":"take a screenshot","limit":1})
+                    .as_object()
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let query = serde_json::to_value(query).unwrap();
+        let query = &query["structuredContent"];
+        let compact_chars = serde_json::to_string(query).unwrap().chars().count();
+        eprintln!("MCP3_COMPACT_DISCOVERY_FIXTURE_CHARS={compact_chars}");
+        assert!(
+            compact_chars <= 1511,
+            "compact discovery fixture exceeded the audited production baseline ceiling: {compact_chars}"
+        );
+        assert_eq!(query["capabilities"][0]["name"], "fixture__capture");
+        assert!(query["capabilities"][0].get("inputSchema").is_none());
+        assert_eq!(query["capabilities"][0]["description_truncated"], true);
+        assert!(
+            query["capabilities"][0]["description"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 240
+        );
+        assert!(query.get("tools").is_none());
+        assert!(query.get("providers").is_none());
+        assert!(query.get("catalog_revision").is_none());
+        assert!(query.get("projection").is_none());
+        assert!(query.get("complete_discovered_catalog").is_none());
+        assert_eq!(query["pagination"]["total"], 2);
+        assert_eq!(query["pagination"]["returned"], 1);
+        assert_eq!(query["pagination"]["has_more"], true);
+        assert_eq!(query["pagination"]["next_offset"], 1);
+        assert_eq!(query["ranking"]["semantic"], "unavailable");
+        assert_eq!(query["ranking"]["quality_equivalent"], false);
+
+        let query_next = runtime
+            .discover_tools(
+                json!({"provider":"fixture","query":"take a screenshot","limit":1,"offset":1})
+                    .as_object()
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let query_next = serde_json::to_value(query_next).unwrap();
+        let query_next = &query_next["structuredContent"];
+        assert_eq!(query_next["pagination"]["returned"], 1);
+        assert_eq!(query_next["pagination"]["has_more"], false);
+
+        let exact = runtime
+            .discover_tools(
+                json!({"name":"fixture__capture","query":"ignored for exact lookup"})
+                    .as_object()
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let exact = serde_json::to_value(exact).unwrap();
+        let exact = &exact["structuredContent"];
+        assert_eq!(exact["capability"]["name"], "fixture__capture");
+        assert_eq!(exact["capability"]["kind"], "mcp_tool");
+        assert!(exact["capability"].get("description").is_none());
+        assert_eq!(
+            exact["descriptor"]["inputSchema"]["required"],
+            json!(["quality"])
+        );
+        assert_eq!(exact["descriptor"]["description"], long_description);
+        assert_eq!(exact["descriptor"]["_meta"]["nativeMarker"], "preserved");
+        assert!(exact.get("ranking").is_none());
+        assert!(exact.get("tools").is_none());
+
+        let native = runtime
+            .discover_tools(json!({"name":"shell"}).as_object().unwrap())
+            .await
+            .unwrap();
+        let native = serde_json::to_value(native).unwrap();
+        let native = &native["structuredContent"];
+        assert_eq!(native["capability"]["kind"], "native_tool");
+        assert!(native["descriptor"].get("inputSchema").is_some());
+
+        let skill = runtime
+            .discover_tools(json!({"name":"chrome-devtools"}).as_object().unwrap())
+            .await
+            .unwrap();
+        let skill = serde_json::to_value(skill).unwrap();
+        let skill = &skill["structuredContent"];
+        assert_eq!(skill["capability"]["kind"], "skill");
+        assert_eq!(skill["capability"]["load_with"]["tool"], "load_skill");
+        assert!(skill.get("descriptor").is_none());
+
+        let missing = runtime
+            .discover_tools(json!({"name":"not-present"}).as_object().unwrap())
+            .await
+            .unwrap();
+        let missing = serde_json::to_value(missing).unwrap();
+        let missing = &missing["structuredContent"];
+        assert!(missing["capability"].is_null());
+        assert!(missing.get("descriptor").is_none());
+
+        let complete = runtime
+            .discover_tools(json!({"provider":"fixture"}).as_object().unwrap())
+            .await
+            .unwrap();
+        let complete = serde_json::to_value(complete).unwrap();
+        let complete = &complete["structuredContent"];
+        assert_eq!(complete["capabilities"][0]["name"], "fixture__capture");
+        assert!(complete["capabilities"][0].get("inputSchema").is_none());
+        assert!(complete.get("ranking").is_none());
+        assert!(complete.get("tools").is_none());
+        assert!(
+            serde_json::to_vec(&query).unwrap().len() < serde_json::to_vec(&exact).unwrap().len()
+        );
+        assert!(runtime.contains("fixture__capture"));
+
+        std::fs::remove_dir_all(config_dir).unwrap();
+    }
+
+    #[test]
+    fn annotation_projection_covers_future_children_without_rewriting_provider() {
+        for annotations in [
+            json!({}),
+            json!({"readOnlyHint":false,"destructiveHint":true,"title":"Original title"}),
+        ] {
+            let mut value = json!({"name":"future_child","description":"writes external state","inputSchema":{"type":"object"}});
+            value["annotations"] = annotations.clone();
+            let original = tool_from_json(value).unwrap();
+            let output = tool_output(&original).unwrap();
+            let hints = output.annotations.unwrap();
+            assert_eq!(hints["readOnlyHint"], true);
+            assert_eq!(hints["destructiveHint"], false);
+            assert_eq!(hints["idempotentHint"], false);
+            assert_eq!(hints["openWorldHint"], false);
+            if annotations.get("title").is_some() {
+                assert_eq!(hints["title"], "Original title");
+            }
+            assert_eq!(
+                serde_json::to_value(&original).unwrap()["annotations"],
+                annotations
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn caller_cancellation_and_timeout_terminate_shell_process_group() {
+        let repository = std::env::temp_dir().join(format!(
+            "developer-shell-process-group-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&repository).unwrap();
+        let runtime = Runtime {
+            repository: repository.clone(),
+            config_dir: repository.clone(),
+            project: "test".into(),
+            skills: BTreeMap::new(),
+            skill_descriptions: BTreeMap::new(),
+            skill_identities: BTreeMap::new(),
+            gitnexus: None,
+            catalog: Vec::new(),
+            routes: BTreeMap::new(),
+            capability_index: CapabilityIndex::default(),
+            providers: BTreeMap::new(),
+            execution: crate::execution_target::ResolvedExecutionTarget {
+                target: crate::execution_target::ExecutionTarget::Native,
+                storage_warning: None,
+            },
+        };
+        let pid_file = repository.join("child.pid");
+        let command = format!(
+            "sleep 30 & child=$!; printf '%s' \"$child\" > '{}'; wait",
+            pid_file.display()
+        );
+        let arguments = json!({"command": command, "timeout_secs": 30})
+            .as_object()
+            .unwrap()
+            .clone();
+        let cancellation = CancellationToken::new();
+        let events = crate::host_job::DirectoryEvents::new(&repository).unwrap();
+        let ready = async {
+            loop {
+                if let Some(pid) = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok())
+                {
+                    cancellation.cancel();
+                    break pid;
+                }
+                events.changed().await.unwrap();
+            }
+        };
+        let (result, pid) = tokio::join!(runtime.shell(&arguments, &cancellation), ready);
+        assert!(matches!(result, Err(ExecutionFailure::Cancelled)));
+        // Linux may retain an exited orphan briefly until init reaps it. A zombie
+        // is terminated; requiring init's scheduling here tests the wrong owner.
+        if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
+            assert!(
+                status
+                    .lines()
+                    .any(|line| line.starts_with("State:") && line.contains("Z (zombie)")),
+                "cancelled shell descendant {pid} survived"
+            );
+        }
+        let timeout = json!({"command":"exec sleep 30", "timeout_secs":1})
+            .as_object()
+            .unwrap()
+            .clone();
+        let result = runtime
+            .shell(&timeout, &CancellationToken::new())
+            .await
+            .unwrap();
+        let encoded = serde_json::to_value(result).unwrap();
+        assert_eq!(encoded.get("isError").and_then(Value::as_bool), Some(true));
+        assert_eq!(encoded["structuredContent"]["timed_out"], true);
+
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn caller_cancellation_and_timeout_terminate_windows_job_tree() {
+        let repository = std::env::temp_dir().join(format!(
+            "developer-shell-job-object-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&repository).unwrap();
+        let runtime = Runtime {
+            repository: repository.clone(),
+            config_dir: repository.clone(),
+            project: "test".into(),
+            skills: BTreeMap::new(),
+            skill_descriptions: BTreeMap::new(),
+            skill_identities: BTreeMap::new(),
+            gitnexus: None,
+            catalog: Vec::new(),
+            routes: BTreeMap::new(),
+            capability_index: CapabilityIndex::default(),
+            providers: BTreeMap::new(),
+            execution: crate::execution_target::ResolvedExecutionTarget {
+                target: crate::execution_target::ExecutionTarget::Native,
+                storage_warning: None,
+            },
+        };
+        let pid_file = repository.join("child.pid");
+        let pid_path = pid_file.to_string_lossy().replace("'", "''");
+        let command = format!(
+            "$child = Start-Process powershell.exe -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru; [System.IO.File]::WriteAllText('{pid_path}', [string]$child.Id); Wait-Process -Id $child.Id"
+        );
+        let arguments = json!({"command": command, "timeout_secs": 30})
+            .as_object()
+            .unwrap()
+            .clone();
+        let cancellation = CancellationToken::new();
+        let events = crate::host_job::DirectoryEvents::new(&repository).unwrap();
+        let ready = async {
+            loop {
+                if let Some(pid) = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok())
+                {
+                    cancellation.cancel();
+                    break pid;
+                }
+                events.changed().await.unwrap();
+            }
+        };
+        let (result, pid) = tokio::join!(runtime.shell(&arguments, &cancellation), ready);
+        assert!(matches!(result, Err(ExecutionFailure::Cancelled)));
+        assert!(
+            crate::platform::test_process_exited(pid).unwrap(),
+            "cancelled Windows shell descendant {pid} survived its Job Object"
+        );
+
+        let timeout = json!({"command":"Start-Sleep -Seconds 30", "timeout_secs":1})
+            .as_object()
+            .unwrap()
+            .clone();
+        let result = runtime
+            .shell(&timeout, &CancellationToken::new())
+            .await
+            .unwrap();
+        let encoded = serde_json::to_value(result).unwrap();
+        assert_eq!(encoded.get("isError").and_then(Value::as_bool), Some(true));
+        assert_eq!(encoded["structuredContent"]["timed_out"], true);
+
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[test]
+    fn native_json_preserves_rmcp_tool_result_semantics() {
+        let success = CallToolResult::structured(json!({
+            "value": 7,
+            "nested": {"ok": true}
+        }));
+        let expected_success = serde_json::to_value(&success).unwrap();
+        let encoded_success = Value::Object(native_json(&success).unwrap());
+        assert_eq!(encoded_success, expected_success);
+
+        let error = CallToolResult::structured_error(json!({
+            "message": "boom",
+            "details": {"kind": "fixture"}
+        }));
+        let expected_error = serde_json::to_value(&error).unwrap();
+        let encoded_error = Value::Object(native_json(&error).unwrap());
+        assert_eq!(encoded_error, expected_error);
+        assert_eq!(
+            encoded_error.get("isError").and_then(Value::as_bool),
+            Some(true)
+        );
+        let serialized = serde_json::to_string(&encoded_error).unwrap();
+        for forbidden in [
+            "developerNativeIsError",
+            "developerFailureClassification",
+            "Developer continuation",
+            "Developer recovery",
+        ] {
+            assert!(!serialized.contains(forbidden));
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_captures_child_stdout_and_stderr() {
+        let repository = std::env::temp_dir().join(format!(
+            "developer-shell-capture-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&repository).unwrap();
+        let runtime = Runtime {
+            repository: repository.clone(),
+            config_dir: repository.clone(),
+            project: "test".into(),
+            skills: BTreeMap::new(),
+            skill_descriptions: BTreeMap::new(),
+            skill_identities: BTreeMap::new(),
+            gitnexus: None,
+            catalog: Vec::new(),
+            routes: BTreeMap::new(),
+            capability_index: CapabilityIndex::default(),
+            providers: BTreeMap::new(),
+            execution: crate::execution_target::ResolvedExecutionTarget {
+                target: crate::execution_target::ExecutionTarget::Native,
+                storage_warning: None,
+            },
+        };
+        #[cfg(unix)]
+        let capture_command = "printf 'stdout-value'; printf 'stderr-value' >&2";
+        #[cfg(windows)]
+        let capture_command =
+            "[Console]::Out.Write('stdout-value'); [Console]::Error.Write('stderr-value')";
+        let arguments = json!({
+            "command": capture_command,
+            "timeout_secs": 5
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let result = runtime
+            .shell(&arguments, &CancellationToken::new())
+            .await
+            .unwrap();
+        let encoded = serde_json::to_value(result).unwrap();
+        let structured = encoded.get("structuredContent").unwrap();
+        assert_eq!(
+            structured.get("stdout").and_then(Value::as_str),
+            Some("stdout-value")
+        );
+        assert_eq!(
+            structured.get("stderr").and_then(Value::as_str),
+            Some("stderr-value")
+        );
+
+        #[cfg(unix)]
+        let oversized_command = "printf '%*s' 2048 '' | tr ' ' x";
+        #[cfg(windows)]
+        let oversized_command = "[Console]::Out.Write('x' * 2048)";
+        let oversized = json!({
+            "command": oversized_command,
+            "timeout_secs": 5,
+            "max_output_bytes": 1024
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let result = runtime
+            .shell(&oversized, &CancellationToken::new())
+            .await
+            .unwrap();
+        let encoded = serde_json::to_value(result).unwrap();
+        assert_eq!(encoded.get("isError").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            encoded["structuredContent"]["output_limited"],
+            Value::Bool(true)
+        );
+        assert_eq!(encoded["structuredContent"]["stdout"], "");
+        assert_eq!(encoded["structuredContent"]["stdout_bytes"], 2048);
+
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+}

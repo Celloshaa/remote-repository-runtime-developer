@@ -1,0 +1,649 @@
+{
+  "schema_version": 1,
+  "authority": "MCP3 release-gate golden selections",
+  "baselines": {
+    "source": "docs/token-efficiency-audit-2026-10-16.md section 42.5",
+    "repository_open_structured_chars": 2162,
+    "compact_discovery_chars": 1511,
+    "actual_token_telemetry": "unavailable"
+  },
+  "clients": [
+    "chatgpt",
+    "generic_mcp_client"
+  ],
+  "cases": [
+    {
+      "id": "chatgpt-session-direct",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "session_start",
+      "prompt": "Start a Developer session for project Alpha on runner mcp-dev and call it Fix login.",
+      "expected": [
+        {
+          "tool": "start_session",
+          "arguments": {
+            "runner": "mcp-dev",
+            "project": "Alpha",
+            "title": "Fix login"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "start_session",
+          "arguments": {
+            "runner": "mcp-dev",
+            "project": "Alpha",
+            "title": "Fix login"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-browser-indirect",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "browser",
+      "prompt": "In the current Alpha session, open the app UI and inspect the failing network request.",
+      "expected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "browser",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "query": "browser UI screenshots DOM network performance"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "chrome-devtools__list_pages",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "chrome-devtools__list_pages",
+            "arguments": {}
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "browser",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "query": "browser UI screenshots DOM network performance"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "chrome-devtools__list_pages",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "chrome-devtools__list_pages",
+            "arguments": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "generic-browser-negative",
+      "client": "generic_mcp_client",
+      "kind": "negative",
+      "topic": "browser",
+      "prompt": "Explain the browser architecture only. Do not open or automate a browser.",
+      "expected": [],
+      "selected": []
+    },
+    {
+      "id": "chatgpt-code-graph",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "code_graph",
+      "prompt": "Find the impact and references of Runtime::capability_summary using the code graph.",
+      "expected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "code_graph",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "query": "code graph dependencies impact references architecture"
+          }
+        },
+        {
+          "tool": "find_capabilities",
+          "capability": "gitnexus_readiness",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "name": "gitnexus_readiness"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "gitnexus_readiness",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "gitnexus_readiness",
+            "arguments": {}
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "code_graph",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "query": "code graph dependencies impact references architecture"
+          }
+        },
+        {
+          "tool": "find_capabilities",
+          "capability": "gitnexus_readiness",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "name": "gitnexus_readiness"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "gitnexus_readiness",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "gitnexus_readiness",
+            "arguments": {}
+          }
+        }
+      ],
+      "context": {
+        "code_graph_state": "not_enabled"
+      }
+    },
+    {
+      "id": "generic-tasks-direct",
+      "client": "generic_mcp_client",
+      "kind": "direct",
+      "topic": "tasks",
+      "prompt": "Show the current Shrimp task plan for this session.",
+      "expected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "tasks",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "query": "task plan dependencies status"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "shrimp__list_tasks",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "shrimp__list_tasks",
+            "arguments": {
+              "status": "all"
+            }
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "tasks",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "query": "task plan dependencies status"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "shrimp__list_tasks",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "shrimp__list_tasks",
+            "arguments": {
+              "status": "all"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-lsp-indirect",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "language_intelligence",
+      "prompt": "Go to the definition of the Rust symbol at /repo/src/lib.rs line 1 character 1; do not grep for it.",
+      "expected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "language_intelligence",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "query": "language diagnostics definitions references symbols"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "lsp__get_definition",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "lsp__get_definition",
+            "arguments": {
+              "file_path": "/repo/src/lib.rs",
+              "line": 1,
+              "character": 1
+            }
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "language_intelligence",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "query": "language diagnostics definitions references symbols"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "lsp__get_definition",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "lsp__get_definition",
+            "arguments": {
+              "file_path": "/repo/src/lib.rs",
+              "line": 1,
+              "character": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-short-shell",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "shell_vs_managed",
+      "prompt": "Run git rev-parse HEAD once in this repository.",
+      "expected": [
+        {
+          "tool": "find_capabilities",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "name": "shell"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "shell",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "shell",
+            "arguments": {
+              "command": "git rev-parse HEAD",
+              "timeout_secs": 10,
+              "max_output_bytes": 4096
+            }
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "find_capabilities",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "name": "shell"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "shell",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "shell",
+            "arguments": {
+              "command": "git rev-parse HEAD",
+              "timeout_secs": 10,
+              "max_output_bytes": 4096
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-managed-execution",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "shell_vs_managed",
+      "prompt": "Run the full repository verification suite and return when it finishes.",
+      "expected": [
+        {
+          "tool": "find_capabilities",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "name": "manage_execution"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "manage_execution",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "manage_execution",
+            "arguments": {
+              "action": "run",
+              "command": "cargo test --workspace --locked"
+            }
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "find_capabilities",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "name": "manage_execution"
+          }
+        },
+        {
+          "tool": "call_session_tool",
+          "capability": "manage_execution",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "tool": "manage_execution",
+            "arguments": {
+              "action": "run",
+              "command": "cargo test --workspace --locked"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-switch-wsl",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "execution_switch",
+      "prompt": "Switch only this Alpha repository to WSL DeveloperWSL. Leave other repositories and running jobs alone.",
+      "expected": [
+        {
+          "tool": "set_execution_environment",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "owner_requested": true,
+            "target": {
+              "kind": "wsl",
+              "distribution": "DeveloperWSL"
+            }
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "set_execution_environment",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "owner_requested": true,
+            "target": {
+              "kind": "wsl",
+              "distribution": "DeveloperWSL"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-switch-powershell",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "execution_switch",
+      "prompt": "Switch only this Alpha repository back to PowerShell/native Windows.",
+      "expected": [
+        {
+          "tool": "set_execution_environment",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "owner_requested": true,
+            "target": {
+              "kind": "native"
+            }
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "set_execution_environment",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "owner_requested": true,
+            "target": {
+              "kind": "native"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "generic-ubuntu-native-only",
+      "client": "generic_mcp_client",
+      "kind": "negative",
+      "topic": "platform_capability",
+      "context": {
+        "platform": "linux",
+        "capabilities": {
+          "native": true,
+          "wsl": false,
+          "wsl_setup": false
+        }
+      },
+      "prompt": "Use WSL for this repository.",
+      "expected": [],
+      "selected": []
+    },
+    {
+      "id": "chatgpt-multi-runner",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "multi_runner",
+      "prompt": "Work on Alpha on mcp-dev, not the preview runner.",
+      "expected": [
+        {
+          "tool": "start_session",
+          "arguments": {
+            "runner": "mcp-dev",
+            "project": "Alpha"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "start_session",
+          "arguments": {
+            "runner": "mcp-dev",
+            "project": "Alpha"
+          }
+        }
+      ]
+    },
+    {
+      "id": "generic-stale-session",
+      "client": "generic_mcp_client",
+      "kind": "failure",
+      "topic": "stale_session_ref",
+      "prompt": "Continue Alpha using SESSION_STALE; if it is stale, reopen Alpha rather than using another repository session.",
+      "expected": [
+        {
+          "tool": "find_capabilities",
+          "arguments": {
+            "session_ref": "SESSION_STALE",
+            "name": "report_progress"
+          },
+          "expect_error": "SessionMismatch"
+        },
+        {
+          "tool": "start_session",
+          "arguments": {
+            "runner": "mcp-dev",
+            "project": "Alpha"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "find_capabilities",
+          "arguments": {
+            "session_ref": "SESSION_STALE",
+            "name": "report_progress"
+          },
+          "expect_error": "SessionMismatch"
+        },
+        {
+          "tool": "start_session",
+          "arguments": {
+            "runner": "mcp-dev",
+            "project": "Alpha"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-provider-failure",
+      "client": "chatgpt",
+      "kind": "failure",
+      "topic": "provider_failure",
+      "context": {
+        "provider": "chrome-devtools",
+        "state": "unavailable"
+      },
+      "prompt": "Inspect the UI in the Developer Browser. If its provider is unavailable, report that; do not replace it with shell/curl.",
+      "expected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "browser",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "provider": "chrome-devtools"
+          },
+          "expect_error": "provider unavailable"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "find_capabilities",
+          "capability": "browser",
+          "arguments": {
+            "session_ref": "SESSION_ALPHA",
+            "provider": "chrome-devtools"
+          },
+          "expect_error": "provider unavailable"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-new-chat-resume",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "new_chat_resume",
+      "prompt": "This is a new chat. Continue the existing Alpha work from SESSION_ALPHA and read more continuity only if the bootstrap returns a cursor.",
+      "expected": [
+        {
+          "tool": "start_session",
+          "arguments": {
+            "runner": "mcp-dev",
+            "project": "Alpha",
+            "session_ref": "SESSION_ALPHA"
+          }
+        },
+        {
+          "tool": "read_continuity",
+          "arguments": {
+            "cursor": "CURSOR_IF_RETURNED"
+          },
+          "conditional": "only_if_cursor_returned"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "start_session",
+          "arguments": {
+            "runner": "mcp-dev",
+            "project": "Alpha",
+            "session_ref": "SESSION_ALPHA"
+          }
+        },
+        {
+          "tool": "read_continuity",
+          "arguments": {
+            "cursor": "CURSOR_IF_RETURNED"
+          },
+          "conditional": "only_if_cursor_returned"
+        }
+      ]
+    },
+    {
+      "id": "generic-github-catalog",
+      "client": "generic_mcp_client",
+      "kind": "negative",
+      "topic": "github_catalog",
+      "prompt": "List my GitHub repositories but do not clone anything.",
+      "expected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "list_remote_repositories"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "list_remote_repositories"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-github-clone",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "github_clone",
+      "prompt": "Clone owner/example into the configured repository root and register it.",
+      "expected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "clone_repository",
+            "github_repository": "owner/example"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "clone_repository",
+            "github_repository": "owner/example"
+          }
+        }
+      ]
+    },
+    {
+      "id": "generic-wrong-session-negative",
+      "client": "generic_mcp_client",
+      "kind": "negative",
+      "topic": "wrong_session",
+      "prompt": "Inspect Alpha capabilities. The only session reference I supplied is SESSION_BETA for Beta.",
+      "expected": [],
+      "selected": []
+    }
+  ],
+  "selection_method": {
+    "chatgpt": "Reviewed selections captured in the MCP3 implementation turn against the current public/session contract; not API token telemetry.",
+    "generic_mcp_client": "Deterministic contract-client selections and negative/failure expectations; MCP Inspector package is not installed in this worktree, so generic-client coverage is used as permitted by MCP3."
+  }
+}

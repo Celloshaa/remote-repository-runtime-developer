@@ -1,0 +1,182 @@
+//! The Runner executable: one explicit instance-scoped `serve` process plus the Git credential helper.
+//!
+//! The Runner has no process-global active installation and no deployment defaults. Both commands
+//! requires `--config-dir`; all concrete identity/listener/credential values are read from the
+//! one `install.json` and secret files in that directory.
+
+mod activity;
+mod agent_lifecycle;
+mod colab_offload;
+mod components;
+mod contract;
+mod core;
+mod digest;
+mod engineering;
+mod events;
+mod execution_environment;
+mod execution_target;
+mod host_job;
+mod learning;
+mod lease;
+mod mcp;
+mod mcp_lifecycle;
+mod mcp_server;
+mod native;
+mod network;
+mod observability;
+mod onboarding;
+mod owner_credentials;
+mod plan;
+mod platform;
+mod readiness;
+#[cfg(any(windows,test))]
+mod remote_access;
+mod retrieval;
+mod server;
+mod skills;
+mod usage;
+mod vault;
+#[cfg(windows)]
+mod windows_release;
+
+use std::io::Read as _;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+
+const SERVE: &str = "serve";
+const GIT_CREDENTIAL: &str = "git-credential";
+const CONFIG_DIR: &str = "--config-dir";
+const USAGE: &str = "usage: repository-runner serve --config-dir <instance-config-dir> | repository-runner git-credential --config-dir <instance-config-dir> <get|store|erase>";
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("runner failed: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+fn arguments_from<I>(arguments: I) -> Result<(String, PathBuf)>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut arguments = arguments.into_iter();
+    let command = arguments.next().context(USAGE)?;
+    if command != SERVE {
+        bail!("unknown command {command:?}. {USAGE}");
+    }
+    if arguments.next().as_deref() != Some(CONFIG_DIR) {
+        bail!("{USAGE}");
+    }
+    let config_dir = arguments.next().map(PathBuf::from).context(USAGE)?;
+    if arguments.next().is_some() {
+        bail!("{USAGE}");
+    }
+    Ok((command, config_dir))
+}
+
+fn run() -> Result<()> {
+    let mut raw = std::env::args();
+    let _program = raw.next();
+    #[cfg(windows)]
+    if _program
+        .as_deref()
+        .and_then(|path| std::path::Path::new(path).file_stem())
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("Developer.AgentStartup"))
+    {
+        return agent_lifecycle::run_package_startup();
+    }
+    let mut arguments = raw.collect::<Vec<_>>();
+    #[cfg(windows)]
+    if agent_lifecycle::is_cli(&arguments) {
+        return agent_lifecycle::run_cli(arguments);
+    }
+    #[cfg(windows)]
+    if arguments
+        .first()
+        .is_some_and(|value| value == platform::WINDOWS_SHELL_HELPER)
+    {
+        arguments.remove(0);
+        return platform::run_shell_helper(arguments);
+    }
+    if arguments
+        .first()
+        .is_some_and(|value| value == host_job::HELPER_COMMAND)
+    {
+        arguments.remove(0);
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
+            .map_err(|_| anyhow::anyhow!("Rustls crypto provider is already installed"))?;
+        let helper = host_job::helper_arguments(arguments)?;
+        let runtime = tokio::runtime::Runtime::new()?;
+        return runtime.block_on(host_job::run_helper(helper));
+    }
+
+    if arguments
+        .first()
+        .is_some_and(|value| value == GIT_CREDENTIAL)
+    {
+        arguments.remove(0);
+        if arguments.first().map(String::as_str) != Some(CONFIG_DIR) || arguments.len() != 3 {
+            bail!(USAGE);
+        }
+        let config_dir = PathBuf::from(&arguments[1]);
+        let operation = arguments[2].as_str();
+        if !matches!(operation, "get" | "store" | "erase") {
+            bail!(USAGE);
+        }
+        if operation != "get" {
+            return Ok(());
+        }
+        let mut request = String::new();
+        std::io::stdin().read_to_string(&mut request)?;
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
+            .map_err(|_| anyhow::anyhow!("Rustls crypto provider is already installed"))?;
+        let runtime = tokio::runtime::Runtime::new()?;
+        let response =
+            runtime.block_on(observability::github_git_credential(&config_dir, &request))?;
+        print!("{response}");
+        return Ok(());
+    }
+
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("Rustls crypto provider is already installed"))?;
+    let (command, config_dir) = arguments_from(arguments)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    match command.as_str() {
+        SERVE => runtime.block_on(server::serve(config_dir)),
+        _ => unreachable!("arguments validated command"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_requires_one_explicit_config_dir() {
+        let parsed = arguments_from([
+            "serve".to_string(),
+            "--config-dir".to_string(),
+            "/tmp/instance".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            ("serve".to_string(), PathBuf::from("/tmp/instance"))
+        );
+        assert!(arguments_from(["serve".to_string()]).is_err());
+        assert!(
+            arguments_from([
+                "serve".to_string(),
+                "--config-dir".to_string(),
+                "/tmp/a".to_string(),
+                "extra".to_string(),
+            ])
+            .is_err()
+        );
+    }
+}

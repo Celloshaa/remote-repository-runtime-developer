@@ -1,0 +1,19 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "cloudflared-package"
+path = "src/bin/cloudflared_package.rs"
+
+[dependencies]
+anyhow.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+regex = "1"
+
+reqwest = { workspace = true, features = ["blocking"] }

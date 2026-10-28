@@ -1,0 +1,77 @@
+# Single build pin source — Remote Repository Runtime
+# Authority: LIFECYCLE.md and CONTRACT.json.constants; this is the only build pin source.
+# Every build/package/verify step, including manifest generation, reads pins from this file only.
+
+[release]
+version = "7.0.0"
+mcp_revision = "2026-07-28"
+
+[upstream]
+mcp_commit = "594754559cc928eae08e184c74a89508c1235fc2"
+gitnexus_acceptance_release = "1.6.12"
+gitnexus_tag_commit = "c4ecf398de637cf779ab2238e69958cfd5d601ce"
+shrimp_release = "1.0.21"
+mcpls_release = "0.3.9"
+pyright_release = "1.1.414"
+chrome_devtools_mcp_release = "1.10.1"
+chrome_devtools_mcp_commit = "e52c6b59b476c5e04d8dd9fd4bd017ba3b3d65df"
+octofs_release = "0.20.0"
+octofs_tag_commit = "b912f74726ffe38082d29b79ea61a053273e6033"
+mcp_shell_server_release = "2.8.1"
+mcp_shell_server_tag_commit = "0fc199feec98d86f0bbbd03d697aeb67356ed7fa"
+node_pty_release = "1.0.0"
+skills_cli_release = "1.5.22"
+skills_cli_commit = "a4d243c3d4f86cdf9385dd1b6a0733f6937e70b5"
+
+[toolchain]
+rust = "1.96.1"
+node_build = "24.18.1"
+node_runtime_minimum = "22"
+pnpm_build = "11.21.0"
+android_ndk_revision = "26.3.11579264"
+
+[windows]
+windows_app_sdk = "2.5.1"
+webview2_sdk = "1.0.4258.31"
+sdk_build_tools = "10.0.28000.2705"
+git_for_windows = "2.56.0.windows.3"
+git_for_windows_x64_sha256 = "2e5619966e588fde5f8122c5557cad50c0fbafcaed736689f40ec1dfb1d78ea7"
+git_for_windows_arm64_sha256 = "042e7fda964e2072c11435fd0efeb822083c8f5a07c8b00456247bbb5334589d"
+octofs_x64_sha256 = "70534901b8564b8c87220ba8a13ca46fed377bfadd183d2a51a70763496b5a2c"
+octofs_arm64_sha256 = "d162fe024be173e6551b5f5151b042f32bbf9ac9d5f71b1c892d551e7b61e0df"
+mcp_shell_server_sha256 = "aca4243f461ef4bcba84b62227db6ce75781c5452832e766bcf4fd622cb1e9f9"
+inno_setup = "7.1.0"
+inno_setup_x64_sha256 = "0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f"
+
+[linux]
+octofs_x64_sha256 = "09c5a9725a5b82df96a790f2ea0d9eeee9755c6cd597f10476e4b35c2f3c8d48"
+octofs_arm64_sha256 = "c38462cec5d5f1f46b8ae3b7cf3fbeac62dc35ff86bbb026a4bbfca2d0876221"
+
+[browser]
+chrome_for_testing = "156.0.8078.47"
+# Chrome for Testing currently publishes win32/win64 rather than a native Windows ARM64 archive.
+# Both Windows package architectures intentionally carry the same official win64 runtime; Windows
+# 11 on ARM executes it through the platform x64 emulation layer.
+chrome_for_testing_win64_sha256 = "a4e0d57245e167e98a9d465af1e3774d2b4ec9f04e483d19bcd97a6f63cf46dd"
+
+[cloudflared]
+linux_release = "2026.10.3"
+linux_tag_commit = "de6376c5af4a67cbc65258682e5a01781827643d"
+build_go = "1.27.3"
+termux_reviewed_release = "2026.8.0"
+
+[runner]
+server_name = "repository-runtime"
+binary_name = "repository-runner"
+
+[targets]
+supported = [
+  "x86_64-unknown-linux-gnu",
+  "armv7-linux-androideabi",
+]
+conditional = [
+  "x86_64-linux-android",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "x86_64-pc-windows-gnu",
+]

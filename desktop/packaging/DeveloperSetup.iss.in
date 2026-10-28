@@ -1,0 +1,52 @@
+#define MyAppName "Developer"
+#define MyAppVersion "__VERSION__"
+#define MyPublisher "__PUBLISHER_DISPLAY_NAME__"
+
+[Setup]
+AppId=__APP_ID__
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyPublisher}
+VersionInfoVersion=__FILE_VERSION__
+DefaultDirName={autopf}\Developer
+DefaultGroupName=Developer
+DisableProgramGroupPage=yes
+DisableDirPage=no
+OutputDir=__OUTPUT_DIR__
+OutputBaseFilename=DeveloperSetup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=admin
+MinVersion=10.0.22000
+SetupArchitecture=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+RestartApplications=no
+SignedUninstaller=yes
+SignTool=developer
+UninstallDisplayIcon={app}\Developer.Desktop.exe
+SetupLogging=no
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
+Name: "startup"; Description: "Start Developer when I sign in"; GroupDescription: "Startup:"; Flags: unchecked
+
+[Files]
+Source: "__STAGE__\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\Developer"; Filename: "{app}\Developer.Desktop.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\Developer"; Filename: "{app}\Developer.Desktop.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userstartup}\Developer"; Filename: "{app}\Developer.Desktop.exe"; WorkingDir: "{app}"; Tasks: startup
+
+[Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Identity\Register-DeveloperIdentity.ps1"" -PackagePath ""{app}\Identity\Developer.Identity.msix"" -ExternalLocation ""{app}"""; StatusMsg: "Registering Developer package identity…"; Flags: runhidden waituntilterminated runasoriginaluser
+Filename: "{app}\Developer.Desktop.exe"; Description: "Launch Developer"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+
+[UninstallRun]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Identity\Unregister-DeveloperIdentity.ps1"" -PackageName ""__PACKAGE_NAME__"""; Flags: runhidden waituntilterminated; RunOnceId: "DeveloperSparseIdentity"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\Identity"

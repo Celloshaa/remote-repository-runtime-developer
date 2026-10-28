@@ -1,0 +1,995 @@
+use std::borrow::Cow;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rmcp::handler::server::ServerHandler;
+use rmcp::model::{
+    CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams,
+    CreateTaskResult, DetailedTask, GetTaskParams, GetTaskResult, Implementation, ListToolsResult,
+    PaginatedRequestParams, ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
+    SubscriptionFilter, Task, TaskPayload, TaskStatus, Tool, UpdateTaskParams,
+};
+use rmcp::service::{RequestContext, RoleServer, SubscriptionContext};
+
+use crate::mcp::ToolCall;
+use crate::native::{self, Outcome};
+use crate::server::Runner;
+
+// No positive freshness promise until the product has an owner-approved stale
+// window or a client invalidation/version-partition contract.
+const TOOLS_LIST_TTL_MS: u64 = 0;
+
+const TASK_POLL_INTERVAL_MS: u64 = 2_000;
+
+#[derive(Clone)]
+pub struct DeveloperServer {
+    runner: Arc<Runner>,
+    colab_offload_enabled: bool,
+}
+
+impl DeveloperServer {
+    pub fn new(runner: Arc<Runner>, colab_offload_enabled: bool) -> Self {
+        Self {
+            runner,
+            colab_offload_enabled,
+        }
+    }
+
+    fn stamp_complete_result_type(mut result: CallToolResult) -> CallToolResult {
+        if result.result_type.is_none() {
+            result.result_type = Some(ResultType::COMPLETE);
+        }
+        result
+    }
+
+    fn public_tools() -> Result<Vec<Tool>, rmcp::ErrorData> {
+        serde_json::from_str(crate::contract::PUBLIC_TOOLS_JSON).map_err(|error| {
+            rmcp::ErrorData::internal_error(
+                format!("generated public MCP catalog is invalid: {error}"),
+                None,
+            )
+        })
+    }
+
+    fn public_tools_result() -> Result<ListToolsResult, rmcp::ErrorData> {
+        Ok(ListToolsResult::with_all_items(Self::public_tools()?)
+            .with_ttl_ms(TOOLS_LIST_TTL_MS)
+            .with_cache_scope(CacheScope::Private))
+    }
+
+    fn is_deferred_session_call(request: &CallToolRequestParams) -> bool {
+        if request.name.as_ref() != "call_session_tool" {
+            return false;
+        }
+        let Some(arguments) = request.arguments.as_ref() else {
+            return false;
+        };
+        serde_json::from_value::<crate::contract::CallSessionToolInput>(
+            serde_json::Value::Object(arguments.clone()),
+        )
+        .ok()
+        .is_some_and(|input| crate::native::semantic_session::should_defer(&input))
+    }
+
+    fn task_timestamp(millis: u64) -> String {
+        i64::try_from(millis)
+            .ok()
+            .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+            .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
+    }
+
+    fn routed_task_id(runner_slug: &str, operation_ref: &str) -> String {
+        format!("runner:{runner_slug}:{operation_ref}")
+    }
+
+    fn operation_ref<'a>(&self, task_id: &'a str) -> Result<&'a str, rmcp::ErrorData> {
+        let Some(routed) = task_id.strip_prefix("runner:") else {
+            return Ok(task_id);
+        };
+        let Some((runner_slug, operation_ref)) = routed.split_once(':') else {
+            return Err(rmcp::ErrorData::invalid_params("task id is malformed", None));
+        };
+        if runner_slug != self.runner.slug {
+            return Err(rmcp::ErrorData::invalid_params(
+                "task id belongs to another Runner",
+                None,
+            ));
+        }
+        if operation_ref.is_empty() {
+            return Err(rmcp::ErrorData::invalid_params("task id is malformed", None));
+        }
+        Ok(operation_ref)
+    }
+
+    fn task_from_job(
+        task_id: impl Into<String>,
+        job: &crate::host_job::Job,
+        status: TaskStatus,
+    ) -> Task {
+        Task::new(
+            task_id,
+            status,
+            Self::task_timestamp(job.started_at),
+            Self::task_timestamp(job.completed_at.unwrap_or(job.started_at)),
+        )
+        .with_poll_interval_ms(TASK_POLL_INTERVAL_MS)
+    }
+
+    fn create_task_from_operation_result(
+        result: &CallToolResult,
+        runner_slug: &str,
+    ) -> Result<Option<CreateTaskResult>, rmcp::ErrorData> {
+        let Some(structured) = result
+            .structured_content
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+        else {
+            return Ok(None);
+        };
+        let state = structured
+            .get("state")
+            .and_then(serde_json::Value::as_str);
+        if !matches!(state, Some("running" | "working")) {
+            return Ok(None);
+        }
+        let Some(operation_ref) = structured
+            .get("operation_ref")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return Ok(None);
+        };
+        let task_id = Self::routed_task_id(runner_slug, operation_ref);
+        let task = if let Some(job) = structured.get("job") {
+            let job: crate::host_job::Job =
+                serde_json::from_value(job.clone()).map_err(|error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("managed execution task state is invalid: {error}"),
+                        None,
+                    )
+                })?;
+            Self::task_from_job(task_id, &job, TaskStatus::Working)
+        } else {
+            let started_at = structured
+                .get("started_at")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or_else(crate::activity::now);
+            Task::new(
+                task_id,
+                TaskStatus::Working,
+                Self::task_timestamp(started_at),
+                Self::task_timestamp(started_at),
+            )
+            .with_poll_interval_ms(TASK_POLL_INTERVAL_MS)
+        };
+        Ok(Some(CreateTaskResult::new(task)))
+    }
+
+    fn project_call_result(
+        result: CallToolResult,
+        tasks_supported: bool,
+        runner_slug: &str,
+    ) -> Result<CallToolResponse, rmcp::ErrorData> {
+        let result = Self::stamp_complete_result_type(result);
+        if tasks_supported
+            && let Some(task) = Self::create_task_from_operation_result(&result, runner_slug)?
+        {
+            return Ok(CallToolResponse::Task(task));
+        }
+        Ok(result.into())
+    }
+
+    fn managed_job(
+        &self,
+        task_id: &str,
+    ) -> Result<(PathBuf, crate::host_job::Status), rmcp::ErrorData> {
+        let operation_ref = self.operation_ref(task_id)?;
+        let job_id = operation_ref.strip_prefix("job:").unwrap_or(operation_ref);
+        for repository in self.runner.leases.repositories() {
+            match crate::host_job::status(&repository, job_id) {
+                Ok(Some(crate::host_job::Status::Idle)) | Ok(None) => {}
+                Ok(Some(status)) => return Ok((repository, status)),
+                Err(error) => {
+                    return Err(rmcp::ErrorData::internal_error(
+                        format!("managed execution task lookup failed: {error:#}"),
+                        None,
+                    ));
+                }
+            }
+        }
+        Err(rmcp::ErrorData::invalid_params(
+            "managed execution task id is unknown",
+            None,
+        ))
+    }
+
+    fn child_operation(
+        &self,
+        operation_ref: &str,
+    ) -> Result<(Arc<crate::lease::Lease>, crate::activity::Operation), rmcp::ErrorData> {
+        let operation_ref = self.operation_ref(operation_ref)?;
+        if !operation_ref.starts_with("call:") {
+            return Err(rmcp::ErrorData::invalid_params("task id is unknown", None));
+        }
+        for repository in self.runner.leases.repositories() {
+            let Some(lease) = self.runner.leases.get_by_repository(&repository) else {
+                continue;
+            };
+            match crate::activity::operation(&self.runner.config_dir, &repository, operation_ref) {
+                Ok(Some(mut operation)) => {
+                    if operation.status == crate::activity::Status::Running
+                        && lease.active_operation(operation_ref).is_none()
+                    {
+                        operation = crate::activity::mark_operation_unknown(
+                            &self.runner.config_dir,
+                            &repository,
+                            operation_ref,
+                        )
+                        .map_err(|error| {
+                            rmcp::ErrorData::internal_error(
+                                format!("deferred task reconciliation failed: {error:#}"),
+                                None,
+                            )
+                        })?
+                        .ok_or_else(|| {
+                            rmcp::ErrorData::invalid_params("task id is unknown", None)
+                        })?;
+                    }
+                    return Ok((lease, operation));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(rmcp::ErrorData::internal_error(
+                        format!("deferred task lookup failed: {error:#}"),
+                        None,
+                    ));
+                }
+            }
+        }
+        Err(rmcp::ErrorData::invalid_params("task id is unknown", None))
+    }
+
+    fn detailed_operation(
+        &self,
+        lease: &crate::lease::Lease,
+        operation: &crate::activity::Operation,
+    ) -> Result<DetailedTask, rmcp::ErrorData> {
+        let task = Task::new(
+            Self::routed_task_id(&self.runner.slug, &operation.operation_ref),
+            TaskStatus::Working,
+            Self::task_timestamp(operation.started_at),
+            Self::task_timestamp(operation.updated_at),
+        )
+        .with_poll_interval_ms(TASK_POLL_INTERVAL_MS);
+        let result = crate::activity::operation_result(
+            &self.runner.config_dir,
+            &lease.canonical_repository,
+            operation,
+        )
+        .map_err(|error| {
+            rmcp::ErrorData::internal_error(
+                format!("deferred task result lookup failed: {error:#}"),
+                None,
+            )
+        })?;
+        let payload = match operation.status {
+            crate::activity::Status::Running => TaskPayload::Working,
+            crate::activity::Status::Success => TaskPayload::Completed {
+                result: result
+                    .and_then(|value| value.as_object().cloned())
+                    .ok_or_else(|| {
+                        rmcp::ErrorData::internal_error(
+                            "completed deferred task has no MCP result",
+                            None,
+                        )
+                    })?,
+            },
+            crate::activity::Status::Failed => {
+                if let Some(result) = result.and_then(|value| value.as_object().cloned()) {
+                    TaskPayload::Completed { result }
+                } else {
+                    TaskPayload::Failed {
+                        error: serde_json::json!({
+                            "code": -32603,
+                            "message": "Deferred child call failed before returning an MCP result"
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    }
+                }
+            }
+            crate::activity::Status::Cancelled => TaskPayload::Cancelled,
+            crate::activity::Status::Unknown => TaskPayload::Failed {
+                error: serde_json::json!({
+                    "code": -32603,
+                    "message": "Deferred child call was interrupted; it was not replayed"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            },
+        };
+        Ok(DetailedTask::new(task, payload))
+    }
+
+    fn detailed_task_by_id(&self, task_id: &str) -> Result<DetailedTask, rmcp::ErrorData> {
+        let operation_ref = self.operation_ref(task_id)?;
+        if operation_ref.starts_with("call:") {
+            let (lease, operation) = self.child_operation(task_id)?;
+            self.detailed_operation(&lease, &operation)
+        } else {
+            let (_, status) = self.managed_job(task_id)?;
+            Self::detailed_task(status, &self.runner.slug)
+        }
+    }
+
+    async fn wait_task_change(&self, task_id: &str) -> Result<(), rmcp::ErrorData> {
+        let operation_ref = self.operation_ref(task_id)?;
+        if operation_ref.starts_with("call:") {
+            let (lease, operation) = self.child_operation(task_id)?;
+            if operation.status != crate::activity::Status::Running {
+                return Ok(());
+            }
+            let Some(active) = lease.active_operation(operation_ref) else {
+                return Ok(());
+            };
+            let mut changed = active.changed.subscribe();
+            changed.changed().await.map_err(|_| {
+                rmcp::ErrorData::internal_error(
+                    "deferred task event channel closed unexpectedly",
+                    None,
+                )
+            })?;
+            return Ok(());
+        }
+        let (repository, status) = self.managed_job(task_id)?;
+        let crate::host_job::Status::Running { job } = status else {
+            return Ok(());
+        };
+        let events = crate::host_job::JobEvents::new(&repository, &job.job_id, job.pid)
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(
+                    format!("managed task event registration failed: {error:#}"),
+                    None,
+                )
+            })?;
+        events.changed().await.map_err(|error| {
+            rmcp::ErrorData::internal_error(
+                format!("managed task event observation failed: {error:#}"),
+                None,
+            )
+        })
+    }
+
+    fn detailed_task(
+        status: crate::host_job::Status,
+        runner_slug: &str,
+    ) -> Result<DetailedTask, rmcp::ErrorData> {
+        match status {
+            crate::host_job::Status::Idle => Err(rmcp::ErrorData::invalid_params(
+                "managed execution task has no initialized state",
+                None,
+            )),
+            crate::host_job::Status::Running { job } => Ok(DetailedTask::new(
+                Self::task_from_job(
+                    Self::routed_task_id(runner_slug, &format!("job:{}", job.job_id)),
+                    &job,
+                    TaskStatus::Working,
+                ),
+                TaskPayload::Working,
+            )),
+            crate::host_job::Status::Complete { job, result }
+                if job.state == "interrupted"
+                    || result
+                        .get("structuredContent")
+                        .and_then(serde_json::Value::as_object)
+                        .and_then(|structured| structured.get("cancelled"))
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true) =>
+            {
+                Ok(DetailedTask::new(
+                    Self::task_from_job(
+                        Self::routed_task_id(runner_slug, &format!("job:{}", job.job_id)),
+                        &job,
+                        TaskStatus::Cancelled,
+                    ),
+                    TaskPayload::Cancelled,
+                ))
+            }
+            crate::host_job::Status::Complete { job, result } => {
+                let task = Self::task_from_job(
+                    Self::routed_task_id(runner_slug, &format!("job:{}", job.job_id)),
+                    &job,
+                    TaskStatus::Completed,
+                );
+                let outcome =
+                    native::managed_execution_outcome(crate::host_job::Status::Complete {
+                        job,
+                        result,
+                    })
+                    .map_err(|error| {
+                        rmcp::ErrorData::internal_error(
+                            format!("managed execution task projection failed: {error:#}"),
+                            None,
+                        )
+                    })?;
+                let (Outcome::Tool(result) | Outcome::Cancelled(result)) = outcome;
+                Ok(DetailedTask::new(task, TaskPayload::Completed { result }))
+            }
+        }
+    }
+}
+
+impl ServerHandler for DeveloperServer {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tasks()
+                .build(),
+        )
+        .with_server_info(Implementation::new(
+            "developer",
+            crate::contract::RELEASE_VERSION,
+        ))
+        .with_instructions(crate::core::server_instructions())
+    }
+
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(ProtocolVersion::KNOWN_VERSIONS)
+    }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<ListToolsResult, rmcp::ErrorData>> + Send + '_
+    {
+        std::future::ready(Self::public_tools_result())
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        Self::public_tools()
+            .ok()?
+            .into_iter()
+            .find(|tool| tool.name == name)
+    }
+
+    async fn get_task(
+        &self,
+        request: GetTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetTaskResult, rmcp::ErrorData> {
+        Ok(GetTaskResult::new(
+            self.detailed_task_by_id(&request.task_id)?,
+        ))
+    }
+
+    async fn update_task(
+        &self,
+        request: UpdateTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), rmcp::ErrorData> {
+        let _ = self.detailed_task_by_id(&request.task_id)?;
+        Ok(())
+    }
+
+    async fn cancel_task(
+        &self,
+        request: CancelTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), rmcp::ErrorData> {
+        let operation_ref = self.operation_ref(&request.task_id)?.to_owned();
+        if operation_ref.starts_with("call:") {
+            let (lease, operation) = self.child_operation(&request.task_id)?;
+            if operation.status == crate::activity::Status::Running
+                && !lease.cancel_operation(&operation_ref)
+            {
+                crate::activity::mark_operation_unknown(
+                    &self.runner.config_dir,
+                    &lease.canonical_repository,
+                    &operation_ref,
+                )
+                .map_err(|error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("deferred task cancellation reconciliation failed: {error:#}"),
+                        None,
+                    )
+                })?;
+            }
+            return Ok(());
+        }
+
+        let (repository, status) = self.managed_job(&request.task_id)?;
+        if matches!(status, crate::host_job::Status::Running { .. }) {
+            let job_id = operation_ref
+                .strip_prefix("job:")
+                .unwrap_or(&operation_ref);
+            match crate::host_job::request_stop(&repository, job_id) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(rmcp::ErrorData::invalid_params(
+                        "managed execution task id is unknown",
+                        None,
+                    ));
+                }
+                Err(error) => {
+                    return Err(rmcp::ErrorData::internal_error(
+                        format!("managed execution task cancellation failed: {error:#}"),
+                        None,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        requested.task_ids.as_ref().and_then(|task_ids| {
+            let accepted = task_ids
+                .iter()
+                .filter(|task_id| self.operation_ref(task_id).is_ok())
+                .cloned()
+                .collect::<Vec<_>>();
+            (!accepted.is_empty()).then(|| {
+                SubscriptionFilter::builder()
+                    .task_ids(accepted)
+                    .build()
+            })
+        })
+    }
+
+    fn listen(
+        &self,
+        context: SubscriptionContext,
+    ) -> impl std::future::Future<Output = Result<(), rmcp::ErrorData>> + Send + '_ {
+        let server = self.clone();
+        async move {
+            let task_ids = context.accepted().task_ids.clone().unwrap_or_default();
+            let sink = context.sink().clone();
+            let mut watchers = tokio::task::JoinSet::new();
+            for task_id in task_ids {
+                let server = server.clone();
+                let sink = sink.clone();
+                watchers.spawn(async move {
+                    loop {
+                        let task = server.detailed_task_by_id(&task_id)?;
+                        let terminal = task.status().is_terminal();
+                        sink.notify_task_status(task).await.map_err(|error| {
+                            rmcp::ErrorData::internal_error(
+                                format!("task subscription delivery failed: {error}"),
+                                None,
+                            )
+                        })?;
+                        if terminal {
+                            return Ok::<(), rmcp::ErrorData>(());
+                        }
+                        server.wait_task_change(&task_id).await?;
+                    }
+                });
+            }
+
+            loop {
+                if watchers.is_empty() {
+                    return Ok(());
+                }
+                tokio::select! {
+                    _ = context.cancelled() => return Ok(()),
+                    completed = watchers.join_next() => {
+                        match completed {
+                            Some(Ok(Ok(()))) => {}
+                            Some(Ok(Err(error))) => return Err(error),
+                            Some(Err(error)) => {
+                                return Err(rmcp::ErrorData::internal_error(
+                                    format!("task subscription worker failed: {error}"),
+                                    None,
+                                ));
+                            }
+                            None => return Ok(()),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, rmcp::ErrorData> {
+        if self.get_tool(&request.name).is_none() {
+            return Err(rmcp::ErrorData::invalid_params(
+                format!("Unknown tool: {}", request.name),
+                None,
+            ));
+        }
+        let deferred = Self::is_deferred_session_call(&request);
+        let tasks_supported = context
+            .client_capabilities()
+            .is_some_and(|capabilities| capabilities.supports_tasks());
+        let cancellation = context.ct.clone();
+        let call = ToolCall {
+            name: request.name.into_owned(),
+            arguments: request.arguments.unwrap_or_default(),
+        };
+        let result = crate::activity::REQUEST_ID
+            .scope(context.id.clone(), async {
+                if deferred {
+                    crate::native::semantic_session::defer(
+                        Arc::clone(&self.runner),
+                        &call,
+                        self.colab_offload_enabled,
+                    )
+                    .await
+                } else {
+                    native::dispatch_native(
+                        self.runner.as_ref(),
+                        &call,
+                        Some(&self.runner.slug),
+                        self.colab_offload_enabled,
+                        &cancellation,
+                    )
+                    .await
+                }
+            })
+            .await
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(format!("Developer tool failed: {error:#}"), None)
+            })?;
+        let (Outcome::Tool(result) | Outcome::Cancelled(result)) = result;
+        let result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(
+                    format!("Developer tool result is invalid MCP: {error}"),
+                    None,
+                )
+            })?;
+        Self::project_call_result(result, tasks_supported, &self.runner.slug)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modern_call_tool_stamps_only_the_required_complete_discriminator() {
+        let legacy: CallToolResult = serde_json::from_value(serde_json::json!({
+            "content": [{"type": "text", "text": "child result"}],
+            "isError": true,
+            "structuredContent": {"source": "child"}
+        }))
+        .unwrap();
+        assert!(legacy.result_type.is_none());
+
+        let encoded =
+            serde_json::to_value(DeveloperServer::stamp_complete_result_type(legacy)).unwrap();
+        assert_eq!(
+            encoded
+                .get("resultType")
+                .and_then(serde_json::Value::as_str),
+            Some("complete")
+        );
+        assert_eq!(
+            encoded.get("isError").and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            encoded
+                .pointer("/structuredContent/source")
+                .and_then(serde_json::Value::as_str),
+            Some("child")
+        );
+        assert_eq!(
+            encoded
+                .pointer("/content/0/text")
+                .and_then(serde_json::Value::as_str),
+            Some("child result")
+        );
+    }
+
+    #[test]
+    fn long_browser_wait_and_explicit_defer_use_the_deferred_contract() {
+        let browser_wait: CallToolRequestParams = serde_json::from_value(serde_json::json!({
+            "name": "call_session_tool",
+            "arguments": {
+                "session_ref": "fixture",
+                "tool": "chrome-devtools__wait_for",
+                "arguments": {}
+            }
+        }))
+        .unwrap();
+        assert!(DeveloperServer::is_deferred_session_call(&browser_wait));
+
+        let explicit: CallToolRequestParams = serde_json::from_value(serde_json::json!({
+            "name": "call_session_tool",
+            "arguments": {
+                "session_ref": "fixture",
+                "tool": "provider__slow",
+                "arguments": {},
+                "defer": true
+            }
+        }))
+        .unwrap();
+        assert!(DeveloperServer::is_deferred_session_call(&explicit));
+
+        let ordinary: CallToolRequestParams = serde_json::from_value(serde_json::json!({
+            "name": "call_session_tool",
+            "arguments": {
+                "session_ref": "fixture",
+                "tool": "discover_tools",
+                "arguments": {"query": "wait"}
+            }
+        }))
+        .unwrap();
+        assert!(!DeveloperServer::is_deferred_session_call(&ordinary));
+    }
+
+    #[test]
+    fn managed_execution_run_projects_to_task_only_for_tasks_capable_clients() {
+        let running = CallToolResult::structured(serde_json::json!({
+            "state": "running",
+            "operation_ref": "job:job-1",
+            "job": {
+                "job_id": "job-1",
+                "command": "echo hi",
+                "state": "running",
+                "pid": 42,
+                "started_at": 1_700_000_000_000_u64,
+                "stdout_tail": "",
+                "stderr_tail": ""
+            }
+        }));
+
+        let task =
+            DeveloperServer::project_call_result(running.clone(), true, "runner").unwrap();
+        match task {
+            CallToolResponse::Task(task) => {
+                assert_eq!(task.task.task_id, "runner:runner:job:job-1");
+                assert_eq!(task.task.status, TaskStatus::Working);
+                assert_eq!(task.task.poll_interval_ms, Some(TASK_POLL_INTERVAL_MS));
+            }
+            other => panic!("expected task response, got {other:?}"),
+        }
+
+        let fallback =
+            DeveloperServer::project_call_result(running, false, "runner").unwrap();
+        match fallback {
+            CallToolResponse::Complete(result) => {
+                assert_eq!(
+                    result
+                        .structured_content
+                        .as_ref()
+                        .and_then(|value| value.get("state"))
+                        .and_then(serde_json::Value::as_str),
+                    Some("running")
+                );
+            }
+            other => panic!("expected complete fallback, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn managed_execution_command_failure_is_completed_task_with_failure_result() {
+        let job = crate::host_job::Job {
+            job_id: "job-failed".to_string(),
+            command: "exit 7".to_string(),
+            state: "failed".to_string(),
+            pid: 7,
+            started_at: 1_700_000_000_000,
+            completed_at: Some(1_700_000_001_000),
+            exit_code: Some(7),
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+        };
+        let result = serde_json::to_value(CallToolResult::structured_error(
+            serde_json::json!({"exit_code": 7}),
+        ))
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let task = DeveloperServer::detailed_task(
+            crate::host_job::Status::Complete { job, result },
+            "runner",
+        )
+        .unwrap();
+        assert_eq!(task.status(), TaskStatus::Completed);
+        let encoded = serde_json::to_value(task).unwrap();
+        assert_eq!(
+            encoded
+                .pointer("/result/structuredContent/classification")
+                .and_then(serde_json::Value::as_str),
+            Some("source_build_failure")
+        );
+    }
+
+    #[test]
+    fn managed_execution_success_is_completed_task_with_success_result() {
+        let job = crate::host_job::Job {
+            job_id: "job-success".to_string(),
+            command: "echo ok".to_string(),
+            state: "completed".to_string(),
+            pid: 8,
+            started_at: 1_700_000_000_000,
+            completed_at: Some(1_700_000_001_000),
+            exit_code: Some(0),
+            stdout_tail: "ok".to_string(),
+            stderr_tail: String::new(),
+        };
+        let result = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "ok",
+            "stderr": ""
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let task = DeveloperServer::detailed_task(
+            crate::host_job::Status::Complete { job, result },
+            "runner",
+        )
+        .unwrap();
+        assert_eq!(task.status(), TaskStatus::Completed);
+        let encoded = serde_json::to_value(task).unwrap();
+        assert_eq!(
+            encoded
+                .pointer("/result/structuredContent/classification")
+                .and_then(serde_json::Value::as_str),
+            Some("managed_execution_success")
+        );
+        assert_eq!(
+            encoded
+                .pointer("/result/structuredContent/result/exit_code")
+                .and_then(serde_json::Value::as_i64),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn managed_execution_explicit_cancel_is_cancelled_task() {
+        let job = crate::host_job::Job {
+            job_id: "job-cancelled-explicit".to_string(),
+            command: "sleep 30".to_string(),
+            state: "failed".to_string(),
+            pid: 10,
+            started_at: 1_700_000_000_000,
+            completed_at: Some(1_700_000_001_000),
+            exit_code: None,
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+        };
+        let result = serde_json::to_value(CallToolResult::structured_error(
+            serde_json::json!({"exit_code": null, "cancelled": true}),
+        ))
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let task = DeveloperServer::detailed_task(
+            crate::host_job::Status::Complete { job, result },
+            "runner",
+        )
+        .unwrap();
+        assert_eq!(task.status(), TaskStatus::Cancelled);
+    }
+
+    #[test]
+    fn managed_execution_interruption_is_cancelled_task() {
+        let job = crate::host_job::Job {
+            job_id: "job-cancelled".to_string(),
+            command: "sleep 30".to_string(),
+            state: "interrupted".to_string(),
+            pid: 9,
+            started_at: 1_700_000_000_000,
+            completed_at: Some(1_700_000_001_000),
+            exit_code: None,
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+        };
+
+        let task = DeveloperServer::detailed_task(
+            crate::host_job::Status::Complete {
+                job,
+                result: serde_json::Map::new(),
+            },
+            "runner",
+        )
+        .unwrap();
+        assert_eq!(task.status(), TaskStatus::Cancelled);
+    }
+
+    #[test]
+    fn child_operation_projects_to_self_routing_task_and_falls_back_to_operation_ref() {
+        let working = CallToolResult::structured(serde_json::json!({
+            "state": "working",
+            "operation_ref": "call:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222",
+            "tool": "fixture__slow",
+            "started_at": 1_700_000_000_000_u64
+        }));
+
+        let task =
+            DeveloperServer::project_call_result(working.clone(), true, "runner-one").unwrap();
+        match task {
+            CallToolResponse::Task(task) => {
+                assert_eq!(
+                    task.task.task_id,
+                    "runner:runner-one:call:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222"
+                );
+                assert_eq!(task.task.poll_interval_ms, Some(TASK_POLL_INTERVAL_MS));
+            }
+            other => panic!("expected deferred Task response, got {other:?}"),
+        }
+
+        let fallback =
+            DeveloperServer::project_call_result(working, false, "runner-one").unwrap();
+        match fallback {
+            CallToolResponse::Complete(result) => assert_eq!(
+                result
+                    .structured_content
+                    .as_ref()
+                    .and_then(|value| value.get("operation_ref"))
+                    .and_then(serde_json::Value::as_str),
+                Some("call:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222")
+            ),
+            other => panic!("expected operation_ref fallback, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn task_subscription_filter_serializes_standard_task_ids() {
+        let filter = SubscriptionFilter::builder()
+            .task_ids([
+                "runner:runner-one:job:job-1",
+                "runner:runner-one:call:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222",
+            ])
+            .build();
+        let encoded = serde_json::to_value(filter).unwrap();
+        let task_ids = encoded["taskIds"].as_array().unwrap();
+        assert_eq!(task_ids.len(), 2);
+        assert_eq!(task_ids[0], "runner:runner-one:job:job-1");
+    }
+
+    #[test]
+    fn modern_tools_list_has_required_cache_fields() {
+        let encoded =
+            serde_json::to_value(DeveloperServer::public_tools_result().unwrap()).unwrap();
+        assert_eq!(
+            encoded
+                .get("resultType")
+                .and_then(serde_json::Value::as_str),
+            Some("complete")
+        );
+        assert_eq!(
+            encoded.get("ttlMs").and_then(serde_json::Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            encoded
+                .get("cacheScope")
+                .and_then(serde_json::Value::as_str),
+            Some("private")
+        );
+        let tools = encoded["tools"].as_array().unwrap();
+        for name in ["start_session", "find_capabilities", "call_session_tool", "set_execution_environment", "end_session"] {
+            assert!(tools.iter().any(|tool| tool["name"] == name), "missing semantic tool {name}");
+        }
+        for old in ["open_repository", "invoke", "close_repository"] {
+            assert!(!tools.iter().any(|tool| tool["name"] == old), "legacy runtime operation must remain private");
+        }
+        for tool in tools {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            for hint in ["destructiveHint", "idempotentHint", "openWorldHint"] {
+                assert_eq!(tool["annotations"][hint], false);
+            }
+        }
+    }
+}

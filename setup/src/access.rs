@@ -1,0 +1,398 @@
+//! Setup Phase 4 steps 1, 2 and 7–10: Zero Trust organization, the Cloudflare identity
+//! provider and the three Access applications with their policies.
+//!
+//! Every step is discover → validate → ensure → verify: an existing matching resource is
+//! reused and unrelated organization settings, applications or policies are never
+//! rewritten (LIFECYCLE.md §8, §13).
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::cloudflare::Cloudflare;
+use crate::plan::Plan;
+
+/// The result of ensuring Access: everything the Worker and the Tunnel need to validate
+/// assertions.
+pub struct Access {
+    /// `<team>.cloudflareaccess.com`, the exact issuer the Worker checks.
+    pub team_domain: String,
+    /// The team name `cloudflared` needs for downstream Access validation.
+    pub team_name: String,
+    pub browser_aud: String,
+    pub authorize_aud: String,
+    pub runner_aud: String,
+    pub runner_service_client_id: String,
+    pub runner_service_client_secret: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Organization {
+    auth_domain: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Application {
+    id: String,
+    aud: String,
+    #[serde(default)]
+    domain: String,
+}
+
+#[derive(Clone, Copy)]
+struct ApplicationOptions<'a> {
+    legacy_domains: &'a [&'a str],
+    path_cookie_attribute: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct IdentityProvider {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Policy {
+    id: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServiceToken {
+    id: String,
+    client_id: String,
+    #[serde(default)]
+    client_secret: Option<String>,
+    #[serde(default)]
+    name: String,
+}
+
+/// Step 1. Reuse the existing Zero Trust organization or create one deterministic account-bound
+/// team domain. Developer does not invent alternative-name retries or fallback candidates.
+async fn ensure_organization(api: &Cloudflare, account_id: &str) -> Result<String> {
+    if let Some(organization) = api
+        .get_optional::<Organization>(
+            &format!("/accounts/{account_id}/access/organizations"),
+            "Access organization discovery",
+        )
+        .await?
+    {
+        return Ok(organization.auth_domain);
+    }
+
+    let candidate = format!("rr-{account_id}");
+    let body = json!({ "name": "Repository Runtime", "auth_domain": candidate });
+    let organization = api
+        .post::<Organization>(
+            &format!("/accounts/{account_id}/access/organizations"),
+            &body,
+            "Zero Trust organization",
+        )
+        .await?;
+    Ok(organization.auth_domain)
+}
+
+/// Step 2. New organizations may already have the Cloudflare IdP; it is verified, not
+/// duplicated (EVIDENCE `CF-IDP-API`).
+async fn ensure_identity_provider(api: &Cloudflare, account_id: &str) -> Result<String> {
+    let existing: Vec<IdentityProvider> = api
+        .get_all(
+            &format!("/accounts/{account_id}/access/identity_providers"),
+            "Access identity providers",
+        )
+        .await?;
+    if let Some(provider) = existing
+        .iter()
+        .find(|provider| provider.kind == "cloudflare")
+    {
+        return Ok(provider.id.clone());
+    }
+    let body = json!({
+        "name": "Cloudflare",
+        "type": "cloudflare",
+        "config": { "restrict_to_account_members": true },
+    });
+    let provider: IdentityProvider = api
+        .post(
+            &format!("/accounts/{account_id}/access/identity_providers"),
+            &body,
+            "Cloudflare identity provider",
+        )
+        .await?;
+    Ok(provider.id)
+}
+
+async fn applications(api: &Cloudflare, account_id: &str) -> Result<Vec<Application>> {
+    api.get_all(
+        &format!("/accounts/{account_id}/access/apps"),
+        "Access applications",
+    )
+    .await
+}
+
+/// One interactive or downstream self-hosted Access application. Public MCP OAuth is owned
+/// by the Worker OAuth server, so Access Managed OAuth is explicitly disabled here.
+/// Exact previous destinations are recognized only to update the same Access app in place.
+/// A non-wildcard path includes its parent and inherited subpaths; wildcard paths do not.
+async fn ensure_application(
+    api: &Cloudflare,
+    account_id: &str,
+    existing: &[Application],
+    identity_provider_id: &str,
+    name: &str,
+    domain: &str,
+    options: ApplicationOptions<'_>,
+) -> Result<Application> {
+    let body = json!({
+        "name": name,
+        "type": "self_hosted",
+        "domain": domain,
+        "destinations": [{"type":"public", "uri":domain}],
+        "app_launcher_visible": false,
+        "auto_redirect_to_identity": true,
+        "allowed_idps": [identity_provider_id],
+        "http_only_cookie_attribute": true,
+        "path_cookie_attribute": options.path_cookie_attribute,
+        "oauth_configuration": { "enabled": false },
+    });
+
+    match existing
+        .iter()
+        .find(|application| application.domain == domain)
+        .or_else(|| {
+            existing.iter().find(|application| {
+                options
+                    .legacy_domains
+                    .contains(&application.domain.as_str())
+            })
+        }) {
+        Some(application) => {
+            api.put::<Application>(
+                &format!("/accounts/{account_id}/access/apps/{}", application.id),
+                &body,
+                &format!("Access application {domain}"),
+            )
+            .await
+        }
+        None => {
+            api.post::<Application>(
+                &format!("/accounts/{account_id}/access/apps"),
+                &body,
+                &format!("Access application {domain}"),
+            )
+            .await
+        }
+    }
+}
+
+/// One policy of one application, matched by its frozen name so an owner-added extra policy
+/// on the same application is left untouched.
+async fn ensure_policy(
+    api: &Cloudflare,
+    account_id: &str,
+    application: &Application,
+    policy_name: &str,
+    decision: &str,
+    include: Value,
+) -> Result<()> {
+    let path = format!(
+        "/accounts/{account_id}/access/apps/{}/policies",
+        application.id
+    );
+    let what = format!("Access policy {policy_name} for {}", application.domain);
+    let existing: Vec<Policy> = api.get_all(&path, &what).await?;
+    let body = json!({ "name": policy_name, "decision": decision, "include": include });
+    match existing.iter().find(|policy| policy.name == policy_name) {
+        Some(policy) => {
+            api.put::<Value>(&format!("{path}/{}", policy.id), &body, &what)
+                .await?;
+        }
+        None => {
+            api.post::<Value>(&path, &body, &what).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn remove_policy(
+    api: &Cloudflare,
+    account_id: &str,
+    application: &Application,
+    policy_name: &str,
+) -> Result<()> {
+    let path = format!(
+        "/accounts/{account_id}/access/apps/{}/policies",
+        application.id
+    );
+    let existing: Vec<Policy> = api.get_all(&path, "Access policy discovery").await?;
+    if let Some(policy) = existing.iter().find(|policy| policy.name == policy_name) {
+        let _: Value = api
+            .delete(
+                &format!("{path}/{}", policy.id),
+                &format!("remove obsolete Access policy {policy_name}"),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+async fn ensure_runner_service_token(
+    api: &Cloudflare,
+    account_id: &str,
+    worker_script: &str,
+) -> Result<ServiceToken> {
+    let name = format!("Repository Runtime Edge {worker_script}");
+    let existing: Vec<ServiceToken> = api
+        .get_all(
+            &format!("/accounts/{account_id}/access/service_tokens"),
+            "Access service-token discovery",
+        )
+        .await?;
+    let matches = existing
+        .into_iter()
+        .filter(|token| token.name == name)
+        .collect::<Vec<_>>();
+    match matches.as_slice() {
+        [token] => Ok(ServiceToken {
+            id: token.id.clone(),
+            client_id: token.client_id.clone(),
+            client_secret: None,
+            name,
+        }),
+        [] => {
+            api.post(
+                &format!("/accounts/{account_id}/access/service_tokens"),
+                &json!({ "name": name }),
+                "Access service token for Worker-to-Runner requests",
+            )
+            .await
+        }
+        _ => anyhow::bail!("multiple Access service tokens use the deterministic Worker name"),
+    }
+}
+
+async fn ensure_service_policy(
+    api: &Cloudflare,
+    account_id: &str,
+    runner: &Application,
+    token_id: &str,
+) -> Result<()> {
+    ensure_policy(
+        api,
+        account_id,
+        runner,
+        "Worker service token",
+        "non_identity",
+        json!([{ "service_token": { "token_id": token_id } }]),
+    )
+    .await
+}
+
+/// The frozen owner policy of the interactive upstream applications: Allow for the Cloudflare Account
+/// Member selector of this account (ARCHITECTURE.md §3, CONTRACT.json `policySelector`).
+/// Remote has no user database.
+async fn ensure_owner_policy(
+    api: &Cloudflare,
+    account_id: &str,
+    application: &Application,
+) -> Result<()> {
+    ensure_policy(
+        api,
+        account_id,
+        application,
+        "Cloudflare account owner",
+        "allow",
+        json!([{ "cloudflare_account_member": { "account_id": account_id } }]),
+    )
+    .await
+}
+
+/// Steps 1, 2, 7, 8, 9 and 10 in the documented order.
+pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<Access> {
+    let team_domain = ensure_organization(api, account_id).await?;
+    let team_name = team_domain
+        .split('.')
+        .next()
+        .filter(|name| !name.is_empty())
+        .context("Zero Trust organization returned an empty team domain")?
+        .to_string();
+    let identity_provider_id = ensure_identity_provider(api, account_id).await?;
+
+    let existing = applications(api, account_id).await?;
+
+    // Current path precedence is unchanged, but the concrete hostname is exact installation
+    // state. Setup never reconstructs a public hostname from a naming convention.
+    let public_hostname = plan.public_hostname();
+    let runner_hostname = plan.runner_hostname();
+    let authorize = ensure_application(
+        api,
+        account_id,
+        &existing,
+        &identity_provider_id,
+        "Repository Runtime OAuth authorization",
+        &format!("{public_hostname}/authorize"),
+        ApplicationOptions {
+            legacy_domains: &[&format!("{public_hostname}/authorize*"), public_hostname],
+            path_cookie_attribute: true,
+        },
+    )
+    .await?;
+    ensure_owner_policy(api, account_id, &authorize).await?;
+
+    let browser = ensure_application(
+        api,
+        account_id,
+        &existing,
+        &identity_provider_id,
+        "Repository Runtime",
+        &format!("{public_hostname}/r"),
+        ApplicationOptions {
+            legacy_domains: &[&format!("{public_hostname}/r*")],
+            path_cookie_attribute: true,
+        },
+    )
+    .await?;
+    ensure_owner_policy(api, account_id, &browser).await?;
+
+    let runner = ensure_application(
+        api,
+        account_id,
+        &existing,
+        &identity_provider_id,
+        &format!("Repository Runtime Runner {}", plan.slug),
+        runner_hostname,
+        ApplicationOptions {
+            legacy_domains: &[],
+            path_cookie_attribute: false,
+        },
+    )
+    .await?;
+    let service_token = ensure_runner_service_token(api, account_id, &plan.worker_script).await?;
+    ensure_service_policy(api, account_id, &runner, &service_token.id).await?;
+    remove_policy(
+        api,
+        account_id,
+        &runner,
+        "Linked App Token trust for browser application",
+    )
+    .await?;
+    remove_policy(
+        api,
+        account_id,
+        &runner,
+        "Linked App Token trust for MCP application",
+    )
+    .await?;
+
+    Ok(Access {
+        team_domain,
+        team_name,
+        browser_aud: browser.aud,
+        authorize_aud: authorize.aud,
+        runner_aud: runner.aud,
+        runner_service_client_id: service_token.client_id,
+        runner_service_client_secret: service_token.client_secret,
+    })
+}

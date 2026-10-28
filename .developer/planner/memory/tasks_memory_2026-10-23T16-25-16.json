@@ -1,0 +1,732 @@
+{
+  "tasks": [
+    {
+      "id": "55631bf1-1f2b-4345-8b33-e8bf84e988ac",
+      "name": "Phase A — Remove Work runtime and global mutation gate",
+      "description": "Delete the Work concept from Runner execution: runner/src/work.rs, lease.work, manage_work dispatch/catalog/activity metadata, Classification/Stage/preflight/challenge/release-delta machinery, and guard_invocation. Do not replace it with another global governance session or stage machine. Preserve only real tool-specific invariants already owned by lease validity, execution conflict control, project transitions, schemas, credentials/providers, managed jobs, and individual capability implementations.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T16:45:36.752Z",
+      "updatedAt": "2026-10-17T17:10:40.276Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/work.rs",
+          "type": "TO_MODIFY",
+          "description": "Delete subsystem"
+        },
+        {
+          "path": "runner/src/lease.rs",
+          "type": "TO_MODIFY",
+          "description": "Remove Work lease state"
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "Remove global guard/dispatch"
+        }
+      ],
+      "implementationGuide": "Remove Work state/dispatch first while the deployed old Runner still provides tooling. Make invoke_leased call capabilities directly after lease/catalog checks. Add regression tests proving write/edit, Shrimp mutation/execution, managed_execution run, skill mutation and read-only child/browser calls no longer require Work, while existing lease/execution/project-transition safety still rejects genuine conflicts.",
+      "verificationCriteria": "No WorkContext/Stage/Classification/manage_work/guard_invocation runtime path remains. Direct operations work without governance session. Existing real concurrency, lease, credential and capability-specific safety tests pass.",
+      "analysisResult": "Complete trace shows Work is a HIGH-risk global mutation gate on invoke, while Product/Decision are persistent but comparatively bounded subsystems. Target architecture has no replacement governance state machine: direct authorities are Git/source, Shrimp tasks, capability-specific safety/concurrency, stateless verify_engineering, GitNexus/tests, and canonical xtask release verification. Owner requires clean cutover with zero backward compatibility or dormant legacy.",
+      "summary": "Work runtime and its global mutation gate are fully removed: runner/src/work.rs, lease Work state, manage_work dispatch/catalog, stage/preflight/challenge machinery and guard_invocation are absent. No replacement governance state machine was introduced. Zero-residue scan is clean, cargo xtask check passes architecture/source/Clippy gates, and Runner direct lease/execution behavior is covered by the passing 98-test Runner suite.",
+      "completedAt": "2026-10-17T17:10:40.274Z"
+    },
+    {
+      "id": "f14391c6-2610-41af-a1b6-e81e1d0a2b47",
+      "name": "Phase B — Remove Product and Decision runtime/state completely",
+      "description": "Delete Product Model and Decision Receipt subsystems, including runner/src/product.rs, runner/src/decision.rs, product_mutation, manage_product dispatch/catalog, manage_projects product snapshot/observer, and repository-owned .developer/product plus .developer/governance/decisions state. Move only genuinely generic helpers used elsewhere (SHA-256/test fixture/path-safe utility if still needed) to neutral locations; no Product shell remains.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "55631bf1-1f2b-4345-8b33-e8bf84e988ac"
+        }
+      ],
+      "createdAt": "2026-10-17T16:45:36.752Z",
+      "updatedAt": "2026-10-17T17:11:00.521Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/product.rs",
+          "type": "TO_MODIFY",
+          "description": "Delete Product subsystem"
+        },
+        {
+          "path": "runner/src/decision.rs",
+          "type": "TO_MODIFY",
+          "description": "Delete Decision subsystem"
+        },
+        {
+          "path": "runner/src/projects.rs",
+          "type": "TO_MODIFY",
+          "description": "Remove Product project action"
+        }
+      ],
+      "implementationGuide": "Trace each external product:: use. Replace generic hash calls in runtime/retrieval/learning with a neutral digest helper or local SHA implementation and move tests to neutral fixtures. Remove Product project observer and all Decision recovery/mutation code. Delete persisted Product/Decision files in the same clean cutover.",
+      "verificationCriteria": "No ProductModel/DecisionReceipt/product_revision/product_mutation/.developer/product/.developer/governance/decisions semantic dependency remains; neutral hash/retrieval/learning behavior is unchanged.",
+      "analysisResult": "Complete trace shows Work is a HIGH-risk global mutation gate on invoke, while Product/Decision are persistent but comparatively bounded subsystems. Target architecture has no replacement governance state machine: direct authorities are Git/source, Shrimp tasks, capability-specific safety/concurrency, stateless verify_engineering, GitNexus/tests, and canonical xtask release verification. Owner requires clean cutover with zero backward compatibility or dormant legacy.",
+      "summary": "Product and Decision runtime/state are fully removed. runner/src/product.rs and decision.rs, Product mutation/observer/dispatch, Product project snapshot, .developer/product/model.json and .developer/governance/decisions are absent. A targeted zero-residue scan is clean. Generic hashing moved to runner/src/digest.rs and runtime/retrieval/learning use digest::sha256_hex. Broad cargo xtask check including the 98 Runner tests passes.",
+      "completedAt": "2026-10-17T17:11:00.519Z"
+    },
+    {
+      "id": "049a93cd-b270-4099-a429-23be9abf701c",
+      "name": "Phase C — Clean contract/codegen cutover without compatibility",
+      "description": "Remove manage_product and manage_work from CONTRACT.json/nativeCatalog, remove ManageProjects action product and product_snapshot outputs, remove Work/Product/Decision wire schemas and codegen special cases, then regenerate Rust/Edge/UI contract types. Do not add aliases, unions, legacy inputs, compatibility branches, or deprecated fields.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "55631bf1-1f2b-4345-8b33-e8bf84e988ac"
+        },
+        {
+          "taskId": "f14391c6-2610-41af-a1b6-e81e1d0a2b47"
+        }
+      ],
+      "createdAt": "2026-10-17T16:45:36.752Z",
+      "updatedAt": "2026-10-17T17:11:38.879Z",
+      "relatedFiles": [
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "Canonical wire authority"
+        },
+        {
+          "path": "xtask/src/contract_codegen.rs",
+          "type": "TO_MODIFY",
+          "description": "Remove Product/Work roots"
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "Generated output"
+        }
+      ],
+      "implementationGuide": "Edit canonical CONTRACT.json first, update xtask contract_codegen named roots, run cargo xtask sync, then fix compile consumers. Treat this as a deliberate breaking schema cutover; stale clients must reconnect/refetch the new schema rather than being supported by adapters.",
+      "verificationCriteria": "Generated contract contains no manage_product/manage_work/Product snapshot/Work schemas. cargo xtask sync is clean and generated Rust/TS agree with CONTRACT.json.",
+      "analysisResult": "Complete trace shows Work is a HIGH-risk global mutation gate on invoke, while Product/Decision are persistent but comparatively bounded subsystems. Target architecture has no replacement governance state machine: direct authorities are Git/source, Shrimp tasks, capability-specific safety/concurrency, stateless verify_engineering, GitNexus/tests, and canonical xtask release verification. Owner requires clean cutover with zero backward compatibility or dormant legacy.",
+      "summary": "Clean contract/codegen cutover is complete with no compatibility layer. CONTRACT.json has no manage_product/manage_work or Product snapshot surface, generated Rust/UI/Edge contract files have no Product/Work wire types, and report_progress is in the native catalog. cargo xtask sync is idempotent: generated file hashes are unchanged across a second sync. Contract hash is cc939205a741032212842e61edc3cd2a5de6cae2e532d64c8443960cc67e06eb.",
+      "completedAt": "2026-10-17T17:11:38.877Z"
+    },
+    {
+      "id": "907f666d-a322-4bba-9f4e-de5b69c5239f",
+      "name": "Phase D — Remove Product UI and observation state",
+      "description": "Delete ProductPanel and ui/src/api/product.ts, remove Product navigation/view/store state, observers, errors, decision controls and generated Product type usage. Keep Workspace, Plan/Shrimp, Activity, Executions, Learnings, Capabilities/Machine and Deployment paths operating directly.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "049a93cd-b270-4099-a429-23be9abf701c"
+        }
+      ],
+      "createdAt": "2026-10-17T16:45:36.752Z",
+      "updatedAt": "2026-10-17T17:12:00.946Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/product/ProductPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Delete Product UI"
+        },
+        {
+          "path": "ui/src/api/product.ts",
+          "type": "TO_MODIFY",
+          "description": "Delete Product API"
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Remove Product state"
+        }
+      ],
+      "implementationGuide": "Remove Product route/nav/render branch from ManagePage and all product state/actions from AppStore. Do not leave hidden/dead components. Update UI acceptance around remaining views and direct Plan/Activity/Execution authority.",
+      "verificationCriteria": "No Product panel/API/store/navigation code remains; TypeScript and production UI build pass and remaining workspace views work without Product data.",
+      "analysisResult": "Complete trace shows Work is a HIGH-risk global mutation gate on invoke, while Product/Decision are persistent but comparatively bounded subsystems. Target architecture has no replacement governance state machine: direct authorities are Git/source, Shrimp tasks, capability-specific safety/concurrency, stateless verify_engineering, GitNexus/tests, and canonical xtask release verification. Owner requires clean cutover with zero backward compatibility or dormant legacy.",
+      "summary": "Product UI/observation state is completely removed: ProductPanel/API/model/CSS are deleted and AppStore/navigation contain no Product observer, state, route or generated Product type usage. Targeted UI residue scan is clean. Remaining direct workspace views are Overview, Plan/Shrimp, Activity, Executions, Learnings and Capabilities. UI TypeScript passes and the full cargo xtask check static/toolchain gate passes.",
+      "completedAt": "2026-10-17T17:12:00.944Z"
+    },
+    {
+      "id": "4ae94e01-c72b-44cf-88d1-72185df86fa3",
+      "name": "Phase E — Rewrite engineering workflow and release oracles for the new architecture",
+      "description": "Remove Product/Work as normative engineering authorities from skills/engineering-workflow, delete the old product-definition reference, and preserve only stateless evidence-first guidance: owner intent, requirement provenance, alternatives, GitNexus/LSP evidence, Shrimp task links, verify_engineering and project verification. Rewrite/rename xtask verify_product_oracles so it asserts the Product/Work-free architecture and forbids their runtime/UI/contract/state return.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "049a93cd-b270-4099-a429-23be9abf701c"
+        },
+        {
+          "taskId": "907f666d-a322-4bba-9f4e-de5b69c5239f"
+        }
+      ],
+      "createdAt": "2026-10-17T16:45:50.507Z",
+      "updatedAt": "2026-10-17T17:12:25.721Z",
+      "relatedFiles": [
+        {
+          "path": "skills/engineering-workflow/SKILL.md",
+          "type": "TO_MODIFY",
+          "description": "Remove Product/Work routing"
+        },
+        {
+          "path": "skills/engineering-workflow/CORE.md",
+          "type": "TO_MODIFY",
+          "description": "Keep stateless evidence rules"
+        },
+        {
+          "path": "xtask/src/gates.rs",
+          "type": "TO_MODIFY",
+          "description": "Invert/rename Product oracles"
+        }
+      ],
+      "implementationGuide": "Replace Product/Work-specific skill routing with a neutral intent/evidence/architecture reference or fold it into existing references. Update xtask gates to require direct Plan/Activity/Execution/Learning/Deployment surfaces and to fail if product.rs/work.rs/decision.rs, ProductPanel/API, manage_product/manage_work, Product persistence or Work stages reappear.",
+      "verificationCriteria": "Shipped workflow has no Product Model/Work Context/manage_product/manage_work authority. xtask gates enforce their absence while preserving verify_engineering, Shrimp, execution and release invariants.",
+      "analysisResult": "Continue the clean-cutover Product/Work removal plan. No compatibility bridge, no renamed replacement state machine, no deployment in this plan execution unless separately authorized.",
+      "summary": "Engineering workflow no longer names Product Model, Work Context, manage_product/manage_work, Product truth/persistence or product-definition as authority. The old product-definition reference is deleted and embedded resource references are removed. xtask now uses verify_architecture_oracles, which explicitly fails on reintroduced Product/Work runtime/UI/state and enforces invoke without work_update plus one-field report_progress. Full cargo xtask check passes these oracles and preserves Shrimp, verify_engineering, execution and release gates.",
+      "completedAt": "2026-10-17T17:12:25.719Z"
+    },
+    {
+      "id": "deae88ca-135b-4c29-a7ea-d65e8ba1d61b",
+      "name": "Phase F — Decouple authored Activity progress from invoke",
+      "description": "Fix the live Activity regression without legacy compatibility. Remove work_update from invoke entirely and introduce a clean sparse progress-reporting boundary whose model-facing payload has exactly one text field and is used only when the requested task materially changes. It must not create routine per-tool narration. Existing execution telemetry remains separate evidence.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T16:45:50.507Z",
+      "updatedAt": "2026-10-17T17:15:11.414Z",
+      "relatedFiles": [
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "Remove invoke work_update; define one-field progress surface"
+        },
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Independent checkpoint persistence"
+        },
+        {
+          "path": "ui/src/features/activity/ActivityView.tsx",
+          "type": "TO_MODIFY",
+          "description": "Render authored checkpoints separately"
+        }
+      ],
+      "implementationGuide": "Implement a dedicated leased native tool named report_progress with exactly one required string field text. The tool persists a sparse authored Activity checkpoint as its own Activity event and returns a minimal acknowledgment. It must not appear as a normal execution-evidence span. Remove work_update from public invoke schema and Runner InvokeInput path entirely. Current stale clients can call report_progress dynamically through invoke(arguments={text:...}) because the outer invoke wrapper already accepts arbitrary tool arguments; this avoids cached work_update schema. Apply the same safe prose filtering before persistence. Progress UI consumes standalone checkpoint events; routine tool spans remain secondary execution evidence. Update generated contract/types only from CONTRACT.json.",
+      "verificationCriteria": "The canonical public invoke schema has no work_update. The leased report_progress tool has exactly one model-facing string field text. A report can be emitted independently of another tool call and appears in Progress as a standalone checkpoint; it does not create an Execution evidence call row. Routine calls remain absent from Progress. Unsafe/empty prose is rejected or omitted without leaking secrets. Existing historical Activity data remains readable. Focused Runner/UI tests and cargo xtask test pass. After deployment, this still-open client discovers and invokes report_progress without using outer work_update, and /root/newOne live Activity stores/displays the resulting checkpoint.",
+      "analysisResult": "Continue the clean-cutover Product/Work removal plan. No compatibility bridge, no renamed replacement state machine, no deployment in this plan execution unless separately authorized.",
+      "notes": "Owner explicitly prioritized the live Activity bug now. Execute Phase F before Product/Work removal phases. Later Phase C must preserve the new independent progress boundary while removing Product/Work contract surfaces. Do not add legacy invoke compatibility.",
+      "summary": "Authored Activity progress is cleanly decoupled from invoke. CONTRACT.json has no work_update and report_progress exposes exactly one required text field. Runner excludes report_progress from mechanical execution-span observation and records it as a standalone checkpoint with safety filtering. UI Progress reads standalone checkpoints only; legacy work_update/object handling is absent. A new test proves a checkpoint replays with zero execution spans. Focused Activity tests and full cargo xtask test pass: Runner 99, setup 22, xtask 9, zero failures.",
+      "completedAt": "2026-10-17T17:15:11.412Z"
+    },
+    {
+      "id": "09fbbd35-ab11-4be0-8760-19cbce467c05",
+      "name": "Phase G — Prove zero-legacy release 20.5, deploy runtime and Worker, verify live",
+      "description": "Run exhaustive source/contract/UI/runtime verification after all removals. Prove no Product/Work semantic residue remains and no replacement global governance state machine was introduced. Freeze/package release identity 20.5, then after all gates pass promote the runtime exactly once, deploy the Cloudflare Worker through the canonical project path, and verify production including /version, services/tunnel, Worker transport/UI and a standalone report_progress checkpoint for /root/newOne.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "4ae94e01-c72b-44cf-88d1-72185df86fa3"
+        },
+        {
+          "taskId": "deae88ca-135b-4c29-a7ea-d65e8ba1d61b"
+        }
+      ],
+      "createdAt": "2026-10-17T16:45:50.507Z",
+      "updatedAt": "2026-10-17T20:08:36.893Z",
+      "relatedFiles": [
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "Final contract authority"
+        },
+        {
+          "path": "xtask/src/main.rs",
+          "type": "REFERENCE",
+          "description": "Canonical verification/package authority"
+        }
+      ],
+      "implementationGuide": "Run zero-reference scans, GitNexus detect_changes, cargo xtask sync/check/test, UI acceptance, clean package and verify-release. Public release identity is exactly 20.5; Cargo/npm package metadata may use 20.5.0 where ecosystem SemVer syntax requires a patch component. Record exact candidate/contract/artifact hashes. Promote the verified artifact exactly once; do not retry on lease loss without durable job evidence. Deploy the Worker using the repository's canonical xtask/Cloudflare release path. Reconnect after restart and run verify-deployment plus live /version, tunnel/Worker and report_progress/Activity verification.",
+      "verificationCriteria": "Zero Product/Work runtime/normative residue. No invoke work_update or legacy progress adapter. report_progress has exactly one required text field and records standalone checkpoints. Full source/static/unit gates and cargo xtask test pass. Clean package/verify-release for public version 20.5 passes. Runtime promotion succeeds exactly once, Cloudflare Worker deployment succeeds, verify-deployment passes, live /version reports 20.5 and the new contract, /root/newOne can record and read a report_progress checkpoint, and production UI/transport remains healthy.",
+      "analysisResult": "Continue the clean-cutover Product/Work removal plan. No compatibility bridge, no renamed replacement state machine, no deployment in this plan execution unless separately authorized.",
+      "summary": "Phase G complete. Final zero-legacy source gates and canonical test suite passed (Runner 99/99, setup 22/22, xtask 9/9). Release 20.5 was packaged and independently verify-released from commit acd093a3b7327ea47bd3050136fe7ed0bafe1ce1 / tree cc04f1becf7ae51dae079a0e19669538b4a8a4ec with contract SHA256 cc939205a741032212842e61edc3cd2a5de6cae2e532d64c8443960cc67e06eb and artifact SHA256 1bdd8700c55901af6f9a47efd2617f6cfe60876fdbb29feee9885bf47c90bfed. The first promotion attempt was rejected before mutation by the intentional numbering-rebase guard (installed metadata 21.4.7 > public 20.5); the corrected canonical promotion with explicit --allow-release-rebase completed successfully once, including Worker/UI asset deployment through setup worker::ensure. verify-deployment passed exact Runner/artifact hashes, release/version, services, Tunnel, Access/OAuth and deployed Worker bindings/routing. A fresh /root/newOne lease exposes no manage_product/manage_work, report_progress has exactly one required text field, and a standalone checkpoint was recorded and read back by Activity with degraded=false and no report_progress execution span. Public HTTP OAuth/Access metadata is healthy. Chrome DevTools attachment still hits the previously documented independent remote-debugging 404; it is not a Worker/UI transport regression.",
+      "completedAt": "2026-10-17T20:08:36.891Z"
+    },
+    {
+      "id": "c36435c8-fc87-441f-a9fc-91c4d19a87eb",
+      "name": "Fix Developer Browser lifecycle and CDP attachment",
+      "description": "Diagnose and fix the Chrome DevTools lifecycle so browser automation is reliably available on demand. Preserve the dedicated persistent WSLg profile, remove stale DevToolsActivePort failure modes, prevent conflicting caller overrides of profile/debugging ownership, and keep manual-login support for explicit user-assisted authentication.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T20:14:58.482Z",
+      "updatedAt": "2026-10-18T05:45:48.777Z",
+      "relatedFiles": [
+        {
+          "path": "setup/src/services.rs",
+          "type": "TO_MODIFY",
+          "description": "Browser launcher/runtime server config generation",
+          "lineStart": 500,
+          "lineEnd": 790
+        },
+        {
+          "path": "runner/src/readiness.rs",
+          "type": "TO_MODIFY",
+          "description": "Browser readiness and live endpoint validation",
+          "lineStart": 77,
+          "lineEnd": 150
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "REFERENCE",
+          "description": "Child MCP lifecycle/launch ownership",
+          "lineStart": 850,
+          "lineEnd": 990
+        },
+        {
+          "path": "skills/chrome-devtools/SKILL.md",
+          "type": "REFERENCE",
+          "description": "Promised first-tool browser lifecycle",
+          "lineStart": 1,
+          "lineEnd": 90
+        }
+      ],
+      "implementationGuide": "Use current chrome-devtools-mcp provider behavior as authority. Prefer one owner for browser lifecycle. Ensure first tool call can start or attach to the dedicated browser automatically, existing healthy browser reuse works, stale endpoint metadata cannot be trusted without validation, and the browser process runs under the desktop/profile owner rather than mutating the profile as root. Update setup/runtime/readiness/tests only as needed, then deploy the minimal runtime update and verify with real chrome-devtools list_pages/new_page/snapshot.",
+      "verificationCriteria": "Fresh production lease can call chrome-devtools__list_pages with no manual browser launcher action; if no browser exists the first call starts the dedicated persistent browser; if one exists it is reused; stale DevToolsActivePort cannot yield a 404; dedicated profile path is preserved and not overridden by caller flags; manual-login mode remains available; focused tests and canonical project checks pass; live new_page and take_snapshot succeed after deployment.",
+      "analysisResult": "Restore Developer Browser as a reliable first-class capability on the production mcp-dev Runner. The first Chrome DevTools tool call must be able to obtain the dedicated persistent browser without manual launcher steps, stale DevToolsActivePort must not cause 404 attachment failures, callers must not be able to override the dedicated profile/debugging ownership accidentally, and manual-login mode must remain possible for the same profile.",
+      "summary": "Browser lifecycle/CDP fix is complete in production 20.5.2. Focused and full validation passed; release artifact 34c5b2bd... was promoted and verify-deployment passed. Live proof: the dedicated desktop-user Chrome auto-started, DevTools endpoint is valid, independent MCP helper list_pages passed, concurrent developer/newOne leases shared the same browser/page, new_page and take_snapshot passed, and a later fresh lease still saw the page after earlier leases closed. Stale endpoint metadata is handled without a fixed port or extra Browser state authority.",
+      "completedAt": "2026-10-18T05:45:48.774Z"
+    },
+    {
+      "id": "d2e267e5-8f60-40d3-b15a-a3496a66053b",
+      "name": "Restore Activity timeline visibility",
+      "description": "Fix the production Activity view so the execution/checkpoint timeline is visible whenever Activity data is available, including the current selected repository. Preserve separation between execution spans and authored report_progress checkpoints; do not require Product/Work state.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T20:19:53.825Z",
+      "updatedAt": "2026-10-18T05:45:59.613Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/activity",
+          "type": "TO_MODIFY",
+          "description": "Activity rendering and timeline UI",
+          "lineStart": 1,
+          "lineEnd": 500
+        },
+        {
+          "path": "ui/src/api/activity.ts",
+          "type": "REFERENCE",
+          "description": "Activity API shape",
+          "lineStart": 1,
+          "lineEnd": 250
+        }
+      ],
+      "implementationGuide": "Inspect Activity UI state, API response and CSS/layout. Identify why timeline is absent in the rendered owner UI despite live Activity data. Apply the smallest source/UI fix and verify with the real browser after deployment.",
+      "verificationCriteria": "On production UI, selecting a repository with Activity data shows the timeline and standalone checkpoints. Empty/no-data states remain explicit. Browser snapshot confirms the timeline is rendered.",
+      "analysisResult": "Continue the Developer 20.5 post-release hardening in the same authoritative repository. Preserve the clean Product/Work-free architecture and use Shrimp as the sole task-state authority. Owner UI may expose administrative state that model-facing discovery deliberately hides.",
+      "summary": "Activity production acceptance is complete. The Activity view now defaults to Execution evidence and live rendered /r shows a populated newest-first timeline for the current repository after Refresh, including exact tool calls, success/failure status and durations. Progress checkpoints remain a separate filter/data stream and no Product/Work state is required.",
+      "completedAt": "2026-10-18T05:45:59.610Z"
+    },
+    {
+      "id": "1d90f457-8be4-4454-a7a9-d7d655a722f8",
+      "name": "Make Learning and Capabilities global views with scope chips",
+      "description": "Learning and Capabilities must be top-level/global UI views, not blocked on opening a repository lease. Each displayed item must show its applicability scope: Global or the exact repository names it applies to, rendered as adjacent colored chips.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T20:19:53.825Z",
+      "updatedAt": "2026-10-18T05:46:01.741Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/learnings",
+          "type": "TO_MODIFY",
+          "description": "Learning global view",
+          "lineStart": 1,
+          "lineEnd": 500
+        },
+        {
+          "path": "ui/src/features/capabilities",
+          "type": "TO_MODIFY",
+          "description": "Capabilities global view",
+          "lineStart": 1,
+          "lineEnd": 500
+        },
+        {
+          "path": "runner/src/learning.rs",
+          "type": "REFERENCE",
+          "description": "Learning scope semantics",
+          "lineStart": 1,
+          "lineEnd": 900
+        },
+        {
+          "path": "runner/src/server.rs",
+          "type": "REFERENCE",
+          "description": "Capability snapshot APIs",
+          "lineStart": 560,
+          "lineEnd": 820
+        }
+      ],
+      "implementationGuide": "Inspect UI routing/store and Runner APIs for learning/capability inventory. Add a global aggregation/read path only where current APIs are repository-bound. Preserve existing project-specific data semantics; expose scope metadata instead of duplicating state. Render Global and repository-name chips consistently in both views.",
+      "verificationCriteria": "Learning and Capabilities open without a repository lease. No message instructs the owner to open a repository first. Every item visibly identifies Global and/or exact repository applicability with chips. Existing per-project enablement/disabled semantics are preserved.",
+      "analysisResult": "Continue the Developer 20.5 post-release hardening in the same authoritative repository. Preserve the clean Product/Work-free architecture and use Shrimp as the sole task-state authority. Owner UI may expose administrative state that model-facing discovery deliberately hides.",
+      "summary": "Global Learnings/Capabilities acceptance is complete. Live production navigation exposes both as Runner-level tabs. Learnings loads records with Global or exact repository scope labels; Capabilities loads Runner-wide MCP/Skill inventory with Global or exact repository chips, including repository-specific entries and Global chrome-devtools readiness.",
+      "completedAt": "2026-10-18T05:46:01.738Z"
+    },
+    {
+      "id": "42d7a92d-9529-4953-afa9-6707d1116bba",
+      "name": "Add repository model visibility toggle",
+      "description": "Add a non-destructive visible/invisible control for each registered repository. Invisible repositories remain registered and manageable in owner UI but are hidden from model-facing repository discovery and cannot be opened by model leases until made visible again.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T20:19:53.825Z",
+      "updatedAt": "2026-10-18T05:46:07.082Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/projects.rs",
+          "type": "TO_MODIFY",
+          "description": "Project registration/list/open semantics",
+          "lineStart": 1,
+          "lineEnd": 850
+        },
+        {
+          "path": "runner/src/core/runtime_config.rs",
+          "type": "TO_MODIFY",
+          "description": "Canonical project runtime config",
+          "lineStart": 1,
+          "lineEnd": 500
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "ManageProjects visibility action/schema",
+          "lineStart": 2600,
+          "lineEnd": 2800
+        },
+        {
+          "path": "ui/src",
+          "type": "TO_MODIFY",
+          "description": "Repository visibility owner control",
+          "lineStart": 1,
+          "lineEnd": 500
+        }
+      ],
+      "implementationGuide": "Add one canonical visibility field to repository runtime configuration with visible as the default for existing projects. Owner UI must list both visible and invisible projects and allow toggling. Model-facing list/open surfaces must omit/reject invisible projects. Do not delete repositories, files, credentials or task data. Avoid a second registry or compatibility state.",
+      "verificationCriteria": "Owner UI can toggle any repository invisible/visible without deleting it. Invisible repositories remain visible to the owner with a clear hidden-state indicator, disappear from model-facing repository listings, and open_repository rejects them. Toggling visible restores model discovery/opening.",
+      "analysisResult": "Continue the Developer 20.5 post-release hardening in the same authoritative repository. Preserve the clean Product/Work-free architecture and use Shrimp as the sole task-state authority. Owner UI may expose administrative state that model-facing discovery deliberately hides.",
+      "summary": "Repository visibility acceptance is complete. Live production owner UI shows every registered repository with Visible to model or Hidden from model state and reversible Hide/Show actions. Hidden repositories remain registered and manageable but their Enter action is disabled; model-facing list/open boundaries filter or reject hidden repositories without deleting files.",
+      "completedAt": "2026-10-18T05:46:07.079Z"
+    },
+    {
+      "id": "a5e0d3f3-a044-475d-a8c0-7de5bd95c271",
+      "name": "Fix Activity timeline visibility and empty-state UX",
+      "description": "Make Activity show a useful timeline by default and avoid an empty Progress updates view when execution evidence exists. Preserve the separation between authored progress checkpoints and execution evidence, but make the relationship clear and navigable.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T21:42:47.149Z",
+      "updatedAt": "2026-10-18T05:45:49.756Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/activity/ActivityView.tsx",
+          "type": "TO_MODIFY",
+          "description": "Activity view filters/timeline/empty states",
+          "lineStart": 16,
+          "lineEnd": 184
+        },
+        {
+          "path": "ui/src/features/activity/ActivityPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Activity panel wiring",
+          "lineStart": 8,
+          "lineEnd": 37
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Activity navigation/view defaults",
+          "lineStart": 140,
+          "lineEnd": 190
+        }
+      ],
+      "implementationGuide": "Adjust ActivityView/ActivityPanel/store navigation only; do not merge checkpoint and execution data models. Default to a useful combined or evidence-visible presentation, keep explicit filters, and ensure empty states point to existing evidence rather than implying no activity.",
+      "verificationCriteria": "Repository Activity opens with existing execution evidence visible even when there are zero checkpoints; Progress updates and Execution evidence remain distinguishable; no data-model coupling is introduced; keyboard/focus/empty states remain accessible; rendered UI test confirms timeline visibility.",
+      "analysisResult": "In addition to the active Browser reliability fix, correct the owner UI architecture: Activity must not present an apparently empty timeline when execution evidence exists; Learnings and Capabilities must be Runner-level/global views with visible scope chips; registered repositories need reversible visibility control so hidden repositories stay registered but are excluded from model-facing repository discovery/selection.",
+      "summary": "Activity timeline UX is complete and live. Production /r opens Activity with View=Execution evidence by default. After Refresh the latest recorded session and many prior sessions appeared, with the newest-first execution timeline showing current chrome-devtools, discover_tools, verify_engineering and Shrimp calls, status/duration, while Progress updates remains a separate selectable view. This preserves authored progress vs execution evidence separation and removes the misleading empty default.",
+      "completedAt": "2026-10-18T05:45:49.753Z"
+    },
+    {
+      "id": "d8932dc3-7891-430f-9245-6444da40fb05",
+      "name": "Promote Learnings and Capabilities to Runner-level views",
+      "description": "Move Learnings and Capabilities out of repository tabs into global Runner-level navigation. Show scope chips for every item: Global or the exact registered repository names to which the item applies, supporting one or many repositories.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T21:42:47.149Z",
+      "updatedAt": "2026-10-18T05:45:50.552Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/pages/ManagePage.tsx",
+          "type": "TO_MODIFY",
+          "description": "Global vs repository tab information architecture",
+          "lineStart": 1,
+          "lineEnd": 114
+        },
+        {
+          "path": "ui/src/features/learnings/LearningsPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Global learning list and scope chips",
+          "lineStart": 1,
+          "lineEnd": 140
+        },
+        {
+          "path": "runner/src/learning.rs",
+          "type": "TO_MODIFY",
+          "description": "Learning scope aggregation",
+          "lineStart": 603,
+          "lineEnd": 686
+        },
+        {
+          "path": "runner/src/skills.rs",
+          "type": "TO_MODIFY",
+          "description": "Capability scope/inventory aggregation",
+          "lineStart": 230,
+          "lineEnd": 388
+        },
+        {
+          "path": "runner/src/server.rs",
+          "type": "TO_MODIFY",
+          "description": "Owner routes for global learning/capability views",
+          "lineStart": 589,
+          "lineEnd": 956
+        }
+      ],
+      "implementationGuide": "Refactor ManagePage navigation and data loading so these views do not require opening a repository lease first. Extend owner APIs minimally to return all visible scopes needed by the UI. Render compact colored chips using the existing design system; preserve exact scope semantics and do not duplicate learning/capability state.",
+      "verificationCriteria": "Learnings and Capabilities are accessible without selecting/opening a repository; all global/project scopes display as chips with exact repository names; project-scoped items remain isolated from model semantic reuse; UI no longer shows the 'Open this repository runtime lease' blocker for these global views.",
+      "analysisResult": "In addition to the active Browser reliability fix, correct the owner UI architecture: Activity must not present an apparently empty timeline when execution evidence exists; Learnings and Capabilities must be Runner-level/global views with visible scope chips; registered repositories need reversible visibility control so hidden repositories stay registered but are excluded from model-facing repository discovery/selection.",
+      "summary": "Learnings and Capabilities are complete as Runner-level global views in production 20.5.2. Live rendered /r navigation shows top-level Learnings and Capabilities without opening a repository lease. Learnings Refresh loads records with exact Global or repository scope labels. Capabilities loads Runner-global MCP/Skill inventories with Global and exact repository chips such as newOne and goose-video-studio; chrome-devtools shows Global and Probe: ready.",
+      "completedAt": "2026-10-18T05:45:50.550Z"
+    },
+    {
+      "id": "577f67e2-10cb-4e94-9cb2-87c6a12971d2",
+      "name": "Add reversible repository visibility for model-facing discovery",
+      "description": "Add a visible/invisible property to registered repositories. Invisible repositories remain registered and manageable in the owner UI but are excluded from model-facing repository discovery/selection so the model cannot accidentally choose the wrong repository. Owner UI can restore visibility.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-17T21:42:47.149Z",
+      "updatedAt": "2026-10-18T05:45:51.704Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/projects.rs",
+          "type": "TO_MODIFY",
+          "description": "Registered project metadata, list/resolve semantics",
+          "lineStart": 1,
+          "lineEnd": 800
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "Model-facing open_repository output/selection boundary",
+          "lineStart": 150,
+          "lineEnd": 230
+        },
+        {
+          "path": "ui/src/features/workspace/WorkspacePanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Repository owner controls",
+          "lineStart": 1,
+          "lineEnd": 180
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Repository list/update state",
+          "lineStart": 190,
+          "lineEnd": 360
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "manage_projects visibility action/schema if public contract changes",
+          "lineStart": 2600,
+          "lineEnd": 2800
+        }
+      ],
+      "implementationGuide": "Store one visibility boolean with existing project registry/runtime authority. Default existing/new repositories to visible. Filter only model-facing project listing/discovery/open-by-name surfaces as appropriate while keeping owner management listing complete. Never delete/move repositories. UI must show current visibility and an explicit Hide from model / Show to model action.",
+      "verificationCriteria": "Existing repositories default visible; hiding a repository never deletes it and owner UI still lists it; model-facing project discovery/list no longer returns hidden repositories; hidden repositories cannot be accidentally opened by model name selection while owner UI can restore them; visibility persists across restart/update; exact tests cover hide/show and explicit owner management.",
+      "analysisResult": "In addition to the active Browser reliability fix, correct the owner UI architecture: Activity must not present an apparently empty timeline when execution evidence exists; Learnings and Capabilities must be Runner-level/global views with visible scope chips; registered repositories need reversible visibility control so hidden repositories stay registered but are excluded from model-facing repository discovery/selection.",
+      "summary": "Repository model visibility is complete and live. Owner UI lists all registrations including hidden ones, shows Visible to model / Hidden from model, and provides Hide from model / Show to model actions. Hidden entries such as developer-2036 remain registered but their Enter action is disabled. Backend source/tests enforce that model-facing manage_projects list and open_repository omit/reject hidden projects while owner management retains them, with reversible persistence.",
+      "completedAt": "2026-10-18T05:45:51.702Z"
+    },
+    {
+      "id": "8c9ba79e-9308-41a2-bd20-ebd45ba04975",
+      "name": "Research selective prodpro governance boundary in Developer",
+      "description": "Determine the narrow, reliable boundary for when Developer must require prodpro and when prodpro must stay completely out of the path. The target is NOT an always-on global gate. Distinguish Product-intent/change work from routine observation, diagnostics, code inspection, Codex/session monitoring, build/test observation, repository administration, and other actions that do not create or alter Product meaning. Research enforcement architectures that do not depend on model memory or prompt obedience, and identify the smallest trustworthy seam in current Developer. Compare at least: instruction-only routing, child-MCP presence, explicit Product-context/work-context acquisition, invocation-time policy enforcement, capability-scoped leases/tokens, and any authoritative policy-enforcement pattern that is materially applicable. For each candidate provide authoritative reference, applicability argument, bypass/failure analysis, operational cost, and claim ceiling. Inspect current Developer code paths and prodpro's documented/current post-implementation contract only after newOne implementation finishes; do not mutate /root/newOne or interfere with its Codex session. Explicitly test examples such as checking Codex progress/logs, GitNexus/LSP inspection, read-only source inspection, formatting/tests, code mutation implementing an already-approved Product decision, and a genuinely new Product idea. The result must define a deterministic routing/enforcement contract or conclude UNRESOLVED where reliable classification is impossible.",
+      "notes": "Do not touch /root/newOne. Do not contact or interrupt the running Codex session. Developer repo may be read; no implementation in this task. Avoid reviving the removed Developer Product/Work state machine or adding a second Product authority. prodpro remains Product authority; Shrimp remains task-state authority.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-18T14:40:35.153Z",
+      "updatedAt": "2026-10-18T14:44:31.780Z",
+      "relatedFiles": [
+        {
+          "path": "research/PRODPRO_DEVELOPER_SELECTIVE_GOVERNANCE_STUDY.md",
+          "type": "CREATE",
+          "description": "Completed evidence-backed research result for selective prodpro applicability/enforcement"
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "REFERENCE",
+          "description": "Current Developer authority/runtime/UI architecture"
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "REFERENCE",
+          "description": "invoke_leased enforcement seam"
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "REFERENCE",
+          "description": "child MCP routing and general tool execution"
+        },
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "REFERENCE",
+          "description": "Project/server capability membership authority"
+        }
+      ],
+      "implementationGuide": "Phase 1: establish current Developer execution/capability seams from source. Phase 2: collect authoritative access-control/policy-enforcement and MCP/provider evidence. Phase 3: build a decision table for Product-governed vs governance-exempt activity using observable facts, not natural-language guesswork. Phase 4: falsify with bypass/adversarial cases and determine where fail-closed is necessary. Phase 5: compare implementation options and state one recommended architecture with exact trusted boundary, state ownership, failure behavior, UI implications, and residual limitations. Research only; no production mutation.",
+      "verificationCriteria": "A complete research result must: (1) cite authoritative applicable sources for every normative design claim; (2) explicitly show why simple observation such as checking Codex does or does not require prodpro; (3) provide a falsifiable activity classification/decision table with at least 10 representative and adversarial cases; (4) identify exact Developer code seam(s) that can enforce the selected boundary without interpreting Product truth; (5) prove no duplicate Product/task/planning authority is introduced; (6) compare at least four realistic alternatives; (7) distinguish what can be hard-enforced from what remains model/host guidance; (8) record residual UNRESOLVED conditions rather than guessing; (9) make no mutation to /root/newOne.",
+      "analysisResult": "Two independent evidence-first research phases. Phase A determines when prodpro governance is actually applicable and how Developer can hard-enforce only that boundary without an always-on global gate. Phase B determines how an accepted Product graph can be projected into executable work/tasks while preserving Product truth in prodpro and task state/execution in Shrimp. Both are research-only; /root/newOne and its running Codex session are out of scope for mutation or interference.",
+      "summary": "Research completed with authoritative NIST/reference-monitor/MCP evidence, current Developer source seams, six alternatives, a 20-case falsifiable applicability table, hard-vs-soft enforcement separation, exact residual UNRESOLVED items, and a selective protected-state/promotion architecture. The study explicitly proves Codex/session observation is out of prodpro scope while current full-access shell prevents reliable selective hard gating without a lower effect boundary. No /root/newOne mutation or Codex-session interaction occurred.",
+      "completedAt": "2026-10-18T14:44:31.777Z"
+    },
+    {
+      "id": "aa30eeaa-3c97-4ab5-abfb-e31565e30664",
+      "name": "Research evidence-based projection from complete Product graph to executable task DAG",
+      "description": "Research how a complete, accepted Product graph can be projected into executable implementation work without assuming one Product node equals one task, one phase, or one work package, and without replacing Shrimp or any existing task executor. Determine the best evidence-backed method for deriving task boundaries, dependencies, sequencing, acceptance/verification work, cross-cutting concerns, integration work, and change impact from Product graph semantics. Study authoritative systems/software engineering methods for product breakdown, requirements allocation, work breakdown, implementation planning, verification planning, dependency/critical-path formation, and traceability. The intended output is a projection/transformation method: Product graph remains Product truth; derived task DAG is execution planning state owned by Shrimp. The research must establish what graph facts are necessary before projection, what is derived vs owner/engineering decision, how to group/split graph elements into tasks, how to handle many-to-many relationships, shared infrastructure, cross-cutting requirements, integration and verification tasks, and how graph revisions reopen only dependent tasks/work. Do not implement or redesign the task executor.",
+      "notes": "Do not touch /root/newOne or the running Codex session. Do not encode a rule such as node=task. Do not create a parallel WBS/task store. Prefer authoritative public standards/methods and primary sources; paid-standard public abstracts may support scope/applicability but not reconstructed normative rules. Every proposed transformation rule needs evidence or must remain proposal/UNRESOLVED.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-18T14:40:35.153Z",
+      "updatedAt": "2026-10-18T14:44:32.544Z",
+      "relatedFiles": [
+        {
+          "path": "research/PRODUCT_GRAPH_TO_SHRIMP_TASK_PROJECTION_STUDY.md",
+          "type": "CREATE",
+          "description": "Completed evidence-backed Product graph to Shrimp task projection research"
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "REFERENCE",
+          "description": "Shrimp remains sole task-state authority"
+        },
+        {
+          "path": "runner/src/plan.rs",
+          "type": "REFERENCE",
+          "description": "Existing Shrimp task projection/read path"
+        }
+      ],
+      "implementationGuide": "Phase 1: survey authoritative methods/standards and identify which actually govern transformation from product/requirements structures to implementation work. Phase 2: extract applicable constructs and claim ceilings; reject methods that only offer generic project-management advice. Phase 3: define candidate graph-to-work transformations and traceability invariants. Phase 4: test candidates against nontrivial synthetic cases: one requirement spanning components, one component satisfying multiple requirements, cross-cutting NFR/security/accessibility work, integration/interface work, verification-only work, shared platform work, optional modes/configurations, and change/re-entry. Phase 5: compare whether projection should be deterministic, review-assisted, or mixed; identify exact role of owner vs engineering evidence vs algorithm. Phase 6: specify a minimal output contract suitable for feeding existing Shrimp task creation/update operations, without adding a new task authority or executor. Research only.",
+      "verificationCriteria": "A complete research result must: (1) cite authoritative sources for decomposition/allocation/WBS/verification/dependency claims; (2) compare at least three serious transformation approaches; (3) explain formally why Product nodes, work packages, tasks, and phases are different semantic objects; (4) provide transformation invariants and explicit non-inference rules; (5) test at least eight adversarial/many-to-many examples; (6) define how dependencies arise from Product relations, implementation constraints, verification dependencies and integration order without inventing unsupported order; (7) define change/re-entry behavior; (8) specify a minimal Shrimp-facing task projection contract and idempotent update strategy while leaving Shrimp as sole task authority; (9) identify which steps can be deterministic and which require REVIEW/UNRESOLVED; (10) make no implementation change.",
+      "analysisResult": "Two independent evidence-first research phases. Phase A determines when prodpro governance is actually applicable and how Developer can hard-enforce only that boundary without an always-on global gate. Phase B determines how an accepted Product graph can be projected into executable work/tasks while preserving Product truth in prodpro and task state/execution in Shrimp. Both are research-only; /root/newOne and its running Codex session are out of scope for mutation or interference.",
+      "summary": "Research completed with NASA WBS/systems-engineering/software traceability, NASA IMS, GAO schedule-logic and corroborating MIL-STD-881 evidence. It rejects node=task formally, compares four projection approaches, defines a hybrid Product-graph -> realization/integration/enabling/verification work-scope -> Shrimp task-DAG method, gives deterministic versus REVIEW boundaries, dependency and re-entry rules, ten adversarial cases, and a minimal idempotent Shrimp-facing projection contract without creating a new executor or task authority.",
+      "completedAt": "2026-10-18T14:44:32.542Z"
+    },
+    {
+      "id": "a4496cbc-3fa6-4ebf-af18-6865ae065229",
+      "name": "Corrective research: MCP/OpenAI planning-mode activation for prodpro",
+      "description": "Supersede the prior always-on/selective protected-state framing. Research whether a user/model-controlled planning mode or equivalent active attribute can make ChatGPT/Codex reliably prefer and follow prodpro while leaving all other Developer capabilities available. Investigate current MCP 2026-07-28 capabilities, server/discover instructions, tool metadata/schema, dynamic tools/list_changed, prompts/resources/extensions, OpenAI plugin Skills, MCP server instructions, Codex AGENTS-style guidance, Agents/Responses tool_choice/allowed tools/required MCP semantics, and Developer's own open_repository instructions + immutable lease catalog. Determine what can change model behavior versus what only changes availability, what can be toggled at runtime versus lease/reconnect, and whether a simple persisted Project attribute (e.g. prodpro_planning_enabled) or a lease-local mode can be implemented without a second Product authority. The mode must not disable unrelated tools: when active, Product planning/refinement requests should route through prodpro; ordinary diagnostics, coding support, Codex inspection and unrelated work remain available normally. Provide exact evidence, current protocol limitations, implementation options, and a recommended minimal design.",
+      "notes": "Do not touch /root/newOne or running Codex. Research in Developer only. Prior study research/PRODPRO_DEVELOPER_SELECTIVE_GOVERNANCE_STUDY.md is superseded for this question and may be marked as such. Do not invent an MCP planning-mode standard if none exists.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-18T14:54:09.087Z",
+      "updatedAt": "2026-10-18T14:57:24.677Z",
+      "relatedFiles": [
+        {
+          "path": "research/PRODPRO_PLANNING_MODE_MCP_OPENAI_STUDY.md",
+          "type": "CREATE",
+          "description": "Corrective MCP/OpenAI planning-mode research result"
+        },
+        {
+          "path": "runner/src/engineering.rs",
+          "type": "REFERENCE",
+          "description": "bootstrap instruction composition"
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "REFERENCE",
+          "description": "open_repository instruction return and lease lifecycle"
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "REFERENCE",
+          "description": "immutable child catalog and discover_tools"
+        },
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "REFERENCE",
+          "description": "project configuration authority"
+        }
+      ],
+      "implementationGuide": "1) Inspect current Developer instruction/capability injection seams. 2) Research MCP 2026-07-28 discovery/instructions/listChanged/extensions and OpenAI ChatGPT/Codex MCP/Skill/tool-choice behavior from official sources. 3) Separate behavioral guidance from hard tool forcing. 4) Compare at least five designs: project instruction flag, prodpro server instructions, skill activation, dynamic tool/schema/list change, OpenAI tool_choice/allowed tools, and combinations. 5) Prototype only mentally/source-level; no production code. 6) State whether mode toggle needs reopen/reconnect and why. 7) Define how model decides 'this request is Product planning' without blocking unrelated tools.",
+      "verificationCriteria": "Must cite current official MCP and OpenAI documentation. Must answer: (1) is there a standard MCP mode/attribute that forces preference? (2) what do server instructions actually guarantee? (3) can tool metadata/schema/list changes steer behavior and can they change dynamically in 2026-07-28? (4) what does OpenAI tool_choice/required/allowed_tools control and is it available at this Developer host boundary? (5) can user say 'planning mode on/off' and have a reliable implementation without restricting unrelated tools? (6) exact Developer seam and persistence/lifecycle. Compare >=5 approaches and clearly label behavioral guidance vs host-enforced forcing.",
+      "analysisResult": "Corrective evidence-first research replacing over-assumptive conclusions. Phase A researches a user-controlled prodpro planning-mode activation mechanism using actual MCP/OpenAI/Developer capabilities without disabling unrelated tools. Phase B researches Feature as the primary work anchor and the exact Product-vs-planning enrichment needed to produce Shrimp tasks after Product readiness. Both are research-only and must not mutate /root/newOne.",
+      "summary": "Corrective planning-mode research completed. It establishes from current MCP/OpenAI docs that no standard planning-mode attribute exists, distinguishes server instructions/Skills/tool metadata from host-level tool_choice forcing, explains dynamic tool-list capabilities and the current Developer immutable-lease limitation, and recommends a minimal owner-controlled Developer project mode that changes lease instructions while keeping all unrelated tools available. Exact Developer seams and lease reopen lifecycle are identified; no newOne mutation occurred.",
+      "completedAt": "2026-10-18T14:57:24.675Z"
+    },
+    {
+      "id": "dfe0c936-dc5d-49df-a604-20020b572c37",
+      "name": "Corrective research: feature-oriented Product graph enrichment to Shrimp",
+      "description": "Research whether Feature can be the primary work anchor such that a complete Product graph can be projected as feature-level Shrimp tasks with descendant graph elements informing subtasks/work items, while avoiding the false rule that every node is a task. Determine the evidence-backed conditions under which feature-based decomposition is valid, and exactly what additional information must exist before the model can be asked 'the Product is complete; create Shrimp tasks'. Distinguish information that belongs in Product truth during normal graph construction from implementation-planning enrichment that should be derived only after Product completeness/readiness. Research NASA product-oriented WBS, requirements allocation, architecture/interface and verification planning, Scrum backlog refinement/work decomposition, SEI feature-oriented methods, and applicable software/system engineering practice. Produce a concrete enrichment pipeline and minimum information contract for Feature, child responsibility, implementation boundary, dependencies, acceptance/verification, integration/shared work and traceability.",
+      "notes": "Do not touch /root/newOne or running Codex. Do not add Product Profile fields; this research only identifies candidate information and authority placement. Any new graph field would later require the project's Product Profile evidence process. Prior PRODUCT_GRAPH_TO_SHRIMP_TASK_PROJECTION_STUDY.md is superseded where it rejects feature anchoring too broadly.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-18T14:54:09.087Z",
+      "updatedAt": "2026-10-18T14:57:25.483Z",
+      "relatedFiles": [
+        {
+          "path": "research/FEATURE_ORIENTED_GRAPH_TO_SHRIMP_ENRICHMENT_STUDY.md",
+          "type": "CREATE",
+          "description": "Corrective feature-oriented Product-to-Shrimp enrichment research"
+        },
+        {
+          "path": ".developer/planner/tasks.json",
+          "type": "REFERENCE",
+          "description": "Current Shrimp persisted task shape has DAG dependencies but no parent_task_id"
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "REFERENCE",
+          "description": "Shrimp sole task-state authority"
+        },
+        {
+          "path": "runner/src/plan.rs",
+          "type": "REFERENCE",
+          "description": "Developer read-only view of Shrimp state"
+        }
+      ],
+      "implementationGuide": "1) Establish authoritative meaning/limits of feature-oriented and product-oriented work decomposition. 2) Test Feature->task as default anchor against many-to-many and cross-cutting cases. 3) Define graph facts that must already exist as Product facts. 4) Define planning-only enrichment derived after readiness. 5) Determine whether enrichment should mutate Product graph, create a derived projection, or feed Shrimp directly; preserve single authorities. 6) Give an end-to-end example from completed Product graph to Shrimp task/subtask hierarchy. 7) Identify deterministic vs model/engineering REVIEW steps and required questions if information is missing.",
+      "verificationCriteria": "Must cite authoritative primary sources. Must answer: (1) when Feature->top-level task is valid and when not; (2) whether descendants can become subtasks and under what semantic test; (3) minimum information needed before task generation; (4) which information belongs in Product graph vs post-completion planning enrichment; (5) whether an explicit enrichment pass is required; (6) how shared/cross-cutting/integration/verification work is represented; (7) minimal Shrimp-facing task/subtask mapping; (8) at least 8 adversarial cases; (9) no node=task assumption and no second task store.",
+      "analysisResult": "Corrective evidence-first research replacing over-assumptive conclusions. Phase A researches a user-controlled prodpro planning-mode activation mechanism using actual MCP/OpenAI/Developer capabilities without disabling unrelated tools. Phase B researches Feature as the primary work anchor and the exact Product-vs-planning enrichment needed to produce Shrimp tasks after Product readiness. Both are research-only and must not mutate /root/newOne.",
+      "summary": "Corrective feature-oriented projection research completed. It establishes Feature as a valid primary work anchor when it is a coherent implementation-ready client-valued unit, defines which descendant Product nodes enrich task context versus qualify as separate work, separates Product facts from a post-readiness planning enrichment pass, documents current Shrimp's flat DAG/no parent_task_id constraint, provides minimum information needed before task generation, ten adversarial cases, and a no-second-task-store projection to existing Shrimp fields.",
+      "completedAt": "2026-10-18T14:57:25.481Z"
+    },
+    {
+      "id": "4973a847-6724-4255-8c22-f34e77799705",
+      "name": "Top-down review: purpose-bound graph completeness, task projection, and independent Admin delivery",
+      "description": "Re-evaluate the graph-to-task design from the top using current source of both /root/newOne and Developer/Shrimp. Determine the correct invariant when a graph scope is already terminal for implementation purpose: projection must not re-open Product completeness. Establish exactly which facts must be present before terminality, which planning data may be derived afterward, whether current prodpro can make a subtree like Vitreum/Admin independently terminal, whether it can publish/release that subtree independently of Coach/Content, and the minimal change needed to support Admin-first implementation/production while preserving later integration with sibling branches. Compare whether Feature is actually needed as a new prodpro Type versus using existing Function/Capability semantics. Do not touch /root/newOne or its running Codex session.",
+      "notes": "This corrective task supersedes the prior implication that a post-terminal enrichment pass may ask whether Product information is complete. If a scope is terminal for the implementation-projection purpose, material Product/engineering completeness for that purpose must already be established.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-18T15:24:44.435Z",
+      "updatedAt": "2026-10-18T15:25:41.174Z",
+      "relatedFiles": [
+        {
+          "path": "research/GRAPH_SCOPE_TO_TASK_PROJECTION_AND_INCREMENTAL_RELEASE_STUDY.md",
+          "type": "CREATE",
+          "description": "Corrective top-down result"
+        },
+        {
+          "path": "research/FEATURE_ORIENTED_GRAPH_TO_SHRIMP_ENRICHMENT_STUDY.md",
+          "type": "REFERENCE",
+          "description": "Superseded earlier feature-enrichment result"
+        },
+        {
+          "path": "ARCHITECTURE.md",
+          "type": "REFERENCE",
+          "description": "Developer/Shrimp authority boundary"
+        }
+      ],
+      "implementationGuide": "1) Read current newOne refinement/census/catalog/publish code and exact Product-root constraints. 2) Read current Developer/Shrimp task schema/tool contract. 3) Separate Product completeness from task projection and deployment/release semantics. 4) Use authoritative NASA systems engineering/product realization/interface guidance plus FDD/Agile evidence only where applicable. 5) Produce an exact architecture: terminal purpose for implementation projection; task anchor semantics; deterministic projection inputs; codebase mapping; sibling/subproduct independence; future integration contract. 6) State what current prodpro supports today and what it does not. 7) Prefer reuse of existing Node/Edge/Refinement primitives; any proposed new Type/Relation must have evidence and clear necessity.",
+      "verificationCriteria": "Must prove from current newOne code whether arbitrary subtree terminality exists, whether Product-root publication is whole-root only, whether nested Product nodes are prohibited, and whether Feature exists in catalog. Must prove current Shrimp parent/subtask semantics from its tool contract. Must provide a no-redundant-enrichment design, a concrete Admin-first Vitreum example, and a minimal future schema/ontology delta only if necessary. Must cite authoritative external references for product-layer realization/integration and feature-oriented planning claims.",
+      "analysisResult": "Corrective top-down review: a terminal graph scope for an implementation-planning purpose should already contain all Product/engineering facts needed for task projection. The remaining transformation should derive executor/task structure from accepted graph semantics plus codebase topology, not re-open Product completeness. Also assess current support for independently completing/deploying an Admin subtree while preserving later Coach/Content integration.",
+      "summary": "Top-down corrective review completed from current newOne and Developer/Shrimp source/contracts. It proves subtree purpose-bound terminality, whole-root-only publication, Product-root-only hierarchy, absence of Feature in the current catalog, and Shrimp's dependency-DAG task semantics. The resulting architecture removes the redundant post-terminal completeness check: implementation-purpose terminality must already contain all material Product/engineering facts; projection then maps the terminal scope plus codebase topology into Shrimp tasks. It also gives a concrete Vitreum Admin-first model: Admin may be independently terminal and implemented while Coach/Content remain incomplete, but current prodpro cannot publish Admin alone; whole-Product publication remains root-only. No /root/newOne mutation or Codex interference occurred.",
+      "completedAt": "2026-10-18T15:25:41.172Z"
+    }
+  ]
+}

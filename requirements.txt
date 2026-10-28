@@ -1,0 +1,9 @@
+1. Cloudflare account ID
+   d4ff5ed4b6634ff292dfd81783597362
+     CLOUDFLARE_API_TOKEN=<stored only in instance cloudflare.token; never commit the value>
+2. Domain
+   a5t.ir
+
+3. Public hostname
+   mcp.a5t.ir
+

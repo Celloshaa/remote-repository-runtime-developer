@@ -1,0 +1,349 @@
+//! LeaseMap and lease entries: CONTRACT.json.lease / .runnerState, ARCHITECTURE §7.
+//!
+//! LeaseMap synchronization is a short-lived std mutex around lookup/insert/remove only.
+//! It is never held across native execution or across native execution. Per-lease execution state is also a short synchronous registration lock, never an async queue. There is no TTL, renewal, reaper,
+//! persistence or recovery: a Runner restart drops every lease by design.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use tokio_util::sync::CancellationToken;
+
+use crate::core::CoreRuntime;
+
+pub(crate) struct ActiveOperation {
+    pub started_at: u64,
+    pub cancellation: CancellationToken,
+    pub changed: tokio::sync::watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct ExecutionStateInner {
+    foreground: usize,
+    repository_transition: bool,
+    closing: bool,
+}
+
+#[derive(Default)]
+pub struct ExecutionState {
+    inner: Mutex<ExecutionStateInner>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionConflict {
+    LeaseClosed,
+    RepositoryTransition,
+}
+
+pub struct ForegroundPermit {
+    state: Arc<ExecutionState>,
+}
+pub struct RepositoryTransitionPermit {
+    state: Arc<ExecutionState>,
+}
+
+impl ExecutionState {
+    /// Read-only handoff evidence. Closure still takes the existing transition permit.
+    pub fn has_incompatible_operations(&self) -> bool {
+        let inner = self.inner();
+        inner.foreground != 0 || inner.repository_transition || inner.closing
+    }
+
+    fn inner(&self) -> std::sync::MutexGuard<'_, ExecutionStateInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    pub fn enter_foreground(self: &Arc<Self>) -> Result<ForegroundPermit, ExecutionConflict> {
+        let mut inner = self.inner();
+        if inner.closing {
+            return Err(ExecutionConflict::LeaseClosed);
+        }
+        if inner.repository_transition {
+            return Err(ExecutionConflict::RepositoryTransition);
+        }
+        inner.foreground = inner.foreground.saturating_add(1);
+        Ok(ForegroundPermit {
+            state: Arc::clone(self),
+        })
+    }
+    pub fn begin_repository_transition(
+        self: &Arc<Self>,
+    ) -> Result<RepositoryTransitionPermit, ExecutionConflict> {
+        let mut inner = self.inner();
+        if inner.closing {
+            return Err(ExecutionConflict::LeaseClosed);
+        }
+        if inner.repository_transition {
+            return Err(ExecutionConflict::RepositoryTransition);
+        }
+        inner.repository_transition = true;
+        Ok(RepositoryTransitionPermit {
+            state: Arc::clone(self),
+        })
+    }
+}
+impl RepositoryTransitionPermit {
+    pub fn foreground_count(&self) -> usize {
+        self.state.inner().foreground
+    }
+    pub fn mark_closing(&self) {
+        self.state.inner().closing = true;
+    }
+}
+impl Drop for ForegroundPermit {
+    fn drop(&mut self) {
+        let mut inner = self.state.inner();
+        inner.foreground = inner.foreground.saturating_sub(1);
+    }
+}
+impl Drop for RepositoryTransitionPermit {
+    fn drop(&mut self) {
+        self.state.inner().repository_transition = false;
+    }
+}
+
+/// One `LeaseEntry`. It contains the immutable repository/runtime authority plus its
+/// live opaque lease token. Reopening the same live repository resumes this exact entry.
+pub struct Lease {
+    token: String,
+    pub canonical_repository: PathBuf,
+    pub project_name: String,
+    pub project_source_identity: String,
+    pub project_instructions: String,
+    /// Short-lived foreground/transition bookkeeping. Ordinary calls never hold an exclusive
+    /// lease-wide lock for their execution lifetime.
+    pub execution: Arc<ExecutionState>,
+    /// Observation only: no execution permit, task store or model-visible tool.
+    pub activity: Arc<crate::activity::Session>,
+    /// Live semantic conversations sharing this repository runtime. History stays in Activity.
+    pub sessions: Mutex<HashMap<String, Arc<crate::activity::Session>>>,
+    /// Ephemeral execution handles only. Terminal lifecycle/result authority is Activity.
+    /// A Runner restart intentionally drops these handles so persisted running records
+    /// become explicit interrupted/unknown operations rather than being replayed.
+    operations: Mutex<HashMap<String, Arc<ActiveOperation>>>,
+    /// Provider-free native runtime plus its immutable catalog snapshot.
+    pub runtime: CoreRuntime,
+}
+
+impl Lease {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        token: String,
+        canonical_repository: PathBuf,
+        project_name: String,
+        project_source_identity: String,
+        project_instructions: String,
+        runtime: CoreRuntime,
+    ) -> Self {
+        Self {
+            token,
+            canonical_repository,
+            project_name,
+            project_source_identity,
+            project_instructions,
+            execution: Arc::new(ExecutionState::default()),
+            activity: Arc::new(crate::activity::Session::new()),
+            sessions: Mutex::new(HashMap::new()),
+            operations: Mutex::new(HashMap::new()),
+            runtime,
+        }
+    }
+
+    pub fn token(&self) -> String {
+        self.token.clone()
+    }
+
+    fn operations(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<ActiveOperation>>> {
+        self.operations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn register_operation(
+        &self,
+        operation_ref: String,
+        started_at: u64,
+    ) -> Arc<ActiveOperation> {
+        let (changed, _) = tokio::sync::watch::channel(0_u64);
+        let operation = Arc::new(ActiveOperation {
+            started_at,
+            cancellation: CancellationToken::new(),
+            changed,
+        });
+        self.operations()
+            .insert(operation_ref, Arc::clone(&operation));
+        operation
+    }
+
+    pub(crate) fn active_operation(&self, operation_ref: &str) -> Option<Arc<ActiveOperation>> {
+        self.operations().get(operation_ref).cloned()
+    }
+
+    pub(crate) fn finish_operation(&self, operation_ref: &str) {
+        if let Some(operation) = self.operations().remove(operation_ref) {
+            operation.changed.send_replace(1);
+        }
+    }
+
+    pub(crate) fn cancel_operation(&self, operation_ref: &str) -> bool {
+        let Some(operation) = self.active_operation(operation_ref) else {
+            return false;
+        };
+        operation.cancellation.cancel();
+        true
+    }
+}
+
+/// Why an insert was refused; both cases are contract tool errors.
+pub enum InsertRefusal {
+    RepositoryInUse,
+}
+
+#[derive(Default)]
+pub struct LeaseMap {
+    entries: Mutex<HashMap<String, Arc<Lease>>>,
+}
+
+impl LeaseMap {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Lease>>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Re-checks exclusive canonical-path ownership and inserts one entry. Called only for a freshly built lease; the map itself atomically re-checks canonical repository ownership.
+    pub fn insert_exclusive(&self, lease: Arc<Lease>) -> Result<(), InsertRefusal> {
+        let mut entries = self.entries();
+        if entries
+            .values()
+            .any(|entry| entry.canonical_repository == lease.canonical_repository)
+        {
+            return Err(InsertRefusal::RepositoryInUse);
+        }
+        let token = lease.token();
+        entries.insert(token, lease);
+        Ok(())
+    }
+
+    pub fn get(&self, token: &str) -> Option<Arc<Lease>> {
+        self.entries().get(token).cloned()
+    }
+
+    pub fn get_by_repository(&self, path: &Path) -> Option<Arc<Lease>> {
+        self.entries()
+            .values()
+            .find(|entry| entry.canonical_repository == path)
+            .cloned()
+    }
+
+    pub fn contains_lease(&self, lease: &Arc<Lease>) -> bool {
+        self.entries()
+            .values()
+            .any(|entry| Arc::ptr_eq(entry, lease))
+    }
+
+    pub fn notify_activity(&self) {
+        for lease in self.entries().values() {
+            lease.activity.changed.notify_waiters();
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn len(&self) -> usize {
+        self.entries().len()
+    }
+
+    pub fn single_repository(&self) -> Option<PathBuf> {
+        let entries = self.entries();
+        let mut repositories = entries
+            .values()
+            .map(|entry| entry.canonical_repository.clone());
+        let first = repositories.next()?;
+        repositories
+            .all(|repository| repository == first)
+            .then_some(first)
+    }
+
+    pub fn repositories(&self) -> Vec<PathBuf> {
+        self.entries()
+            .values()
+            .map(|entry| entry.canonical_repository.clone())
+            .collect()
+    }
+
+    /// Owner/read-only projections may inspect the currently live repository leases.
+    /// The returned Arcs are snapshots of map membership; callers must not infer
+    /// execution state from membership alone.
+    pub fn live_leases(&self) -> Vec<Arc<Lease>> {
+        self.entries().values().cloned().collect()
+    }
+
+    pub fn remove(&self, token: &str) -> Option<Arc<Lease>> {
+        self.entries().remove(token)
+    }
+
+    /// True when some live lease owns this canonical path; `manage_projects` mutations
+    /// that would remove or reassign such a path are rejected.
+    pub fn holds_repository(&self, path: &Path) -> bool {
+        self.entries()
+            .values()
+            .any(|entry| entry.canonical_repository == path)
+    }
+
+    /// True when some live lease was opened from this Project.
+    pub fn holds_project(&self, project: &str) -> bool {
+        self.entries()
+            .values()
+            .any(|entry| entry.project_source_identity == project)
+    }
+}
+
+/// `CONTRACT.json.lease.grammar`: `public_or_managed = <slug>.<uuid-v4>`, `local = <uuid-v4>`.
+/// The Runner mints the token, stores it verbatim and never strips or rewrites it.
+pub fn mint(slug: Option<&str>) -> String {
+    let unique = uuid::Uuid::new_v4();
+    match slug {
+        Some(slug) => format!("{slug}.{unique}"),
+        None => unique.to_string(),
+    }
+}
+
+/// `CONTRACT.json.slug` grammar: lowercase alphanumeric endpoints with optional internal hyphens, matched without a regex dependency.
+pub fn is_slug(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    if !alphanumeric(bytes[0]) || !alphanumeric(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    bytes[1..bytes.len().saturating_sub(1)]
+        .iter()
+        .all(|&byte| alphanumeric(byte) || byte == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn execution_state_allows_overlap_and_only_blocks_real_conflicts() {
+        let state = Arc::new(ExecutionState::default());
+        let first = state.enter_foreground().unwrap();
+        let second = state.enter_foreground().unwrap();
+        let third = state.enter_foreground().unwrap();
+        drop(third);
+        drop(first);
+        drop(second);
+        let closing = state.begin_repository_transition().unwrap();
+        assert_eq!(closing.foreground_count(), 0);
+        closing.mark_closing();
+        drop(closing);
+        assert!(matches!(
+            state.enter_foreground(),
+            Err(ExecutionConflict::LeaseClosed)
+        ));
+    }
+}

@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+test('commercial setup is one signed Inno EXE with owner-selectable install directory', () => {
+  const release = readFileSync('desktop/packaging/Build-WindowsRelease.ps1', 'utf8');
+  const script = readFileSync('desktop/packaging/DeveloperSetup.iss.in', 'utf8');
+  const pins = readFileSync('release.toml', 'utf8');
+
+  assert.match(pins, /inno_setup = "7\.1\.0"/);
+  assert.match(pins, /inno_setup_x64_sha256 = "0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f"/);
+  assert.match(release, /Inno-Compiler/);
+  assert.match(release, /Assert-Signer \$installer "Pyrsys B\.V\."/);
+  assert.match(release, /--version/);
+  assert.match(release, /--no-ide-signtools/);
+  assert.match(release, /--signtool=developer=/);
+  assert.match(release, /DeveloperSetup\.exe/);
+  assert.doesNotMatch(release, /\.msixbundle/);
+  assert.doesNotMatch(release, /\.appinstaller/);
+
+  assert.match(script, /DisableDirPage=no/);
+  assert.match(script, /OutputBaseFilename=DeveloperSetup/);
+  assert.match(script, /SignedUninstaller=yes/);
+  assert.match(script, /SignTool=developer/);
+  assert.match(script, /DefaultDirName=\{autopf\}\\Developer/);
+  assert.match(script, /SetupArchitecture=x64/);
+  assert.match(script, /ArchitecturesInstallIn64BitMode=x64compatible/);
+  assert.match(script, /runasoriginaluser/);
+  assert.match(script, /Register-DeveloperIdentity\.ps1/);
+  assert.match(script, /-ExternalLocation ""\{app\}""/);
+  assert.doesNotMatch(script, /api[_ -]?token|tunnel[_ -]?token|password/i);
+});
+
+test('sparse identity preserves package identity without owning install location', () => {
+  const manifest = readFileSync('desktop/packaging/SparseAppxManifest.xml.in', 'utf8');
+  const register = readFileSync('desktop/packaging/Register-DeveloperIdentity.ps1', 'utf8');
+
+  assert.match(manifest, /AllowExternalContent>true/);
+  assert.match(manifest, /RuntimeBehavior="win32App"/);
+  assert.match(manifest, /TrustLevel="mediumIL"/);
+  assert.match(manifest, /Executable="Developer\.Desktop\.exe"/);
+  assert.doesNotMatch(manifest, /StartupTask/);
+  assert.match(register, /Add-AppxPackage -Path \$package -ExternalLocation \$external/);
+  assert.doesNotMatch(register, /token|password|secret/i);
+});
+
+test('shared onboarding is resumable and reuses existing product authorities', () => {
+  const wizard = readFileSync('ui/src/features/onboarding/SetupWizard.tsx', 'utf8');
+  const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
+  const workspace = readFileSync('ui/src/features/workspace/WorkspacePanel.tsx', 'utf8');
+  const projectsApi = readFileSync('ui/src/api/projects.ts', 'utf8');
+  const state = readFileSync('runner/src/onboarding.rs', 'utf8');
+
+  for (const step of ['workspace', 'github', 'components', 'cloudflare', 'review', 'ready']) {
+    assert.match(state, new RegExp(`"${step}"`));
+  }
+  assert.match(state, /onboarding\.json/);
+  assert.match(state, /assert!\(!serialized\.contains\("token"\)\)/);
+  assert.match(state, /assert!\(!serialized\.contains\("password"\)\)/);
+  assert.match(wizard, /WorkspacePanel store=\{props\.store\} mode="storage"/);
+  assert.match(wizard, /WorkspacePanel store=\{props\.store\} mode="github"/);
+  assert.match(wizard, /ExecutionEnvironmentPanel store=\{props\.store\}/);
+  assert.match(wizard, /ComponentsPanel store=\{props\.store\}/);
+  assert.match(wizard, /CloudflareOnboardingPanel store=\{props\.store\}/);
+  assert.match(wizard, /Verify & finish/);
+  assert.match(manage, /resolveManageSurface/);
+  assert.match(manage, /surface\(\) === 'setup-wizard'/);
+  assert.doesNotMatch(manage, /state\.runnersLoaded && state\.selectedRunner/);
+  assert.match(workspace, /mode\?: 'all' \| 'storage' \| 'github'/);
+  assert.match(workspace, /accessible repositories loaded automatically/);
+  assert.match(workspace, /Browse for Git repository/);
+  assert.match(workspace, /Register repository/);
+  assert.match(workspace, /Initialize Git &amp; register/);
+  assert.match(workspace, /Git is never initialized during Browse or Inspect/);
+  assert.match(workspace, /inspectExistingRepository/);
+  assert.match(workspace, /inspection\(\)\.origin/);
+  assert.match(workspace, /inspection\(\)\.branch/);
+  assert.match(projectsApi, /action: 'inspect_repository'/);
+  assert.match(projectsApi, /action: 'initialize_repository'/);
+  assert.doesNotMatch(workspace, /label="Name"/);
+});
+
+test('Cloudflare discovery enumerates accounts, zones and tunnels before mutation', () => {
+  const onboarding = readFileSync('setup/src/onboarding.rs', 'utf8');
+  const tunnel = readFileSync('setup/src/tunnel.rs', 'utf8');
+  const panel = readFileSync('ui/src/features/machine/CloudflareOnboardingPanel.tsx', 'utf8');
+  const bridge = readFileSync('desktop/Developer.Desktop/DesktopBridge.cs', 'utf8');
+
+  assert.match(onboarding, /Request::Accounts/);
+  assert.match(onboarding, /tunnel::inventory/);
+  assert.match(onboarding, /selected_tunnel_id/);
+  assert.match(tunnel, /pub async fn inventory/);
+  assert.match(tunnel, /reusable: owned \|\| empty/);
+  assert.match(tunnel, /selected_empty/);
+  assert.match(tunnel, /explicitly select an empty Tunnel/);
+  assert.match(panel, /Discover accounts/);
+  assert.match(panel, /Create a new Developer Tunnel/);
+  assert.match(panel, /Developer-owned/);
+  assert.match(panel, /empty, reusable/);
+  assert.match(panel, /in use, unavailable/);
+  assert.match(bridge, /onboarding\.accounts/);
+  assert.match(bridge, /cloudflare_profile_activate/);
+});
+
+test('Cloudflare profiles keep secrets out of UI and switch through Agent control', () => {
+  const remote = readFileSync('runner/src/remote_access.rs', 'utf8');
+  const agent = readFileSync('runner/src/agent_lifecycle.rs', 'utf8');
+  const desktop = readFileSync('ui/src/app/desktop.ts', 'utf8');
+
+  assert.match(remote, /cloudflare-profiles\.json/);
+  assert.match(remote, /api\.dpapi/);
+  assert.match(remote, /tunnel\.dpapi/);
+  assert.match(remote, /protect_secret/);
+  assert.match(remote, /unprotect_secret/);
+  assert.match(agent, /CloudflareProfileActivate/);
+  assert.match(agent, /apply_remote_access/);
+  assert.match(desktop, /activateCloudflareProfile/);
+  assert.doesNotMatch(
+    desktop.slice(
+      desktop.indexOf('export interface CloudflareProfileSummary'),
+      desktop.indexOf('export interface CloudflareProfilesSnapshot'),
+    ),
+    /token|secret|password/i,
+  );
+});

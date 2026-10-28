@@ -1,0 +1,2138 @@
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::Deserialize;
+
+use crate::contract::{
+    LiteralTrue, ManageProjectsInput, ManageProjectsInputCloneRepository,
+    ManageProjectsInputFetchRepository, ManageProjectsInputInitializeRepository,
+    ManageProjectsInputInspectRepository, ManageProjectsInputInspectRepositoryAction,
+    ManageProjectsInputListRemoteRepositories, ManageProjectsInputPullRepository,
+    ManageProjectsOutput, ManageProjectsOutputMutation, ManageProjectsOutputMutationKind,
+    ManageProjectsOutputProjectList, ManageProjectsOutputProjectListBrowser,
+    ManageProjectsOutputProjectListKind, ManageProjectsOutputProjectListProjectsItem,
+    ManageProjectsOutputRemoteRepositoryList, ManageProjectsOutputRemoteRepositoryListKind,
+    ManageProjectsOutputRemoteRepositoryListRepositoriesItem,
+    ManageProjectsOutputRepositoryInspection, ManageProjectsOutputRepositoryInspectionKind,
+    ManageProjectsOutputRepositoryOperation, ManageProjectsOutputRepositoryOperationKind,
+    ManageProjectsOutputRepositoryOperationOperation,
+};
+use crate::core::runtime_config::{ProjectConfig, RuntimeConfig};
+use crate::lease::LeaseMap;
+use anyhow::Result;
+
+#[derive(Debug)]
+pub enum ProjectFailure {
+    ProjectNotFound,
+    AmbiguousWorkingDir,
+    RepositoryNotFound,
+    ProjectInUse,
+    InvalidConfig(String),
+    Internal(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ProjectFailure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Internal(error)
+    }
+}
+
+pub struct RepositorySnapshot {
+    pub canonical_repository: PathBuf,
+    pub project_name: String,
+    pub project_source_identity: String,
+    pub instructions: String,
+}
+
+fn invalid(message: impl Into<String>) -> ProjectFailure {
+    ProjectFailure::InvalidConfig(message.into())
+}
+
+const BROWSER_SERVER: &str = "chrome-devtools";
+const BROWSER_SKILL: &str = "chrome-devtools";
+pub const GITHUB_CREDENTIAL_ID: &str = "github.owner";
+const GITHUB_CREDENTIAL_PROVIDER: &str = "github";
+const GITHUB_CREDENTIAL_LABEL: &str = "Developer GitHub token";
+
+pub fn repository_root(config_dir: &Path) -> Result<Option<String>, ProjectFailure> {
+    Ok(crate::execution_target::InstanceSettings::load(config_dir)?.repository_root)
+}
+
+pub fn set_repository_root(config_dir: &Path, raw: &str) -> Result<String, ProjectFailure> {
+    crate::execution_target::validate_host_repository_root(raw)
+        .map_err(|error| invalid(error.to_string()))?;
+
+    let path = PathBuf::from(raw);
+    let metadata =
+        std::fs::metadata(&path).map_err(|_| invalid("repository root must already exist"))?;
+    if !metadata.is_dir() {
+        return Err(invalid("repository root must be a directory"));
+    }
+    let probe = path.join(format!(".developer-write-probe-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&probe, b"developer")
+        .map_err(|_| invalid("repository root must be writable"))?;
+    std::fs::remove_file(&probe)
+        .map_err(|_| invalid("repository root write probe could not be removed"))?;
+
+    #[cfg(windows)]
+    let normalized = {
+        let normalized = raw.trim_end_matches(['\\', '/']).to_string();
+        if normalized.len() == 2 {
+            format!("{normalized}\\")
+        } else {
+            normalized
+        }
+    };
+    #[cfg(not(windows))]
+    let normalized = if raw == "/" {
+        "/".to_string()
+    } else {
+        raw.trim_end_matches('/').to_string()
+    };
+    let mut settings = crate::execution_target::InstanceSettings::load(config_dir)?;
+    settings.repository_root = Some(normalized.clone());
+    settings.save(config_dir)?;
+    Ok(normalized)
+}
+
+pub fn github_credential_configured(config_dir: &Path) -> bool {
+    crate::vault::contains(config_dir, GITHUB_CREDENTIAL_ID).unwrap_or(false)
+}
+
+pub async fn set_github_credential(config_dir: &Path, token: &str) -> Result<(), ProjectFailure> {
+    let token = token.trim();
+    if token.is_empty() || token.chars().any(char::is_control) {
+        return Err(invalid(
+            "GitHub token must be non-empty and contain no control characters",
+        ));
+    }
+    validate_github_token(config_dir, token).await?;
+    if let Some(entry) = crate::vault::list(config_dir)?
+        .into_iter()
+        .find(|entry| entry.id == GITHUB_CREDENTIAL_ID)
+    {
+        if entry.provider != GITHUB_CREDENTIAL_PROVIDER {
+            return Err(invalid(
+                "GitHub credential identity has a conflicting provider",
+            ));
+        }
+        crate::vault::replace_owner_value(config_dir, GITHUB_CREDENTIAL_ID, token.as_bytes())?;
+    } else {
+        crate::vault::set_owner_value(
+            config_dir,
+            GITHUB_CREDENTIAL_ID,
+            GITHUB_CREDENTIAL_PROVIDER,
+            GITHUB_CREDENTIAL_LABEL,
+            token.as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+
+async fn validate_github_token(config_dir: &Path, token: &str) -> Result<(), ProjectFailure> {
+    let response = crate::network::client_builder(config_dir)?
+        .build()
+        .map_err(anyhow::Error::from)?
+        .get("https://api.github.com/user/repos")
+        .query(&[("per_page", "1"), ("page", "1")])
+        .header(reqwest::header::USER_AGENT, "Developer")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(anyhow::Error::from)?;
+    if !response.status().is_success() {
+        return Err(invalid(format!(
+            "GitHub rejected the credential (HTTP {})",
+            response.status().as_u16()
+        )));
+    }
+    Ok(())
+}
+
+fn browser_supported(config_dir: &Path, config: &RuntimeConfig) -> bool {
+    let local_skill = config_dir
+        .join("skills")
+        .join(BROWSER_SKILL)
+        .join("SKILL.md")
+        .is_file();
+    #[cfg(windows)]
+    let skill_available = {
+        let browser_available = config
+            .servers
+            .get(BROWSER_SERVER)
+            .and_then(|server| server.command.as_deref())
+            .and_then(crate::windows_release::parse_logical_command)
+            .filter(|(server, _)| *server == "browser")
+            .and_then(|(_, activation)| {
+                crate::components::read_activation(config_dir, activation).ok()
+            })
+            .and_then(|activation| activation.resources.get("chrome").cloned())
+            .is_some_and(|path| Path::new(&path).is_file());
+        (local_skill || crate::windows_release::packaged_skill_path(BROWSER_SKILL).is_some())
+            && browser_available
+    };
+    #[cfg(not(windows))]
+    let skill_available = local_skill;
+    config.servers.contains_key(BROWSER_SERVER) && skill_available
+}
+
+fn browser_enabled(config: &RuntimeConfig) -> bool {
+    config
+        .servers
+        .get(BROWSER_SERVER)
+        .is_some_and(|server| server.enabled)
+}
+
+fn canonical_existing_dir(path: &str) -> Result<PathBuf, ProjectFailure> {
+    let canonical = std::fs::canonicalize(path).map_err(|_| ProjectFailure::RepositoryNotFound)?;
+    if !canonical.is_dir() {
+        return Err(ProjectFailure::RepositoryNotFound);
+    }
+    Ok(canonical)
+}
+
+fn one_repository(config_dir: &Path, paths: &[String]) -> Result<PathBuf, ProjectFailure> {
+    if paths.len() != 1 {
+        return Err(invalid("a Developer project owns exactly one repository"));
+    }
+    let repository = canonical_existing_dir(&paths[0])?;
+    let top = product_git_output(
+        config_dir,
+        &repository,
+        &["rev-parse", "--show-toplevel"],
+        "Git worktree validation",
+    )
+    .map_err(|_| invalid("repository must be an existing Git worktree root"))?;
+    let canonical_top =
+        canonical_existing_dir(&top).map_err(|_| invalid("Git worktree root is unavailable"))?;
+    if canonical_top != repository {
+        return Err(invalid("repository must be the exact Git worktree root"));
+    }
+    Ok(repository)
+}
+
+fn local_project_base(repository: &Path) -> String {
+    let raw = repository
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("repository");
+    let mut value = String::with_capacity(raw.len());
+    let mut last_was_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            value.push(ch);
+            last_was_dash = false;
+        } else if !last_was_dash {
+            value.push('-');
+            last_was_dash = true;
+        }
+    }
+    let trimmed = value.trim_matches(['-', '_']);
+    if trimmed.is_empty() {
+        "repository".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn suggested_local_project(config: &RuntimeConfig, repository: &Path) -> String {
+    for (name, project) in &config.projects {
+        if std::fs::canonicalize(&project.repository)
+            .map(|candidate| candidate == repository)
+            .unwrap_or(false)
+        {
+            return name.clone();
+        }
+    }
+
+    let base = local_project_base(repository);
+    if !config.projects.contains_key(&base) {
+        return base;
+    }
+    for suffix in 2..=10_000 {
+        let candidate = format!("{base}-{suffix}");
+        if !config.projects.contains_key(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-local")
+}
+
+pub fn inspect_repository(
+    config_dir: &Path,
+    input: ManageProjectsInputInspectRepository,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let selected = canonical_existing_dir(&input.repository)?;
+    let top = product_git_output(
+        config_dir,
+        &selected,
+        &["rev-parse", "--show-toplevel"],
+        "Git worktree inspection",
+    )
+    .map_err(|_| invalid("selected folder is not inside a Git worktree"))?;
+    let repository =
+        canonical_existing_dir(&top).map_err(|_| invalid("Git worktree root is unavailable"))?;
+    let config = RuntimeConfig::load_or_default(config_dir)?;
+    let suggested_project = suggested_local_project(&config, &repository);
+    let origin = product_git_output(
+        config_dir,
+        &repository,
+        &["config", "--get", "remote.origin.url"],
+        "Git origin inspection",
+    )
+    .ok()
+    .filter(|value| !value.is_empty());
+    let branch = product_git_output(
+        config_dir,
+        &repository,
+        &["branch", "--show-current"],
+        "Git branch inspection",
+    )
+    .ok()
+    .filter(|value| !value.is_empty());
+
+    Ok(ManageProjectsOutput::RepositoryInspection(
+        ManageProjectsOutputRepositoryInspection {
+            branch,
+            kind: ManageProjectsOutputRepositoryInspectionKind::RepositoryInspection,
+            origin,
+            repository: repository.to_string_lossy().into_owned(),
+            suggested_project,
+        },
+    ))
+}
+
+/// Canonical GitHub identity only; never expose credential-bearing remotes.
+fn sync_github_origin(remote: &str) -> Option<String> {
+    let path = remote
+        .trim()
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.trim().strip_prefix("git@github.com:"))
+        .or_else(|| remote.trim().strip_prefix("ssh://git@github.com/"))?;
+    canonical_github_remote(path.trim_end_matches(".git"))
+        .ok()
+        .map(|s| s.to_ascii_lowercase())
+}
+
+fn sync_disposition(
+    canonical: bool,
+    branch: bool,
+    upstream: bool,
+    dirty: bool,
+    ahead: Option<u64>,
+    behind: Option<u64>,
+    active: bool,
+) -> (&'static str, &'static str) {
+    if active {
+        return (
+            "blocked",
+            "Finish active operations or other sessions before handoff.",
+        );
+    }
+    if !canonical {
+        return (
+            "blocked",
+            "No canonical GitHub origin; automatic cross-machine continuity is unavailable.",
+        );
+    }
+    if dirty {
+        return (
+            "blocked",
+            "Local changes or conflicts exist; preserve them and resolve Git state explicitly before handoff.",
+        );
+    }
+    if !branch {
+        return (
+            "blocked",
+            "Detached or unborn branch; select a tracked branch explicitly.",
+        );
+    }
+    if !upstream {
+        return (
+            "blocked",
+            "No origin upstream; configure the branch upstream explicitly.",
+        );
+    }
+    match (ahead, behind) {
+        (Some(0), Some(0)) => (
+            "ready",
+            "Git branch is clean and synchronized with its observed origin upstream.",
+        ),
+        (Some(0), Some(_)) => (
+            "behind",
+            "Clean branch is behind origin; target may use fast-forward-only pull.",
+        ),
+        (Some(_), Some(0)) => (
+            "blocked",
+            "Branch is ahead of origin; publish or otherwise resolve it explicitly before handoff.",
+        ),
+        (Some(_), Some(_)) => (
+            "blocked",
+            "Branch diverged from origin; resolve it explicitly before handoff.",
+        ),
+        _ => (
+            "blocked",
+            "Upstream comparison unavailable; Git safety cannot be verified.",
+        ),
+    }
+}
+
+pub fn repository_sync_status(
+    config_dir: &Path,
+    input: crate::contract::ManageProjectsInputRepositorySyncStatus,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    if input.project.is_some() == input.github_repository.is_some() {
+        return Err(invalid(
+            "provide exactly one of project or github_repository",
+        ));
+    }
+    let mut value = serde_json::json!({
+        "kind":"repository_sync_status", "state":"missing", "reason":"No matching target clone; cloning is allowed.",
+        "canonical_origin":null, "project":null, "repository":null, "branch":null, "upstream":null,
+        "dirty":false, "ahead":null, "behind":null, "active_operations":false, "lease_held":false
+    });
+    let (project, repository) = if let Some(project) = input.project {
+        let repository = project_repository_for_git(config_dir, &project)?;
+        (Some(project), Some(repository))
+    } else {
+        let expected = canonical_github_remote(input.github_repository.as_deref().unwrap())?
+            .to_ascii_lowercase();
+        value["canonical_origin"] = serde_json::json!(expected);
+        let config = RuntimeConfig::load_or_default(config_dir)?;
+        let mut found = None;
+        for (name, project) in &config.projects {
+            let Ok(repository) = canonical_existing_dir(&project.repository) else {
+                continue;
+            };
+            let remote = product_git_output(
+                config_dir,
+                &repository,
+                &["config", "--get", "remote.origin.url"],
+                "handoff origin inspection",
+            )
+            .ok();
+            if remote.as_deref().and_then(sync_github_origin).as_deref() == Some(&expected) {
+                if !project.visible {
+                    value["state"] = serde_json::json!("blocked");
+                    value["reason"] = serde_json::json!(
+                        "Matching target registration is not visible; owner must review it explicitly."
+                    );
+                    return Ok(serde_json::from_value(value).map_err(anyhow::Error::from)?);
+                }
+                if found.is_some() {
+                    value["state"] = serde_json::json!("blocked");
+                    value["reason"] = serde_json::json!(
+                        "Multiple matching target clones; choose the intended registration explicitly."
+                    );
+                    return Ok(serde_json::from_value(value).map_err(anyhow::Error::from)?);
+                }
+                found = Some((Some(name.clone()), Some(repository)));
+            }
+        }
+        if let Some(found) = found {
+            found
+        } else {
+            // clone_repository may reuse the conventional unregistered destination. Inspect it
+            // before that mutating primitive; never assume a same-named directory is this repo.
+            if let Some(root) = repository_root(config_dir)? {
+                let name = input
+                    .github_repository
+                    .as_deref()
+                    .unwrap()
+                    .split('/')
+                    .nth(1)
+                    .unwrap();
+                let candidate = PathBuf::from(root).join(name);
+                if matching_unregistered_clone(config_dir, &candidate, &expected).is_some() {
+                    value["state"] = serde_json::json!("blocked");
+                    value["reason"] = serde_json::json!(
+                        "A matching unregistered target clone exists; register it explicitly before handoff."
+                    );
+                    return Ok(serde_json::from_value(value).map_err(anyhow::Error::from)?);
+                }
+            }
+            return Ok(serde_json::from_value(value).map_err(anyhow::Error::from)?);
+        }
+    };
+    let repository = repository.expect("resolved repository");
+    let origin = product_git_output(
+        config_dir,
+        &repository,
+        &["config", "--get", "remote.origin.url"],
+        "handoff origin inspection",
+    )
+    .ok()
+    .as_deref()
+    .and_then(sync_github_origin);
+    let branch = product_git_output(
+        config_dir,
+        &repository,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        "handoff branch inspection",
+    )
+    .ok();
+    let upstream = product_git_output(
+        config_dir,
+        &repository,
+        &["rev-parse", "--symbolic-full-name", "@{upstream}"],
+        "handoff upstream inspection",
+    )
+    .ok()
+    .filter(|s| s.starts_with("refs/remotes/origin/"));
+    let dirty = !product_git_output(
+        config_dir,
+        &repository,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+        ],
+        "handoff worktree inspection",
+    )?
+    .is_empty();
+    let counts = if upstream.is_some() {
+        product_git_output(
+            config_dir,
+            &repository,
+            &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+            "handoff ahead/behind inspection",
+        )
+        .ok()
+        .and_then(|s| {
+            let mut parts = s.split_whitespace();
+            Some((
+                parts.next()?.parse::<u64>().ok()?,
+                parts.next()?.parse::<u64>().ok()?,
+            ))
+        })
+    } else {
+        None
+    };
+    let lease = leases.get_by_repository(&repository);
+    let active = crate::host_job::has_running(&repository)?
+        || lease.as_ref().is_some_and(|l| {
+            let sessions = l.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            l.execution.has_incompatible_operations()
+                || sessions.len() > 1
+                || sessions.values().any(|s| s.is_running())
+        });
+    let (ahead, behind) = counts
+        .map(|(a, b)| (Some(a), Some(b)))
+        .unwrap_or((None, None));
+    let (state, reason) = sync_disposition(
+        origin.is_some(),
+        branch.is_some(),
+        upstream.is_some(),
+        dirty,
+        ahead,
+        behind,
+        active,
+    );
+    value = serde_json::json!({"kind":"repository_sync_status", "state":state,"reason":reason,
+        "canonical_origin":origin,"project":project,"repository":repository.to_string_lossy(),"branch":branch,"upstream":upstream,
+        "dirty":dirty,"ahead":ahead,"behind":behind,"active_operations":active,"lease_held":lease.is_some()});
+    Ok(serde_json::from_value(value).map_err(anyhow::Error::from)?)
+}
+
+pub fn initialize_repository(
+    config_dir: &Path,
+    input: ManageProjectsInputInitializeRepository,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let repository = canonical_existing_dir(&input.repository)?;
+    let existing_root = product_git_output(
+        config_dir,
+        &repository,
+        &["rev-parse", "--show-toplevel"],
+        "Git worktree inspection",
+    )
+    .ok();
+    if existing_root.is_none() {
+        product_git_run(
+            config_dir,
+            &repository,
+            &["init", "--quiet"],
+            "explicit Git initialization",
+        )?;
+    }
+    inspect_repository(
+        config_dir,
+        ManageProjectsInputInspectRepository {
+            action: ManageProjectsInputInspectRepositoryAction::InspectRepository,
+            repository: repository.to_string_lossy().into_owned(),
+            runner: input.runner,
+        },
+    )
+}
+
+fn mutation() -> ManageProjectsOutput {
+    ManageProjectsOutput::Mutation(ManageProjectsOutputMutation {
+        kind: ManageProjectsOutputMutationKind::Mutation,
+        changed: LiteralTrue,
+    })
+}
+
+fn ensure_unique_registration(
+    config: &RuntimeConfig,
+    project_name: &str,
+    repository: &Path,
+) -> Result<(), ProjectFailure> {
+    for (name, project) in &config.projects {
+        if name == project_name {
+            continue;
+        }
+        if std::fs::canonicalize(&project.repository)
+            .map(|candidate| candidate == repository)
+            .unwrap_or(false)
+        {
+            return Err(invalid(format!(
+                "repository {} is already registered by project {name}",
+                repository.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn list_with_hidden(
+    config_dir: &Path,
+    leases: &LeaseMap,
+    include_hidden: bool,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let config = RuntimeConfig::load_or_default(config_dir)?;
+    let supported = browser_supported(config_dir, &config);
+    let browser = ManageProjectsOutputProjectListBrowser {
+        supported,
+        enabled: browser_enabled(&config),
+        launcher: supported.then(|| {
+            #[cfg(windows)]
+            {
+                "Developer packaged browser".to_string()
+            }
+            #[cfg(not(windows))]
+            {
+                config_dir
+                    .file_name()
+                    .and_then(|instance| instance.to_str())
+                    .map(|instance| format!("/usr/local/bin/developer-browser-{instance}"))
+                    .unwrap_or_else(|| "Developer Browser".to_string())
+            }
+        }),
+    };
+    let visible_repositories = config
+        .projects
+        .values()
+        .filter(|project| project.visible)
+        .filter_map(|project| std::fs::canonicalize(&project.repository).ok())
+        .collect::<Vec<_>>();
+    let mut projects = config
+        .projects
+        .into_iter()
+        .filter(|(_, project)| include_hidden || project.visible)
+        .map(
+            |(name, project)| ManageProjectsOutputProjectListProjectsItem {
+                name,
+                visible: project.visible,
+                working_dirs: vec![project.repository],
+            },
+        )
+        .collect::<Vec<_>>();
+    projects.sort_by(|left, right| left.name.cmp(&right.name));
+    let active_repository = leases
+        .single_repository()
+        .filter(|path| include_hidden || visible_repositories.iter().any(|visible| visible == path))
+        .map(|path| path.to_string_lossy().into_owned());
+    Ok(ManageProjectsOutput::ProjectList(
+        ManageProjectsOutputProjectList {
+            kind: ManageProjectsOutputProjectListKind::ProjectList,
+            active_repository,
+            browser: Some(browser),
+            github_credential_configured: github_credential_configured(config_dir),
+            repository_root: repository_root(config_dir)?,
+            projects,
+        },
+    ))
+}
+
+pub fn list(config_dir: &Path, leases: &LeaseMap) -> Result<ManageProjectsOutput, ProjectFailure> {
+    list_with_hidden(config_dir, leases, false)
+}
+
+pub fn owner_list(
+    config_dir: &Path,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    list_with_hidden(config_dir, leases, true)
+}
+
+pub fn set_visibility(
+    config_dir: &Path,
+    project: &str,
+    visible: bool,
+) -> Result<(), ProjectFailure> {
+    let mut config = RuntimeConfig::load_or_default(config_dir)?;
+    let entry = config
+        .projects
+        .get_mut(project)
+        .ok_or(ProjectFailure::ProjectNotFound)?;
+    entry.visible = visible;
+    config.save(config_dir)?;
+    Ok(())
+}
+
+fn require_model_visible(config_dir: &Path, project: &str) -> Result<(), ProjectFailure> {
+    let config = RuntimeConfig::load_or_default(config_dir)?;
+    match config.projects.get(project) {
+        Some(entry) if entry.visible => Ok(()),
+        _ => Err(ProjectFailure::ProjectNotFound),
+    }
+}
+
+pub fn manage(
+    config_dir: &Path,
+    input: ManageProjectsInput,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    input.validate().map_err(ProjectFailure::InvalidConfig)?;
+    match input {
+        ManageProjectsInput::List(_) => list(config_dir, leases),
+        ManageProjectsInput::Doctor(_) => Ok(serde_json::from_value(
+            super::runtime_recovery::doctor(config_dir)?,
+        )
+        .map_err(anyhow::Error::from)?),
+        ManageProjectsInput::Repair(_) => Ok(serde_json::from_value(
+            super::runtime_recovery::repair(config_dir)?,
+        )
+        .map_err(anyhow::Error::from)?),
+        ManageProjectsInput::ResetRuntimeResetMinimal(_) => Ok(serde_json::from_value(
+            super::runtime_recovery::reset_minimal(config_dir)?,
+        )
+        .map_err(anyhow::Error::from)?),
+        ManageProjectsInput::Plan(input) => {
+            require_model_visible(config_dir, &input.project)?;
+            let snapshot =
+                crate::plan::snapshot(config_dir, &input.project, input.plan.as_deref())?;
+            Ok(serde_json::from_value(snapshot).map_err(anyhow::Error::from)?)
+        }
+        ManageProjectsInput::Create(input) => {
+            let repository = one_repository(config_dir, &input.working_dirs)?;
+            if leases.holds_repository(&repository) {
+                return Err(ProjectFailure::ProjectInUse);
+            }
+            let mut config = RuntimeConfig::load_or_default(config_dir)?;
+            if config.projects.contains_key(&input.project) {
+                return Err(invalid(format!(
+                    "project {:?} already exists",
+                    input.project
+                )));
+            }
+            ensure_unique_registration(&config, &input.project, &repository)?;
+            let default_skills = config.default_skills.clone();
+            config.projects.insert(
+                input.project,
+                ProjectConfig {
+                    disabled_skills: Vec::new(),
+                    repository: repository.to_string_lossy().into_owned(),
+                    visible: true,
+                    instructions: String::new(),
+                    skills: default_skills,
+                    execution_target: None,
+                },
+            );
+            config.save(config_dir)?;
+            Ok(mutation())
+        }
+        ManageProjectsInput::InspectRepository(input) => inspect_repository(config_dir, input),
+        ManageProjectsInput::RepositorySyncStatus(input) => {
+            repository_sync_status(config_dir, input, leases)
+        }
+        ManageProjectsInput::InitializeRepository(input) => {
+            initialize_repository(config_dir, input)
+        }
+        ManageProjectsInput::SetWorkingDirs(input) => {
+            require_model_visible(config_dir, &input.project)?;
+            let repository = one_repository(config_dir, &input.working_dirs)?;
+            let mut config = RuntimeConfig::load_or_default(config_dir)?;
+            let current = config
+                .projects
+                .get(&input.project)
+                .cloned()
+                .ok_or(ProjectFailure::ProjectNotFound)?;
+            let current_repository = std::fs::canonicalize(&current.repository)
+                .map_err(|_| ProjectFailure::RepositoryNotFound)?;
+            if current_repository != repository
+                && (leases.holds_repository(&current_repository)
+                    || leases.holds_repository(&repository))
+            {
+                return Err(ProjectFailure::ProjectInUse);
+            }
+            ensure_unique_registration(&config, &input.project, &repository)?;
+            config
+                .projects
+                .get_mut(&input.project)
+                .expect("project exists")
+                .repository = repository.to_string_lossy().into_owned();
+            config.save(config_dir)?;
+            Ok(mutation())
+        }
+        ManageProjectsInput::Materialize(input) => {
+            let config = RuntimeConfig::load_or_default(config_dir)?;
+            if config
+                .projects
+                .get(&input.project)
+                .is_some_and(|project| !project.visible)
+            {
+                return Err(ProjectFailure::ProjectNotFound);
+            }
+            materialize_repository(config_dir, input, leases)
+        }
+        ManageProjectsInput::ListRemoteRepositories(_)
+        | ManageProjectsInput::CloneRepository(_)
+        | ManageProjectsInput::FetchRepository(_)
+        | ManageProjectsInput::PullRepository(_) => Err(invalid(
+            "repository operation requires the asynchronous project dispatcher",
+        )),
+        ManageProjectsInput::Delete(input) => {
+            require_model_visible(config_dir, &input.project)?;
+            let mut config = RuntimeConfig::load_or_default(config_dir)?;
+            let current = config
+                .projects
+                .get(&input.project)
+                .cloned()
+                .ok_or(ProjectFailure::ProjectNotFound)?;
+            let repository = std::fs::canonicalize(&current.repository)
+                .map_err(|_| ProjectFailure::RepositoryNotFound)?;
+            if leases.holds_repository(&repository) || leases.holds_project(&input.project) {
+                return Err(ProjectFailure::ProjectInUse);
+            }
+            config.projects.remove(&input.project);
+            config.save(config_dir)?;
+            Ok(mutation())
+        }
+    }
+}
+
+pub fn resolve_repository(
+    config_dir: &Path,
+    repository: &str,
+) -> Result<RepositorySnapshot, ProjectFailure> {
+    let config = RuntimeConfig::load(config_dir)?;
+    let (canonical_repository, project_name, project) =
+        if let Some((name, project)) = config.projects.get_key_value(repository) {
+            if !project.visible {
+                return Err(ProjectFailure::ProjectNotFound);
+            }
+            (canonical_existing_dir(&project.repository)?, name, project)
+        } else {
+            let canonical_repository = canonical_existing_dir(repository)?;
+            let mut matches = config
+                .projects
+                .iter()
+                .filter(|(_, project)| project.visible)
+                .filter_map(|(name, project)| {
+                    std::fs::canonicalize(&project.repository)
+                        .ok()
+                        .filter(|candidate| candidate == &canonical_repository)
+                        .map(|_| (name, project))
+                })
+                .collect::<Vec<_>>();
+            let (project_name, project) = match matches.len() {
+                0 => return Err(ProjectFailure::RepositoryNotFound),
+                1 => matches.remove(0),
+                _ => return Err(ProjectFailure::AmbiguousWorkingDir),
+            };
+            (canonical_repository, project_name, project)
+        };
+    Ok(RepositorySnapshot {
+        canonical_repository,
+        project_name: project_name.clone(),
+        project_source_identity: project_name.clone(),
+        instructions: project.instructions.clone(),
+    })
+}
+
+const MATERIALIZE_ROOT: &str = "/content";
+
+fn safe_content_path(path: &Path) -> bool {
+    path.is_absolute()
+        && path != Path::new(MATERIALIZE_ROOT)
+        && path.starts_with(MATERIALIZE_ROOT)
+        && path
+            .components()
+            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+}
+
+fn materialize_destination(raw: &str) -> Result<PathBuf, ProjectFailure> {
+    let path = PathBuf::from(raw);
+    if !safe_content_path(&path) {
+        return Err(invalid(
+            "repository must be an absolute traversal-free child of /content",
+        ));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("repository parent is unavailable"))?;
+    let root = std::fs::canonicalize(MATERIALIZE_ROOT)
+        .map_err(|_| invalid("/content materialization root is unavailable"))?;
+    let canonical_parent = std::fs::canonicalize(parent)
+        .map_err(|_| invalid("repository parent must already exist"))?;
+    if !canonical_parent.starts_with(&root) {
+        return Err(invalid("repository parent resolves outside /content"));
+    }
+    Ok(path)
+}
+
+fn canonical_github_remote(repository: &str) -> Result<String, ProjectFailure> {
+    let mut parts = repository.split('/');
+    let owner = parts.next().unwrap_or_default();
+    let name = parts.next().unwrap_or_default();
+    if parts.next().is_some()
+        || owner.is_empty()
+        || name.is_empty()
+        || name.ends_with(".git")
+        || [owner, name].iter().any(|segment| {
+            *segment == "."
+                || *segment == ".."
+                || !segment
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        })
+    {
+        return Err(invalid(
+            "github_repository must be canonical owner/repository without credentials",
+        ));
+    }
+    Ok(format!("https://github.com/{owner}/{name}.git"))
+}
+
+fn remote_matches(actual: &str, expected: &str) -> bool {
+    actual.trim_end_matches(".git") == expected.trim_end_matches(".git")
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRepositoryRecord {
+    full_name: String,
+    name: String,
+    private: bool,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    default_branch: String,
+    #[serde(default)]
+    updated_at: Option<String>,
+}
+
+pub async fn list_remote_repositories(
+    config_dir: &Path,
+    input: ManageProjectsInputListRemoteRepositories,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let page = input.page.unwrap_or(1);
+    let per_page = input.per_page.unwrap_or(50);
+    if !(1..=10_000).contains(&page) {
+        return Err(invalid("page must be between 1 and 10000"));
+    }
+    if !(1..=100).contains(&per_page) {
+        return Err(invalid("per_page must be between 1 and 100"));
+    }
+    if input
+        .filter
+        .as_ref()
+        .is_some_and(|value| value.chars().count() > 200)
+    {
+        return Err(invalid("filter must be at most 200 characters"));
+    }
+    let filter = input
+        .filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let token = crate::vault::read(config_dir, GITHUB_CREDENTIAL_ID)
+        .map_err(|_| invalid("GitHub credential is not configured in the local Runner Vault"))?;
+    let response = crate::network::client_builder(config_dir)?
+        .build()
+        .map_err(anyhow::Error::from)?
+        .get("https://api.github.com/user/repos")
+        .query(&[
+            ("visibility", "all".to_string()),
+            (
+                "affiliation",
+                "owner,collaborator,organization_member".to_string(),
+            ),
+            ("sort", "updated".to_string()),
+            ("direction", "desc".to_string()),
+            ("page", page.to_string()),
+            ("per_page", per_page.to_string()),
+        ])
+        .header(reqwest::header::USER_AGENT, "Developer")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .map_err(anyhow::Error::from)?;
+    if !response.status().is_success() {
+        return Err(invalid(format!(
+            "GitHub repository catalog request failed (HTTP {})",
+            response.status().as_u16()
+        )));
+    }
+    let has_more = response
+        .headers()
+        .get(reqwest::header::LINK)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("rel=\"next\""));
+    let records = response
+        .json::<Vec<GitHubRepositoryRecord>>()
+        .await
+        .map_err(anyhow::Error::from)?;
+    let repositories = records
+        .into_iter()
+        .filter(|record| {
+            filter.as_ref().map_or(true, |needle| {
+                record.full_name.to_ascii_lowercase().contains(needle)
+                    || record.name.to_ascii_lowercase().contains(needle)
+            })
+        })
+        .map(
+            |record| ManageProjectsOutputRemoteRepositoryListRepositoriesItem {
+                archived: record.archived,
+                default_branch: record.default_branch,
+                full_name: record.full_name,
+                name: record.name,
+                private: record.private,
+                updated_at: record.updated_at.unwrap_or_default(),
+            },
+        )
+        .collect();
+
+    Ok(ManageProjectsOutput::RemoteRepositoryList(
+        ManageProjectsOutputRemoteRepositoryList {
+            has_more,
+            kind: ManageProjectsOutputRemoteRepositoryListKind::RemoteRepositoryList,
+            page,
+            per_page,
+            repositories,
+        },
+    ))
+}
+
+fn git_credential_helper(config_dir: &Path) -> Result<String, ProjectFailure> {
+    let executable =
+        std::env::current_exe().map_err(|error| ProjectFailure::Internal(error.into()))?;
+    Ok(format!(
+        "!\"{}\" git-credential --config-dir \"{}\"",
+        executable.display(),
+        config_dir.display()
+    ))
+}
+
+fn product_git_command(config_dir: &Path, repository: &Path) -> Result<Command, ProjectFailure> {
+    let mut command = Command::new(crate::platform::git_program(Some(config_dir)));
+    command
+        .arg("-C")
+        .arg(repository)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "credential.helper")
+        .env("GIT_CONFIG_VALUE_0", "")
+        .env("GIT_CONFIG_KEY_1", "credential.https://github.com.helper")
+        .env("GIT_CONFIG_VALUE_1", git_credential_helper(config_dir)?);
+    Ok(command)
+}
+
+fn product_git_run(
+    config_dir: &Path,
+    repository: &Path,
+    args: &[&str],
+    stage: &str,
+) -> Result<(), ProjectFailure> {
+    let status = product_git_command(config_dir, repository)?
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| ProjectFailure::Internal(error.into()))?;
+    if !status.success() {
+        return Err(invalid(format!(
+            "Git repository operation failed during {stage}"
+        )));
+    }
+    Ok(())
+}
+
+fn product_git_output(
+    config_dir: &Path,
+    repository: &Path,
+    args: &[&str],
+    stage: &str,
+) -> Result<String, ProjectFailure> {
+    let output = product_git_command(config_dir, repository)?
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| ProjectFailure::Internal(error.into()))?;
+    if !output.status.success() {
+        return Err(invalid(format!(
+            "Git repository operation failed during {stage}"
+        )));
+    }
+    String::from_utf8(output.stdout)
+        .map(|text| text.trim().to_string())
+        .map_err(|error| ProjectFailure::Internal(error.into()))
+}
+
+fn github_repository_from_remote(remote: &str) -> Option<String> {
+    let trimmed = remote.trim().trim_end_matches(".git");
+    let path = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))?;
+    canonical_github_remote(path).ok()?;
+    Some(path.to_string())
+}
+
+fn project_repository_for_git(config_dir: &Path, project: &str) -> Result<PathBuf, ProjectFailure> {
+    require_model_visible(config_dir, project)?;
+    let config = RuntimeConfig::load_or_default(config_dir)?;
+    let entry = config
+        .projects
+        .get(project)
+        .ok_or(ProjectFailure::ProjectNotFound)?;
+    canonical_existing_dir(&entry.repository)
+}
+
+fn repository_operation_output(
+    config_dir: &Path,
+    operation: ManageProjectsOutputRepositoryOperationOperation,
+    project: String,
+    repository: PathBuf,
+    reused: bool,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let remote = product_git_output(
+        config_dir,
+        &repository,
+        &["config", "--get", "remote.origin.url"],
+        "origin inspection",
+    )?;
+    let github_repository = github_repository_from_remote(&remote)
+        .ok_or_else(|| invalid("repository origin is not a canonical GitHub HTTPS remote"))?;
+    Ok(ManageProjectsOutput::RepositoryOperation(
+        ManageProjectsOutputRepositoryOperation {
+            github_repository,
+            kind: ManageProjectsOutputRepositoryOperationKind::RepositoryOperation,
+            operation,
+            project,
+            repository: repository.to_string_lossy().into_owned(),
+            reused,
+        },
+    ))
+}
+
+fn matching_registered_clone(
+    config_dir: &Path,
+    expected_remote: &str,
+) -> Result<Option<(String, PathBuf)>, ProjectFailure> {
+    let config = RuntimeConfig::load_or_default(config_dir)?;
+    for (name, project) in config.projects {
+        let Ok(repository) = canonical_existing_dir(&project.repository) else {
+            continue;
+        };
+        let Ok(remote) = product_git_output(
+            config_dir,
+            &repository,
+            &["config", "--get", "remote.origin.url"],
+            "origin inspection",
+        ) else {
+            continue;
+        };
+        if remote_matches(&remote, expected_remote) {
+            return Ok(Some((name, repository)));
+        }
+    }
+    Ok(None)
+}
+
+fn matching_unregistered_clone(
+    config_dir: &Path,
+    repository: &Path,
+    expected_remote: &str,
+) -> Option<PathBuf> {
+    let canonical = canonical_existing_dir(&repository.to_string_lossy()).ok()?;
+    let remote = product_git_output(
+        config_dir,
+        &canonical,
+        &["config", "--get", "remote.origin.url"],
+        "origin inspection",
+    )
+    .ok()?;
+    remote_matches(&remote, expected_remote).then_some(canonical)
+}
+
+fn refresh_reused_clone(
+    config_dir: &Path,
+    repository: &Path,
+    leases: &LeaseMap,
+) -> Result<(), ProjectFailure> {
+    product_git_run(
+        config_dir,
+        repository,
+        &["fetch", "--prune", "origin"],
+        "existing clone fetch",
+    )?;
+    if leases.holds_repository(repository) {
+        return Ok(());
+    }
+    let dirty = product_git_output(
+        config_dir,
+        repository,
+        &["status", "--porcelain=v1", "--untracked-files=normal"],
+        "existing clone clean-worktree validation",
+    )?;
+    if dirty.is_empty() {
+        product_git_run(
+            config_dir,
+            repository,
+            &["pull", "--ff-only", "--no-rebase"],
+            "existing clone fast-forward pull",
+        )?;
+    }
+    Ok(())
+}
+
+fn collision_safe_destination(root: &Path, owner: &str, name: &str) -> PathBuf {
+    let primary = root.join(name);
+    if !primary.exists() {
+        return primary;
+    }
+    let owner_name = root.join(format!("{name}-{owner}"));
+    if !owner_name.exists() {
+        return owner_name;
+    }
+    for suffix in 2..=10_000 {
+        let candidate = root.join(format!("{name}-{owner}-{suffix}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    root.join(format!("{name}-{owner}-{}", uuid::Uuid::new_v4()))
+}
+
+fn derived_project_name(config: &RuntimeConfig, owner: &str, name: &str) -> String {
+    if !config.projects.contains_key(name) {
+        return name.to_string();
+    }
+    let base = format!("{owner}-{name}");
+    if !config.projects.contains_key(&base) {
+        return base;
+    }
+    for suffix in 2..=10_000 {
+        let candidate = format!("{base}-{suffix}");
+        if !config.projects.contains_key(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", uuid::Uuid::new_v4())
+}
+
+fn register_clone(
+    config_dir: &Path,
+    requested_project: Option<&str>,
+    owner: &str,
+    name: &str,
+    repository: &Path,
+    leases: &LeaseMap,
+) -> Result<String, ProjectFailure> {
+    let config = RuntimeConfig::load_or_default(config_dir)?;
+    let project = requested_project
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| derived_project_name(&config, owner, name));
+    if project.chars().any(char::is_control) {
+        return Err(invalid("project name must not contain control characters"));
+    }
+    if let Some(existing) = config.projects.get(&project) {
+        let existing = canonical_existing_dir(&existing.repository)?;
+        if existing != repository {
+            return Err(invalid(format!(
+                "project {project:?} is already registered to a different repository"
+            )));
+        }
+        return Ok(project);
+    }
+    ensure_materialized_project(config_dir, &project, repository, leases)?;
+    Ok(project)
+}
+
+pub fn clone_repository(
+    config_dir: &Path,
+    input: ManageProjectsInputCloneRepository,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let expected_remote = canonical_github_remote(&input.github_repository)?;
+    let mut parts = input.github_repository.split('/');
+    let owner = parts.next().unwrap_or_default();
+    let name = parts.next().unwrap_or_default();
+
+    if !github_credential_configured(config_dir) {
+        return Err(invalid(
+            "GitHub credential is not configured in the local Runner Vault",
+        ));
+    }
+    if let Some((project, repository)) = matching_registered_clone(config_dir, &expected_remote)? {
+        refresh_reused_clone(config_dir, &repository, leases)?;
+        return repository_operation_output(
+            config_dir,
+            ManageProjectsOutputRepositoryOperationOperation::Clone,
+            project,
+            repository,
+            true,
+        );
+    }
+
+    let root_text = repository_root(config_dir)?
+        .ok_or_else(|| invalid("canonical host repository root is not configured"))?;
+    let root = PathBuf::from(root_text);
+    let metadata = std::fs::metadata(&root)
+        .map_err(|_| invalid("canonical host repository root is unavailable"))?;
+    if !metadata.is_dir() {
+        return Err(invalid("canonical host repository root is not a directory"));
+    }
+
+    let primary = root.join(name);
+    if let Some(repository) = matching_unregistered_clone(config_dir, &primary, &expected_remote) {
+        refresh_reused_clone(config_dir, &repository, leases)?;
+        let project = register_clone(
+            config_dir,
+            input.project.as_deref(),
+            owner,
+            name,
+            &repository,
+            leases,
+        )?;
+        return repository_operation_output(
+            config_dir,
+            ManageProjectsOutputRepositoryOperationOperation::Clone,
+            project,
+            repository,
+            true,
+        );
+    }
+
+    let destination = collision_safe_destination(&root, owner, name);
+    let temporary = root.join(format!(".developer-clone-{}", uuid::Uuid::new_v4()));
+    let created = (|| {
+        let temporary_text = temporary.to_string_lossy().into_owned();
+        product_git_run(
+            config_dir,
+            &root,
+            &[
+                "clone",
+                "--origin",
+                "origin",
+                "--",
+                &expected_remote,
+                &temporary_text,
+            ],
+            "authenticated clone",
+        )?;
+        if destination.exists() {
+            return Err(invalid("repository destination appeared during clone"));
+        }
+        std::fs::rename(&temporary, &destination)
+            .map_err(|error| ProjectFailure::Internal(error.into()))?;
+        let canonical = canonical_existing_dir(&destination.to_string_lossy())?;
+        let remote = product_git_output(
+            config_dir,
+            &canonical,
+            &["config", "--get", "remote.origin.url"],
+            "origin verification",
+        )?;
+        if !remote_matches(&remote, &expected_remote) {
+            return Err(invalid(
+                "cloned repository origin does not match requested GitHub repository",
+            ));
+        }
+        Ok(canonical)
+    })();
+    if created.is_err() {
+        let _ = std::fs::remove_dir_all(&temporary);
+    }
+    let repository = created?;
+    let project = register_clone(
+        config_dir,
+        input.project.as_deref(),
+        owner,
+        name,
+        &repository,
+        leases,
+    )?;
+    repository_operation_output(
+        config_dir,
+        ManageProjectsOutputRepositoryOperationOperation::Clone,
+        project,
+        repository,
+        false,
+    )
+}
+
+pub fn fetch_repository(
+    config_dir: &Path,
+    input: ManageProjectsInputFetchRepository,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let repository = project_repository_for_git(config_dir, &input.project)?;
+    product_git_run(
+        config_dir,
+        &repository,
+        &["fetch", "--prune", "origin"],
+        "authenticated fetch",
+    )?;
+    repository_operation_output(
+        config_dir,
+        ManageProjectsOutputRepositoryOperationOperation::Fetch,
+        input.project,
+        repository,
+        false,
+    )
+}
+
+pub fn pull_repository(
+    config_dir: &Path,
+    input: ManageProjectsInputPullRepository,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let repository = project_repository_for_git(config_dir, &input.project)?;
+    if leases.holds_repository(&repository) {
+        return Err(ProjectFailure::ProjectInUse);
+    }
+    let dirty = product_git_output(
+        config_dir,
+        &repository,
+        &["status", "--porcelain=v1", "--untracked-files=normal"],
+        "clean-worktree validation",
+    )?;
+    if !dirty.is_empty() {
+        return Err(invalid(
+            "repository has local changes; pull requires a clean worktree",
+        ));
+    }
+    product_git_run(
+        config_dir,
+        &repository,
+        &["pull", "--ff-only", "--no-rebase"],
+        "authenticated fast-forward pull",
+    )?;
+    repository_operation_output(
+        config_dir,
+        ManageProjectsOutputRepositoryOperationOperation::Pull,
+        input.project,
+        repository,
+        false,
+    )
+}
+
+fn exact_sha(sha: &str) -> bool {
+    sha.len() == 40
+        && sha
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn git_command(repository: &Path) -> Command {
+    let mut command = Command::new(crate::platform::git_program(None));
+    command
+        .arg("-C")
+        .arg(repository)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+fn git_run(repository: &Path, args: &[&str], stage: &str) -> Result<(), ProjectFailure> {
+    let status = git_command(repository)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| ProjectFailure::Internal(error.into()))?;
+    if !status.success() {
+        return Err(invalid(format!(
+            "Git repository materialization failed during {stage}"
+        )));
+    }
+    Ok(())
+}
+
+fn git_output(repository: &Path, args: &[&str], stage: &str) -> Result<String, ProjectFailure> {
+    let output = git_command(repository)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| ProjectFailure::Internal(error.into()))?;
+    if !output.status.success() {
+        return Err(invalid(format!(
+            "Git repository materialization failed during {stage}"
+        )));
+    }
+    String::from_utf8(output.stdout)
+        .map(|text| text.trim().to_string())
+        .map_err(|error| ProjectFailure::Internal(error.into()))
+}
+
+fn validate_git_ref(git_ref: &str) -> Result<(), ProjectFailure> {
+    if git_ref.is_empty() || git_ref.starts_with('-') || git_ref.chars().any(char::is_whitespace) {
+        return Err(invalid("git_ref is not a safe Git ref"));
+    }
+    let status = Command::new(crate::platform::git_program(None))
+        .args(["check-ref-format", "--allow-onelevel", git_ref])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| ProjectFailure::Internal(error.into()))?;
+    if !status.success() {
+        return Err(invalid("git_ref is not a valid Git ref"));
+    }
+    Ok(())
+}
+
+fn verify_local_git_state(
+    repository: &Path,
+    expected_remote: &str,
+) -> Result<PathBuf, ProjectFailure> {
+    let metadata =
+        std::fs::symlink_metadata(repository).map_err(|_| ProjectFailure::RepositoryNotFound)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(invalid(
+            "repository must be a real directory, not a symlink",
+        ));
+    }
+    let canonical =
+        std::fs::canonicalize(repository).map_err(|_| ProjectFailure::RepositoryNotFound)?;
+    if canonical != repository {
+        return Err(invalid("repository path must already be canonical"));
+    }
+    let top = git_output(
+        repository,
+        &["rev-parse", "--show-toplevel"],
+        "worktree validation",
+    )?;
+    let canonical_top =
+        std::fs::canonicalize(top).map_err(|_| invalid("Git worktree root is unavailable"))?;
+    if canonical_top != canonical {
+        return Err(invalid("repository must be the exact Git worktree root"));
+    }
+    let actual_remote = git_output(
+        repository,
+        &["config", "--get", "remote.origin.url"],
+        "origin validation",
+    )?;
+    if !remote_matches(&actual_remote, expected_remote) {
+        return Err(invalid(
+            "repository origin does not match github_repository",
+        ));
+    }
+    let dirty = git_output(
+        repository,
+        &["status", "--porcelain=v1", "--untracked-files=normal"],
+        "clean-worktree validation",
+    )?;
+    if !dirty.is_empty() {
+        return Err(invalid(
+            "repository has dirty or untracked work and cannot be materialized",
+        ));
+    }
+    Ok(canonical)
+}
+
+fn fetch_exact_commit(
+    repository: &Path,
+    git_ref: &str,
+    sha: &str,
+    leases: &LeaseMap,
+) -> Result<(), ProjectFailure> {
+    git_run(
+        repository,
+        &["fetch", "--no-tags", "--force", "origin", git_ref],
+        "authenticated fetch",
+    )?;
+    let fetched = git_output(
+        repository,
+        &["rev-parse", "FETCH_HEAD^{commit}"],
+        "fetched ref verification",
+    )?;
+    if fetched != sha {
+        return Err(invalid(
+            "git_ref does not resolve to the requested exact sha",
+        ));
+    }
+    let head = git_output(
+        repository,
+        &["rev-parse", "HEAD^{commit}"],
+        "HEAD validation",
+    )
+    .unwrap_or_default();
+    if head != sha {
+        let canonical =
+            std::fs::canonicalize(repository).map_err(|_| ProjectFailure::RepositoryNotFound)?;
+        if leases.holds_repository(&canonical) {
+            return Err(ProjectFailure::ProjectInUse);
+        }
+        git_run(
+            repository,
+            &["checkout", "--detach", sha],
+            "exact detached checkout",
+        )?;
+    }
+    Ok(())
+}
+
+fn ensure_materialized_project(
+    config_dir: &Path,
+    project_name: &str,
+    repository: &Path,
+    leases: &LeaseMap,
+) -> Result<(), ProjectFailure> {
+    let mut config = RuntimeConfig::load_or_default(config_dir)?;
+    ensure_unique_registration(&config, project_name, repository)?;
+    match config.projects.get_mut(project_name) {
+        Some(project) => {
+            let current = std::fs::canonicalize(&project.repository).ok();
+            if current.as_deref() == Some(repository) {
+                return Ok(());
+            }
+            if current
+                .as_ref()
+                .is_some_and(|path| leases.holds_repository(path))
+            {
+                return Err(ProjectFailure::ProjectInUse);
+            }
+            project.repository = repository.to_string_lossy().into_owned();
+        }
+        None => {
+            let default_skills = config.default_skills.clone();
+            config.projects.insert(
+                project_name.to_string(),
+                ProjectConfig {
+                    disabled_skills: Vec::new(),
+                    repository: repository.to_string_lossy().into_owned(),
+                    visible: true,
+                    instructions: String::new(),
+                    skills: default_skills,
+                    execution_target: None,
+                },
+            );
+        }
+    }
+    config.save(config_dir)?;
+    Ok(())
+}
+
+fn materialize_repository(
+    config_dir: &Path,
+    input: crate::contract::ManageProjectsInputMaterialize,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    if !exact_sha(&input.sha) {
+        return Err(invalid(
+            "sha must be an exact lowercase 40-hex Git commit id",
+        ));
+    }
+    validate_git_ref(&input.git_ref)?;
+    let remote = canonical_github_remote(&input.github_repository)?;
+    let destination = materialize_destination(&input.repository)?;
+
+    let canonical = if destination.exists() {
+        let canonical = verify_local_git_state(&destination, &remote)?;
+        fetch_exact_commit(&canonical, &input.git_ref, &input.sha, leases)?;
+        canonical
+    } else {
+        let parent = destination
+            .parent()
+            .ok_or_else(|| invalid("repository parent is unavailable"))?;
+        let temporary = parent.join(format!(
+            ".repository-runtime-materialize-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&temporary).map_err(|error| ProjectFailure::Internal(error.into()))?;
+        let created = (|| {
+            git_run(
+                &temporary,
+                &["init", "--quiet"],
+                "temporary repository initialization",
+            )?;
+            git_run(
+                &temporary,
+                &["remote", "add", "origin", &remote],
+                "canonical origin configuration",
+            )?;
+            let canonical_temporary = verify_local_git_state(&temporary, &remote)?;
+            fetch_exact_commit(&canonical_temporary, &input.git_ref, &input.sha, leases)?;
+            if destination.exists() {
+                return Err(invalid(
+                    "repository destination appeared during materialization",
+                ));
+            }
+            std::fs::rename(&temporary, &destination)
+                .map_err(|error| ProjectFailure::Internal(error.into()))?;
+            std::fs::canonicalize(&destination).map_err(|_| ProjectFailure::RepositoryNotFound)
+        })();
+        if created.is_err() {
+            let _ = std::fs::remove_dir_all(&temporary);
+        }
+        created?
+    };
+
+    let head = git_output(
+        &canonical,
+        &["rev-parse", "HEAD^{commit}"],
+        "final sha verification",
+    )?;
+    if head != input.sha {
+        return Err(invalid(
+            "materialized repository HEAD does not equal requested sha",
+        ));
+    }
+    verify_local_git_state(&canonical, &remote)?;
+    ensure_materialized_project(config_dir, &input.project, &canonical, leases)?;
+    Ok(mutation())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_sync_disposition_refuses_every_unsafe_git_family() {
+        assert_eq!(
+            sync_disposition(true, true, true, false, Some(0), Some(0), false).0,
+            "ready"
+        );
+        assert_eq!(
+            sync_disposition(true, true, true, false, Some(0), Some(2), false).0,
+            "behind"
+        );
+        for (canonical, branch, upstream, dirty, ahead, behind, active) in [
+            (false, true, true, false, Some(0), Some(0), false),
+            (true, false, true, false, Some(0), Some(0), false),
+            (true, true, false, false, Some(0), Some(0), false),
+            (true, true, true, true, Some(0), Some(0), false),
+            (true, true, true, false, Some(1), Some(0), false),
+            (true, true, true, false, Some(1), Some(1), false),
+            (true, true, true, false, None, None, false),
+            (true, true, true, false, Some(0), Some(0), true),
+        ] {
+            let (state, reason) =
+                sync_disposition(canonical, branch, upstream, dirty, ahead, behind, active);
+            assert_eq!(state, "blocked");
+            assert!(!reason.is_empty());
+        }
+        for remote in [
+            "https://github.com/Owner/Repo.git",
+            "git@github.com:Owner/Repo.git",
+            "ssh://git@github.com/Owner/Repo.git",
+        ] {
+            assert_eq!(
+                sync_github_origin(remote).as_deref(),
+                Some("https://github.com/owner/repo.git")
+            );
+        }
+        assert!(sync_github_origin("https://token@github.com/owner/repo.git").is_none());
+        assert!(sync_github_origin("/local/path").is_none());
+    }
+
+    #[test]
+    fn create_inherits_runtime_defaults() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-defaults-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let repository = root.join("repo");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+        git_run(&repository, &["init", "--quiet"], "test repository setup").unwrap();
+        let canonical = std::fs::canonicalize(&repository).unwrap();
+        std::fs::write(
+            config_dir.join("runtime.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "servers": {
+                    "gitnexus": {"command":"gitnexus","args":["mcp"]},
+                    "shrimp": {"command":"shrimp"},
+                    "lsp": {"command":"mcpls"}
+                },
+                "default_servers": ["gitnexus","shrimp","lsp"],
+                "default_skills": ["engineering-workflow"],
+                "projects": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let input: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action":"create",
+            "project":"sample",
+            "working_dirs":[canonical]
+        }))
+        .unwrap();
+        manage(&config_dir, input, &LeaseMap::default()).unwrap();
+        let config = RuntimeConfig::load(&config_dir).unwrap();
+        let project = config.projects.get("sample").unwrap();
+        assert!(config.servers.values().all(|server| server.enabled));
+        assert!(
+            serde_json::to_value(project)
+                .unwrap()
+                .get("servers")
+                .is_none()
+        );
+        assert_eq!(project.skills, vec!["engineering-workflow"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn create_rejects_non_git_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-non-git-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let repository = root.join("not-a-repository");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+
+        let input: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action":"create",
+            "project":"sample",
+            "working_dirs":[repository]
+        }))
+        .unwrap();
+        let failure = manage(&config_dir, input, &LeaseMap::default()).unwrap_err();
+        match failure {
+            ProjectFailure::InvalidConfig(message) => {
+                assert_eq!(message, "repository must be an existing Git worktree root");
+            }
+            other => panic!("unexpected failure: {other:?}"),
+        }
+        assert!(
+            RuntimeConfig::load_or_default(&config_dir)
+                .unwrap()
+                .projects
+                .is_empty()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn inspect_repository_resolves_git_root_and_metadata() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-inspect-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let repository = root.join("video-studio");
+        let nested = repository.join("src");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        git_run(&repository, &["init", "--quiet"], "test repository setup").unwrap();
+        git_run(
+            &repository,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/video-studio.git",
+            ],
+            "test origin setup",
+        )
+        .unwrap();
+
+        let input: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action":"inspect_repository",
+            "repository":nested
+        }))
+        .unwrap();
+        let output = manage(&config_dir, input, &LeaseMap::default()).unwrap();
+        let ManageProjectsOutput::RepositoryInspection(inspection) = output else {
+            panic!("expected repository inspection");
+        };
+        assert_eq!(
+            PathBuf::from(&inspection.repository),
+            std::fs::canonicalize(&repository).unwrap()
+        );
+        assert_eq!(inspection.suggested_project, "video-studio");
+        assert_eq!(
+            inspection.origin.as_deref(),
+            Some("https://github.com/example/video-studio.git")
+        );
+        assert!(
+            inspection
+                .branch
+                .as_deref()
+                .is_some_and(|branch| !branch.is_empty())
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn initialize_repository_is_explicit_and_returns_git_root() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-initialize-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let repository = root.join("new-project");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+
+        let inspect: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action":"inspect_repository",
+            "repository":repository
+        }))
+        .unwrap();
+        let failure = manage(&config_dir, inspect, &LeaseMap::default()).unwrap_err();
+        match failure {
+            ProjectFailure::InvalidConfig(message) => {
+                assert_eq!(message, "selected folder is not inside a Git worktree");
+            }
+            other => panic!("unexpected failure: {other:?}"),
+        }
+        assert!(!repository.join(".git").exists());
+
+        let initialize: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action":"initialize_repository",
+            "repository":repository
+        }))
+        .unwrap();
+        let output = manage(&config_dir, initialize, &LeaseMap::default()).unwrap();
+        let ManageProjectsOutput::RepositoryInspection(inspection) = output else {
+            panic!("expected repository inspection after initialization");
+        };
+        assert!(repository.join(".git").is_dir());
+        assert_eq!(
+            PathBuf::from(&inspection.repository),
+            std::fs::canonicalize(&repository).unwrap()
+        );
+        assert_eq!(inspection.suggested_project, "new-project");
+        assert!(inspection.origin.is_none());
+        assert!(
+            RuntimeConfig::load_or_default(&config_dir)
+                .unwrap()
+                .projects
+                .is_empty()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resolve_repository_accepts_registered_project_name_or_path() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-alias-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let repository = root.join("repo");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+        std::fs::write(
+            config_dir.join("runtime.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "servers": {}, "default_servers": [], "default_skills": [],
+                "projects": {"sample":{"repository":repository,"servers":[],"skills":[]}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let by_name = resolve_repository(&config_dir, "sample").unwrap();
+        let by_path = resolve_repository(&config_dir, repository.to_str().unwrap()).unwrap();
+        assert_eq!(by_name.project_name, "sample");
+        assert_eq!(by_name.canonical_repository, by_path.canonical_repository);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hidden_projects_remain_owner_visible_but_are_model_invisible() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-visibility-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let visible_repo = root.join("visible");
+        let hidden_repo = root.join("hidden");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&visible_repo).unwrap();
+        std::fs::create_dir_all(&hidden_repo).unwrap();
+        std::fs::write(
+            config_dir.join("runtime.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "servers": {},
+                "default_servers": [],
+                "default_skills": [],
+                "projects": {
+                    "visible": {
+                        "repository": visible_repo,
+                        "visible": true,
+                        "servers": [],
+                        "skills": []
+                    },
+                    "hidden": {
+                        "repository": hidden_repo,
+                        "visible": false,
+                        "servers": [],
+                        "skills": []
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert!(resolve_repository(&config_dir, "visible").is_ok());
+        assert!(matches!(
+            resolve_repository(&config_dir, "hidden"),
+            Err(ProjectFailure::ProjectNotFound)
+        ));
+        assert!(resolve_repository(&config_dir, hidden_repo.to_str().unwrap()).is_err());
+
+        let model = serde_json::to_value(list(&config_dir, &LeaseMap::default()).unwrap()).unwrap();
+        let owner =
+            serde_json::to_value(owner_list(&config_dir, &LeaseMap::default()).unwrap()).unwrap();
+        assert_eq!(model["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(model["projects"][0]["name"], "visible");
+        assert_eq!(owner["projects"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            owner["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["name"] == "hidden")
+                .unwrap()["visible"],
+            false
+        );
+
+        set_visibility(&config_dir, "hidden", true).unwrap();
+        assert!(resolve_repository(&config_dir, "hidden").is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn project_membership_commands_are_not_a_public_model_operation() {
+        for enabled in [false, true] {
+            assert!(
+                serde_json::from_value::<ManageProjectsInput>(serde_json::json!({
+                    "action":"set_server","project":"sample","server":"stitch","enabled":enabled
+                }))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn browser_component_state_is_runner_global_without_project_membership() {
+        let mut config = RuntimeConfig::default();
+        config.servers.insert(
+            BROWSER_SERVER.into(),
+            serde_json::from_value(serde_json::json!({"command":"fixture-browser","enabled":true}))
+                .unwrap(),
+        );
+        assert!(browser_enabled(&config));
+        config.servers.get_mut(BROWSER_SERVER).unwrap().enabled = false;
+        assert!(!browser_enabled(&config));
+        config.servers.clear();
+        assert!(!browser_enabled(&config));
+    }
+
+    #[test]
+    fn repository_clone_selection_is_explicit_collision_safe_and_secret_free() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-repository-collision-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(root.join("sample")).unwrap();
+        assert_eq!(
+            collision_safe_destination(&root, "owner", "sample"),
+            root.join("sample-owner")
+        );
+        std::fs::create_dir_all(root.join("sample-owner")).unwrap();
+        assert_eq!(
+            collision_safe_destination(&root, "owner", "sample"),
+            root.join("sample-owner-2")
+        );
+
+        let clone: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action": "clone_repository",
+            "github_repository": "owner/sample"
+        }))
+        .unwrap();
+        assert!(matches!(clone, ManageProjectsInput::CloneRepository(_)));
+        let catalog: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action": "list_remote_repositories",
+            "page": 1,
+            "per_page": 50
+        }))
+        .unwrap();
+        assert!(matches!(
+            catalog,
+            ManageProjectsInput::ListRemoteRepositories(_)
+        ));
+
+        let sentinel = "github_pat_DO_NOT_LEAK";
+        let command = product_git_command(&root, &root).unwrap();
+        let envs = command.get_envs().collect::<Vec<_>>();
+        let debug = format!("{:?} {:?}", command.get_args().collect::<Vec<_>>(), envs);
+        assert!(!debug.contains(sentinel));
+        assert_eq!(
+            envs.iter()
+                .find(|(key, _)| *key == "GIT_CONFIG_COUNT")
+                .and_then(|(_, value)| *value)
+                .and_then(|value| value.to_str()),
+            Some("2")
+        );
+        assert_eq!(
+            envs.iter()
+                .find(|(key, _)| *key == "GIT_CONFIG_KEY_0")
+                .and_then(|(_, value)| *value)
+                .and_then(|value| value.to_str()),
+            Some("credential.helper")
+        );
+        assert_eq!(
+            envs.iter()
+                .find(|(key, _)| *key == "GIT_CONFIG_VALUE_0")
+                .and_then(|(_, value)| *value)
+                .and_then(|value| value.to_str()),
+            Some("")
+        );
+        assert_eq!(
+            envs.iter()
+                .find(|(key, _)| *key == "GIT_CONFIG_KEY_1")
+                .and_then(|(_, value)| *value)
+                .and_then(|value| value.to_str()),
+            Some("credential.https://github.com.helper")
+        );
+        assert!(
+            !canonical_github_remote("owner/sample")
+                .unwrap()
+                .contains(sentinel)
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn materialize_grammar_is_canonical_and_traversal_free() {
+        assert!(safe_content_path(Path::new("/content/repository")));
+        assert!(safe_content_path(Path::new("/content/nested/repository")));
+        assert!(!safe_content_path(Path::new("/content")));
+        assert!(!safe_content_path(Path::new("/content/../tmp/repository")));
+        assert!(!safe_content_path(Path::new("/tmp/repository")));
+        assert_eq!(
+            canonical_github_remote("Celloshaa/remote-repository-runtime-developer").unwrap(),
+            "https://github.com/Celloshaa/remote-repository-runtime-developer.git"
+        );
+        assert!(canonical_github_remote("Celloshaa/repo.git").is_err());
+        assert!(exact_sha("0123456789abcdef0123456789abcdef01234567"));
+    }
+}

@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "ui/src/design/tokens.css"
+        ],
+        "createdAt": "2026-10-04T11:20:14.008Z",
+        "reason": "Agent triage: Banner.tsx uses this existing border only for explicit error, warning and notice banners with alert/status roles and explanatory text; preserve the semantic status indicator, not a decorative card accent."
+      }
+    ]
+  }
+}

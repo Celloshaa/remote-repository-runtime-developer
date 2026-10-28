@@ -1,0 +1,1432 @@
+//! Commercial component/workload lifecycle for the Windows Developer product.
+//!
+//! The signed product package owns only the component trust root and baseline catalog.
+//! Secondary runtimes are installed side-by-side under the instance configuration root.
+//! Receipts are immutable per component/version; activation snapshots freeze the exact
+//! dependency paths captured by a Runtime so an update cannot mutate an existing lease.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Component as PathComponent, Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use base64::Engine as _;
+use ring::signature;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const COMPONENTS_DIR: &str = "components";
+#[cfg(windows)]
+const CATALOG_FILE: &str = "component-catalog.json";
+#[cfg(windows)]
+const CHANNEL_FILE: &str = "channel.json";
+const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
+const CATALOG_ALGORITHM: &str = "ecdsa-p256-sha256-p1363";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct SignedCatalog {
+    pub schema: u32,
+    pub algorithm: String,
+    pub payload: String,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Catalog {
+    pub schema: u32,
+    pub catalog_version: String,
+    pub core_min: String,
+    pub core_max_exclusive: String,
+    pub components: Vec<CatalogComponent>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ComponentClass {
+    Core,
+    Recommended,
+    Optional,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct CatalogComponent {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub class: ComponentClass,
+    pub version: String,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+    #[serde(default)]
+    pub providers: Vec<String>,
+    pub core_min: String,
+    pub core_max_exclusive: String,
+    #[serde(default)]
+    pub assets: Vec<ComponentAsset>,
+    #[serde(default)]
+    pub system_probe: Option<SystemProbe>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct ComponentAsset {
+    pub os: String,
+    pub arch: String,
+    pub file: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub signature: Option<String>,
+    #[serde(default = "tar_gz")]
+    pub archive: String,
+    pub resources: BTreeMap<String, String>,
+    #[serde(default)]
+    pub health: Option<HealthCheck>,
+}
+
+fn tar_gz() -> String {
+    "tar.gz".into()
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct HealthCheck {
+    pub resource: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub contains: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct SystemProbe {
+    pub resource: String,
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub version_prefix: String,
+    pub min_version: String,
+    pub max_version_exclusive: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Receipt {
+    pub id: String,
+    pub version: String,
+    pub management: String,
+    pub catalog_version: String,
+    pub artifact_sha256: Option<String>,
+    pub installed_at: u64,
+    pub resources: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct Selection {
+    #[serde(default)]
+    overrides: BTreeMap<String, bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct ComponentRow {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub class: ComponentClass,
+    pub status: String,
+    pub installed_version: Option<String>,
+    pub available_version: String,
+    pub management: Option<String>,
+    pub source: String,
+    pub update_available: bool,
+    pub compatible: bool,
+    pub selected: bool,
+    pub in_use: bool,
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Snapshot {
+    pub kind: String,
+    pub supported: bool,
+    pub catalog_version: Option<String>,
+    pub core_version: String,
+    pub components: Vec<ComponentRow>,
+    pub update_count: usize,
+    pub recommended_selected: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct MutationRequest {
+    pub action: String,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct MutationResult {
+    pub kind: String,
+    pub action: String,
+    pub changed: bool,
+    pub downloaded: usize,
+    pub reused: usize,
+    pub activated: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Activation {
+    pub schema: u32,
+    pub server: String,
+    pub resources: BTreeMap<String, String>,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, Deserialize)]
+struct ChannelAuthority {
+    component_catalog_public_key: String,
+}
+
+#[cfg(windows)]
+fn package_root() -> Result<PathBuf> {
+    let executable = std::env::current_exe().context("cannot locate Developer Agent")?;
+    executable
+        .parent()
+        .map(Path::to_path_buf)
+        .context("Developer Agent executable has no package root")
+}
+
+fn components_root(config_dir: &Path) -> PathBuf {
+    config_dir.join(COMPONENTS_DIR)
+}
+
+fn cache_path(config_dir: &Path, sha256: &str) -> PathBuf {
+    components_root(config_dir)
+        .join("cache")
+        .join(format!("{sha256}.tar.gz"))
+}
+
+fn version_receipt_path(config_dir: &Path, id: &str, version: &str) -> PathBuf {
+    components_root(config_dir)
+        .join("receipts")
+        .join(id)
+        .join(format!("{version}.json"))
+}
+
+fn active_receipt_path(config_dir: &Path, id: &str) -> PathBuf {
+    components_root(config_dir)
+        .join("active")
+        .join(format!("{id}.json"))
+}
+
+fn selection_path(config_dir: &Path) -> PathBuf {
+    components_root(config_dir).join("selection.json")
+}
+
+fn activation_path(config_dir: &Path, digest: &str) -> PathBuf {
+    components_root(config_dir)
+        .join("activations")
+        .join(format!("{digest}.json"))
+}
+
+fn now_millis() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .context("component state target has no parent")?;
+    fs::create_dir_all(parent)?;
+    let temporary = parent.join(format!(
+        ".{}-{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("component"),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::write(&temporary, bytes)
+        .with_context(|| format!("cannot write {}", temporary.display()))?;
+    crate::platform::replace_file(&temporary, path)
+        .with_context(|| format!("cannot replace {}", path.display()))
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
+    let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_slice(&bytes).with_context(|| format!("{} is invalid", path.display()))
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    atomic_write(path, &serde_json::to_vec_pretty(value)?)
+}
+
+fn validate_id(value: &str, what: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 80
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        bail!("{what} {value:?} is invalid");
+    }
+    Ok(())
+}
+
+fn validate_relative_resource(value: &str) -> Result<()> {
+    let path = Path::new(value);
+    if path.is_absolute()
+        || path.components().any(|part| {
+            matches!(
+                part,
+                PathComponent::ParentDir | PathComponent::RootDir | PathComponent::Prefix(_)
+            )
+        })
+    {
+        bail!("component resource path {value:?} is unsafe");
+    }
+    Ok(())
+}
+
+fn component_version(value: &str) -> Result<Version> {
+    let value = value.trim_start_matches('v');
+    if let Some((base, windows)) = value.split_once(".windows.") {
+        return Version::parse(&format!("{base}-windows.{windows}"))
+            .with_context(|| format!("component version {value:?} is invalid"));
+    }
+    Version::parse(value).with_context(|| format!("component version {value:?} is invalid"))
+}
+
+fn version_in_range(version: &str, minimum: &str, maximum: &str) -> bool {
+    let Ok(version) = component_version(version) else {
+        return false;
+    };
+    let Ok(minimum) = component_version(minimum) else {
+        return false;
+    };
+    let Ok(maximum) = component_version(maximum) else {
+        return false;
+    };
+    version >= minimum && version < maximum
+}
+
+fn compatible_with_core(component: &CatalogComponent) -> bool {
+    version_in_range(
+        env!("CARGO_PKG_VERSION"),
+        &component.core_min,
+        &component.core_max_exclusive,
+    )
+}
+
+fn catalog_compatible(catalog: &Catalog) -> bool {
+    version_in_range(
+        env!("CARGO_PKG_VERSION"),
+        &catalog.core_min,
+        &catalog.core_max_exclusive,
+    )
+}
+
+fn architecture() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+fn current_asset(component: &CatalogComponent) -> Option<&ComponentAsset> {
+    component
+        .assets
+        .iter()
+        .find(|asset| asset.os == "windows" && asset.arch == architecture())
+}
+
+fn verify_catalog_bytes(bytes: &[u8], public_key: &[u8]) -> Result<Catalog> {
+    if bytes.len() > MAX_CATALOG_BYTES {
+        bail!("component catalog exceeds the owner safety limit");
+    }
+    let envelope: SignedCatalog =
+        serde_json::from_slice(bytes).context("component catalog envelope is invalid")?;
+    if envelope.schema != 1 || envelope.algorithm != CATALOG_ALGORITHM {
+        bail!("component catalog signature policy is unsupported");
+    }
+    let payload = base64::engine::general_purpose::STANDARD
+        .decode(envelope.payload)
+        .context("component catalog payload is not valid base64")?;
+    let signature_bytes = base64::engine::general_purpose::STANDARD
+        .decode(envelope.signature)
+        .context("component catalog signature is not valid base64")?;
+    signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, public_key)
+        .verify(&payload, &signature_bytes)
+        .map_err(|_| anyhow::anyhow!("component catalog signature verification failed"))?;
+    let catalog: Catalog =
+        serde_json::from_slice(&payload).context("signed component catalog payload is invalid")?;
+    validate_catalog(&catalog)?;
+    Ok(catalog)
+}
+
+fn validate_catalog(catalog: &Catalog) -> Result<()> {
+    if catalog.schema != 1 {
+        bail!("component catalog schema {} is unsupported", catalog.schema);
+    }
+    Version::parse(&catalog.catalog_version).context("component catalog version is invalid")?;
+    if !catalog_compatible(catalog) {
+        bail!(
+            "component catalog {} is incompatible with Developer core {}",
+            catalog.catalog_version,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+    let mut ids = BTreeSet::new();
+    for component in &catalog.components {
+        validate_id(&component.id, "component id")?;
+        component_version(&component.version)
+            .with_context(|| format!("component {} carries an invalid version", component.id))?;
+        if !ids.insert(component.id.clone()) {
+            bail!("component catalog contains duplicate id {:?}", component.id);
+        }
+        for dependency in &component.dependencies {
+            validate_id(dependency, "component dependency")?;
+        }
+        for asset in &component.assets {
+            if asset.archive != "tar.gz" {
+                bail!(
+                    "component {} uses unsupported archive format {:?}",
+                    component.id,
+                    asset.archive
+                );
+            }
+            validate_relative_resource(&asset.file)?;
+            if asset.file.is_empty() || asset.file.contains(['/', '\\', ':']) {
+                bail!("component {} bundle must be a local filename", component.id);
+            }
+            if asset.sha256.len() != 64
+                || !asset.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                bail!("component {} SHA-256 is invalid", component.id);
+            }
+            if asset.signature.as_deref() != Some("catalog:ecdsa-p256-sha256-p1363") {
+                bail!(
+                    "component {} artifact is not bound to the signed catalog",
+                    component.id
+                );
+            }
+            for relative in asset.resources.values() {
+                validate_relative_resource(relative)?;
+            }
+            if let Some(health) = &asset.health
+                && !asset.resources.contains_key(&health.resource)
+            {
+                bail!(
+                    "component {} health resource {:?} is not declared",
+                    component.id,
+                    health.resource
+                );
+            }
+        }
+    }
+    for component in &catalog.components {
+        for dependency in &component.dependencies {
+            if !ids.contains(dependency) {
+                bail!(
+                    "component {} depends on unknown component {dependency:?}",
+                    component.id
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn channel_authority() -> Result<(ChannelAuthority, Vec<u8>)> {
+    let root = package_root()?;
+    let channel: ChannelAuthority = read_json(&root.join(CHANNEL_FILE))?;
+    let public_key = base64::engine::general_purpose::STANDARD
+        .decode(&channel.component_catalog_public_key)
+        .context("component catalog public key is not valid base64")?;
+    if public_key.len() != 65 || public_key.first() != Some(&4) {
+        bail!("component catalog public key is not an uncompressed P-256 key");
+    }
+    Ok((channel, public_key))
+}
+
+#[cfg(windows)]
+fn load_catalog(_config_dir: &Path) -> Result<Catalog> {
+    let root = package_root()?;
+    let (_, public_key) = channel_authority()?;
+    let bytes = fs::read(root.join(CATALOG_FILE))
+        .context("signed baseline component catalog is missing from Developer core")?;
+    verify_catalog_bytes(&bytes, &public_key)
+}
+
+#[cfg(not(windows))]
+fn load_catalog(_config_dir: &Path) -> Result<Catalog> {
+    bail!("Developer-managed components are available on Windows packaged installations")
+}
+
+async fn refresh_catalog(config_dir: &Path) -> Result<bool> {
+    // Refresh is a local inventory read, never a network update check.
+    load_catalog(config_dir)?;
+    Ok(false)
+}
+
+fn read_receipt(path: &Path) -> Option<Receipt> {
+    read_json(path).ok()
+}
+
+pub(crate) fn active_receipt(config_dir: &Path, id: &str) -> Option<Receipt> {
+    read_receipt(&active_receipt_path(config_dir, id))
+}
+
+fn version_receipt(config_dir: &Path, id: &str, version: &str) -> Option<Receipt> {
+    read_receipt(&version_receipt_path(config_dir, id, version))
+}
+
+fn resource_exists(receipt: &Receipt) -> bool {
+    receipt
+        .resources
+        .values()
+        .all(|resource| Path::new(resource).is_file())
+}
+
+pub(crate) fn resource(
+    config_dir: &Path,
+    id: &str,
+    version: Option<&str>,
+    key: &str,
+) -> Option<PathBuf> {
+    let receipt = match version {
+        Some(version) => version_receipt(config_dir, id, version)?,
+        None => active_receipt(config_dir, id)?,
+    };
+    let path = PathBuf::from(receipt.resources.get(key)?);
+    path.is_file().then_some(path)
+}
+
+fn read_selection(config_dir: &Path) -> Selection {
+    read_json(&selection_path(config_dir)).unwrap_or_default()
+}
+
+fn selected(selection: &Selection, component: &CatalogComponent) -> bool {
+    if component.class == ComponentClass::Core {
+        return true;
+    }
+    selection
+        .overrides
+        .get(&component.id)
+        .copied()
+        .unwrap_or(matches!(
+            component.class,
+            ComponentClass::Core | ComponentClass::Recommended
+        ))
+}
+
+fn component<'a>(catalog: &'a Catalog, id: &str) -> Result<&'a CatalogComponent> {
+    catalog
+        .components
+        .iter()
+        .find(|component| component.id == id)
+        .with_context(|| format!("component {id:?} is not present in the signed catalog"))
+}
+
+fn provider_in_use(component: &CatalogComponent, active_providers: &BTreeSet<String>) -> bool {
+    component
+        .providers
+        .iter()
+        .any(|provider| active_providers.contains(provider))
+}
+
+fn system_executable(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let extension = if cfg!(windows) && Path::new(name).extension().is_none() {
+        ".exe"
+    } else {
+        ""
+    };
+    std::env::split_paths(&path)
+        .map(|root| root.join(format!("{name}{extension}")))
+        .find(|candidate| candidate.is_file())
+}
+
+fn parsed_probe_version(text: &str, prefix: &str) -> Option<Version> {
+    let trimmed = text.trim();
+    let value = if prefix.is_empty() {
+        trimmed.split_whitespace().last()?
+    } else {
+        trimmed.strip_prefix(prefix)?.trim()
+    };
+    component_version(value).ok()
+}
+
+fn system_receipt(catalog_version: &str, component: &CatalogComponent) -> Result<Option<Receipt>> {
+    let Some(probe) = &component.system_probe else {
+        return Ok(None);
+    };
+    for command in &probe.commands {
+        let Some(executable) = system_executable(command) else {
+            continue;
+        };
+        let output = Command::new(&executable).args(&probe.args).output();
+        let Ok(output) = output else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let Some(version) = parsed_probe_version(&text, &probe.version_prefix) else {
+            continue;
+        };
+        if version < component_version(&probe.min_version)?
+            || version >= component_version(&probe.max_version_exclusive)?
+        {
+            continue;
+        }
+        return Ok(Some(Receipt {
+            id: component.id.clone(),
+            version: version.to_string(),
+            management: "system".into(),
+            catalog_version: catalog_version.into(),
+            artifact_sha256: None,
+            installed_at: now_millis(),
+            resources: BTreeMap::from([(
+                probe.resource.clone(),
+                executable.to_string_lossy().into_owned(),
+            )]),
+        }));
+    }
+    Ok(None)
+}
+
+fn digest_hex(bytes: impl AsRef<[u8]>) -> String {
+    bytes
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 128 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok(digest_hex(digest.finalize()))
+}
+
+async fn download_artifact(config_dir: &Path, asset: &ComponentAsset) -> Result<(PathBuf, bool)> {
+    let expected = asset.sha256.to_ascii_lowercase();
+    let cache = cache_path(config_dir, &expected);
+    if cache.is_file() {
+        if sha256_file(&cache)? == expected {
+            return Ok((cache, false));
+        }
+        fs::remove_file(&cache)?;
+    }
+
+    validate_relative_resource(&asset.file)?;
+    let source = components_root(config_dir)
+        .join("bundles")
+        .join(&asset.file);
+    if !source.is_file() {
+        bail!(
+            "Offline component bundle is missing. Place {} in {} and retry installation.",
+            asset.file,
+            components_root(config_dir).join("bundles").display()
+        );
+    }
+    let parent = cache.parent().context("component cache has no parent")?;
+    fs::create_dir_all(parent)?;
+    let partial = parent.join(format!(".{}.partial", uuid::Uuid::new_v4().simple()));
+    fs::copy(&source, &partial).context("cannot read offline component bundle")?;
+    let actual = sha256_file(&partial)?;
+    if actual != expected {
+        let _ = fs::remove_file(&partial);
+        bail!("component asset SHA-256 mismatch: expected {expected}, received {actual}");
+    }
+    crate::platform::replace_file(&partial, &cache)?;
+    Ok((cache, false))
+}
+
+fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    let file = fs::File::open(archive)?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if !entry.unpack_in(destination)? {
+            bail!("component archive contains a path outside its staging root");
+        }
+    }
+    Ok(())
+}
+
+fn resolve_resources(root: &Path, asset: &ComponentAsset) -> Result<BTreeMap<String, String>> {
+    let mut resources = BTreeMap::new();
+    for (key, relative) in &asset.resources {
+        validate_relative_resource(relative)?;
+        let path = root.join(relative);
+        if !path.is_file() {
+            bail!(
+                "installed component resource {key:?} is missing: {}",
+                path.display()
+            );
+        }
+        resources.insert(key.clone(), path.to_string_lossy().into_owned());
+    }
+    Ok(resources)
+}
+
+fn health_check(asset: &ComponentAsset, resources: &BTreeMap<String, String>) -> Result<()> {
+    let Some(health) = &asset.health else {
+        return Ok(());
+    };
+    let executable = resources
+        .get(&health.resource)
+        .context("component health resource is missing")?;
+    let output = Command::new(executable)
+        .args(&health.args)
+        .output()
+        .with_context(|| format!("cannot execute component health check {executable}"))?;
+    if !output.status.success() {
+        bail!("component health check failed for {executable}");
+    }
+    if !health.contains.is_empty() {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if !text.contains(&health.contains) {
+            bail!(
+                "component health check output did not contain {:?}",
+                health.contains
+            );
+        }
+    }
+    Ok(())
+}
+
+fn persist_receipt(config_dir: &Path, receipt: &Receipt) -> Result<()> {
+    write_json(
+        &version_receipt_path(config_dir, &receipt.id, &receipt.version),
+        receipt,
+    )?;
+    write_json(&active_receipt_path(config_dir, &receipt.id), receipt)
+}
+
+async fn install_component(
+    config_dir: &Path,
+    catalog: &Catalog,
+    id: &str,
+    visited: &mut BTreeSet<String>,
+    downloaded: &mut usize,
+    reused: &mut usize,
+    activated: &mut Vec<String>,
+) -> Result<()> {
+    if !visited.insert(id.to_owned()) {
+        return Ok(());
+    }
+    let item = component(catalog, id)?;
+    if !compatible_with_core(item) {
+        bail!(
+            "component {} {} is incompatible with Developer core {}",
+            item.name,
+            item.version,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+    for dependency in &item.dependencies {
+        Box::pin(install_component(
+            config_dir, catalog, dependency, visited, downloaded, reused, activated,
+        ))
+        .await?;
+    }
+
+    if let Some(receipt) = active_receipt(config_dir, id)
+        && receipt.version == item.version
+        && resource_exists(&receipt)
+    {
+        *reused += 1;
+        return Ok(());
+    }
+
+    if let Some(receipt) = system_receipt(&catalog.catalog_version, item)? {
+        persist_receipt(config_dir, &receipt)?;
+        activated.push(id.to_owned());
+        *reused += 1;
+        return Ok(());
+    }
+
+    let asset = current_asset(item).with_context(|| {
+        format!(
+            "component {} has no Windows {} asset",
+            item.name,
+            architecture()
+        )
+    })?;
+    let (archive, was_downloaded) = download_artifact(config_dir, asset).await?;
+    if was_downloaded {
+        *downloaded += 1;
+    } else {
+        *reused += 1;
+    }
+
+    let installed = components_root(config_dir)
+        .join("installed")
+        .join(&item.id)
+        .join(&item.version);
+    if installed.exists() {
+        let resources = resolve_resources(&installed, asset)?;
+        health_check(asset, &resources)?;
+        let receipt = Receipt {
+            id: item.id.clone(),
+            version: item.version.clone(),
+            management: "developer".into(),
+            catalog_version: catalog.catalog_version.clone(),
+            artifact_sha256: Some(asset.sha256.to_ascii_lowercase()),
+            installed_at: now_millis(),
+            resources,
+        };
+        persist_receipt(config_dir, &receipt)?;
+        activated.push(id.to_owned());
+        return Ok(());
+    }
+
+    let staging = components_root(config_dir).join("staging").join(format!(
+        "{}-{}-{}",
+        item.id,
+        item.version,
+        uuid::Uuid::new_v4().simple()
+    ));
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    extract_tar_gz(&archive, &staging)?;
+    let staging_resources = resolve_resources(&staging, asset)?;
+    health_check(asset, &staging_resources)?;
+
+    let parent = installed
+        .parent()
+        .context("component install target has no parent")?;
+    fs::create_dir_all(parent)?;
+    fs::rename(&staging, &installed)
+        .with_context(|| format!("cannot activate component {} {}", item.id, item.version))?;
+    let resources = resolve_resources(&installed, asset)?;
+    let receipt = Receipt {
+        id: item.id.clone(),
+        version: item.version.clone(),
+        management: "developer".into(),
+        catalog_version: catalog.catalog_version.clone(),
+        artifact_sha256: Some(asset.sha256.to_ascii_lowercase()),
+        installed_at: now_millis(),
+        resources,
+    };
+    persist_receipt(config_dir, &receipt)?;
+    activated.push(id.to_owned());
+    Ok(())
+}
+
+fn component_source(component: &CatalogComponent) -> String {
+    if component.system_probe.is_some() {
+        "Compatible system install or verified offline bundle".into()
+    } else {
+        "Verified offline bundle".into()
+    }
+}
+
+pub(crate) fn snapshot(config_dir: &Path, active_providers: &BTreeSet<String>) -> Result<Snapshot> {
+    let catalog = match load_catalog(config_dir) {
+        Ok(catalog) => catalog,
+        Err(error) if !cfg!(windows) => {
+            let _ = error;
+            return Ok(Snapshot {
+                kind: "component_snapshot".into(),
+                supported: false,
+                catalog_version: None,
+                core_version: env!("CARGO_PKG_VERSION").into(),
+                components: Vec::new(),
+                update_count: 0,
+                recommended_selected: 0,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let selection = read_selection(config_dir);
+    let mut rows = Vec::new();
+    for item in &catalog.components {
+        let receipt = active_receipt(config_dir, &item.id)
+            .filter(resource_exists)
+            .or_else(|| {
+                system_receipt(&catalog.catalog_version, item)
+                    .ok()
+                    .flatten()
+            });
+        let compatible = compatible_with_core(item) && current_asset(item).is_some()
+            || receipt
+                .as_ref()
+                .is_some_and(|receipt| receipt.management == "system");
+        let installed_version = receipt.as_ref().map(|receipt| receipt.version.clone());
+        let update_available = receipt.as_ref().is_some_and(|receipt| {
+            receipt.management != "system"
+                && item.version != receipt.version
+        });
+        let in_use = provider_in_use(item, active_providers);
+        let status = if !compatible {
+            "incompatible"
+        } else if in_use {
+            "in_use"
+        } else if update_available {
+            "update_available"
+        } else if receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.management == "system")
+        {
+            "provided_by_system"
+        } else if receipt.is_some() {
+            "installed"
+        } else {
+            "not_installed"
+        };
+        rows.push(ComponentRow {
+            id: item.id.clone(),
+            name: item.name.clone(),
+            description: item.description.clone(),
+            class: item.class.clone(),
+            status: status.into(),
+            installed_version,
+            available_version: item.version.clone(),
+            management: receipt.as_ref().map(|receipt| receipt.management.clone()),
+            source: component_source(item),
+            update_available,
+            compatible,
+            selected: selected(&selection, item),
+            in_use,
+            dependencies: item.dependencies.clone(),
+        });
+    }
+    rows.sort_by(|left, right| {
+        let rank = |class: &ComponentClass| match class {
+            ComponentClass::Core => 0,
+            ComponentClass::Recommended => 1,
+            ComponentClass::Optional => 2,
+        };
+        rank(&left.class)
+            .cmp(&rank(&right.class))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    Ok(Snapshot {
+        kind: "component_snapshot".into(),
+        supported: true,
+        catalog_version: Some(catalog.catalog_version),
+        core_version: env!("CARGO_PKG_VERSION").into(),
+        update_count: rows.iter().filter(|row| row.update_available).count(),
+        recommended_selected: rows
+            .iter()
+            .filter(|row| row.class == ComponentClass::Recommended && row.selected)
+            .count(),
+        components: rows,
+    })
+}
+
+pub(crate) async fn mutate(
+    config_dir: &Path,
+    request: MutationRequest,
+    active_providers: &BTreeSet<String>,
+) -> Result<MutationResult> {
+    let changed: bool;
+    let mut downloaded = 0;
+    let mut reused = 0;
+    let mut activated = Vec::new();
+
+    if request.action == "refresh" {
+        let changed = refresh_catalog(config_dir).await?;
+        return Ok(MutationResult {
+            kind: "component_mutation".into(),
+            action: request.action,
+            changed,
+            downloaded,
+            reused,
+            activated,
+        });
+    }
+
+    let catalog = load_catalog(config_dir)?;
+    let mut selection = read_selection(config_dir);
+    match request.action.as_str() {
+        "select" | "deselect" => {
+            let id = request.id.as_deref().context("component id is required")?;
+            let item = component(&catalog, id)?;
+            if item.class == ComponentClass::Core && request.action == "deselect" {
+                bail!("core components cannot be deselected");
+            }
+            let value = request.action == "select";
+            changed = selected(&selection, item) != value;
+            selection.overrides.insert(id.to_owned(), value);
+            if changed {
+                write_json(&selection_path(config_dir), &selection)?;
+            }
+        }
+        "install" => {
+            let id = request.id.as_deref().context("component id is required")?;
+            let before = active_receipt(config_dir, id).map(|receipt| receipt.version);
+            install_component(
+                config_dir,
+                &catalog,
+                id,
+                &mut BTreeSet::new(),
+                &mut downloaded,
+                &mut reused,
+                &mut activated,
+            )
+            .await?;
+            let after = active_receipt(config_dir, id).map(|receipt| receipt.version);
+            changed = before != after || !activated.is_empty();
+        }
+        "install-selected" => {
+            for item in &catalog.components {
+                if selected(&selection, item) {
+                    install_component(
+                        config_dir,
+                        &catalog,
+                        &item.id,
+                        &mut BTreeSet::new(),
+                        &mut downloaded,
+                        &mut reused,
+                        &mut activated,
+                    )
+                    .await?;
+                }
+            }
+            changed = !activated.is_empty();
+        }
+        "remove" => {
+            let id = request.id.as_deref().context("component id is required")?;
+            let item = component(&catalog, id)?;
+            if item.class == ComponentClass::Core {
+                bail!("core components cannot be removed");
+            }
+            if provider_in_use(item, active_providers) {
+                bail!("component is in use by active work; close that work before removal");
+            }
+            let active = active_receipt_path(config_dir, id);
+            let installed = components_root(config_dir).join("installed").join(id);
+            let receipts = components_root(config_dir).join("receipts").join(id);
+            changed = active.exists() || installed.exists() || receipts.exists();
+            if active.exists() {
+                fs::remove_file(active)?;
+            }
+            if installed.exists() {
+                fs::remove_dir_all(installed)?;
+            }
+            if receipts.exists() {
+                fs::remove_dir_all(receipts)?;
+            }
+        }
+        other => bail!("unsupported component action {other:?}"),
+    }
+
+    Ok(MutationResult {
+        kind: "component_mutation".into(),
+        action: request.action,
+        changed,
+        downloaded,
+        reused,
+        activated,
+    })
+}
+
+pub(crate) fn write_activation(
+    config_dir: &Path,
+    server: &str,
+    resources: BTreeMap<String, PathBuf>,
+) -> Result<String> {
+    validate_id(server, "activation server")?;
+    let activation = Activation {
+        schema: 1,
+        server: server.into(),
+        resources: resources
+            .into_iter()
+            .map(|(key, value)| (key, value.to_string_lossy().into_owned()))
+            .collect(),
+    };
+    let bytes = serde_json::to_vec(&activation)?;
+    let digest = digest_hex(Sha256::digest(&bytes));
+    let path = activation_path(config_dir, &digest);
+    if !path.is_file() {
+        write_json(&path, &activation)?;
+    }
+    Ok(digest)
+}
+
+pub(crate) fn read_activation(config_dir: &Path, digest: &str) -> Result<Activation> {
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("component activation digest is invalid");
+    }
+    let activation: Activation = read_json(&activation_path(config_dir, digest))?;
+    let bytes = serde_json::to_vec(&activation)?;
+    let actual = digest_hex(Sha256::digest(&bytes));
+    if actual != digest.to_ascii_lowercase() {
+        bail!("component activation receipt digest does not match its content");
+    }
+    for path in activation.resources.values() {
+        if !Path::new(path).is_file() {
+            bail!("component activation resource is missing: {path}");
+        }
+    }
+    Ok(activation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+
+    fn signed_catalog(catalog: &Catalog) -> (Vec<u8>, Vec<u8>) {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+            .unwrap();
+        let payload = serde_json::to_vec(catalog).unwrap();
+        let signature = key.sign(&rng, &payload).unwrap();
+        let envelope = SignedCatalog {
+            schema: 1,
+            algorithm: CATALOG_ALGORITHM.into(),
+            payload: base64::engine::general_purpose::STANDARD.encode(&payload),
+            signature: base64::engine::general_purpose::STANDARD.encode(signature.as_ref()),
+        };
+        (
+            serde_json::to_vec(&envelope).unwrap(),
+            key.public_key().as_ref().to_vec(),
+        )
+    }
+
+    fn fixture_catalog(version: &str) -> Catalog {
+        Catalog {
+            schema: 1,
+            catalog_version: "1.0.0".into(),
+            core_min: "0.1.0".into(),
+            core_max_exclusive: "99.0.0".into(),
+            components: vec![
+                CatalogComponent {
+                    id: "node-runtime".into(),
+                    name: "Node runtime".into(),
+                    description: "Shared runtime".into(),
+                    class: ComponentClass::Recommended,
+                    version: version.into(),
+                    dependencies: vec![],
+                    providers: vec![],
+                    core_min: "0.1.0".into(),
+                    core_max_exclusive: "99.0.0".into(),
+                    assets: vec![ComponentAsset {
+                        os: "windows".into(),
+                        arch: architecture().into(),
+                        file: "node.tar.gz".into(),
+                        sha256: "0".repeat(64),
+                        signature: Some("catalog:ecdsa-p256-sha256-p1363".into()),
+                        archive: "tar.gz".into(),
+                        resources: BTreeMap::from([("node".into(), "node.exe".into())]),
+                        health: None,
+                    }],
+                    system_probe: None,
+                },
+                CatalogComponent {
+                    id: "gitnexus".into(),
+                    name: "GitNexus".into(),
+                    description: "Repository graph".into(),
+                    class: ComponentClass::Optional,
+                    version: version.into(),
+                    dependencies: vec!["node-runtime".into()],
+                    providers: vec!["gitnexus".into()],
+                    core_min: "0.1.0".into(),
+                    core_max_exclusive: "99.0.0".into(),
+                    assets: vec![],
+                    system_probe: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn signed_catalog_rejects_tampering_and_keeps_recommended_selection_deselectable() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-components-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let catalog = fixture_catalog("1.0.0");
+        let (bytes, public_key) = signed_catalog(&catalog);
+        let verified = verify_catalog_bytes(&bytes, &public_key).unwrap();
+        assert_eq!(verified.catalog_version, "1.0.0");
+
+        let mut tampered: SignedCatalog = serde_json::from_slice(&bytes).unwrap();
+        let mut payload = base64::engine::general_purpose::STANDARD
+            .decode(&tampered.payload)
+            .unwrap();
+        payload.push(b' ');
+        tampered.payload = base64::engine::general_purpose::STANDARD.encode(payload);
+        assert!(
+            verify_catalog_bytes(&serde_json::to_vec(&tampered).unwrap(), &public_key).is_err()
+        );
+
+        let mut selection = Selection::default();
+        let recommended = &catalog.components[0];
+        assert!(selected(&selection, recommended));
+        selection.overrides.insert(recommended.id.clone(), false);
+        assert!(!selected(&selection, recommended));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn signed_catalog_accepts_local_files_and_rejects_remote_or_traversal_sources() {
+        let mut catalog = fixture_catalog("1.0.0");
+        validate_catalog(&catalog).unwrap();
+        for file in [
+            "https://example.com/tool.tar.gz",
+            "../tool.tar.gz",
+            "C:\\tool.tar.gz",
+        ] {
+            catalog.components[0].assets[0].file = file.into();
+            assert!(validate_catalog(&catalog).is_err(), "accepted {file}");
+        }
+    }
+
+    #[test]
+    fn required_components_cannot_be_opted_out_by_legacy_selection() {
+        let mut core = fixture_catalog("1.0.0").components.remove(0);
+        core.class = ComponentClass::Core;
+        let mut selection = Selection::default();
+        selection.overrides.insert(core.id.clone(), false);
+        assert!(selected(&selection, &core));
+        core.class = ComponentClass::Recommended;
+        assert!(!selected(&selection, &core));
+    }
+
+    #[test]
+    fn activation_digest_freezes_exact_dependency_paths_across_updates() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-activation-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let old = root.join("node-1.exe");
+        let new = root.join("node-2.exe");
+        fs::write(&old, b"old").unwrap();
+        fs::write(&new, b"new").unwrap();
+
+        let first = write_activation(
+            &root,
+            "gitnexus",
+            BTreeMap::from([("node".into(), old.clone())]),
+        )
+        .unwrap();
+        let second = write_activation(
+            &root,
+            "gitnexus",
+            BTreeMap::from([("node".into(), new.clone())]),
+        )
+        .unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            read_activation(&root, &first).unwrap().resources["node"],
+            old.to_string_lossy()
+        );
+        assert_eq!(
+            read_activation(&root, &second).unwrap().resources["node"],
+            new.to_string_lossy()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cache_identity_reuse_is_exact_sha_not_latest() {
+        let root =
+            std::env::temp_dir().join(format!("developer-cache-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        let bytes = b"exact component bytes";
+        let sha = digest_hex(Sha256::digest(bytes));
+        let cache = cache_path(&root, &sha);
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        fs::write(&cache, bytes).unwrap();
+        assert_eq!(sha256_file(&cache).unwrap(), sha);
+        assert_ne!(sha256_file(&cache).unwrap(), "f".repeat(64));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn offline_bundle_is_verified_and_reused_without_network() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-offline-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let bundles = components_root(&root).join("bundles");
+        fs::create_dir_all(&bundles).unwrap();
+        let bytes = b"verified offline component";
+        let asset = ComponentAsset {
+            os: "windows".into(),
+            arch: architecture().into(),
+            file: "tool.tar.gz".into(),
+            sha256: digest_hex(Sha256::digest(bytes)),
+            signature: Some("catalog:ecdsa-p256-sha256-p1363".into()),
+            archive: "tar.gz".into(),
+            resources: BTreeMap::new(),
+            health: None,
+        };
+        assert!(
+            download_artifact(&root, &asset)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Offline component bundle is missing")
+        );
+        fs::write(bundles.join(&asset.file), b"tampered").unwrap();
+        assert!(
+            download_artifact(&root, &asset)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("SHA-256 mismatch")
+        );
+        fs::write(bundles.join(&asset.file), bytes).unwrap();
+        let (first, network) = download_artifact(&root, &asset).await.unwrap();
+        assert!(!network);
+        fs::remove_file(bundles.join(&asset.file)).unwrap();
+        let (second, network) = download_artifact(&root, &asset).await.unwrap();
+        assert!(!network);
+        assert_eq!(first, second);
+        assert_eq!(sha256_file(&second).unwrap(), asset.sha256);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn cached_tool_component(root: &Path, version: &str, content: &[u8]) -> Catalog {
+        let source = root.join(format!("source-{version}"));
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("tool.exe"), content).unwrap();
+        let archive = root.join(format!("{version}.tar.gz"));
+        let file = fs::File::create(&archive).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut archive_builder = tar::Builder::new(encoder);
+        archive_builder.append_dir_all(".", &source).unwrap();
+        let encoder = archive_builder.into_inner().unwrap();
+        encoder.finish().unwrap();
+        let sha = sha256_file(&archive).unwrap();
+        let cache = cache_path(root, &sha);
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        fs::copy(&archive, &cache).unwrap();
+
+        Catalog {
+            schema: 1,
+            catalog_version: version.into(),
+            core_min: "0.1.0".into(),
+            core_max_exclusive: "99.0.0".into(),
+            components: vec![CatalogComponent {
+                id: "fixture-tool".into(),
+                name: "Fixture tool".into(),
+                description: "Side-by-side activation fixture".into(),
+                class: ComponentClass::Optional,
+                version: version.into(),
+                dependencies: Vec::new(),
+                providers: vec!["fixture".into()],
+                core_min: "0.1.0".into(),
+                core_max_exclusive: "99.0.0".into(),
+                assets: vec![ComponentAsset {
+                    os: "windows".into(),
+                    arch: architecture().into(),
+                    file: "fixture.tar.gz".into(),
+                    sha256: sha,
+                    signature: Some("catalog:ecdsa-p256-sha256-p1363".into()),
+                    archive: "tar.gz".into(),
+                    resources: BTreeMap::from([("exe".into(), "tool.exe".into())]),
+                    health: None,
+                }],
+                system_probe: None,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn update_stages_side_by_side_and_old_activation_keeps_old_bytes() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-side-by-side-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let first_catalog = cached_tool_component(&root, "1.0.0", b"version-one");
+        let mut downloaded = 0;
+        let mut reused = 0;
+        let mut activated = Vec::new();
+        install_component(
+            &root,
+            &first_catalog,
+            "fixture-tool",
+            &mut BTreeSet::new(),
+            &mut downloaded,
+            &mut reused,
+            &mut activated,
+        )
+        .await
+        .unwrap();
+        let first_path = resource(&root, "fixture-tool", None, "exe").unwrap();
+        let first_activation = write_activation(
+            &root,
+            "fixture",
+            BTreeMap::from([("exe".into(), first_path.clone())]),
+        )
+        .unwrap();
+
+        let second_catalog = cached_tool_component(&root, "1.1.0", b"version-two");
+        install_component(
+            &root,
+            &second_catalog,
+            "fixture-tool",
+            &mut BTreeSet::new(),
+            &mut downloaded,
+            &mut reused,
+            &mut activated,
+        )
+        .await
+        .unwrap();
+        let second_path = resource(&root, "fixture-tool", None, "exe").unwrap();
+        let second_activation = write_activation(
+            &root,
+            "fixture",
+            BTreeMap::from([("exe".into(), second_path.clone())]),
+        )
+        .unwrap();
+
+        assert_ne!(first_path, second_path);
+        assert_ne!(first_activation, second_activation);
+        assert_eq!(fs::read(&first_path).unwrap(), b"version-one");
+        assert_eq!(fs::read(&second_path).unwrap(), b"version-two");
+        assert_eq!(
+            read_activation(&root, &first_activation).unwrap().resources["exe"],
+            first_path.to_string_lossy()
+        );
+        assert_eq!(
+            read_activation(&root, &second_activation)
+                .unwrap()
+                .resources["exe"],
+            second_path.to_string_lossy()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

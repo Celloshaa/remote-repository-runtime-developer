@@ -1,0 +1,1443 @@
+import { createStore } from 'solid-js/store';
+import { ActivityRequestError, observeActivity, readActivity, writeActivityEnabled, deleteActivity, type ActivityObserver, type ActivitySnapshot } from '../api/activity';
+import type { ActivityConnection } from '../features/activity/model';
+import { readPlan, type PlanSnapshot } from '../api/plan';
+import { callTool } from '../api/mcp';
+import type { ContentBlock, ToolFailure, ToolOutcome } from '../api/mcp';
+import { readRunners } from '../api/runners';
+import type { BrowserRunner } from '../api/runners';
+import { managedPath } from './environment';
+import { modelConnectivityReady } from './manageSurface';
+import { handoffWorkspace, SourceUnavailable, type HandoffResult } from '../features/workspace/handoff';
+import { readConnectionHealth, type ConnectionHealthSnapshot } from '../api/connection';
+import { readNetworkSettings, testNetwork, type NetworkSnapshot, type NetworkTestResult } from '../api/network';
+import { mutateCapability, readCapabilities, type OwnerCapabilityOperation } from '../api/capabilities';
+import {
+  mutateComponent,
+  readComponents,
+  type ComponentAction,
+  type ComponentMutation,
+  type ComponentSnapshot,
+} from '../api/components';
+import {
+  readOnboarding,
+  updateOnboarding,
+  type OnboardingMutation,
+  type OnboardingState,
+} from '../api/onboarding';
+import { readOwnerProjects, writeProjectVisibility, type OwnerActiveSession } from '../api/projects';
+import { deleteOwnerLearning, readOwnerLearnings, writeOwnerLearning } from '../api/learnings';
+import {
+  readExecutionEnvironment,
+  runWslProviderAction,
+  writeExecutionEnvironment,
+  type ExecutionEnvironmentSnapshot,
+  type ExecutionTargetConfig,
+  type ProviderActionResponse,
+  type WslProviderAction,
+} from '../api/execution';
+import type {
+  GetLogsOutput,
+  JsonObject,
+  ManageExecutionOutput,
+  ManageExecutionOutputJobsJobsItem,
+  ManageProjectsInput,
+  ManageProjectsOutput,
+  ManageProjectsOutputRepositorySyncStatus,
+  ManageProjectsOutputProjectListBrowser,
+  ManageProjectsOutputProjectListProjectsItem,
+  StartSessionOutput,
+  OwnerCapabilitiesResponse,
+  OwnerCapabilityMutationResponse,
+} from '../types/contract';
+
+export interface DeveloperLearning {
+  id: string;
+  scope: string;
+  content: string;
+  tags: string[];
+  updated_at: number;
+}
+
+export interface LearningList {
+  kind: 'learning_list';
+  learnings: DeveloperLearning[];
+}
+
+export interface LearningWrite {
+  id?: string;
+  scope: string;
+  content: string;
+  tags: string[];
+}
+
+export interface AppState {
+  workspacePath: string | null;
+  view: string;
+  selectedRunner: string | null;
+  runners: BrowserRunner[];
+  runnersLoaded: boolean;
+  busy: boolean;
+  credentialsOpen: boolean;
+  credentialsVersion: number;
+  error: string | null;
+  notice: string | null;
+  projects: ManageProjectsOutputProjectListProjectsItem[] | null;
+  browser: ManageProjectsOutputProjectListBrowser | null;
+  repositoryRoot: string | null;
+  githubCredentialConfigured: boolean;
+  activeRepository: string | null;
+  activeSessions: OwnerActiveSession[];
+  repository: StartSessionOutput | null;
+  workspaceSyncStatus: ManageProjectsOutputRepositorySyncStatus | null;
+  handoff: (Omit<HandoffResult, 'state'> & { state: HandoffResult['state'] | 'synchronizing' }) | null;
+  capabilities: OwnerCapabilitiesResponse | null;
+  capabilitiesConnection: 'idle' | 'loading' | 'ready' | 'mutating';
+  capabilitiesError: string | null;
+  capabilitiesMutation: OwnerCapabilityMutationResponse | null;
+  components: ComponentSnapshot | null;
+  componentsConnection: 'idle' | 'loading' | 'ready' | 'mutating';
+  componentsError: string | null;
+  componentsMutation: ComponentMutation | null;
+  onboarding: OnboardingState | null;
+  onboardingConnection: 'idle' | 'loading' | 'ready' | 'mutating';
+  onboardingError: string | null;
+  executionEnvironment: ExecutionEnvironmentSnapshot | null;
+  executionEnvironmentConnection: 'idle' | 'loading' | 'ready' | 'mutating';
+  executionEnvironmentError: string | null;
+  executionEnvironmentAction: ProviderActionResponse | null;
+  connectionHealth: ConnectionHealthSnapshot | null;
+  connectionHealthConnection: 'idle' | 'loading' | 'ready';
+  connectionHealthError: string | null;
+  connectionHealthCheckedAt: number | null;
+  networkSettings: NetworkSnapshot | null;
+  networkConnection: 'idle' | 'loading' | 'ready' | 'testing';
+  networkError: string | null;
+  networkTest: NetworkTestResult | null;
+  logs: GetLogsOutput | null;
+  learnings: LearningList | null;
+  plan: PlanSnapshot | null;
+  planProject: string | null;
+  planDocument: string;
+  planConnection: 'idle' | 'loading' | 'live' | 'history' | 'paused';
+  planError: string | null;
+  executions: ManageExecutionOutputJobsJobsItem[];
+  activity: ActivitySnapshot | null;
+  activityConnection: ActivityConnection;
+  activityError: string | null;
+  activityTask: string;
+  activitySession: string | null;
+  executionOutput: { jobId: string; text: string; done: boolean } | null;
+}
+
+function toArgs(value: object): JsonObject {
+  return value as JsonObject;
+}
+
+export function createAppStore() {
+  const [state, setState] = createStore<AppState>({
+    workspacePath: null,
+    view: 'home',
+    selectedRunner: null,
+    runners: [],
+    runnersLoaded: false,
+    busy: false,
+    credentialsOpen: false,
+    credentialsVersion: 0,
+    error: null,
+    notice: null,
+    projects: null,
+    browser: null,
+    repositoryRoot: null,
+    githubCredentialConfigured: false,
+    activeRepository: null,
+    activeSessions: [],
+    repository: null,
+    workspaceSyncStatus: null,
+    handoff: null,
+    capabilities: null,
+    capabilitiesConnection: 'idle',
+    capabilitiesError: null,
+    capabilitiesMutation: null,
+    components: null,
+    componentsConnection: 'idle',
+    componentsError: null,
+    componentsMutation: null,
+    onboarding: null,
+    onboardingConnection: 'idle',
+    onboardingError: null,
+    executionEnvironment: null,
+    executionEnvironmentConnection: 'idle',
+    executionEnvironmentError: null,
+    executionEnvironmentAction: null,
+    connectionHealth: null,
+    connectionHealthConnection: 'idle',
+    connectionHealthError: null,
+    connectionHealthCheckedAt: null,
+    networkSettings: null,
+    networkConnection: 'idle',
+    networkError: null,
+    networkTest: null,
+    logs: null,
+    learnings: null,
+    plan: null,
+    planProject: null,
+    planDocument: 'current',
+    planConnection: 'idle',
+    planError: null,
+    executions: [],
+    executionOutput: null,
+    activity: null, activityConnection: 'loading', activityError: null, activityTask: '', activitySession: null,
+  });
+
+  let capabilitiesGeneration = 0;
+  let componentsGeneration = 0;
+
+  function clearRepositoryViews(): void {
+    capabilitiesGeneration += 1;
+    setState({
+      plan: null,
+      executions: [],
+      executionOutput: null,
+      activity: null, activityConnection: 'loading', activityError: null, activityTask: '', activitySession: null,
+    });
+  }
+
+  const workspaceProject = () => state.projects?.find(project => project.working_dirs.includes(state.workspacePath ?? ''));
+  const workspaceLease = () => state.repository?.repository === state.workspacePath ? state.repository : null;
+  let restoredUrl = '';
+
+  function navigate(view: string, repository = state.workspacePath, push = true, context: Record<string, string> = {}): void {
+    const previousView = state.view;
+    const scoped = ['overview', 'plan', 'activity', 'executions', 'repository-settings'].includes(view);
+    // Repository selection is persistent UI context, not a runtime-open ceremony.
+    // Callers may pass explicit null only when the context truly must be cleared.
+    const path = repository;
+    if (view !== 'activity' || path !== state.workspacePath) stopActivityObservation();
+    if (path !== state.workspacePath) {
+      stopPlanObservation();
+      clearRepositoryViews();
+      setState({ planProject: null, planDocument: 'current' });
+    }
+    if (push) {
+      const params = new URLSearchParams({ runner: state.selectedRunner ?? '', view });
+      if (path) params.set('repository', path);
+      for (const [key,value] of Object.entries(context)) if (value) params.set(key,value);
+      if (view === 'activity' && !Object.hasOwn(context, 'task') && state.activityTask) params.set('task', state.activityTask);
+      if (view === 'activity' && !Object.hasOwn(context, 'session') && state.activitySession) params.set('session', state.activitySession);
+      history.pushState(null, '', '#workspace?' + params.toString());
+      restoredUrl = location.href;
+    }
+    // Publish URL before mounting a view: its initial exact selection reads this authority.
+    setState({ workspacePath: path, view, error: null, notice: null });
+    if (scoped && !workspaceProject()) {
+      setState({ error: 'This repository is not registered on the selected Runner.' });
+      return;
+    }
+    if (view === 'activity') {
+      const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
+      const session = params.get('session');
+      setState({ activityTask: params.get('task') ?? '' });
+      if (!activityObserver || previousView !== 'activity' || session !== state.activitySession) void loadActivity(session);
+      if (state.plan?.project !== workspaceProject()?.name || state.plan?.selected !== 'current' || state.planConnection !== 'live') void loadPlan(workspaceProject()?.name, 'current', true);
+    }
+    if (view === 'plan') {
+      const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
+      void loadPlan(workspaceProject()?.name, params.get('plan') ?? 'current', true, params.get('task') ?? undefined);
+    }
+    if (view === 'executions' && workspaceLease()) void loadExecutions();
+    if (view === 'learnings') void loadLearnings();
+    if (view === 'capabilities' || view === 'activity') void loadCapabilities();
+    if (view === 'home') {
+      void listProjects();
+      void loadComponents();
+      void loadOnboarding();
+    }
+    if (view === 'home' || view === 'settings' || view === 'overview' || view === 'repository-settings') void loadExecutionEnvironment();
+    if (view === 'home' || view === 'connection' || view === 'help' || view === 'settings' || view === 'overview' || view === 'deployment') void loadConnectionHealth();
+    if (view === 'settings') {
+      void loadNetworkSettings();
+      void loadComponents();
+    }
+    if (view === 'help' || view === 'deployment') void getLogs();
+  }
+
+  function restoreNavigation(): void {
+    if (restoredUrl === location.href) return;
+    const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
+    const requestedRunner = params.get('runner');
+    if (requestedRunner && requestedRunner !== state.selectedRunner) {
+      if (state.busy) {
+        setState({ error: 'Wait for the current request before changing Runner.' });
+        return;
+      }
+      // Use the normal Runner transition; no hidden fallback to another machine.
+      if (!state.runners.some(runner => runner.slug === requestedRunner)) {
+        navigate('repositories', null, false);
+        setState({ error: 'The linked Runner is not registered.' });
+        return;
+      }
+      if (state.repository) {
+        setState({ error: 'Close this tab\'s repository lease before navigating to another Runner.' });
+        return;
+      }
+      clearRunnerContext();
+      setState({ selectedRunner: requestedRunner });
+      void listProjects().then(() => restoreNavigation());
+      return;
+    }
+    // Preserve existing #plan links using the authoritative registered project paths.
+    const oldProject = state.projects?.find(project => project.name === params.get('project'));
+    const path = params.get('repository') ?? oldProject?.working_dirs[0] ?? null;
+    const view = params.get('view') ?? (location.hash.startsWith('#plan') ? 'plan' : 'home');
+    restoredUrl = location.href;
+    navigate(['home','repositories','connection','settings','help','usage','deployment','overview','plan','activity','executions','repository-settings','learnings','capabilities'].includes(view) ? view : 'home', path, false);
+  }
+
+  function clearRunnerContext(): void {
+    stopActivityObservation();
+    componentsGeneration += 1;
+    setState({
+      credentialsOpen: false,
+      projects: null,
+      browser: null,
+      repositoryRoot: null,
+      githubCredentialConfigured: false,
+      activeRepository: null,
+      activeSessions: [],
+      repository: null,
+      workspaceSyncStatus: null,
+      handoff: null,
+      workspacePath: null,
+      logs: null,
+      learnings: null,
+      capabilities: null,
+      capabilitiesConnection: 'idle',
+      capabilitiesError: null,
+      capabilitiesMutation: null,
+      components: null,
+      componentsConnection: 'idle',
+      componentsError: null,
+      componentsMutation: null,
+      onboarding: null,
+      onboardingConnection: 'idle',
+      onboardingError: null,
+      executionEnvironment: null,
+      executionEnvironmentConnection: 'idle',
+      executionEnvironmentError: null,
+      executionEnvironmentAction: null,
+      connectionHealth: null,
+      connectionHealthConnection: 'idle',
+      connectionHealthError: null,
+      connectionHealthCheckedAt: null,
+      networkSettings: null,
+      networkConnection: 'idle',
+      networkError: null,
+      networkTest: null,
+    });
+    stopPlanObservation();
+    setState({ planProject: null });
+    clearRepositoryViews();
+  }
+
+  async function request<T>(
+    name: string,
+    args: JsonObject,
+    lease: string | undefined,
+    apply: (structured: T | undefined, content: ContentBlock[]) => void,
+    applyFailure?: (failure: ToolFailure) => void,
+  ): Promise<boolean> {
+    if (state.handoff?.state === 'synchronizing') {
+      setState({ error: 'Wait for workspace handoff before starting another request.' });
+      return false;
+    }
+    const slug = state.selectedRunner;
+    const context = state.workspacePath;
+    if (!slug) {
+      setState({ error: 'Select a Runner first.' });
+      return false;
+    }
+
+    setState({ busy: true, error: null, notice: null });
+    let outcome: ToolOutcome<T>;
+    try {
+      outcome = await callTool<T>(managedPath(slug), name, args, { sessionRef: lease });
+    } catch (cause) {
+      if (slug !== state.selectedRunner || (name === 'call_session_tool' && context !== state.workspacePath)) {
+        setState({ busy: false });
+        return false;
+      }
+      setState({
+        busy: false,
+        error: cause instanceof Error ? cause.message : 'request failed',
+      });
+      return false;
+    }
+
+    setState({ busy: false });
+    if (slug !== state.selectedRunner || (name === 'call_session_tool' && context !== state.workspacePath)) return false;
+    if (outcome.kind === 'ok') {
+      apply(outcome.structured, outcome.content);
+      return true;
+    }
+    if (outcome.kind === 'error') {
+      setState({ busy: false });
+      if (applyFailure) applyFailure(outcome);
+      else setState({ error: `${outcome.code}: ${outcome.message}` });
+      return false;
+    }
+    setState({
+      busy: false,
+      error: `transport ${outcome.status}/${outcome.code}: ${outcome.message}`,
+    });
+    return false;
+  }
+
+  async function invoke<T>(
+    tool: string,
+    arguments_: JsonObject,
+    apply: (structured: T | undefined, content: ContentBlock[]) => void,
+  ): Promise<boolean> {
+    const lease = workspaceLease()?.session_ref;
+    if (!lease) {
+      setState({ error: 'Open a workspace first.' });
+      return false;
+    }
+    return request<T>(
+      'call_session_tool',
+      toArgs({ session_ref: lease, tool, arguments: arguments_ }),
+      lease,
+      apply,
+    );
+  }
+
+  async function loadRunners(): Promise<boolean> {
+    setState({ busy: true, error: null });
+    let outcome;
+    try { outcome = await readRunners(); }
+    catch (cause) {
+      setState({ busy: false, runnersLoaded: true, error: cause instanceof Error ? cause.message : 'Runner discovery failed' });
+      return false;
+    }
+    if (outcome.kind === 'error') {
+      setState({ busy: false, runnersLoaded: true, error: outcome.error });
+      return false;
+    }
+
+    const current = state.selectedRunner ?? new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('runner');
+    const selectedRunner =
+      current && outcome.runners.some((runner) => runner.slug === current)
+        ? current
+        : outcome.runners[0]?.slug ?? null;
+    if (selectedRunner !== current) clearRunnerContext();
+    setState({
+      busy: false,
+      runners: outcome.runners,
+      selectedRunner,
+      runnersLoaded: true,
+    });
+    if (selectedRunner) {
+      await Promise.all([
+        listProjects(),
+        loadOnboarding(),
+        loadConnectionHealth(true),
+      ]);
+      restoreNavigation();
+    }
+    return true;
+  }
+
+  async function selectRunner(slug: string): Promise<boolean> {
+    if (state.busy || state.handoff?.state === 'synchronizing') {
+      setState({ error: 'Wait for the current request before changing Runner.' });
+      return false;
+    }
+    if (state.repository) {
+      setState({ error: 'Close this tab\'s repository lease before selecting another Runner.' });
+      return false;
+    }
+    if (!state.runners.some((runner) => runner.slug === slug)) {
+      setState({ error: `Runner ${slug} is not registered.` });
+      return false;
+    }
+    if (slug === state.selectedRunner) return true;
+    clearRunnerContext();
+    setState({ selectedRunner: slug, error: null, notice: `Selected ${slug} in this tab.` });
+    navigate(['home', 'settings', 'connection', 'help', 'deployment', 'usage', 'repositories', 'learnings', 'capabilities'].includes(state.view) ? state.view : 'home', null);
+    const [projectsLoaded, onboardingLoaded] = await Promise.all([
+      listProjects(),
+      loadOnboarding(),
+      loadConnectionHealth(true),
+    ]);
+    return projectsLoaded && onboardingLoaded;
+  }
+
+  function projectsCall(input: ManageProjectsInput): Promise<boolean> {
+    return request<ManageProjectsOutput>(
+      'manage_projects',
+      toArgs(input),
+      undefined,
+      (structured) => {
+        if (structured?.kind === 'project_list') {
+          setState({
+            projects: structured.projects,
+            browser: structured.browser ?? null,
+          });
+        }
+      },
+    );
+  }
+
+  async function loadConnectionHealth(background = false): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.connectionHealthConnection === 'loading') return false;
+    if (!background || state.connectionHealthConnection !== 'ready') {
+      setState({ connectionHealthConnection: 'loading' });
+    }
+    try {
+      const health = await readConnectionHealth(runner);
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        connectionHealth: health,
+        connectionHealthConnection: 'ready',
+        connectionHealthError: null,
+        connectionHealthCheckedAt: Date.now(),
+      });
+      return true;
+    } catch (cause) {
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        connectionHealthConnection: state.connectionHealth ? 'ready' : 'idle',
+        connectionHealthError: cause instanceof Error ? cause.message : 'Connection health unavailable.',
+        connectionHealthCheckedAt: Date.now(),
+      });
+      return false;
+    }
+  }
+
+  async function loadNetworkSettings(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.networkConnection === 'loading') return false;
+    setState({ networkConnection: 'loading', networkError: null });
+    try {
+      const snapshot = await readNetworkSettings(runner);
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        networkSettings: snapshot,
+        networkConnection: 'ready',
+        networkError: null,
+      });
+      return true;
+    } catch (cause) {
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        networkSettings: null,
+        networkConnection: 'idle',
+        networkError: cause instanceof Error ? cause.message : 'Network settings unavailable.',
+      });
+      return false;
+    }
+  }
+
+  async function runNetworkTest(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.networkConnection === 'testing') return false;
+    setState({ networkConnection: 'testing', networkError: null, networkTest: null });
+    try {
+      const result = await testNetwork(runner);
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        networkTest: result,
+        networkConnection: 'ready',
+        networkError: null,
+      });
+      return true;
+    } catch (cause) {
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        networkConnection: 'ready',
+        networkError: cause instanceof Error ? cause.message : 'Network diagnostic unavailable.',
+      });
+      return false;
+    }
+  }
+
+  async function listProjects(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner) return false;
+    try {
+      const structured = await readOwnerProjects(runner);
+      setState({
+        projects: structured.projects,
+        browser: structured.browser ?? null,
+        repositoryRoot: structured.repository_root ?? null,
+        githubCredentialConfigured: structured.github_credential_configured,
+        activeRepository: structured.active_repository ?? null,
+        activeSessions: structured.active_sessions,
+        error: null,
+      });
+      return true;
+    } catch (cause) {
+      setState({ error: cause instanceof Error ? cause.message : 'Repository directory unavailable.' });
+      return false;
+    }
+  }
+
+  async function setProjectVisibility(project: string, visible: boolean): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.busy) return false;
+    setState({ busy: true, error: null, notice: null });
+    try {
+      await writeProjectVisibility(runner, project, visible);
+      setState({
+        busy: false,
+        notice: visible
+          ? `${project} is visible to model repository discovery again.`
+          : `${project} is hidden from model repository discovery. Files and registration were preserved.`,
+      });
+      await listProjects();
+      return true;
+    } catch (cause) {
+      setState({
+        busy: false,
+        error: cause instanceof Error ? cause.message : 'Repository visibility change failed.',
+      });
+      return false;
+    }
+  }
+
+  async function refreshProjects(): Promise<void> {
+    if (await listProjects()) navigate(state.view, state.workspacePath, false);
+  }
+
+  async function projectsMutation(
+    input: ManageProjectsInput,
+    notice: string,
+  ): Promise<boolean> {
+    if (!(await projectsCall(input))) return false;
+    if (!(await listProjects())) return false;
+    setState({ notice, error: null });
+    return true;
+  }
+
+  function createProject(project: string, workingDirs: string[]): Promise<boolean> {
+    return projectsMutation(
+      { action: 'create', project, working_dirs: workingDirs },
+      `Registered ${project}.`,
+    );
+  }
+
+  function deleteProject(project: string): Promise<boolean> {
+    return projectsMutation(
+      { action: 'delete', project },
+      `Removed ${project}.`,
+    );
+  }
+
+  async function handoffTool<T>(runner: string, name: string, args: object, sessionRef?: string): Promise<T> {
+    let outcome: ToolOutcome<T>;
+    try { outcome = await callTool<T>(managedPath(runner), name, toArgs(args), { sessionRef }); }
+    catch (cause) {
+      if (cause instanceof TypeError) throw new SourceUnavailable(`Runner ${runner} is unavailable.`);
+      throw cause;
+    }
+    if (outcome.kind === 'ok' && outcome.structured) return outcome.structured;
+    if ((outcome.kind === 'transport' && outcome.status >= 500) || (outcome.kind === 'error' && outcome.code === 'RunnerUnreachable')) {
+      throw new SourceUnavailable(`Runner ${runner} is unavailable.`);
+    }
+    throw new Error(outcome.kind === 'ok' ? 'Runner returned no handoff result.' : outcome.message);
+  }
+
+  async function readWorkspaceSyncStatus(): Promise<void> {
+    const runner = state.selectedRunner;
+    const session = state.repository;
+    if (!runner || !session) return;
+    try {
+      const status = await handoffTool<ManageProjectsOutputRepositorySyncStatus>(runner, 'manage_projects', { action: 'repository_sync_status', project: session.project });
+      if (state.repository?.session_ref === session.session_ref && state.selectedRunner === runner) setState({ workspaceSyncStatus: status });
+    } catch { /* Missing evidence blocks source-unverified continuation; ordinary work remains available. */ }
+  }
+
+  async function switchWorkspaceMachine(target: string, allowSourceUnverified = false): Promise<boolean> {
+    const source = state.selectedRunner;
+    const session = state.repository;
+    if (state.busy || state.handoff?.state === 'synchronizing' || !source || !session) return false;
+    if (!state.runners.some(runner => runner.slug === target)) {
+      setState({ error: 'Target machine is not registered.' });
+      return false;
+    }
+    setState({ busy: true, error: null, handoff: null });
+    const inspect = (runner: string, selector: { project: string } | { github_repository: string }) =>
+      handoffTool<ManageProjectsOutputRepositorySyncStatus>(runner, 'manage_projects', { action: 'repository_sync_status', ...selector });
+    const result = await handoffWorkspace({ source, target, project: session.project, cachedIdentity: state.workspaceSyncStatus, allowSourceUnverified }, {
+      inspect,
+      fetch: async (runner, project) => { await handoffTool(runner, 'manage_projects', { action: 'fetch_repository', project }); },
+      clone: (runner, github_repository) => handoffTool<{ project: string }>(runner, 'manage_projects', { action: 'clone_repository', github_repository }),
+      pull: async (runner, project) => { await handoffTool(runner, 'manage_projects', { action: 'pull_repository', project }); },
+      closeSource: async () => {
+        await handoffTool(source, 'end_session', { session_ref: session.session_ref }, session.session_ref);
+        setState({ repository: null, activeRepository: null, workspaceSyncStatus: null });
+      },
+      openTarget: (runner, project) => handoffTool<StartSessionOutput>(runner, 'start_session', { project }),
+      progress: reason => setState({ handoff: { state: 'synchronizing', reason, sourceUnverified: allowSourceUnverified } }),
+    });
+    if (result.state === 'ready' && result.targetSession) {
+      clearRunnerContext();
+      setState({ selectedRunner: target, repository: result.targetSession, activeRepository: result.targetSession.repository, busy: false, handoff: result, notice: result.reason });
+      navigate('overview', result.targetSession.repository, true);
+      await Promise.all([listProjects(), loadOnboarding(), loadConnectionHealth(true), readWorkspaceSyncStatus()]);
+      return true;
+    }
+    setState({ busy: false, handoff: result, ...(result.identity ? { workspaceSyncStatus: result.identity } : {}) });
+    return false;
+  }
+
+  async function openRepository(repository: string, destinationView = 'overview'): Promise<void> {
+    if (state.busy || state.handoff?.state === 'synchronizing') return;
+    if (state.repository && state.repository.repository !== repository) {
+      setState({ error: 'Close this tab\'s existing runtime lease before opening another repository lease.' });
+      return;
+    }
+    navigate(destinationView, repository, true);
+    const opened = await request<StartSessionOutput>(
+      'start_session',
+      toArgs({ project: workspaceProject()?.name ?? repository }),
+      undefined,
+      (structured) => {
+        if (!structured) return;
+        if (state.workspacePath === structured.repository) setState({ learnings: null, executions: [], executionOutput: null });
+        setState({
+          repository: structured,
+          activeRepository: structured.repository,
+          notice: `Work session started for ${structured.project}.`,
+        });
+      },
+    );
+    if (opened) await Promise.all([listProjects(), readWorkspaceSyncStatus()]);
+    if (opened && (state.view === 'capabilities' || state.capabilities)) await loadCapabilities();
+  }
+
+  async function closeRepository(): Promise<void> {
+    if (state.handoff?.state === 'synchronizing') return;
+    const lease = state.repository?.session_ref;
+    if (!lease) return;
+    const closed = await request<{ closed: true }>(
+      'end_session',
+      toArgs({ session_ref: lease }),
+      lease,
+      () => undefined,
+    );
+    if (!closed) return;
+    setState({
+      repository: null,
+      activeRepository: null,
+      notice: 'Work session ended.',
+    });
+    setState({ learnings: null, executions: [], executionOutput: null });
+    await listProjects();
+    if (state.view === 'capabilities' || state.capabilities) await loadCapabilities();
+  }
+
+  async function loadExecutionEnvironment(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner) {
+      setState({
+        executionEnvironment: null,
+        executionEnvironmentConnection: 'idle',
+        executionEnvironmentError: null,
+        executionEnvironmentAction: null,
+      });
+      return false;
+    }
+    setState({
+      executionEnvironmentConnection: 'loading',
+      executionEnvironmentError: null,
+    });
+    try {
+      const snapshot = await readExecutionEnvironment(runner);
+      if (state.selectedRunner !== runner) return false;
+      setState({
+        executionEnvironment: snapshot,
+        executionEnvironmentConnection: 'ready',
+        executionEnvironmentError: null,
+      });
+      return true;
+    } catch (cause) {
+      if (state.selectedRunner === runner) {
+        setState({
+          executionEnvironment: null,
+          executionEnvironmentConnection: 'idle',
+          executionEnvironmentError: cause instanceof Error
+            ? cause.message
+            : 'Execution environment unavailable.',
+        });
+      }
+      return false;
+    }
+  }
+
+  async function saveMachineExecutionTarget(target: ExecutionTargetConfig): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.executionEnvironmentConnection === 'mutating') return false;
+    setState({
+      executionEnvironmentConnection: 'mutating',
+      executionEnvironmentError: null,
+      executionEnvironmentAction: null,
+    });
+    try {
+      const snapshot = await writeExecutionEnvironment(runner, { action: 'set_default', target });
+      if (state.selectedRunner !== runner) return false;
+      setState({
+        executionEnvironment: snapshot,
+        executionEnvironmentConnection: 'ready',
+        notice: 'Default execution environment saved. Existing runtime leases and running jobs were not changed.',
+      });
+      return true;
+    } catch (cause) {
+      setState({
+        executionEnvironmentConnection: 'ready',
+        executionEnvironmentError: cause instanceof Error
+          ? cause.message
+          : 'Default execution environment could not be saved.',
+      });
+      return false;
+    }
+  }
+
+  async function saveProjectExecutionTarget(
+    project: string,
+    target?: ExecutionTargetConfig,
+  ): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.executionEnvironmentConnection === 'mutating') return false;
+    setState({
+      executionEnvironmentConnection: 'mutating',
+      executionEnvironmentError: null,
+      executionEnvironmentAction: null,
+    });
+    try {
+      const snapshot = await writeExecutionEnvironment(runner, {
+        action: 'set_project',
+        project,
+        ...(target ? { target } : {}),
+      });
+      if (state.selectedRunner !== runner) return false;
+      setState({
+        executionEnvironment: snapshot,
+        executionEnvironmentConnection: 'ready',
+        notice: 'Repository execution environment saved. Existing runtime leases and running jobs were not changed.',
+      });
+      return true;
+    } catch (cause) {
+      setState({
+        executionEnvironmentConnection: 'ready',
+        executionEnvironmentError: cause instanceof Error
+          ? cause.message
+          : 'Repository execution environment could not be saved.',
+      });
+      return false;
+    }
+  }
+
+  async function runExecutionProviderAction(action: WslProviderAction): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.executionEnvironmentConnection === 'mutating') return false;
+    setState({
+      executionEnvironmentConnection: 'mutating',
+      executionEnvironmentError: null,
+      executionEnvironmentAction: null,
+    });
+    try {
+      const result = await runWslProviderAction(runner, action);
+      if (state.selectedRunner !== runner) return false;
+      setState({
+        executionEnvironmentConnection: 'ready',
+        executionEnvironmentAction: result,
+        notice: result.accepted ? result.message : null,
+        executionEnvironmentError: null,
+      });
+      if (action.action === 'start_distribution') {
+        // A failed readiness check can still mean WSL successfully transitioned the distro
+        // to Running (for example, Git is missing). Refresh so lifecycle state never stays stale.
+        await loadExecutionEnvironment();
+      }
+      return result.accepted;
+    } catch (cause) {
+      setState({
+        executionEnvironmentConnection: 'ready',
+        executionEnvironmentError: cause instanceof Error ? cause.message : 'WSL recovery action failed.',
+      });
+      return false;
+    }
+  }
+
+  async function reopenWorkspaceRuntime(): Promise<boolean> {
+    const repository = state.workspacePath;
+    if (!repository || !workspaceLease()) return false;
+    await closeRepository();
+    if (state.repository) return false;
+    await openRepository(repository, 'repository-settings');
+    const reopened = workspaceLease() !== null;
+    await loadExecutionEnvironment();
+    if (reopened) {
+      setState({ notice: 'Runtime reopened with the saved execution environment. Existing managed jobs continue on the target captured when they started.' });
+    }
+    return reopened;
+  }
+
+  async function loadLearnings(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner) return false;
+    try {
+      const snapshot = await readOwnerLearnings(runner);
+      setState({ learnings: snapshot, error: null });
+      return true;
+    } catch (cause) {
+      setState({ error: cause instanceof Error ? cause.message : 'Learning data unavailable.' });
+      return false;
+    }
+  }
+
+  async function refreshLearningAfterMutation(successNotice: string): Promise<void> {
+    const refreshed = await loadLearnings();
+    if (refreshed) {
+      setState({ notice: successNotice });
+      return;
+    }
+    setState({
+      notice: `${successNotice} The authoritative Learning refresh failed, so the visible list may be stale until Refresh succeeds.`,
+    });
+  }
+
+  async function recordOrUpdateLearning(write: LearningWrite): Promise<boolean> {
+    const content = write.content.trim();
+    if (!content) {
+      setState({ error: 'Learning content cannot be empty.' });
+      return false;
+    }
+    const tags = write.tags.map(tag => tag.trim()).filter((tag, index, values) =>
+      tag.length > 0 && values.indexOf(tag) === index
+    );
+    const runner = state.selectedRunner;
+    if (!runner) return false;
+    setState({ busy: true, error: null, notice: null });
+    try {
+      const saved = await writeOwnerLearning(runner, {
+        ...(write.id ? { id: write.id } : {}),
+        scope: write.scope,
+        content,
+        tags,
+      });
+      setState({ busy: false });
+      const action = write.id ? 'updated' : 'created';
+      const scope = saved.scope === 'global' ? 'global' : saved.scope;
+      await refreshLearningAfterMutation(`Learning ${action} in ${scope} scope.`);
+      return true;
+    } catch (cause) {
+      setState({ busy: false, error: cause instanceof Error ? cause.message : 'Learning change failed.' });
+      return false;
+    }
+  }
+
+  async function forgetLearning(id: string): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner) return false;
+    setState({ busy: true, error: null, notice: null });
+    try {
+      await deleteOwnerLearning(runner, id);
+      setState({ busy: false });
+      await refreshLearningAfterMutation(
+        `Learning ${id} was permanently deleted from the Runner Learning store.`,
+      );
+      return true;
+    } catch (cause) {
+      setState({ busy: false, error: cause instanceof Error ? cause.message : 'Learning deletion failed.' });
+      return false;
+    }
+  }
+
+  async function loadOnboarding(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.onboardingConnection === 'loading') return false;
+    setState({ onboardingConnection: 'loading', onboardingError: null });
+    try {
+      const onboarding = await readOnboarding(runner);
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        onboarding,
+        onboardingConnection: 'ready',
+        onboardingError: null,
+      });
+      return true;
+    } catch (cause) {
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        onboardingConnection: state.onboarding ? 'ready' : 'idle',
+        onboardingError: cause instanceof Error ? cause.message : 'Onboarding state unavailable.',
+      });
+      return false;
+    }
+  }
+
+  async function updateOnboardingState(mutation: OnboardingMutation): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.onboardingConnection === 'mutating') return false;
+    if (mutation.completed === true) {
+      const checked = await loadConnectionHealth();
+      if (!checked || !modelConnectivityReady(state.connectionHealth, runner)) {
+        setState({ onboardingError: null, error: 'Setup cannot finish until Edge/Worker, Tunnel, Runner authentication and public MCP are verified. Retry connection verification.' });
+        return false;
+      }
+    }
+    setState({ onboardingConnection: 'mutating', onboardingError: null });
+    try {
+      const onboarding = await updateOnboarding(runner, mutation);
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        onboarding,
+        onboardingConnection: 'ready',
+        onboardingError: null,
+      });
+      return true;
+    } catch (cause) {
+      if (runner !== state.selectedRunner) return false;
+      setState({
+        onboardingConnection: state.onboarding ? 'ready' : 'idle',
+        onboardingError: cause instanceof Error ? cause.message : 'Onboarding update failed.',
+      });
+      return false;
+    }
+  }
+
+  async function loadComponents(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    const generation = ++componentsGeneration;
+    if (!runner) {
+      setState({
+        components: null,
+        componentsConnection: 'idle',
+        componentsError: null,
+        componentsMutation: null,
+      });
+      return false;
+    }
+    setState({
+      componentsConnection: 'loading',
+      componentsError: null,
+      componentsMutation: null,
+    });
+    try {
+      const snapshot = await readComponents(runner);
+      if (generation !== componentsGeneration || state.selectedRunner !== runner) return false;
+      setState({
+        components: snapshot,
+        componentsConnection: 'ready',
+        componentsError: null,
+      });
+      return true;
+    } catch (cause) {
+      if (generation === componentsGeneration && state.selectedRunner === runner) {
+        setState({
+          components: null,
+          componentsConnection: 'idle',
+          componentsError: cause instanceof Error ? cause.message : 'Components unavailable.',
+        });
+      }
+      return false;
+    }
+  }
+
+  async function changeComponent(action: ComponentAction, id?: string): Promise<boolean> {
+    const runner = state.selectedRunner;
+    if (!runner || state.componentsConnection === 'mutating') return false;
+    const generation = ++componentsGeneration;
+    setState({
+      componentsConnection: 'mutating',
+      componentsError: null,
+      componentsMutation: null,
+      notice: null,
+    });
+    try {
+      const mutation = await mutateComponent(runner, action, id);
+      if (generation !== componentsGeneration || state.selectedRunner !== runner) return false;
+      const snapshot = await readComponents(runner);
+      if (generation !== componentsGeneration || state.selectedRunner !== runner) return false;
+      const effect = mutation.changed
+        ? mutation.activated.length > 0
+          ? `${mutation.activated.length} component(s) activated. Existing work keeps its captured component versions.`
+          : 'Component selection updated.'
+        : mutation.reused > 0
+          ? 'Existing compatible local component files were reused.'
+          : 'Components already matched the requested state.';
+      setState({
+        components: snapshot,
+        componentsConnection: 'ready',
+        componentsError: null,
+        componentsMutation: mutation,
+        notice: effect,
+      });
+      return true;
+    } catch (cause) {
+      if (generation === componentsGeneration && state.selectedRunner === runner) {
+        setState({
+          componentsConnection: 'ready',
+          componentsError: cause instanceof Error ? cause.message : 'Component change failed.',
+          componentsMutation: null,
+        });
+      }
+      return false;
+    }
+  }
+
+  async function loadCapabilities(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    const generation = ++capabilitiesGeneration;
+    if (!runner) {
+      setState({
+        capabilities: null,
+        capabilitiesConnection: 'idle',
+        capabilitiesError: null,
+        capabilitiesMutation: null,
+      });
+      return false;
+    }
+    setState({
+      capabilitiesConnection: 'loading',
+      capabilitiesError: null,
+      capabilitiesMutation: null,
+    });
+    try {
+      const snapshot = await readCapabilities(runner);
+      if (generation !== capabilitiesGeneration || state.selectedRunner !== runner) return false;
+      setState({
+        capabilities: snapshot,
+        capabilitiesConnection: 'ready',
+        capabilitiesError: null,
+      });
+      return true;
+    } catch (cause) {
+      if (generation === capabilitiesGeneration && state.selectedRunner === runner) {
+        setState({
+          capabilities: null,
+          capabilitiesConnection: 'idle',
+          capabilitiesError: cause instanceof Error ? cause.message : 'Capabilities unavailable.',
+        });
+      }
+      return false;
+    }
+  }
+
+  async function changeCapability(operation: OwnerCapabilityOperation, project: string): Promise<boolean> {
+    const runner = state.selectedRunner;
+    const runnerWide = operation.action.endsWith('-mcp') && operation.action !== 'test-mcp';
+    if (!runner || (!project && !runnerWide) || state.capabilitiesConnection === 'mutating') return false;
+    const generation = ++capabilitiesGeneration;
+    setState({
+      capabilitiesConnection: 'mutating',
+      capabilitiesError: null,
+      capabilitiesMutation: null,
+      notice: null,
+    });
+    try {
+      const result = await mutateCapability(runner, project, operation);
+      if (generation !== capabilitiesGeneration || state.selectedRunner !== runner) return false;
+      const snapshot = await readCapabilities(runner);
+      if (generation !== capabilitiesGeneration || state.selectedRunner !== runner) return false;
+      const effect = runnerWide
+        ? result.changed ? 'Provider settings updated for this Runner. Active work keeps its current providers; end current work sessions to apply these changes.' : 'Provider settings already match the requested state.'
+        : result.test
+        ? `MCP test passed for ${project}: ${result.test.tool_count} tool(s) available through ${result.test.execution_binding} binding${result.test.repository_execution_target ? ` on ${result.test.repository_execution_target}` : ''}.`
+        : !result.changed
+          ? 'Capability configuration already matched the requested state.'
+          : result.requires_lease_reopen
+            ? `Capability configuration changed for ${project}. Close and reopen that repository lease to activate the new membership.`
+            : `Capability configuration changed for ${project}.`;
+      setState({
+        capabilities: snapshot,
+        capabilitiesConnection: 'ready',
+        capabilitiesError: null,
+        capabilitiesMutation: result,
+        notice: effect,
+      });
+      return true;
+    } catch (cause) {
+      if (generation === capabilitiesGeneration && state.selectedRunner === runner) {
+        setState({
+          capabilities: null,
+          capabilitiesConnection: 'idle',
+          capabilitiesError: cause instanceof Error ? cause.message : 'Capability change failed.',
+          capabilitiesMutation: null,
+        });
+      }
+      return false;
+    }
+  }
+
+  let planObserver: AbortController | null = null;
+  function stopPlanObservation(): void {
+    planObserver?.abort();
+    planObserver = null;
+    setState({ planConnection: 'idle' });
+  }
+
+  async function loadPlan(project = workspaceProject()?.name,
+    document = state.planDocument, live = false, exactTask?: string): Promise<boolean> {
+    stopPlanObservation();
+    const runner = state.selectedRunner;
+    if (!runner || !project) return false;
+    const observer = new AbortController();
+    planObserver = observer;
+    if (state.plan?.project !== project || state.plan?.selected !== document) setState({ plan: null });
+    setState({ planProject: project, planDocument: document, planConnection: 'loading', planError: null });
+    try {
+      let snapshot = await readPlan(runner, project, document, observer.signal);
+      if (exactTask && !snapshot.tasks.some(task => task.id === exactTask)) {
+        // An explicit historical task link may resolve to Shrimp's own archived document.
+        // Search only existing native documents, without copying task authority or adding a cap.
+        for (const candidate of snapshot.plans) {
+          if (candidate.id === document) continue;
+          const historical = await readPlan(runner, project, candidate.id, observer.signal);
+          if (observer.signal.aborted) return false;
+          if (historical.tasks.some(task => task.id === exactTask)) { snapshot = historical; document = candidate.id; break; }
+        }
+      }
+      if (observer.signal.aborted) return false;
+      const missing = exactTask && !snapshot.tasks.some(task => task.id === exactTask);
+      setState({ plan: snapshot, planDocument: document, planError: missing ? 'The exact linked task is not present in the existing Shrimp plans. No other task was substituted.' : null,
+        planConnection: live && document === 'current' ? 'live' : 'history' });
+      if (state.view === 'plan' && state.workspacePath && exactTask) {
+        const params = new URLSearchParams(location.hash.split('?')[1] ?? ''); params.set('plan', document);
+        history.replaceState(null, '', '#workspace?' + params.toString());
+      }
+      if (live && document === 'current') void observePlan(runner, project, document, snapshot.revision, observer, exactTask);
+      return true;
+    } catch (cause) {
+      if (!observer.signal.aborted) setState({ planConnection: 'paused', planError: cause instanceof Error ? cause.message : 'Plan request failed' });
+      return false;
+    }
+  }
+
+  async function observePlan(runner: string, project: string, document: string, revision: string, observer: AbortController, exactTask?: string): Promise<void> {
+    try {
+      while (!observer.signal.aborted) {
+        const snapshot = await readPlan(runner, project, document, observer.signal, revision);
+        if (observer.signal.aborted) return;
+        revision = snapshot.revision;
+        setState({ plan: snapshot, planConnection: 'live', planError: exactTask && !snapshot.tasks.some(task => task.id === exactTask) ? 'The exact linked task is not present in the existing Shrimp plans. No other task was substituted.' : null });
+      }
+    } catch (cause) {
+      if (!observer.signal.aborted) setState({ planConnection: 'paused', planError: cause instanceof Error ? cause.message : 'Live observation disconnected' });
+    }
+  }
+
+  let activityObserver: ActivityObserver | null = null;
+  let activityRequest: AbortController | null = null;
+  let activityEpoch = 0;
+  function stopActivityObservation(): void {
+    activityEpoch += 1;
+    activityRequest?.abort();
+    activityRequest = null;
+    activityObserver?.close();
+    activityObserver = null;
+  }
+  function activityOrientation(snapshot: ActivitySnapshot): ActivityConnection {
+    return snapshot.live ? 'live' : 'history';
+  }
+  function activityFailure(cause: unknown): ActivityConnection {
+    return cause instanceof ActivityRequestError ? cause.kind : 'origin-unavailable';
+  }
+  async function loadActivity(session: string | null = state.activitySession, reconnect = false): Promise<void> {
+    const previousSession = state.activitySession;
+    stopActivityObservation();
+    const epoch = activityEpoch;
+    const runner = state.selectedRunner;
+    const project = workspaceProject()?.name;
+    if (!runner || !project || state.view !== 'activity') return;
+
+    const request = new AbortController();
+    activityRequest = request;
+    // Marks the Activity view as owned while the initial JSON snapshot is in flight.
+    activityObserver = { close() {} };
+    setState({
+      activitySession: session,
+      activityError: null,
+      activityConnection: reconnect ? 'reconnecting' : 'loading',
+    });
+    if (state.activity?.project !== project || (!reconnect && previousSession !== session)) {
+      setState({ activity: null });
+    }
+
+    try {
+      const value = await readActivity(runner, project, request.signal, session);
+      if (request.signal.aborted || epoch !== activityEpoch) return;
+      activityRequest = null;
+      setState({
+        activity: value,
+        activityConnection: activityOrientation(value),
+        activityError: null,
+      });
+      if (!value.live) {
+        activityObserver = { close() {} };
+        return;
+      }
+
+      const stream = observeActivity(runner, project, session, value.revision, {
+        onOpen() {
+          if (epoch !== activityEpoch) return;
+          setState({ activityConnection: 'live', activityError: null });
+        },
+        onSnapshot(snapshot) {
+          if (epoch !== activityEpoch) return;
+          setState({
+            activity: snapshot,
+            activityConnection: activityOrientation(snapshot),
+            activityError: null,
+          });
+          if (!snapshot.live) {
+            activityObserver?.close();
+            activityObserver = { close() {} };
+          }
+        },
+        onReconnecting() {
+          if (epoch !== activityEpoch) return;
+          setState({
+            activityConnection: 'reconnecting',
+            activityError: 'Live Activity is reconnecting. The last valid observation remains visible.',
+          });
+        },
+        onDataIncompatible(error) {
+          if (epoch !== activityEpoch) return;
+          activityObserver = null;
+          setState({
+            activityConnection: 'data-incompatible',
+            activityError: error.message,
+          });
+        },
+      });
+      if (epoch !== activityEpoch) {
+        stream.close();
+        return;
+      }
+      activityObserver = stream;
+    } catch (cause) {
+      if (!request.signal.aborted && epoch === activityEpoch) {
+        activityRequest = null;
+        activityObserver = null;
+        setState({
+          activityConnection: activityFailure(cause),
+          activityError:
+            cause instanceof Error
+              ? cause.message
+              : 'Activity origin is unavailable. The last valid observation is retained.',
+        });
+      }
+    }
+  }
+  function activityLink(task = '', session = state.activitySession): void {
+    navigate('activity', state.workspacePath, true, { task, session: session ?? '' });
+  }
+  function planLink(task: string): void {
+    navigate('plan', state.workspacePath, true, { task, plan: 'current' });
+  }
+  async function setActivityEnabled(enabled: boolean): Promise<void> {
+    const runner = state.selectedRunner, project = workspaceProject()?.name;
+    if (!runner || !project) return;
+    try {
+      await writeActivityEnabled(runner, project, enabled);
+      if (state.activity?.project === project) setState('activity', 'enabled', enabled);
+      setState({ activityError: null });
+    } catch (cause) {
+      setState({ activityError: cause instanceof Error ? cause.message : 'Activity setting could not be saved.' });
+    }
+  }
+  async function removeActivity(): Promise<void> {
+    const snapshot = state.activity, runner = state.selectedRunner, project = workspaceProject()?.name;
+    if (!runner || !project || !snapshot?.selected || snapshot.project !== project) return;
+    if (!window.confirm('Delete this recorded Activity session? This removes its history only; tasks, code and job output remain available.')) return;
+    try {
+      await deleteActivity(runner, project, snapshot.selected);
+      stopActivityObservation();
+      navigate('activity', state.workspacePath, true, { task: state.activityTask, session: '' });
+    } catch (cause) { setState({ activityError: cause instanceof Error ? cause.message : 'Delete failed.' }); }
+  }
+
+  function loadExecutions(): Promise<boolean> {
+    return invoke<ManageExecutionOutput>(
+      'manage_execution',
+      toArgs({ action: 'status' }),
+      (structured) => {
+        if (structured?.state === 'jobs') {
+          setState({ executions: structured.jobs });
+        }
+      },
+    );
+  }
+
+  function loadExecutionOutput(jobId: string, offset = 0): Promise<boolean> {
+    return invoke<ManageExecutionOutput>(
+      'manage_execution',
+      toArgs({ action: 'output', job_id: jobId, offset }),
+      (structured) => {
+        if (structured?.state === 'output') {
+          setState({
+            executionOutput: {
+              jobId: structured.job_id,
+              text: structured.output,
+              done: structured.done,
+            },
+          });
+        }
+      },
+    );
+  }
+
+  function getLogs(): Promise<boolean> {
+    return request<GetLogsOutput>('get_logs', {}, undefined, (structured) => {
+      if (structured) setState({ logs: structured });
+    });
+  }
+
+  function dismiss(): void {
+    setState({ error: null, notice: null });
+  }
+
+  return {
+    state,
+    navigate,
+    restoreNavigation,
+    workspaceProject,
+    workspaceLease,
+    loadRunners,
+    credentialsChanged: () => setState('credentialsVersion', version => version + 1),
+    openCredentials: () => setState({ credentialsOpen: true }),
+    closeCredentials: () => setState({ credentialsOpen: false }),
+    selectRunner,
+    switchWorkspaceMachine,
+    listProjects, refreshProjects, setProjectVisibility,
+    createProject,
+    deleteProject,
+    openRepository,
+    closeRepository,
+    loadConnectionHealth,
+    loadNetworkSettings,
+    runNetworkTest,
+    loadExecutionEnvironment,
+    saveMachineExecutionTarget,
+    saveProjectExecutionTarget,
+    runExecutionProviderAction,
+    reopenWorkspaceRuntime,
+    loadLearnings, recordOrUpdateLearning, forgetLearning,
+    loadOnboarding, updateOnboardingState,
+    loadComponents, changeComponent,
+    loadCapabilities, changeCapability,
+    loadPlan,
+    stopPlanObservation,
+    loadActivity, stopActivityObservation, activityLink, planLink, setActivityEnabled, removeActivity,
+    loadExecutions,
+    loadExecutionOutput,
+    getLogs,
+    dismiss,
+  };
+}
+
+export type AppStore = ReturnType<typeof createAppStore>;

@@ -1,0 +1,600 @@
+//! Structured, repeatable Cloudflare onboarding for the native Windows product.
+//!
+//! This reuses the existing setup provider implementation. The Desktop sends one JSON request on
+//! stdin and receives one JSON response on stdout. Cloudflare credentials never enter command-line
+//! arguments. Discovery/preview are read-only; provision mutates provider resources but does not
+//! write local instance state. The running Agent is the only authority allowed to commit the new
+//! local remote-access identity and DPAPI-protected credentials.
+
+use std::fs;
+use std::io::Read as _;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::cloudflare::{self, Cloudflare, Zone};
+use crate::install::{self, Install};
+use crate::plan::{self, Plan};
+
+#[derive(Debug, Clone, Deserialize)]
+struct InstanceIdentity {
+    #[serde(default)]
+    instance: Option<String>,
+    slug: String,
+    listen: String,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    zone_id: Option<String>,
+    #[serde(default)]
+    zone_name: Option<String>,
+    #[serde(default)]
+    public_origin: Option<String>,
+    #[serde(default)]
+    worker_script: Option<String>,
+    #[serde(default)]
+    runner_origin: Option<String>,
+    #[serde(default)]
+    tunnel_name: Option<String>,
+    #[serde(default)]
+    tunnel_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credentials {
+    account_id: String,
+    api_token: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct CandidateOverrides {
+    #[serde(default)]
+    public_origin: Option<String>,
+    #[serde(default)]
+    runner_origin: Option<String>,
+    #[serde(default)]
+    worker_script: Option<String>,
+    #[serde(default)]
+    tunnel_name: Option<String>,
+    #[serde(default)]
+    tunnel_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Status,
+    Accounts {
+        api_token: String,
+    },
+    Discover {
+        credentials: Credentials,
+    },
+    Preview {
+        credentials: Credentials,
+        zone_id: String,
+        #[serde(default)]
+        candidate: CandidateOverrides,
+    },
+    Provision {
+        credentials: Credentials,
+        zone_id: String,
+        #[serde(default)]
+        candidate: CandidateOverrides,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AccountSummary {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ZoneSummary {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CurrentRemote {
+    configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zone_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zone_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runner_origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker_script: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tunnel_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PlanSummary {
+    public_origin: String,
+    runner_origin: String,
+    worker_script: String,
+    tunnel_name: String,
+    slug: String,
+    listen: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Response {
+    Status {
+        current: CurrentRemote,
+    },
+    Accounts {
+        accounts: Vec<AccountSummary>,
+        current: CurrentRemote,
+    },
+    Discover {
+        account: AccountSummary,
+        zones: Vec<ZoneSummary>,
+        tunnels: Vec<crate::tunnel::TunnelSummary>,
+        current: CurrentRemote,
+    },
+    Preview {
+        account: AccountSummary,
+        zone: ZoneSummary,
+        plan: PlanSummary,
+        current: CurrentRemote,
+        permissions_verified: bool,
+        previous_resources_preserved: bool,
+    },
+    Provisioned {
+        account: AccountSummary,
+        zone: ZoneSummary,
+        plan: PlanSummary,
+        install: Install,
+        tunnel_token: String,
+        previous_resources_preserved: bool,
+        requires_agent_reload: bool,
+    },
+}
+
+fn exact_provider_id(value: &str, label: &str) -> Result<String> {
+    let value = value.trim();
+    if value.len() != 32 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("{label} must be a 32-character Cloudflare identifier");
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
+fn exact_tunnel_id(value: &str) -> Result<String> {
+    let value = value.trim().to_ascii_lowercase();
+    let bytes = value.as_bytes();
+    let compact = bytes.len() == 32 && bytes.iter().all(u8::is_ascii_hexdigit);
+    let hyphenated = bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        });
+    if !compact && !hyphenated {
+        bail!("Cloudflare Tunnel ID must be a valid Tunnel UUID");
+    }
+    Ok(value)
+}
+
+fn exact_token(value: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
+        bail!("Cloudflare API token is invalid");
+    }
+    Ok(value.to_string())
+}
+
+fn safe_provider_name(value: &str, label: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 128 || value.chars().any(char::is_control) {
+        bail!("{label} is invalid");
+    }
+    Ok(value.to_string())
+}
+
+fn read_instance(config_dir: &Path) -> Result<InstanceIdentity> {
+    let path = config_dir.join("install.json");
+    let bytes = fs::read(&path).with_context(|| {
+        format!(
+            "Developer local instance is not configured: {}",
+            path.display()
+        )
+    })?;
+    let identity: InstanceIdentity = serde_json::from_slice(&bytes).with_context(|| {
+        format!(
+            "{} is not valid Developer instance metadata",
+            path.display()
+        )
+    })?;
+    if !plan::valid_slug(&identity.slug) {
+        bail!("Developer local instance slug is invalid");
+    }
+    let listen = plan::exact_listener(&identity.listen)?;
+    if listen != identity.listen {
+        bail!("Developer local instance listener is not canonical");
+    }
+    Ok(identity)
+}
+
+fn current_remote(identity: &InstanceIdentity) -> CurrentRemote {
+    CurrentRemote {
+        configured: identity.public_origin.is_some()
+            && identity.account_id.is_some()
+            && identity.zone_id.is_some(),
+        account_id: identity.account_id.clone(),
+        zone_id: identity.zone_id.clone(),
+        zone_name: identity.zone_name.clone(),
+        public_origin: identity.public_origin.clone(),
+        runner_origin: identity.runner_origin.clone(),
+        worker_script: identity.worker_script.clone(),
+        tunnel_name: identity.tunnel_name.clone(),
+    }
+}
+
+fn origin_in_zone(origin: &str, zone: &str, label: &str) -> Result<String> {
+    let origin = plan::exact_https_origin(origin)?;
+    let url = reqwest::Url::parse(&origin).context("validated origin could not be parsed")?;
+    let hostname = url.host_str().context("validated origin has no hostname")?;
+    let belongs = hostname == zone || hostname.ends_with(&format!(".{zone}"));
+    if !belongs {
+        bail!("{label} must use the selected Cloudflare zone {zone}");
+    }
+    Ok(origin)
+}
+
+fn default_name(prefix: &str, zone: &Zone, slug: &str) -> String {
+    let zone_prefix: String = zone.id.chars().take(8).collect();
+    format!("{prefix}-{zone_prefix}-{slug}")
+}
+
+fn value_or_default(value: Option<String>, fallback: impl FnOnce() -> String) -> String {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(fallback)
+}
+
+fn plan_summary(plan: &Plan) -> PlanSummary {
+    PlanSummary {
+        public_origin: plan.public_origin.clone(),
+        runner_origin: plan.runner_origin.clone(),
+        worker_script: plan.worker_script.clone(),
+        tunnel_name: plan.tunnel_name.clone(),
+        slug: plan.slug.clone(),
+        listen: plan.listen.clone(),
+    }
+}
+
+async fn validated_account(
+    credentials: &Credentials,
+) -> Result<(Cloudflare, String, String, Vec<Zone>)> {
+    let account_id = exact_provider_id(&credentials.account_id, "Cloudflare Account ID")?;
+    let token = exact_token(&credentials.api_token)?;
+    let api = Cloudflare::new(token)?;
+    cloudflare::verify_token(&api, &account_id).await?;
+    let account_name = cloudflare::account_name(&api, &account_id).await?;
+    let zones = cloudflare::active_zones(&api, &account_id).await?;
+    Ok((api, account_id, account_name, zones))
+}
+
+fn selected_zone(zones: &[Zone], zone_id: &str) -> Result<Zone> {
+    let zone_id = exact_provider_id(zone_id, "Cloudflare Zone ID")?;
+    zones
+        .iter()
+        .find(|zone| zone.id.eq_ignore_ascii_case(&zone_id))
+        .cloned()
+        .context("selected Cloudflare zone is not active or is not accessible with this token")
+}
+
+async fn candidate_plan(
+    api: &Cloudflare,
+    account_id: &str,
+    identity: &InstanceIdentity,
+    zone: Zone,
+    candidate: CandidateOverrides,
+) -> Result<(Plan, Option<String>)> {
+    cloudflare::preflight(api, account_id, &zone.id).await?;
+    let selected_tunnel_id = candidate
+        .tunnel_id
+        .as_deref()
+        .map(exact_tunnel_id)
+        .transpose()?;
+
+    let same_scope = identity
+        .account_id
+        .as_deref()
+        .is_some_and(|current| current.eq_ignore_ascii_case(account_id))
+        && identity
+            .zone_id
+            .as_deref()
+            .is_some_and(|current| current.eq_ignore_ascii_case(&zone.id));
+
+    let public_origin = value_or_default(candidate.public_origin, || {
+        if same_scope {
+            identity
+                .public_origin
+                .clone()
+                .unwrap_or_else(|| format!("https://{}.{}", identity.slug, zone.name))
+        } else {
+            format!("https://{}.{}", identity.slug, zone.name)
+        }
+    });
+    let runner_origin = value_or_default(candidate.runner_origin, || {
+        if same_scope {
+            identity
+                .runner_origin
+                .clone()
+                .unwrap_or_else(|| format!("https://runner-{}.{}", identity.slug, zone.name))
+        } else {
+            format!("https://runner-{}.{}", identity.slug, zone.name)
+        }
+    });
+    let public_origin = origin_in_zone(&public_origin, &zone.name, "Public origin")?;
+    let runner_origin = origin_in_zone(&runner_origin, &zone.name, "Runner origin")?;
+    if public_origin == runner_origin {
+        bail!("Public origin and Runner origin must be different hostnames");
+    }
+
+    let worker_script = safe_provider_name(
+        &value_or_default(candidate.worker_script, || {
+            if same_scope {
+                identity.worker_script.clone().unwrap_or_else(|| {
+                    default_name("repository-runtime-edge", &zone, &identity.slug)
+                })
+            } else {
+                default_name("repository-runtime-edge", &zone, &identity.slug)
+            }
+        }),
+        "Worker script name",
+    )?;
+    let tunnel_name = safe_provider_name(
+        &value_or_default(candidate.tunnel_name, || {
+            if same_scope {
+                identity
+                    .tunnel_name
+                    .clone()
+                    .unwrap_or_else(|| default_name("repository-runtime", &zone, &identity.slug))
+            } else {
+                default_name("repository-runtime", &zone, &identity.slug)
+            }
+        }),
+        "Tunnel name",
+    )?;
+
+    let plan = Plan {
+        instance: identity
+            .instance
+            .clone()
+            .unwrap_or_else(|| identity.slug.clone()),
+        zone,
+        slug: identity.slug.clone(),
+        public_origin,
+        worker_script,
+        runner_origin,
+        tunnel_name,
+        listen: identity.listen.clone(),
+        network_namespace: None,
+        network_namespace_unit: None,
+    };
+
+    let existing_tunnel_id = if same_scope
+        && identity.tunnel_name.as_deref() == Some(plan.tunnel_name.as_str())
+        && identity.runner_origin.as_deref() == Some(plan.runner_origin.as_str())
+    {
+        identity.tunnel_id.clone().filter(|id| !id.is_empty())
+    } else {
+        None
+    };
+
+    crate::worker::guard_release(api, account_id, &plan).await?;
+    crate::tunnel::preflight(
+        api,
+        account_id,
+        &plan,
+        existing_tunnel_id.as_deref(),
+        selected_tunnel_id.as_deref(),
+    )
+    .await?;
+    let allowed_tunnel_id = selected_tunnel_id
+        .as_deref()
+        .or(existing_tunnel_id.as_deref());
+    if let Some(conflict) = plan::dns_conflict(
+        api,
+        &plan.zone.id,
+        plan.runner_hostname(),
+        allowed_tunnel_id,
+    )
+    .await?
+    {
+        bail!(
+            "{} already resolves to an unrelated record ({conflict}); Developer will not overwrite it",
+            plan.runner_hostname()
+        );
+    }
+
+    Ok((plan, selected_tunnel_id.or(existing_tunnel_id)))
+}
+
+async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
+    let identity = read_instance(config_dir)?;
+    match request {
+        Request::Status => Ok(Response::Status {
+            current: current_remote(&identity),
+        }),
+        Request::Accounts { api_token } => {
+            let token = exact_token(&api_token)?;
+            let api = Cloudflare::new(token)?;
+            let accounts = cloudflare::accounts(&api)
+                .await?
+                .into_iter()
+                .map(|account| AccountSummary {
+                    id: account.id,
+                    name: account.name,
+                })
+                .collect();
+            Ok(Response::Accounts {
+                accounts,
+                current: current_remote(&identity),
+            })
+        }
+        Request::Discover { credentials } => {
+            let (api, account_id, account_name, zones) = validated_account(&credentials).await?;
+            let existing_tunnel_id = identity
+                .account_id
+                .as_deref()
+                .filter(|current| current.eq_ignore_ascii_case(&account_id))
+                .and(identity.tunnel_id.as_deref());
+            let tunnels = crate::tunnel::inventory(&api, &account_id, existing_tunnel_id).await?;
+            Ok(Response::Discover {
+                account: AccountSummary {
+                    id: account_id,
+                    name: account_name,
+                },
+                zones: zones
+                    .into_iter()
+                    .map(|zone| ZoneSummary {
+                        id: zone.id,
+                        name: zone.name,
+                    })
+                    .collect(),
+                tunnels,
+                current: current_remote(&identity),
+            })
+        }
+        Request::Preview {
+            credentials,
+            zone_id,
+            candidate,
+        } => {
+            let (api, account_id, account_name, zones) = validated_account(&credentials).await?;
+            let zone = selected_zone(&zones, &zone_id)?;
+            let (plan, _) =
+                candidate_plan(&api, &account_id, &identity, zone.clone(), candidate).await?;
+            Ok(Response::Preview {
+                account: AccountSummary {
+                    id: account_id,
+                    name: account_name,
+                },
+                zone: ZoneSummary {
+                    id: zone.id,
+                    name: zone.name,
+                },
+                plan: plan_summary(&plan),
+                current: current_remote(&identity),
+                permissions_verified: true,
+                previous_resources_preserved: true,
+            })
+        }
+        Request::Provision {
+            credentials,
+            zone_id,
+            candidate,
+        } => {
+            crate::embedded::require_edge_packaged()?;
+            let (api, account_id, account_name, zones) = validated_account(&credentials).await?;
+            let zone = selected_zone(&zones, &zone_id)?;
+            let (plan, _) =
+                candidate_plan(&api, &account_id, &identity, zone.clone(), candidate).await?;
+
+            let access = crate::access::ensure(&api, &account_id, &plan).await?;
+            let tunnel = crate::tunnel::ensure(&api, &account_id, &plan, &access, None).await?;
+            crate::worker::ensure(
+                &api,
+                &account_id,
+                &credentials.api_token,
+                &plan,
+                &access,
+                &tunnel.tunnel_id,
+            )
+            .await?;
+
+            let install = Install {
+                state_version: install::current_state_version_value(),
+                instance: plan.instance.clone(),
+                account_id: account_id.clone(),
+                zone_id: zone.id.clone(),
+                zone_name: zone.name.clone(),
+                slug: plan.slug.clone(),
+                public_origin: plan.public_origin.clone(),
+                worker_script: plan.worker_script.clone(),
+                runner_origin: plan.runner_origin.clone(),
+                tunnel_name: plan.tunnel_name.clone(),
+                tunnel_id: tunnel.tunnel_id,
+                listen: plan.listen.clone(),
+                network_namespace: None,
+                network_namespace_unit: None,
+                release: crate::embedded::RELEASE.to_string(),
+            };
+
+            Ok(Response::Provisioned {
+                account: AccountSummary {
+                    id: account_id,
+                    name: account_name,
+                },
+                zone: ZoneSummary {
+                    id: zone.id,
+                    name: zone.name,
+                },
+                plan: plan_summary(&plan),
+                install,
+                tunnel_token: tunnel.token,
+                previous_resources_preserved: true,
+                requires_agent_reload: true,
+            })
+        }
+    }
+}
+
+pub async fn run(config_dir: &Path) -> Result<()> {
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .context("cannot read Developer onboarding request from stdin")?;
+    if input.len() > 64 * 1024 {
+        bail!("Developer onboarding request exceeds the allowed size");
+    }
+    let request: Request =
+        serde_json::from_str(&input).context("Developer onboarding request is invalid JSON")?;
+    let response = handle(config_dir, request).await?;
+    println!("{}", serde_json::to_string(&response)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_ids_are_exact_and_tokens_reject_controls() {
+        assert!(exact_provider_id(&"a".repeat(32), "id").is_ok());
+        assert!(exact_provider_id("abc", "id").is_err());
+        assert!(exact_provider_id(&"g".repeat(32), "id").is_err());
+        assert!(exact_tunnel_id("f70ff985-a4ef-4643-bbbc-4a0ed4fc8415").is_ok());
+        assert!(exact_tunnel_id(&"a".repeat(32)).is_ok());
+        assert!(exact_tunnel_id("not-a-tunnel-id").is_err());
+        assert_eq!(exact_token("  token-value  ").unwrap(), "token-value");
+        assert!(exact_token("bad\ntoken").is_err());
+    }
+
+    #[test]
+    fn origins_must_belong_to_the_selected_zone() {
+        assert_eq!(
+            origin_in_zone("https://developer.example.com", "example.com", "origin").unwrap(),
+            "https://developer.example.com"
+        );
+        assert!(origin_in_zone("https://example.net", "example.com", "origin").is_err());
+        assert!(origin_in_zone("http://developer.example.com", "example.com", "origin").is_err());
+    }
+}

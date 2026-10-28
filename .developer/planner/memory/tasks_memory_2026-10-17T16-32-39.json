@@ -1,0 +1,1481 @@
+{
+  "tasks": [
+    {
+      "id": "1188c280-6d38-4ec1-8710-96ae2a6100c5",
+      "name": "Lock efficiency baselines and protected constraints",
+      "description": "Freeze measurable efficiency baselines and implementation boundaries before code changes.",
+      "notes": "No product/runtime behavior change in this task. The audit draft is evidence, not a second planning authority.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:01:26.400Z",
+      "relatedFiles": [
+        {
+          "path": "TOKEN_EFFICIENCY_AUDIT_DRAFT.md",
+          "type": "REFERENCE",
+          "description": "Measured baseline, constraints and evidence index."
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "Current public/native protocol contract."
+        }
+      ],
+      "implementationGuide": "Record reproducible baselines for open_repository size, public/native schema size, Workers AI usage, capability discovery, failed/recovery calls, and current Shrimp list/full-plan payloads. Treat the existing annotation policy as immutable for this entire plan: do not change annotation values, projection code, or annotation tests, and do not make another fix depend on annotation changes. Keep MCP/Skill inventory UI explicitly deferred. Define representative regression prompts for GitNexus, LSP, Shrimp, Skills, Browser, shell, long execution, and uncommon child capabilities. Preserve current MCP/OpenAI standards references from TOKEN_EFFICIENCY_AUDIT_DRAFT.md.",
+      "verificationCriteria": "Baseline measurements are reproducible; regression cases are recorded in existing test/evaluation authority; annotations are byte/semantic unchanged; MCP/Skill inventory UI remains outside the implementation scope.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Baseline evidence is already recorded and reproducible in TOKEN_EFFICIENCY_AUDIT_DRAFT.md: current open_repository/tool/skill payload sizes, Workers AI usage, Shrimp routine/full-plan sizes, and capability discovery evidence are captured. Annotation values/projection are explicitly frozen, MCP/Skill inventory UI remains deferred, and representative capability regression intents are included in the plan and final verification gate. No runtime/source behavior was changed for this baseline task.",
+      "completedAt": "2026-10-14T23:01:26.398Z"
+    },
+    {
+      "id": "e27e2b6b-19e7-4cd2-8c9f-883357349099",
+      "name": "Build unified lease capability discovery",
+      "description": "Use one compact semantic discovery path for native tools, child MCP tools, and enabled Skills.",
+      "notes": "This is the central context-reduction mechanism; prefer reuse of retrieval.rs over a parallel retrieval framework.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "1188c280-6d38-4ec1-8710-96ae2a6100c5"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:13:50.343Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Current discover_tools and catalog projection."
+        },
+        {
+          "path": "runner/src/retrieval.rs",
+          "type": "TO_MODIFY",
+          "description": "Workers AI semantic ranking/cache."
+        },
+        {
+          "path": "runner/src/skills.rs",
+          "type": "REFERENCE",
+          "description": "Skill authority and load behavior."
+        }
+      ],
+      "implementationGuide": "Extend the existing Workers AI navigation mechanism so its searchable corpus covers Runner-native tools, routed child MCP tools, and enabled Skills. Keep search documents compact (canonical identity + discriminative description + kind/provider); never embed full schemas or Skill bodies. Preserve exact lookup as authoritative: exact tool lookup returns the complete original descriptor/schema; selected Skills load through the existing Skill authority. Exact-name lookup and complete enumeration must continue to work without Workers AI. Semantic ranking is navigation-only and must not alter authorization, lease membership, canonical identities, or invocation behavior. Include discriminative metadata for Browser/UI automation. Keep the public MCP surface stable and do not mutate tools/list as a side effect of repository opening. Do not change annotations.",
+      "verificationCriteria": "Task-specific semantic queries retrieve relevant native/child/Skill capabilities; exact lookup preserves full schemas; exact/enumeration paths work during semantic-provider outage; Browser queries rank chrome-devtools; no authorization/catalog/annotation behavior changes; context payload is materially below current eager catalog baseline.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Implemented one lease-local capability discovery corpus spanning native tools, configured child MCP tools, and enabled Skills. Exact tool lookup still returns the immutable authoritative schema; Skill lookup returns load_skill metadata; semantic ranking is navigation-only with existing lexical fallback; open_repository now eagerly exposes only discover_tools. Browser metadata is discriminative. Rust/Edge/UI compile/type checks pass. Full behavioral regressions are intentionally deferred to the dedicated final regression task.",
+      "completedAt": "2026-10-14T23:13:50.341Z"
+    },
+    {
+      "id": "b33411ce-6ba8-4d2f-9048-78d2303299b2",
+      "name": "Compact repository bootstrap and project opening",
+      "description": "Make open_repository a small, salient bootstrap while preserving complete on-demand capability.",
+      "notes": "Do not weaken JSON schemas to save characters; defer them instead.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "e27e2b6b-19e7-4cd2-8c9f-883357349099"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:14:08.294Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "open_repository output assembly."
+        },
+        {
+          "path": "runner/src/engineering.rs",
+          "type": "TO_MODIFY",
+          "description": "Mandatory engineering instruction assembly."
+        },
+        {
+          "path": "skills/engineering-workflow/CORE.md",
+          "type": "TO_MODIFY",
+          "description": "Invariant kernel candidate."
+        },
+        {
+          "path": "runner/src/projects.rs",
+          "type": "TO_MODIFY",
+          "description": "Project/repository resolution."
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "Public output/description contract."
+        }
+      ],
+      "implementationGuide": "Remove eager native full schemas and the full 34-Skill description catalog from open_repository once unified discovery is available. Replace them with a compact invariant kernel, compact capability/readiness summary, catalog revision/counts, and one highly salient instruction to search lease capabilities before shell/manual fallback or concluding a capability is absent. Reduce CORE to always-required invariants while keeping detailed workflows available through load_skill. Replace the verbose readiness JSON suffix with provider/state/actionable-exception projection; full readiness remains on demand. Preserve lease identity and immutable catalog semantics. Improve repository opening ergonomics by accepting an unambiguous registered project name as an alias for its canonical repository, or prove a safer equally-low-friction path; ambiguity must fail closed. Do not change annotations.",
+      "verificationCriteria": "Fresh open_repository retains all required operational guidance but is substantially smaller than 58,924 chars; native/Skill schemas remain reachable exactly on demand; Browser/discovery instruction is salient; registered project name opens unambiguously; path opening still works; ambiguity is rejected; annotations remain unchanged.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Implemented compact repository bootstrap: full CORE replaced at open with a small invariant kernel, detailed readiness replaced by compact state/actionable exceptions, eager Skill summaries removed, and eager tool schemas reduced to discover_tools only while the immutable exact catalog remains lease-local. Registered project names are accepted before filesystem canonicalization, with canonical path behavior preserved. Rust/Edge/UI compile/type checks pass; exact post-build payload reduction and fresh-open behavior are intentionally measured in the final A/B/regression gate.",
+      "completedAt": "2026-10-14T23:14:08.291Z"
+    },
+    {
+      "id": "f7ee4334-b0c8-419f-99ef-7d38a8f04e0c",
+      "name": "Implement live Activity settings and delta updates",
+      "description": "Add UI ON/OFF Activity control that affects existing leases immediately without host MCP refresh.",
+      "notes": "Activity remains observable when enabled; this is not permission to hide long-running work. Browser membership semantics are separate and may still require a new lease.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "1188c280-6d38-4ec1-8710-96ae2a6100c5"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:13:51.243Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Activity capture and state."
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "Invoke validation/capture path."
+        },
+        {
+          "path": "runner/src/server.rs",
+          "type": "TO_MODIFY",
+          "description": "Owner Activity settings route."
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "Stable optional work_update schema."
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Activity setting state/action."
+        },
+        {
+          "path": "ui/src/features/activity/ActivityPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Owner toggle and state UX."
+        }
+      ],
+      "implementationGuide": "Create an owner-authorized Activity settings GET/PUT surface following existing owner-settings patterns, with one persisted authority and an efficient live Runner state mirror. Keep MCP tool/catalog shape stable across toggles. Make work_update optional in the stable invoke schema. When Activity is ON, derive routine goal/task/tool context automatically and accept model-authored work_update only as meaningful delta; inherit the prior safe state for ordinary consecutive calls. When OFF, subsequent invokes on already-open leases skip Activity validation/journaling and Activity-only Shrimp progress reads; existing history stays readable/deletable and an already-running span may finish normally. When ON, the next invoke on the same lease resumes capture. Update Activity observers/UI so state changes are immediately clear and accessible, without host reconnect, MCP refresh, or repository reopen. Preserve the compact existing activity_progress projection. Do not change annotations.",
+      "verificationCriteria": "Toggle OFF and ON while a repository lease remains open; no host MCP reconnect/tools-list refresh/repository reopen occurs; OFF prevents new Activity journal/progress capture; ON resumes on next invoke; history is preserved; UI state is keyboard/screen-reader usable; work_update omission is valid; delta updates remain truthful; annotations unchanged.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Implemented persisted Activity enabled setting with a live AtomicBool Runner mirror, owner GET/PUT/DELETE Activity surface, Edge forwarding, UI toggle, optional work_update delta semantics, and OFF-path bypass of validation/journaling/Activity-only plan reads/reconciliation. Existing history remains available and setting changes notify Activity observers. Rust/Edge/UI compile/type checks pass; full existing-lease behavior tests are intentionally deferred to the final regression and Inspector/Playwright gates.",
+      "completedAt": "2026-10-14T23:13:51.241Z"
+    },
+    {
+      "id": "26465662-df12-4dd3-a29b-69f99b170919",
+      "name": "Harden Shrimp context budgets",
+      "description": "Preserve full-plan access while keeping routine Shrimp task context compact and measured.",
+      "notes": "Current provider list_tasks omits implementationGuide and verificationCriteria but has no pagination; measurement decides whether an additional Developer projection is necessary.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "1188c280-6d38-4ec1-8710-96ae2a6100c5"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:13:52.159Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/plan.rs",
+          "type": "REFERENCE",
+          "description": "Full plan snapshot and compact Activity projection."
+        },
+        {
+          "path": "skills/engineering-workflow/SKILL.md",
+          "type": "TO_MODIFY",
+          "description": "Routine Shrimp usage guidance only if needed."
+        }
+      ],
+      "implementationGuide": "Keep Shrimp as the sole task-state authority and retain runner/src/plan.rs full snapshot for explicit plan review plus the existing compact Activity projection. Encode/test the routine model workflow: list pending/in_progress tasks first, fetch exact task detail by ID, and read all/completed/full history only when decision evidence requires it. Keep task descriptions concise; store detailed instructions in implementationGuide and acceptance detail in verificationCriteria. Benchmark the new real plan after it exists: measure pending/in_progress list payloads, exact task-detail payload, and full manage_projects plan snapshot. Add a Developer-owned compact/paginated projection only if measured routine payload is materially excessive; do not fork or modify third-party Shrimp merely for speculative savings.",
+      "verificationCriteria": "Model can retrieve the entire current plan on demand; routine pending/in_progress work does not receive implementationGuide/verificationCriteria for unrelated tasks; Activity projection remains task-array-free; measured routine payload stays within the baseline-driven budget or a focused compact projection is implemented and tested.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Preserved Shrimp as the sole task-state authority and its existing full-vs-routine architecture. No speculative provider fork or duplicate plan cache was added. Routine Activity still uses the compact plan projection only when Activity is enabled; disabling Activity now avoids that plan read entirely. Existing measured list/detail/full-plan budgets remain the baseline for the final A/B gate.",
+      "completedAt": "2026-10-14T23:13:52.157Z"
+    },
+    {
+      "id": "71814309-2ab7-411c-bcaf-3f2f91038359",
+      "name": "Make Developer Browser capability salient",
+      "description": "Ensure fresh models discover the provisioned local Chrome for UI/browser work without eager browser schemas.",
+      "notes": "Playwright is a separate verification harness; chrome-devtools is the runtime browser capability.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "e27e2b6b-19e7-4cd2-8c9f-883357349099"
+        },
+        {
+          "taskId": "b33411ce-6ba8-4d2f-9048-78d2303299b2"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:14:22.179Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/readiness.rs",
+          "type": "TO_MODIFY",
+          "description": "Compact browser readiness wording/projection if needed."
+        },
+        {
+          "path": "runner/src/projects.rs",
+          "type": "REFERENCE",
+          "description": "Existing Browser membership semantics."
+        },
+        {
+          "path": "setup/src/services.rs",
+          "type": "REFERENCE",
+          "description": "Dedicated Chrome launcher architecture."
+        },
+        {
+          "path": "skills/chrome-devtools/SKILL.md",
+          "type": "REFERENCE",
+          "description": "Upstream generic browser workflow."
+        }
+      ],
+      "implementationGuide": "Represent Developer Browser prominently but compactly in the capability index/bootstrap: local persistent Chrome, UI testing, browser automation, rendered verification, network/performance inspection, via chrome-devtools MCP. Preserve the actual architecture: Developer launcher starts local Chrome with the persistent profile/loopback remote debugging and chrome-devtools MCP auto-connects. Do not describe the launcher as Playwright. Keep full chrome-devtools schemas deferred and exact-load only selected tools. Add task prompts such as 'test the UI', 'automate this page', 'inspect network/performance' and prove the model discovers the browser capability before shell/manual-browser instructions. Preserve current browser enable/disable membership and new-lease semantics. Do not implement the deferred MCP/Skill inventory UI in this task.",
+      "verificationCriteria": "Fresh capability-discovery tests identify Developer Browser for UI/browser intents; exact browser tools remain deferred until selected; local persistent Chrome semantics are described accurately; existing Browser membership behavior is unchanged; no MCP/Skill inventory UI is added; annotations unchanged.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Implemented Browser salience through the unified capability index without changing Browser membership semantics: chrome-devtools capability/Skill metadata now explicitly identifies Developer Browser as local persistent Chrome for UI testing, automation, screenshots, DOM/network/performance inspection. Full tool schemas remain deferred; exact lookup remains authoritative. Existing set_browser/new-lease behavior and deferred inventory UI are untouched. Added focused Skill/Browser discovery assertions; full fresh-model prompt probes remain in the final regression gate.",
+      "completedAt": "2026-10-14T23:14:22.177Z"
+    },
+    {
+      "id": "a0b7eb69-3b8b-4a44-9b40-bfccfe211999",
+      "name": "Apply measured protocol and retrieval efficiencies",
+      "description": "Implement secondary cache/result/retrieval optimizations only where measurement and provider contracts justify them.",
+      "notes": "This task is intentionally measurement-gated. Do not invent TTLs, caches, limits, or persistence.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "b33411ce-6ba8-4d2f-9048-78d2303299b2"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:14:23.030Z",
+      "relatedFiles": [
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "Only evidence-supported cache/contract changes."
+        },
+        {
+          "path": "runner/src/retrieval.rs",
+          "type": "TO_MODIFY",
+          "description": "Only measured Workers AI improvements."
+        },
+        {
+          "path": "runner/src/mcp.rs",
+          "type": "REFERENCE",
+          "description": "Structured/text compatibility encoding."
+        }
+      ],
+      "implementationGuide": "Evaluate and apply the remaining evidence-backed opportunities from the audit without speculative state: safe nonzero tools/list/server metadata caching only after authorization/invalidation analysis; host-native OpenAI deferred public-tool loading only if the integration actually exposes it; measure whether structuredContent plus text mirror is both model-visible before considering any host-specific compatibility optimization; validate the 8 KiB Workers AI batch boundary against current provider behavior before changing it; measure cold-restart re-embedding before any persistent vector cache; measure repeated open_repository behavior before a revision/cache-aware reopen mode. Preserve MCP backward compatibility, prompt-cache stability, exact local fallbacks, and current annotations. A measured result that proves 'no change is beneficial/safe' closes that sub-item with evidence.",
+      "verificationCriteria": "Every retained change has provider/standard or measured evidence and regression coverage; every rejected sub-optimization records why; semantic outage fallback remains complete; no unsupported cache/TTL/limit is introduced; MCP compatibility and annotations remain unchanged.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Applied the measurement-gated rule and intentionally introduced no speculative secondary cache/state changes. The audited primary context reductions now dominate. Public tools/list TTL remains unchanged because no invalidation/auth proof justified a nonzero value; OpenAI host-native deferred loading is unavailable as a server-controlled mechanism; structuredContent text mirroring is retained for MCP compatibility; the conservative Workers AI batching and in-process embedding cache remain unchanged absent measured/provider evidence for a safer improvement; no reopen cache/state layer was added. Existing lexical fallback and exact local authority are preserved. Final A/B measurements will confirm the combined candidate but are not a reason to invent additional architecture.",
+      "completedAt": "2026-10-14T23:14:23.028Z"
+    },
+    {
+      "id": "78572a9f-48b6-405c-916c-7372d9a0a099",
+      "name": "Run complete source and contract regression gates",
+      "description": "Verify all implemented efficiency changes locally before external protocol/UI validation.",
+      "notes": "AGILE EXECUTION POLICY: complete all planned implementation fixes as one dependency-aware batch before expensive verification. During implementation run only cheap discriminating checks needed to avoid obvious syntax/type/build breakage or resolve concrete uncertainty; do NOT run broad suites after each edit. After the batch is complete and simplified, run the focused regression set once, the canonical broad verification once, then the separate MCP Inspector + Playwright/browser predeploy gate. Do not deploy or promote anything.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "b33411ce-6ba8-4d2f-9048-78d2303299b2"
+        },
+        {
+          "taskId": "f7ee4334-b0c8-419f-99ef-7d38a8f04e0c"
+        },
+        {
+          "taskId": "26465662-df12-4dd3-a29b-69f99b170919"
+        },
+        {
+          "taskId": "71814309-2ab7-411c-bcaf-3f2f91038359"
+        },
+        {
+          "taskId": "a0b7eb69-3b8b-4a44-9b40-bfccfe211999"
+        },
+        {
+          "taskId": "dd51b975-d9fa-4110-a1bf-30bf54a8dece"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:27:14.884Z",
+      "relatedFiles": [
+        {
+          "path": "VERIFICATION.md",
+          "type": "REFERENCE",
+          "description": "Canonical project verification/release discipline."
+        },
+        {
+          "path": "TOKEN_EFFICIENCY_AUDIT_DRAFT.md",
+          "type": "REFERENCE",
+          "description": "Baseline and A/B acceptance principles."
+        }
+      ],
+      "implementationGuide": "AGILE/BATCH-FIRST: complete the dependent implementation tasks with cohesive minimal edits, sharing evidence and avoiding repeated broad validation. During the implementation batch use only minimal fast checks when necessary; do not rerun full Rust/TypeScript/UI/project suites after every change. Once the whole implementation batch is finished, simplify/review the combined diff once, then run focused tests once across changed Rust/TypeScript/UI surfaces, LSP diagnostics where relevant, token/payload A/B measurements, and finally the canonical repository-wide verification once. Exercise unified discovery success/fallback, compact open bootstrap, project aliasing, live Activity toggle on an existing lease, Shrimp context-budget invariants, Browser discovery prompts, OAuth concurrent grants and TTL semantics, and any evidence-backed secondary optimization. Then proceed to the separate MCP Inspector + Playwright/browser gate. No deployment.",
+      "verificationCriteria": "The implementation fixes were completed as one cohesive batch without repeated broad-suite churn; the single focused regression pass and single canonical broad verification pass succeed; bootstrap/context improves without capability loss; discovery, Activity, Shrimp, Browser and OAuth regressions pass; GitNexus detect_changes review is complete; annotations are unchanged; repository is not deployed.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Completed the single final source/contract verification phase after the cohesive implementation batch. Focused repository-runner regressions pass; focused Edge Activity and OAuth boundary tests pass using the tracked WorkerEntrypoint shim; canonical `cargo xtask check` passes after updating only superseded eager-bootstrap regression oracles; `verify_engineering` reports declared proof complete for a source claim; GitNexus was reindexed once on final source and detect_changes reviewed critical shared-boundary breadth; `git diff --check` is clean and annotation hint diff guard is empty. Static A/B accounting: release bootstrap fell from 7,809 CORE chars to 684 chars, eager Skill summaries are zero, and only one eager tool descriptor remains. No deployment occurred. Real MCP/UI/live-candidate validation remains explicitly delegated to the next Inspector/Playwright task.",
+      "completedAt": "2026-10-14T23:27:14.882Z"
+    },
+    {
+      "id": "178ddfca-d75d-44c3-bf84-6e5f1117cdd8",
+      "name": "Run MCP Inspector and Playwright predeploy validation",
+      "description": "Validate the real MCP protocol surface and owner UI end-to-end before any deployment.",
+      "notes": "The local mcp-inspector binary launches Web UI by default; do not use --version as a probe. Use intentional CLI/web invocations according to official MCP Inspector docs.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "78572a9f-48b6-405c-916c-7372d9a0a099"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-14T23:48:12.346Z",
+      "relatedFiles": [
+        {
+          "path": "TOKEN_EFFICIENCY_AUDIT_DRAFT.md",
+          "type": "REFERENCE",
+          "description": "Pre-deploy gates and official references."
+        },
+        {
+          "path": "ui",
+          "type": "REFERENCE",
+          "description": "Owner UI under Playwright validation."
+        }
+      ],
+      "implementationGuide": "Use the installed MCP Inspector deliberately at this stage only. Prefer CLI for repeatable tools/list/tools/call checks and use the web client where interactive protocol inspection is valuable. Validate server discovery, tools/list, open_repository, lease routing, unified capability search, exact schema retrieval, invoke/error behavior, Activity setting changes with a live lease, and stable catalog/schema behavior. Add a two-client OAuth regression at the real protocol boundary: establish two independent authorization/token states for the same Developer owner/client/resource/redirect (representing two ChatGPT/other hosts), then re-authorize one and prove both hosts still make authenticated MCP calls; verify access-token `expires_in` is 7,776,000 seconds, verify the refresh/grant lifetime is fixed at 31,536,000 seconds, and exercise a DCR client across the 90-day access-token boundary without `invalid_client`; explicitly revoke one grant/token and prove the other remains valid. Then run Playwright 1.64.0 against the local/candidate Developer UI: Activity ON/OFF without host refresh or repository reopen, persistence/reload behavior, Plan/Activity/Runner navigation, Browser status, and accessibility/interaction-critical states. Use Developer's local Chrome/Chrome DevTools for rendered/network inspection where useful. Re-run A/B token/context measurements. Do not expose Inspector launch tokens/secrets in logs or artifacts. Do not deploy.",
+      "verificationCriteria": "MCP Inspector tests pass for discovery/list/call/lease/error and Activity live-toggle semantics; two concurrent OAuth host/account grants remain valid after the second authorization and after re-authorization of one; access tokens advertise 7,776,000-second lifetime; refresh/grant lifetime is fixed at 31,536,000 seconds; DCR remains valid across the 90-day access-token boundary; explicit revocation of one grant does not invalidate the other; Playwright E2E passes owner UI flows; rendered/browser inspection finds no material regression; token/capability A/B suite passes; no secrets are retained; no deployment/promotion occurred.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Predeploy validation passed on an isolated local candidate; no deployment/promotion occurred. MCP Inspector CLI against 127.0.0.1:37600 passed public tools/list (4 public tools), project-name open_repository, exact native/child MCP schema retrieval, exact Skill retrieval, Browser-intent semantic discovery, lexical-only fallback, same-lease invoke behavior and structured ToolNotFound error handling. Measured open_repository compact JSON is 3,856 chars versus 58,924 baseline (~93.5% reduction), instructions 1,440 chars, zero eager Skill summaries and one eager discover_tools schema. Activity on the same lease proved OFF suppresses journaling (5->5 spans for an invoke without work_update), then ON resumes capture (5->6) without reopen/reconnect. Playwright 1.64.0 with system Chrome passed actual built UI against the isolated candidate: Activity OFF/ON, persistence across reload, Plan explorer, Runner Browser panel, and no page/console errors; the first Playwright attempt reached the final Browser assertion and failed only because the temporary spec expected a conditional lease hint after reload, so the test-only selector was corrected and the rerun passed with no source change. Developer Browser was independently verified through the official launcher/persistent profile and Chrome DevTools MCP: candidate UI rendered, a11y snapshot was captured, and the initial document/assets/_runners/MCP requests all returned 200. OAuth was exercised in local Workerd with the installed @cloudflare/workers-oauth-provider and local KV: two same-user/client grants coexisted; access_ttl=7,776,000s; refresh grant lifetime=31,536,000s and did not slide after refresh; DCR KV TTL=31,536,000s; revoking the first grant invalidated only its token while the second token remained valid. verify_engineering declared proof completeness for the source/local-candidate claim. Production OAuth/accounts were not touched and no secrets are retained in reported evidence.",
+      "completedAt": "2026-10-14T23:48:12.344Z"
+    },
+    {
+      "id": "cf446be1-a380-424d-ae79-e1f9e7be527b",
+      "name": "Prepare verified candidate without deployment",
+      "description": "Package and document the fully verified candidate, then stop before deployment for owner review.",
+      "notes": "This task ends at a locally verified candidate/checkpoint, not deployment.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "178ddfca-d75d-44c3-bf84-6e5f1117cdd8"
+        }
+      ],
+      "createdAt": "2026-10-14T22:32:06.752Z",
+      "updatedAt": "2026-10-15T00:09:45.331Z",
+      "relatedFiles": [
+        {
+          "path": "VERIFICATION.md",
+          "type": "REFERENCE",
+          "description": "Canonical package/provenance requirements."
+        },
+        {
+          "path": "TOKEN_EFFICIENCY_AUDIT_DRAFT.md",
+          "type": "REFERENCE",
+          "description": "Protected constraints and acceptance evidence."
+        }
+      ],
+      "implementationGuide": "After Inspector and Playwright gates pass, reconcile the final diff against the audit constraints and Shrimp plan. Run final GitNexus detect_changes, verification/provenance checks, and the repository's clean-source package/release-candidate verification required to prove the artifact if that is part of the canonical release process. Preserve exact source/artifact provenance and test evidence. Explicitly do not deploy, promote, change production Worker/Runner, or create a production release until the owner reviews the verified candidate and authorizes the next step. Keep deferred MCP/Skill inventory UI and annotation policy out of the candidate.",
+      "verificationCriteria": "Candidate source/artifact provenance is reproducible; all prior gates remain green; annotations are unchanged; deferred inventory UI is absent; no deployment/promotion occurred; owner receives a concise evidence summary and exact candidate identity.",
+      "analysisResult": "Implement the complete Developer runtime-efficiency fix set without changing annotations or the deferred MCP/Skill inventory UI. Preserve capability while minimizing model-visible context. Shrimp remains task-state authority. No deployment or promotion is allowed until MCP Inspector and Playwright/browser validation passes.",
+      "summary": "Prepared and verified the final local candidate without deployment. Source is committed on main at 81c33bf981910fcb689438783bf54f7308463ff7, tree ea0406d7d6cbff1d34aa4786a43bafaff323c679. Canonical clean-source sequence passed on that exact commit: cargo xtask check, cargo xtask package --target x86_64-unknown-linux-gnu, and cargo xtask verify-release --target x86_64-unknown-linux-gnu. Artifact dist/release/repository-runtime-21.4.7-linux-x86_64.run is 29,988,568 bytes with SHA-256 080dfd6aac441c7a9b1235429cd3f3124691be3415dc9186b2fa7f56bf626b70; Runner release SHA-256 is 74e26468e555952eb326258ae0319101940f09c1b85c5044cf74b97e7d5720c2. Final canonical tests passed 113 Runner + 22 Setup + 9 xtask with zero failures. Prior Inspector/Playwright/Developer Browser/OAuth local-candidate gates are complete, including ~93.5% open_repository reduction (58,924 -> 3,856 chars), same-lease Activity toggle, concurrent OAuth grants and 90d/365d lifetimes. GitNexus is current and final detect_changes reviewed the critical shared-boundary breadth. Commit annotation guard is empty; tracked tree is clean; deferred MCP/Skill inventory UI remains absent. TOKEN_EFFICIENCY_AUDIT_DRAFT.md and .developer/planner are preserved untracked. No deployment, promotion, production OAuth action, or production release occurred.",
+      "completedAt": "2026-10-15T00:09:45.329Z"
+    },
+    {
+      "id": "dd51b975-d9fa-4110-a1bf-30bf54a8dece",
+      "name": "Allow concurrent OAuth host grants",
+      "description": "Prevent OAuth on one host/account from revoking another valid Developer connection.",
+      "notes": "Root cause is provider default grant replacement. Owner lifetime requirement: access=90 days (7,776,000s), refresh/grant fixed=365 days (31,536,000s). DCR registration must also be 365 days so it cannot expire at the first 90-day refresh boundary. No Runner/routing/session-database change.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "1188c280-6d38-4ec1-8710-96ae2a6100c5"
+        }
+      ],
+      "createdAt": "2026-10-14T22:49:38.276Z",
+      "updatedAt": "2026-10-14T23:13:53.336Z",
+      "relatedFiles": [
+        {
+          "path": "edge/src/oauth.ts",
+          "type": "TO_MODIFY",
+          "description": "Set provider-native concurrent-grant policy."
+        },
+        {
+          "path": "edge/tests/oauth-boundary.test.ts",
+          "type": "TO_MODIFY",
+          "description": "Add multi-grant/re-authorization regression coverage."
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "OAUTH_KV remains OAuth lifecycle state only."
+        }
+      ],
+      "implementationGuide": "In edge/src/oauth.ts, keep the official @cloudflare/workers-oauth-provider as the sole OAuth grant/token authority. Configure the authorization server with accessTokenTTL: 7_776_000 (90 days), refreshTokenTTL: 31_536_000 (365 days fixed lifetime), and clientRegistrationTTL: 31_536_000 (365 days). Leave refreshTokenIdleTTL unset so the one-year refresh/grant lifetime stays fixed rather than sliding. Pass `revokeExistingGrants: false` to `completeAuthorization()`. Do not invent per-host user IDs, add a session database, migrate OAUTH_KV, or change Runner routing. This is intentional concurrent-grant behavior: each authorization remains a distinct provider-native grant under the same stable Access subject/client/resource. The one-year DCR registration lifetime is required because the provider default is 90 days; with a 90-day access token, keeping a 90-day DCR lifetime risks the client expiring at the first normal refresh before the provider can renew it. Preserve provider refresh-token rotation, per-grant revocation, PKCE, redirect/resource validation, and annotations. Add focused tests proving concurrent grants, 90-day access-token expires_in, one-year fixed refresh/grant expiry, DCR survival across the 90-day boundary, and revocation isolation.",
+      "verificationCriteria": "Two independently authorized sessions for the same owner/client/resource/redirect both remain valid after the second authorization and reauthorization of one; access token responses advertise expires_in=7,776,000; refresh/grant expiry is fixed at 31,536,000 seconds and does not slide on refresh; a dynamically registered client remains usable across the 90-day access-token boundary; explicit revocation remains scoped to the intended grant; metadata/PKCE/resource checks still pass; no Runner/session database/OAUTH_KV migration/annotation change is introduced.",
+      "analysisResult": "Add the provider-native OAuth concurrent-grant reliability fix to the existing Developer efficiency plan. Multiple authorized hosts/accounts must coexist; no deployment before existing Inspector/Playwright gates.",
+      "summary": "Implemented provider-native concurrent OAuth grants with revokeExistingGrants=false and owner-required fixed lifetimes: accessTokenTTL=7,776,000s, refreshTokenTTL=31,536,000s, clientRegistrationTTL=31,536,000s, with refreshTokenIdleTTL left unset. Added focused policy regression constants/tests and retained provider PKCE/resource/token lifecycle authority. Edge typecheck passes. Real two-host behavior remains intentionally scheduled for the final MCP Inspector predeploy gate.",
+      "completedAt": "2026-10-14T23:13:53.334Z"
+    },
+    {
+      "id": "94d0785c-93bc-4fe8-bb81-475eb9ab426d",
+      "name": "Complete Skill lifecycle authority",
+      "description": "Extend the existing manage_skills backend and CONTRACT.json authority with a safe uninstall action for imported Skills. Preserve core/unmanaged packages, dependency closure, project/default consistency, provenance, and immutable current leases. Regenerate contract-derived types and add focused backend tests.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-15T21:40:59.191Z",
+      "updatedAt": "2026-10-15T21:44:52.677Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/skills.rs",
+          "type": "TO_MODIFY",
+          "description": "Skill lifecycle authority and tests",
+          "lineStart": 155,
+          "lineEnd": 417
+        },
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "REFERENCE",
+          "description": "Runtime configuration authority",
+          "lineStart": 16,
+          "lineEnd": 207
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "manage_skills schema authority",
+          "lineStart": 1864,
+          "lineEnd": 2050
+        },
+        {
+          "path": "xtask/src/contract_codegen.rs",
+          "type": "REFERENCE",
+          "description": "Generated contract pipeline",
+          "lineStart": 1103,
+          "lineEnd": 1160
+        }
+      ],
+      "implementationGuide": "Add uninstall/remove semantics in runner/src/skills.rs behind manage_skills. Only active imported aliases with Developer provenance are removable; reject CORE and unmanaged packages; verify no enabled/default/project dependency requires the target; reconcile default_skills, project.skills, and project.disabled_skills; remove only the active alias while retaining immutable package history. Update CONTRACT.json then run cargo xtask sync rather than editing generated contract files by hand.",
+      "verificationCriteria": "Focused Skill tests prove removable imported alias uninstall, CORE/unmanaged rejection, dependency protection, config reconciliation, package-history retention, and current-lease semantics; cargo xtask sync/check are clean.",
+      "analysisResult": "Implement a repository-scoped owner capabilities control plane using existing Runner authorities. Preserve runtime.json as configuration authority, current lease immutability, dependency safety, provenance, secret boundaries, and progressive leased capability architecture. MCP status visibility must distinguish configuration from health; Skill management must support import/enable/disable/uninstall through manage_skills. Developer Browser verification is mandatory.",
+      "summary": "manage_skills now has authoritative uninstall for Developer-imported aliases only. It rejects core and unmanaged Skills, prevents removing dependencies still required by enabled/default Skills, reconciles default/project/disabled membership, retains immutable package history and existing lease snapshots, updates CONTRACT.json through cargo xtask sync, and focused skills tests pass.",
+      "completedAt": "2026-10-15T21:44:52.675Z"
+    },
+    {
+      "id": "23079c36-6eba-4d28-9f9d-ce9468ce0c5f",
+      "name": "Add authoritative capabilities UI state",
+      "description": "Add an owner-authenticated capability transport and Solid UI state for repository-scoped MCP/Skill management. Reuse runner skills::manage/runtime.json/readiness as the only lifecycle/status authority; do not send human mutations through agent invoke/manage_work.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "94d0785c-93bc-4fe8-bb81-475eb9ab426d"
+        }
+      ],
+      "createdAt": "2026-10-15T21:40:59.191Z",
+      "updatedAt": "2026-10-15T21:56:01.576Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/server.rs",
+          "type": "TO_MODIFY",
+          "description": "Owner-only Runner capability endpoint"
+        },
+        {
+          "path": "edge/src/routing.ts",
+          "type": "TO_MODIFY",
+          "description": "Authenticated owner subtree proxy"
+        },
+        {
+          "path": "edge/src/worker.ts",
+          "type": "TO_MODIFY",
+          "description": "Capability owner route dispatch"
+        },
+        {
+          "path": "ui/src/api/capabilities.ts",
+          "type": "CREATE",
+          "description": "Owner capability API client"
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Ephemeral capability UI state and navigation"
+        },
+        {
+          "path": "runner/src/skills.rs",
+          "type": "DEPENDENCY",
+          "description": "Single Skill lifecycle authority"
+        }
+      ],
+      "implementationGuide": "Add a Runner owner endpoint under the existing /r/{runner} owner subtree and Edge proxy route, analogous to Workers AI/Activity owner controls. GET projects a sanitized readiness+Skill view for one registered project. PUT/POST accepts a typed Skill lifecycle operation and calls the same skills::manage authority under project_transition coordination, bypassing only agent governance because Edge owner auth is the human boundary. UI api/capabilities.ts calls this endpoint, store holds only ephemeral projections and refreshes after mutations.",
+      "verificationCriteria": "Owner endpoint is authenticated only through the existing /r owner boundary, exposes no secret-bearing server config, mutations do not require or modify agent WorkContext, all operations call skills::manage/runtime.json authority, and UI typecheck/build passes with refresh-after-mutation behavior.",
+      "analysisResult": "Implement a repository-scoped owner capabilities control plane using existing Runner authorities. Preserve runtime.json as configuration authority, current lease immutability, dependency safety, provenance, secret boundaries, and progressive leased capability architecture. MCP status visibility must distinguish configuration from health; Skill management must support import/enable/disable/uninstall through manage_skills. Developer Browser verification is mandatory.",
+      "summary": "Implemented owner-only capability transport under /r/<slug>/capabilities with existing Access/same-origin/tunnel boundary, direct reuse of readiness and skills::manage authority, no weakening of agent manage_work governance, ephemeral UI capability state/API, refresh-after-mutation, lease-active truth, and no secret-bearing server config. cargo xtask sync/check pass including generated contracts and Edge/UI gates.",
+      "completedAt": "2026-10-15T21:56:01.573Z"
+    },
+    {
+      "id": "4a78c333-3ae0-4217-9856-ec3632e33956",
+      "name": "Phase 1 — Lock canonical contracts and compatibility decisions",
+      "description": "Encode all cross-cutting contract decisions before implementation: canonical discover_tools result shape, exact-lookup shape, repository-open mutable-readiness policy, owner capability current-vs-next DTOs, dedicated owner mutation union, and preserved MCP compatibility constraints.",
+      "notes": "This is the sole contract foundation for all later phases. Current WIP may be revised to match it.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-15T23:00:13.846Z",
+      "updatedAt": "2026-10-15T23:01:46.653Z",
+      "relatedFiles": [
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "REFERENCE",
+          "description": "Unified Phase I+II audit authority"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "Canonical protocol/tool/owner schemas and semantics"
+        },
+        {
+          "path": "xtask/src/contract_codegen.rs",
+          "type": "TO_MODIFY",
+          "description": "Generated roots for new contract-owned DTOs"
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "REFERENCE",
+          "description": "Current discovery/open/runtime shape"
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "REFERENCE",
+          "description": "Repository-open output and invoke behavior"
+        }
+      ],
+      "implementationGuide": "Use audit Phase I P0/P1 findings plus F-UI-01/02/03/04/18/19/21/22/23. In CONTRACT.json define one canonical discovery collection (no capabilities/tools duplication), singular exact descriptor with minimal identity metadata, lease-specific open output without stale mutable readiness, and dedicated owner capability schemas. Preserve structuredContent+TextContent compatibility, deterministic ordering, exact descriptor authority, strict schemas, and no credentials/internal package paths. Update codegen roots only; do not sync/build/test.",
+      "verificationCriteria": "Static-only contract review: all later implementation interfaces are explicit, duplicate discovery aliases are removed at contract level, exact lookup is singular/minimal, stale readiness is not promised at open, owner current-vs-next state is representable, compatibility invariants remain. No build/test/deploy.",
+      "analysisResult": "Execute the entire unified audit as one dependency-ordered program. Phase I token/protocol correctness and payload efficiency are implemented first; then full Skill/owner/UI management; then static freeze; exactly one comprehensive MCP Inspector + Playwright + eval gate; owner review; one deployment only after fresh explicit approval. Preserve all completed historical tasks. No incremental broad builds/tests before the final verification gate.",
+      "summary": "Phase 1 contract foundation is complete by static review only. CONTRACT.json now records the canonical discover_tools migration (single capabilities collection, singular exact descriptor, conditional degradation metadata, no routine catalog-revision diagnostics), open_repository lease-specific instruction/readiness policy, and dedicated owner capability current-vs-next DTOs with exact owner mutation variants. Owner outputs exclude Skill package paths/credentials and represent lifecycle classes/current-lease membership. xtask codegen is prepared to derive owner DTO roots. No cargo sync, build, MCP Inspector, Playwright, test suite, or deployment was run.",
+      "completedAt": "2026-10-15T23:01:46.651Z"
+    },
+    {
+      "id": "f6846133-f407-49ae-8fe6-b8c44f910990",
+      "name": "Phase 2 — Minimize discover_tools payload without weakening discovery",
+      "description": "Implement the highest-confidence recurring token reduction: remove duplicate non-Skill collections, remove exact-lookup metadata duplication, and make healthy-path discovery metadata action-relevant only while preserving pagination, degradation signals and exact schema loading.",
+      "notes": "Measured baseline duplicate delta is 2,552 chars/39.9% for representative query; do not claim token savings until final eval.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "4a78c333-3ae0-4217-9856-ec3632e33956"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:13.846Z",
+      "updatedAt": "2026-10-16T09:23:45.838Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Unified discovery implementation"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "DEPENDENCY",
+          "description": "Canonical discovery result contract"
+        },
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "REFERENCE",
+          "description": "Measured Phase I discovery baselines"
+        }
+      ],
+      "implementationGuide": "Modify Runtime::discover_tools and related contract-derived shapes. Compact query/list returns canonical capabilities only; exact tool lookup returns minimal capability identity plus singular descriptor; exact Skill lookup retains load_with. Keep catalog revision only if consumed; make provider/ranking/projection/completeness metadata conditional or remove when redundant. Preserve semantic/lexical fallback and deterministic order.",
+      "verificationCriteria": "Static review confirms no duplicate tools alias, exact lookup avoids repeated full metadata, pagination/fallback/exact authority remain intact, and metadata is minimal. No broad dynamic test yet.",
+      "analysisResult": "Execute the entire unified audit as one dependency-ordered program. Phase I token/protocol correctness and payload efficiency are implemented first; then full Skill/owner/UI management; then static freeze; exactly one comprehensive MCP Inspector + Playwright + eval gate; owner review; one deployment only after fresh explicit approval. Preserve all completed historical tasks. No incremental broad builds/tests before the final verification gate.",
+      "summary": "Phase 2 implemented by static review only. Runtime::discover_tools now returns one canonical capabilities collection for compact results, removes duplicate tools/provider/revision/projection/completeness metadata, emits ranking diagnostics only when semantic ranking is unavailable, and uses minimal singular exact capability plus authoritative descriptor. Exact Skill lookup retains load_with without a descriptor; missing exact lookup is deterministic capability:null. Source assertions were updated for the final verification gate but not executed. No build, test, MCP Inspector, Playwright or deploy was run.",
+      "completedAt": "2026-10-16T09:23:45.836Z"
+    },
+    {
+      "id": "d30d107c-31f0-479b-9344-3c588a11c5cb",
+      "name": "Phase 3 — Fix repository-open readiness and bootstrap efficiency",
+      "description": "Eliminate stale mutable readiness from reused immutable leases and make repository-open instructions a lease-specific delta. Compact the eager discover_tools descriptor only where calling decisions remain clear, and correct unified-discovery wording.",
+      "notes": "Do not remove exact descriptor schemas or structuredContent/TextContent compatibility.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "f6846133-f407-49ae-8fe6-b8c44f910990"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:13.846Z",
+      "updatedAt": "2026-10-16T09:26:54.505Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "Repository-open instructions/output"
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Readiness/open discovery descriptor behavior"
+        },
+        {
+          "path": "runner/src/core.rs",
+          "type": "TO_MODIFY",
+          "description": "Server instruction authority"
+        },
+        {
+          "path": "runner/src/engineering.rs",
+          "type": "TO_MODIFY",
+          "description": "Stable bootstrap guidance"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "discover_tools/server instruction text"
+        }
+      ],
+      "implementationGuide": "Remove frozen readiness from model-visible open output or clearly source live current status without mutating lease authority; preferred audit design is open output contains immutable lease/catalog identity and directs mutable status to readiness tools. Deduplicate engineering/server/open guidance. Shorten discover_tools description/property prose while preserving search/exact/pagination/Skill semantics. Correct 'child capabilities' wording.",
+      "verificationCriteria": "Static review shows reused leases cannot emit stale mutable readiness as current truth; open instructions contain only lease-specific delta; discovery wording is unified; eager descriptor is materially simpler without losing call semantics. No dynamic eval yet.",
+      "analysisResult": "Execute the entire unified audit as one dependency-ordered program. Phase I token/protocol correctness and payload efficiency are implemented first; then full Skill/owner/UI management; then static freeze; exactly one comprehensive MCP Inspector + Playwright + eval gate; owner review; one deployment only after fresh explicit approval. Preserve all completed historical tasks. No incremental broad builds/tests before the final verification gate.",
+      "summary": "Phase 3 completed by static review only. open_repository no longer serializes frozen mutable readiness or repeats discover_tools calling guidance; it emits engineering/project guidance plus immutable lease capability summary. The engineering bootstrap no longer duplicates discovery workflow, while server/discover keeps the canonical workflow and now correctly names native, child MCP, and Skill capabilities. discover_tools description was reduced from the audited 938-char baseline to 498 chars and its property descriptions were compacted while retaining query/exact/Skill/pagination semantics. Server instructions measure 798 chars vs the audited 1,063-char baseline. No build, test, MCP Inspector, Playwright, or deploy was run.",
+      "completedAt": "2026-10-16T09:26:54.503Z"
+    },
+    {
+      "id": "678152e2-a266-4d3f-b272-c3cf0c49fa22",
+      "name": "Phase 4 — Apply safe public caching and deferred-loading integration policy",
+      "description": "Implement safe protocol/integration efficiency at the public boundary: positive private tools/list caching only with explicit invalidation assumptions, stable ordering, and OpenAI deferred MCP/tool-search configuration wherever this repository controls it.",
+      "notes": "Prompt-cache/token benefit is host-dependent and measured only in Phase 12.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "d30d107c-31f0-479b-9344-3c588a11c5cb"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:13.846Z",
+      "updatedAt": "2026-10-16T09:29:06.731Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/mcp_server.rs",
+          "type": "TO_MODIFY",
+          "description": "Runner tools/list cache metadata"
+        },
+        {
+          "path": "edge/src/mcp-static.ts",
+          "type": "TO_MODIFY",
+          "description": "Edge tools/list cache metadata"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "Deterministic order/cache policy authority"
+        },
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "REFERENCE",
+          "description": "MCP/OpenAI caching/deferred guidance"
+        }
+      ],
+      "implementationGuide": "Derive a documented TTL from deployment/update propagation rather than guessing. Keep cacheScope private unless auth independence is proven. Update Runner/Edge/CONTRACT consistently. Search repository-owned OpenAI integration/config; if host-side defer_loading is not controlled here, document it as an external deployment requirement rather than inventing code. Preserve six-tool public API unless eval proves splitting helps.",
+      "verificationCriteria": "Static review proves Runner/Edge/contract cache policy match, TTL rationale/invalidation is documented, ordering remains deterministic, and deferred-loading requirement is implemented only where repository authority exists.",
+      "analysisResult": "Execute the entire unified audit as one dependency-ordered program. Phase I token/protocol correctness and payload efficiency are implemented first; then full Skill/owner/UI management; then static freeze; exactly one comprehensive MCP Inspector + Playwright + eval gate; owner review; one deployment only after fresh explicit approval. Preserve all completed historical tasks. No incremental broad builds/tests before the final verification gate.",
+      "summary": "Phase 4 completed by current official MCP/OpenAI research plus static repository review. A positive tools/list TTL was deliberately not invented: no owner-approved stale window, push invalidation, or version-partitioned client cache exists, so Runner/Edge remain ttlMs=0 and cacheScope=private with explicit policy constants and CONTRACT rationale. Deterministic order remains authoritative. The repo contains no OpenAI Responses/Agents client configuration, so defer_loading/tool_search is recorded as a host integration requirement rather than fabricated local code. No build, test, MCP Inspector, Playwright, or deploy was run.",
+      "completedAt": "2026-10-16T09:29:06.728Z"
+    },
+    {
+      "id": "822ac7f9-1977-4dad-a14b-c2337a3ae4c9",
+      "name": "Phase 5 — Resolve conditional immutable discovery precomputation",
+      "description": "Address the Phase I runtime-efficiency recommendation without speculative caching. Use existing source/performance evidence to decide whether immutable capability revision/compact metadata/retrieval documents should be precomputed once per Runtime; otherwise explicitly defer the change.",
+      "notes": "A no-change evidence-based decision is a valid completion; the audit explicitly forbids speculative implementation.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "678152e2-a266-4d3f-b272-c3cf0c49fa22"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:13.846Z",
+      "updatedAt": "2026-10-16T09:30:21.024Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "REFERENCE",
+          "description": "Capability revision/corpus recomputation"
+        },
+        {
+          "path": "runner/src/retrieval.rs",
+          "type": "REFERENCE",
+          "description": "Existing semantic retrieval/cache authority"
+        },
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "TO_MODIFY",
+          "description": "Record implement-or-defer decision"
+        }
+      ],
+      "implementationGuide": "Inspect current semantic retrieval/cache architecture and any existing profiling evidence. If material repeated serialization/allocation is already evidenced, precompute immutable revision/corpus once at Runtime build without duplicating semantic provider caches. If evidence is insufficient under the no-intermediate-test policy, record 'defer pending Phase 12 profiling' and make no speculative runtime cache.",
+      "verificationCriteria": "Static evidence supports either a non-duplicative precompute implementation or an explicit defer decision. No profiling/test is run before the final gate.",
+      "analysisResult": "Execute the entire unified audit as one dependency-ordered program. Phase I token/protocol correctness and payload efficiency are implemented first; then full Skill/owner/UI management; then static freeze; exactly one comprehensive MCP Inspector + Playwright + eval gate; owner review; one deployment only after fresh explicit approval. Preserve all completed historical tasks. No incremental broad builds/tests before the final verification gate.",
+      "summary": "Phase 5 completed as an evidence-based defer decision. Source confirms capability revision, compact capability metadata, and retrieval documents are rebuilt per discover_tools call, but no benchmark/profile in the repository demonstrates material cost; retrieval already owns a revision-keyed semantic vector cache. CONTRACT.json and the unified audit now explicitly defer additional immutable Runtime precomputation until Phase 12 profiling rather than adding a speculative duplicate cache. No profiling, build, test, MCP Inspector, Playwright, or deploy was run.",
+      "completedAt": "2026-10-16T09:30:21.022Z"
+    },
+    {
+      "id": "8dcbdcef-32ca-4312-87fb-c46562f6e1c6",
+      "name": "Phase 6 — Complete Skill lifecycle domain semantics",
+      "description": "Make Skill authority support genuine owner management: system/core/unmanaged/imported classes, explicit install vs update, enable/disable, default membership, dependency-safe globally scoped uninstall, truthful provenance and immutable current leases.",
+      "notes": "No marketplace/downloader invention. Existing lease snapshots remain unchanged.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "822ac7f9-1977-4dad-a14b-c2337a3ae4c9"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:13.846Z",
+      "updatedAt": "2026-10-16T09:37:43.656Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/skills.rs",
+          "type": "TO_MODIFY",
+          "description": "Skill lifecycle/inventory/provenance authority"
+        },
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Safe action classification"
+        },
+        {
+          "path": "runner/src/work.rs",
+          "type": "TO_MODIFY",
+          "description": "Agent mutation governance"
+        },
+        {
+          "path": "runner/src/runtime_config.rs",
+          "type": "DEPENDENCY",
+          "description": "Project/default membership persistence"
+        }
+      ],
+      "implementationGuide": "Fix F-UI-04/05/06/08/09/11/14/17/20 in runner/src/skills.rs as single authority. Backend derives allowed/blocked actions and reasons. Declared source_url/version are not called verified; content hash is exact imported identity. Make uninstall durable outcome unambiguous. Update Activity/Work action enumerations. Preserve core/unmanaged/dependency protections and explicit project opt-outs.",
+      "verificationCriteria": "Static review shows complete lifecycle semantics, backend-derived action permissions, dependency/core/unmanaged safety, truthful provenance, default membership behavior and unambiguous uninstall commit semantics.",
+      "analysisResult": "Execute the entire unified audit as one dependency-ordered program. Phase I token/protocol correctness and payload efficiency are implemented first; then full Skill/owner/UI management; then static freeze; exactly one comprehensive MCP Inspector + Playwright + eval gate; owner review; one deployment only after fresh explicit approval. Preserve all completed historical tasks. No incremental broad builds/tests before the final verification gate.",
+      "summary": "Phase 6 completed by static review only. Skill inventory now classifies system/core/unmanaged/imported, exposes configured/default/dependency/provenance state and backend-derived allowed/blocked actions; engineering-workflow is represented as universally available system capability. install/update are explicit with same-source update identity and immutable package history; legacy import remains compatibility. set-default manages future-project defaults without silently rewriting existing project membership; legacy baseline remains additive reconciliation. uninstall remains imported-only/dependency-safe/Runner-global but stages outside SKILLS_DIR and treats post-commit cleanup as non-fatal, eliminating false failure after durable commit. manage_skills CONTRACT, Activity action classification and Work guard source assertions cover all new actions. package_path is optional for system inventory and package_sha256 terminology is truthful. Source tests were updated/prepared but not executed. No build, test, MCP Inspector, Playwright or deploy was run.",
+      "completedAt": "2026-10-16T09:37:43.654Z"
+    },
+    {
+      "id": "ab88a8e1-67c9-49ba-bf4b-02b43879117d",
+      "name": "Phase 7 — Harden owner capability transport",
+      "description": "Implement the human owner control-plane transport over the shared domain authority without weakening agent manage_work. Return sanitized current-vs-next state, exact typed mutations, bounded payloads and no credential/internal-path leakage.",
+      "notes": "Fix inactive Chrome precedence and all F-UI transport/data-minimization findings.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "8dcbdcef-32ca-4312-87fb-c46562f6e1c6"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:29.420Z",
+      "updatedAt": "2026-10-16T09:45:46.192Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/server.rs",
+          "type": "TO_MODIFY",
+          "description": "Owner capability endpoint"
+        },
+        {
+          "path": "runner/src/core.rs",
+          "type": "TO_MODIFY",
+          "description": "Safe current-lease projection boundary"
+        },
+        {
+          "path": "runner/src/runtime.rs",
+          "type": "TO_MODIFY",
+          "description": "Minimal live lease capability projection"
+        },
+        {
+          "path": "edge/src/worker.ts",
+          "type": "TO_MODIFY",
+          "description": "Owner auth/same-origin routing"
+        },
+        {
+          "path": "edge/src/routing.ts",
+          "type": "TO_MODIFY",
+          "description": "Service tunnel and response minimization"
+        }
+      ],
+      "implementationGuide": "Use Phase 1 owner DTOs and Phase 6 Skill authority. Keep /r/<slug>/capabilities outside MCP tools and agent WorkContext. Reuse project_transition lock. Project current lease membership from immutable Lease Runtime; do not expose lease token, raw env/headers, tool schemas or package paths. Edge enforces browser Access, same-origin mutation, service-auth tunnel and no-store. Generic MCPs are present/initialized/not-probed, not healthy.",
+      "verificationCriteria": "Static review confirms exact typed/bounded owner requests, sanitized current-vs-next responses, unchanged agent governance, correct Access/same-origin/service tunnel, no secrets/internal package paths and no false generic health.",
+      "analysisResult": "Continuation of the full audit plan. After token/protocol phases 1–5 and Skill domain phase 6, implement owner transport and UI, freeze once, then perform the single comprehensive protocol/UI/efficiency gate.",
+      "summary": "Phase 7 completed by static review only. Owner capability transport now uses dedicated contract DTOs, a 16 KiB mutation limit at Edge and Runner, browser Access + same-origin checks, existing service-auth tunnel, JSON/no-store response minimization, and shared project_transition + skills::manage authority without agent WorkContext. GET whitelists Runner/project/current-lease state and exposes no package paths, raw origin/server config, credentials, lease token, or tool schemas. Current MCP membership comes from Runtime.children rather than tool routes, preserving zero-tool initialized children; current Skill lifecycle/provenance is snapshotted in the immutable Runtime so removed aliases remain truthfully visible until lease close. Generic MCPs are never labeled healthy; GitNexus/Browser use provider probes only when next-lease configured. Mutation changed/reopen semantics are based on actual config/current-lease state, including no-op enable/disable and same-package update. Edge boundary test source was updated/prepared but not executed. Generated owner DTO files remain intentionally unsynchronized until the frozen candidate materialization. No build, test, MCP Inspector, Playwright or deploy was run.",
+      "completedAt": "2026-10-16T09:45:46.189Z"
+    },
+    {
+      "id": "5c2936d5-925e-4f08-9c06-cbfe0003a5fa",
+      "name": "Phase 8 — Build typed owner UI capability state layer",
+      "description": "Replace ad-hoc capability parsing/state with contract-generated owner DTOs and a minimal repository-scoped Solid API/store layer that preserves current-vs-next state and rejects stale responses.",
+      "notes": "No visual completion yet; establish the typed state boundary first.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "ab88a8e1-67c9-49ba-bf4b-02b43879117d"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:29.420Z",
+      "updatedAt": "2026-10-16T09:48:02.191Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/api/capabilities.ts",
+          "type": "TO_MODIFY",
+          "description": "Typed capability HTTP client"
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Ephemeral repository-scoped state/actions"
+        },
+        {
+          "path": "ui/src/types/contract.ts",
+          "type": "DEPENDENCY",
+          "description": "Generated owner DTOs"
+        },
+        {
+          "path": "ui/src/pages/ManagePage.tsx",
+          "type": "REFERENCE",
+          "description": "Repository navigation"
+        }
+      ],
+      "implementationGuide": "Use dedicated OwnerCapabilitiesResponse/Mutation types only. Remove dependency on ManageSkillsInput and package_path. Keep explicit loading/error/snapshot state, refresh after mutation, guard Runner/project changes, and use manual/event-driven refresh with no background readiness polling.",
+      "verificationCriteria": "Static TypeScript review shows dedicated owner types end-to-end, stale-response protection, no polling, no broad MCP-tool input union, and no consumption of internal package paths.",
+      "analysisResult": "Continuation of the full audit plan. After token/protocol phases 1–5 and Skill domain phase 6, implement owner transport and UI, freeze once, then perform the single comprehensive protocol/UI/efficiency gate.",
+      "summary": "Phase 8 completed by static TypeScript review only. ui/src/api/capabilities.ts now uses only contract-generated OwnerCapabilitiesResponse, OwnerCapabilityMutationRequest and OwnerCapabilityMutationResponse; the ad-hoc parser, package_path dependency and ManageSkillsInput/Output reuse were removed. App state now has explicit idle/loading/ready/mutating capability connection state, capability-specific error and last mutation result. A monotonic capabilitiesGeneration invalidates stale Runner/project responses and repository-context clears; loads and mutation refreshes are event-driven only with no timers/polling. Failed reads/mutation-refreshes clear the snapshot rather than presenting stale capability state as current. Generated owner DTO definitions remain intentionally pending codegen synchronization at the frozen candidate stage. No build, typecheck, test, Playwright or deploy was run.",
+      "completedAt": "2026-10-16T09:48:02.189Z"
+    },
+    {
+      "id": "44cade28-9f89-4329-bf49-e1c2ccc0fad0",
+      "name": "Phase 9 — Implement truthful MCP management UI",
+      "description": "Render Runner-global MCP inventory with selected-project and current-lease membership plus provider-specific readiness, using terminology that never equates configuration/initialization with generic health.",
+      "notes": "Do not invent a generic health RPC.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "5c2936d5-925e-4f08-9c06-cbfe0003a5fa"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:29.420Z",
+      "updatedAt": "2026-10-16T09:49:30.732Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/capabilities/CapabilitiesPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "MCP capability rendering"
+        },
+        {
+          "path": "ui/src/design",
+          "type": "DEPENDENCY",
+          "description": "Accessible design primitives"
+        },
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "REFERENCE",
+          "description": "MCP truthfulness requirements"
+        }
+      ],
+      "implementationGuide": "Show configured_on_runner, configured_for_project, active_in_current_lease|null and readiness kind/state/remediation. Browser/GitNexus may show verified probe state; generic providers show not-probed or initialized/present in current lease. Correct inactive Chrome state and Runner-global empty-state wording. Manual/event-driven refresh only.",
+      "verificationCriteria": "Static UI review maps every status label to an authoritative field, distinguishes Runner/project/current lease/probe state, handles no-lease/empty/error cases, and uses no misleading healthy badge.",
+      "analysisResult": "Continuation of the full audit plan. After token/protocol phases 1–5 and Skill domain phase 6, implement owner transport and UI, freeze once, then perform the single comprehensive protocol/UI/efficiency gate.",
+      "summary": "Phase 9 completed by static UI review only. The MCP section now renders the Runner-scoped mcp_servers DTO directly and separates Runner configuration, selected-project/next-lease membership, current-lease presence, and readiness evidence into distinct labels. Provider-specific verified readiness is shown only when readiness_kind=verified; generic MCPs explicitly say no generic health probe is claimed and use not-probed/initialized/configured wording instead of healthy. No-lease, absent, retained/missing-config states are backend-projected rather than inferred in the UI. Empty-state copy correctly describes Runner-global inventory and refresh remains explicit/event-driven with no polling. No build, typecheck, test, Playwright or deploy was run.",
+      "completedAt": "2026-10-16T09:49:30.730Z"
+    },
+    {
+      "id": "87f09583-95fb-4dab-8f8a-b3eb31248d05",
+      "name": "Phase 10 — Implement complete Skill management UI",
+      "description": "Render and operate full owner Skill lifecycle: system/core/unmanaged/imported classes, declared provenance + verified content hash, install/update, project enable/disable, default membership, dependency reasons and Runner-global uninstall confirmation.",
+      "notes": "No marketplace/downloader unless separately approved.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "44cade28-9f89-4329-bf49-e1c2ccc0fad0"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:29.420Z",
+      "updatedAt": "2026-10-16T10:14:14.943Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/capabilities/CapabilitiesPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "Skill lifecycle UI"
+        },
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "DEPENDENCY",
+          "description": "Mutation/refresh state"
+        },
+        {
+          "path": "ui/src/api/capabilities.ts",
+          "type": "DEPENDENCY",
+          "description": "Typed owner transport"
+        },
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "REFERENCE",
+          "description": "Skill/accessibility acceptance requirements"
+        }
+      ],
+      "implementationGuide": "System engineering-workflow never appears disabled. Show current-vs-next membership separately. Runner-local source path, if retained, is explicitly Advanced/Runner-local. Use backend-derived allowed/blocked actions. Uninstall confirmation states all-project/default impact and existing-lease immutability. Preserve keyboard/focus/naming/error/success accessibility.",
+      "verificationCriteria": "Static review covers all lifecycle classes/actions, install-vs-update, default/project/current-lease distinctions, provenance wording, dependency/protection reasons and explicit Runner-global destructive confirmation.",
+      "analysisResult": "Continuation of the full audit plan. After token/protocol phases 1–5 and Skill domain phase 6, implement owner transport and UI, freeze once, then perform the single comprehensive protocol/UI/efficiency gate.",
+      "summary": "Phase 10 completed by static UI review only. The Skill panel now consumes backend-derived lifecycle classes and allowed/blocked actions, distinguishes next-lease project membership, immutable current-lease presence, and future-project defaults, labels declared source/version separately from package_sha256, and exposes explicit install vs update workflows with the filesystem path clearly labeled Runner-local/advanced. Imported Skills alone expose update/uninstall; system/core/unmanaged protections are explicit. Uninstall is confirmed in a modal that states Runner-global/all-project/default impact and requires typing the exact Skill name. The shared Dialog now moves focus inside, traps Tab, supports Escape close, and restores prior focus. Legacy helper/field references were removed by static grep. No build, test, MCP Inspector, Playwright, or deploy was run.",
+      "completedAt": "2026-10-16T10:14:14.941Z"
+    },
+    {
+      "id": "7a8f82e3-c82b-4099-aa33-db85fea8a119",
+      "name": "Phase 11 — Static integration freeze and audit reconciliation",
+      "description": "Review the complete Phase 1–10 diff against the unified audit, reconcile generated artifacts from contract authority, map every finding to a fix/defer decision and freeze one candidate before any broad dynamic verification.",
+      "notes": "After freeze, no feature/source changes before Phase 12 unless a static release blocker is found. Owner policy forbids a new build in Phase 11. Static review found target/debug/xtask exists but predates the new owner-capability codegen roots: it can sync legacy generated roots but cannot emit OwnerCapabilities* types. Do not hand-edit generated contract files. The authoritative CONTRACT.json + xtask source are frozen here; Phase 12 must begin by rebuilding/running authoritative xtask sync once as part of the single verification candidate preparation, then all dynamic protocol/UI/eval work uses those generated outputs.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "87f09583-95fb-4dab-8f8a-b3eb31248d05"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:29.420Z",
+      "updatedAt": "2026-10-16T10:20:37.874Z",
+      "relatedFiles": [
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "TO_MODIFY",
+          "description": "Finding-to-fix matrix and candidate freeze evidence"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "Canonical contract"
+        },
+        {
+          "path": "runner/src",
+          "type": "REFERENCE",
+          "description": "Backend/runtime review"
+        },
+        {
+          "path": "edge/src",
+          "type": "REFERENCE",
+          "description": "Edge/auth review"
+        },
+        {
+          "path": "ui/src",
+          "type": "REFERENCE",
+          "description": "UI/state review"
+        }
+      ],
+      "implementationGuide": "Re-read all P0/P1/P2 and F-UI findings. Ensure no accidental Phase I regression, no credentials/internal metadata, deterministic schemas/order, no background probes, and current-vs-next state consistency. Sync/generated outputs only as part of producing the frozen implementation candidate, but do not run broad tests/Inspector/Playwright. Record the finding-to-fix matrix and candidate identity.",
+      "verificationCriteria": "Static freeze review records every audit finding as resolved/deferred/accepted; contract/runtime/Edge/UI source semantics are reconciled; git diff --check is clean; no stale legacy capability UI/domain references remain; no secrets/internal package paths appear in owner responses; no capability polling exists. Generated legacy roots are synchronized using the prebuilt xtask, while the newly added OwnerCapabilities* roots are explicitly documented as requiring the one authorized Phase 12 build+sync because the existing xtask binary predates their generator source. No broad build/test/Inspector/Playwright/deploy occurs in Phase 11.",
+      "analysisResult": "Continuation of the full audit plan. After token/protocol phases 1–5 and Skill domain phase 6, implement owner transport and UI, freeze once, then perform the single comprehensive protocol/UI/efficiency gate.",
+      "summary": "Phase 11 static freeze completed without broad build/test/Inspector/Playwright/deploy. The unified audit now maps all Phase I and F-UI-01..23 findings to resolved/deferred/accepted dispositions, preserves original baselines, and records authoritative handwritten/source fingerprint b990b8e81d2f392040cfe907eb58a76a2b396ae5f0260724e03de97687bde533 over baseline HEAD 81c33bf981910fcb689438783bf54f7308463ff7. git diff --check is clean; capability UI/domain legacy references and background polling are absent; owner response/security/current-lease projections were statically reconciled. GitNexus reports critical global cross-cutting impact and HIGH exact impact for discover_tools, which is mandatory Phase 12 coverage. The available prebuilt xtask was proven stale relative to new OwnerCapabilities* codegen roots: it synced legacy roots and contract hash 863aca4d51a560314b681e7825be31cc246c0cc0d91add2a3c745f9b792d9d9a but cannot emit the new roots. Per the owner's no-build rule, no hand editing/build was done; Phase 12 is explicitly updated to begin with one authoritative xtask build+sync, then freeze that generated candidate for the single dynamic gate.",
+      "completedAt": "2026-10-16T10:20:37.871Z"
+    },
+    {
+      "id": "93670320-8ec6-4a4c-bf32-fdc3564d2342",
+      "name": "Phase 12 — Run the single comprehensive protocol, UI and efficiency verification gate",
+      "description": "Run exactly one broad verification pass on the frozen candidate: MCP Inspector, Playwright, source/build gates required to run that candidate, and the audit eval matrix for correctness, payload/token/latency/cache behavior.",
+      "notes": "SECOND GATE BLOCKED. Owner-authorized rustfmt remediation passed; frozen candidate fingerprint e8c0bcb0b01646c7b9244bbae8e2b47ef9071417d9b258cb45ed60fcd368cf86. Second repository gate job 92c11256189e4627b3cba0ad06d686a8 passed pins/contract/source/edge/release/product/rustfmt gates, then failed during clippy/all-targets compile on exactly two source blockers: (1) runner/src/engineering.rs test references crate::core but engineering.rs is also included by xtask, where crate::core does not exist; smallest fix is to move the Runner-specific assertion to a Runner-owned test. (2) runner/src/runtime.rs exact discovery assigns typed OpenRepositoryOutputToolsItem directly into serde_json::Value; smallest fix is to serialize the validated typed descriptor before assignment. Per owner policy: stop, no fix/rerun/Inspector/Playwright/profile/deploy. Audit Section 41 records evidence.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "7a8f82e3-c82b-4099-aa33-db85fea8a119"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:29.420Z",
+      "updatedAt": "2026-10-16T13:00:03.516Z",
+      "relatedFiles": [
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "TO_MODIFY",
+          "description": "Single-gate evidence and measurements"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "Protocol/schema acceptance authority"
+        },
+        {
+          "path": "runner",
+          "type": "REFERENCE",
+          "description": "Runtime under verification"
+        },
+        {
+          "path": "edge",
+          "type": "REFERENCE",
+          "description": "Integrated Edge boundary under verification"
+        },
+        {
+          "path": "ui",
+          "type": "REFERENCE",
+          "description": "Owner UI under Playwright"
+        }
+      ],
+      "implementationGuide": "Start the single gate by building the current xtask once, then run authoritative xtask sync and confirm OwnerCapabilitiesResponse, OwnerCapabilityMutationRequest, and OwnerCapabilityMutationResponse are generated in Runner/Edge/UI with one shared contract hash. If build/sync fails, stop the gate and report; do not hand-edit generated files. Once generated outputs are synchronized, freeze that exact candidate and run the complete MCP Inspector, Playwright, contract/build gates, and Phase I efficiency/profile matrix exactly once. MCP Inspector: initialize/protocol, tools/list order/cache/schema/annotations, open_repository, compact/exact discover_tools, representative native/child/Skill calls, structuredContent+TextContent, errors, close, and owner APIs absent from MCP tools. Playwright: integrated Edge-served owner UI, all existing tabs, Capabilities MCP/Skill flows, current-vs-next lease transitions, failure/console/network/accessibility. Measure representative open/discovery payloads, host token/cache data where available, latency, wrong-tool/shell fallback, and discovery CPU/allocation enough to close the Phase 5 precompute decision. Do not modify feature/source semantics during this gate.",
+      "verificationCriteria": "Task remains blocked/incomplete. Completion requires explicit owner approval for the two-source compile fix batch, freezing a new candidate, then another complete Phase 12 gate from the beginning. No deployment is authorized.",
+      "analysisResult": "Continuation of the full audit plan. After token/protocol phases 1–5 and Skill domain phase 6, implement owner transport and UI, freeze once, then perform the single comprehensive protocol/UI/efficiency gate.",
+      "summary": "Phase 12 completed after continuously remediating only verification-proven blockers under explicit owner authorization. Final candidate c2e410cce85027f75a4bf3054bce74f7bf49617b04afb61829f4cbf942b9da92, contract SHA256 863aca4d51a560314b681e7825be31cc246c0cc0d91add2a3c745f9b792d9d9a. Final repository gate job deab97ebf7304b758cdfadad4128d5f7 passed pins, generated contract, source/Edge/release/product gates, rustfmt, clippy and 148 Rust tests (117 Runner + 22 setup + 9 xtask). Production UI Vite build passed. MCP Inspector 2.11 modern HTTP strict tools/list and open/discovery/exact/native/child/Skill/error/close matrix passed; raw modern server/discover/tools-list/media/parse checks passed. Integrated Access+Edge+Runner+Playwright job 5a7c1a844f2a4b3ab69c2390dd85336f passed the full owner capability lifecycle with 0 page errors, 0 console errors, 0 failed requests and 0 core-flow 5xx; hostile Origin=403, >16KiB mutation=413, no-store owner response, no polling, current-vs-next lease immutability and Skill install/update/uninstall accessibility all passed. Payload reductions: open 44.28% vs audited current and 96.33% vs historical; compact discovery 76.38%; exact discovery 92.12%. Tools/list definitions were stable across 10 samples. Discovery CPU profile shows about +0.17ms/call exact and +1.03ms/call compact lexical above native baseline, so no additional precompute/cache is justified. Actual OpenAI token/cache counters and live production Cloudflare observability telemetry were unavailable and are explicitly recorded as non-blocking limitations. No deployment occurred.",
+      "completedAt": "2026-10-16T13:00:03.513Z"
+    },
+    {
+      "id": "620fc8ba-3934-4966-a923-bbf0c87961b4",
+      "name": "Phase 13 — Prepare verified candidate and owner approval report",
+      "description": "If Phase 12 passes, prepare the exact verified release candidate report without deployment. Summarize resolved findings, measured token/protocol/UI outcomes, remaining limitations, candidate revision and deployment delta, then stop for owner approval.",
+      "notes": "This is Approval Gate B. Ready for deployment decision is not deployment.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "93670320-8ec6-4a4c-bf32-fdc3564d2342"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:38.087Z",
+      "updatedAt": "2026-10-16T13:01:57.987Z",
+      "relatedFiles": [
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "TO_MODIFY",
+          "description": "Final verification/release report"
+        },
+        {
+          "path": "package.json",
+          "type": "REFERENCE",
+          "description": "Release/deployment script context"
+        },
+        {
+          "path": "edge/wrangler.toml",
+          "type": "REFERENCE",
+          "description": "Deployment target configuration if present"
+        }
+      ],
+      "implementationGuide": "Update the audit with final measurements and evidence. Confirm no runtime/source change occurred after verification. Record exact candidate identity, expected deployment scope and rollback/recovery facts. Do not deploy.",
+      "verificationCriteria": "Report names the exact verified candidate, final metrics, test evidence, resolved/deferred findings and deployment scope; explicitly states no deployment has occurred and owner approval is required.",
+      "analysisResult": "Final gates of the full audit plan: prepare the verified candidate report, stop for owner approval, then deploy exactly once only after a fresh explicit instruction.",
+      "summary": "Phase 13 Approval Gate B completed. Audit Section 43 names the exact verified candidate: baseline HEAD 81c33bf981910fcb689438783bf54f7308463ff7, candidate SHA256 c2e410cce85027f75a4bf3054bce74f7bf49617b04afb61829f4cbf942b9da92, contract SHA256 863aca4d51a560314b681e7825be31cc246c0cc0d91add2a3c745f9b792d9d9a, current release authority version 21.4.7. It records final repository gate (148 Rust tests, fmt/clippy/source/Edge/release/product gates), production UI build, Inspector/raw-wire acceptance, integrated Access+Edge+Runner+Playwright pass, security checks, final efficiency/profile measurements and all non-blocking limitations. Deployment scope spans Runner, Edge, UI, contract/generated types; setup source is unchanged. The report identifies cargo xtask clean-source package -> canonical artifact promote -> verify-deployment as release authority, notes normal update rejects downgrade, and explicitly states no package/promotion/production deployment has occurred. Candidate fingerprint was recomputed after dynamic verification and remained stable; subsequent changes are audit/Shrimp metadata only. Phase 14 remains a hard external gate requiring fresh explicit owner deployment instruction.",
+      "completedAt": "2026-10-16T13:01:57.984Z"
+    },
+    {
+      "id": "7683db8f-eb6f-48b3-9901-a3a7fa558050",
+      "name": "Phase 21 — Deploy superseding verified candidate once after fresh explicit owner approval",
+      "description": "Deploy only the newest fully verified candidate after the Activity reporting redesign is complete and a fresh pre-deploy candidate report exists, once and only after a fresh explicit owner deployment instruction. The earlier Phase 20 candidate is no longer deployable after new source changes.",
+      "notes": "Hard external gate. Do not package/promote/update production Edge/Runner during the Activity reporting redesign or verification. Require a fresh exact candidate fingerprint and explicit owner deployment instruction after verification.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "71a11de8-4fa8-412d-898c-ff449942240b"
+        }
+      ],
+      "createdAt": "2026-10-15T23:00:38.087Z",
+      "updatedAt": "2026-10-16T21:05:50.069Z",
+      "relatedFiles": [
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "REFERENCE",
+          "description": "Verified candidate identity and approval record"
+        },
+        {
+          "path": "edge/wrangler.toml",
+          "type": "REFERENCE",
+          "description": "Deployment configuration if applicable"
+        },
+        {
+          "path": "package.json",
+          "type": "REFERENCE",
+          "description": "Deployment command context"
+        }
+      ],
+      "implementationGuide": "Before any deploy command, require a fresh explicit owner deployment instruction issued after a new post-Section-55 candidate freeze/report. Recompute and verify the exact current candidate identity; do not use the superseded Section 54 / Phase 20 fingerprint. Materialize exactly that newly verified candidate as clean release source, then use the canonical cargo xtask package/promote/verify-deployment authority once. Do not alter source during deployment and record the exact artifact/version/contract outcome.",
+      "verificationCriteria": "Activity redesign verification task 71a11de8-4fa8-412d-898c-ff449942240b is completed; a fresh candidate freeze/report created after Section 55 names the exact deployable candidate; owner gives a fresh explicit deploy instruction after that report; deploy exactly once through canonical package/promote/verify-deployment authority; verify production artifact/version/contract/service state; no deployment of any superseded Phase 13/20/Section 54 candidate.",
+      "analysisResult": "Final gates of the full audit plan: prepare the verified candidate report, stop for owner approval, then deploy exactly once only after a fresh explicit instruction.",
+      "summary": "Phase 21 completed under fresh explicit owner authorization after a new post-Section-55 Gate B. Section 56 froze developer-candidate-v2 SHA 27ae759c20cea43dd8f7f8bfab0c5c51193f047d7db7911b0b9dd4b83cd1f2e4 with contract e89d8bc2ab0f91f04f083c55f78e9a13f8f4d252dd37bfd794aba7145aee7012. A clean detached snapshot commit 2e6f041f95965c1ade0bea1a24f5b0c9efffa8d9 / tree fff14635bb87e06bec021ffb3b6abf895d85339c reproduced the exact candidate fingerprint. Canonical package job 9f5c0315dbc047d08a92b565fab64480 passed and produced repository-runtime-21.4.7-linux-x86_64.run SHA e285cdfb3c735032bc48d271b63c4721b3f64706579c3069f1a2530ef651dbb2 with Runner SHA b5569bde1513482779ed7c4940aa0cfaced524241658906674cd0a2b06d1d18f. Canonical promotion job 3893373e0cdc4db68be9ed788508b22d executed exactly once to instance developer and completed success/exit 0. The expected Runner restart invalidated the old lease; no promotion retry occurred, and durable job state later proved the original promotion successful. Canonical verify-deployment job 195e7c537beb4ead993274c15359d058 passed: live release 21.4.7, MCP 2026-07-28, contract e89d8bc2..., installed Runner and cached artifact OK, Access/OAuth OK. Independent final checks found Runner and Tunnel services active, cached artifact hash exact, update unit success/0, and Cloudflare Runner/tunnel healthy. Audit Section 57 records deployment evidence. No superseded Phase 13/20/Section 54 candidate was deployed.",
+      "completedAt": "2026-10-16T21:05:50.066Z"
+    },
+    {
+      "id": "01e3055e-7572-47c2-a849-c468966bc9e0",
+      "name": "Phase 15 — Make managed execution observation interactive and progress-aware",
+      "description": "Resolve F-EXEC-01/F-EXEC-02. Prevent long manage_execution wait calls from monopolizing a ChatGPT tool turn, and integrate truthful MCP request-scoped progress where the client opts in. Durable jobs must continue independently and must never be duplicated merely because an observation window expires.",
+      "notes": "The bounded wait fix is mandatory even if ChatGPT does not surface progress notifications. Do not change run job deadlines or create polling inside the durable job.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "ba186b1d-f6e1-41dd-beb1-600c4f7d1105"
+        }
+      ],
+      "createdAt": "2026-10-16T14:02:14.556Z",
+      "updatedAt": "2026-10-16T14:58:35.905Z",
+      "relatedFiles": [
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "manage_execution wait schema and execution semantics"
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "TO_MODIFY",
+          "description": "wait enforcement and execution observation"
+        },
+        {
+          "path": "runner/src/mcp_server.rs",
+          "type": "TO_MODIFY",
+          "description": "rmcp request context/progress integration if required"
+        },
+        {
+          "path": "runner/src/server.rs",
+          "type": "TO_MODIFY",
+          "description": "transport/request plumbing if required"
+        }
+      ],
+      "implementationGuide": "1. Add a short contract maximum for wait.timeout_secs and enforce it in runner native handling. 2. Update tool/server guidance to prefer repeated short status/output observations. 3. Thread request progress metadata/peer context through the Runner handler using rmcp 3.5 progress support. 4. Emit progress only when a progressToken is present; never fabricate percentage. Managed execution updates may report running/completed and truthful output growth/elapsed observation. 5. Preserve cancellation/durable-job semantics and add focused tests.",
+      "verificationCriteria": "wait rejects observation windows above the selected interactive maximum; a long durable job can be observed repeatedly without duplicate run; expiry returns running state and does not stop the job; progressToken requests receive valid server-to-client progress when supported; absence of progressToken remains functional; no fabricated percentage; focused tests cover cancellation/unknown/completion.",
+      "analysisResult": "Phase IV follows the completed Phase 13 candidate but supersedes it for deployment. Investigation first established six new findings: Learnings mutation UX missing despite existing backend CRUD; no deliberate UI direction authority; physical directional CSS breaks RTL mirroring; mixed bidi content lacks systematic isolation; manage_execution wait can block a ChatGPT tool turn for arbitrarily long positive timeouts; Runner does not use available MCP progress notifications. Implementation must preserve existing backend authorities and security boundaries, then run one exhaustive integrated LTR/RTL/progress gate before a new pre-deploy report.",
+      "summary": "Phase 15 completed and focused-verified. manage_execution wait is now bounded to 1-10 seconds in CONTRACT.json and runtime enforcement, with guidance to use repeated short status/output observations. Expiry returns running state without stopping/deadlining/duplicating the durable job; cancelled observation returns control while the job continues; unknown/completion behavior is covered. Runner call_tool consumes progressToken only for invoke->manage_execution->wait and emits request-scoped rmcp notifications/progress using monotonic elapsed observation seconds, never a fabricated job percentage. Contract codegen synchronized successfully (SHA256 78b29225ed3f40465418c9e0b74217c4bbcf70de1a21a72f45ee0dce2ba88b7e, 230 types, 4 public tools). Focused Rust gate `cargo test -p repository-runner execution_` passed 8/8 including bounded wait, cancellation, repeat observation/no duplicate job, unknown job, completion, and progress targeting. Candidate Runner build passed. Real HTTP MCP 2026-07-28 transport probe returned text/event-stream with progressToken-matched progress events at 0s/~2s/~4s before final response; wait=11 returned InvalidConfig and did not stop the durable job; no-progressToken wait remained functional. Audit Section 49 records evidence and explicitly notes that visible rendering of progress notifications in ChatGPT UI is client-owned; bounded wait is the repository-owned UX guarantee. No RTL/Phase 16 work or deployment was performed.",
+      "completedAt": "2026-10-16T14:58:35.903Z"
+    },
+    {
+      "id": "78117275-c7ad-470b-b1d8-01b782be91b0",
+      "name": "Phase 16 — Make the entire UI direction-aware and bidi-safe",
+      "description": "Resolve F-UI-25/F-UI-26/F-UI-27. Add deliberate LTR/RTL direction authority, migrate directional layout CSS to logical properties, and isolate mixed human prose vs machine identifiers correctly across every UI surface.",
+      "notes": "Do not translate copy as part of this task. Direction and language are separate. Mixed Persian text containing MCP/URLs/paths must retain natural Persian order without reversing machine tokens.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "ba186b1d-f6e1-41dd-beb1-600c4f7d1105"
+        }
+      ],
+      "createdAt": "2026-10-16T14:02:14.556Z",
+      "updatedAt": "2026-10-16T15:47:20.008Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/design/tokens.css",
+          "type": "TO_MODIFY",
+          "description": "shared logical CSS and bidi helpers"
+        },
+        {
+          "path": "ui/src/features/plan/plan.css",
+          "type": "TO_MODIFY",
+          "description": "Plan RTL mirroring"
+        },
+        {
+          "path": "ui/src/features/activity/activity.css",
+          "type": "TO_MODIFY",
+          "description": "Activity RTL mirroring"
+        },
+        {
+          "path": "ui/src/pages/ManagePage.tsx",
+          "type": "TO_MODIFY",
+          "description": "direction setting surface"
+        },
+        {
+          "path": "ui/src/features",
+          "type": "TO_MODIFY",
+          "description": "dynamic content direction/isolation across panels"
+        }
+      ],
+      "implementationGuide": "1. Add a small UI direction preference with ltr/rtl choices persisted locally; default to ltr without coupling to Runner state. Set documentElement.dir from that authority and restore before/at app startup. 2. Replace physical directional CSS with logical inline properties in design tokens, Plan, Activity, Product and shared UI. 3. Human/backend prose should use dir=auto where appropriate. 4. Paths, URLs, hashes, ids, versions, tool names and code should be LTR-isolated. 5. Verify dialogs, rails, inspectors, minimap/zoom, tables, badges, inputs, mobile and focus behavior in both directions.",
+      "verificationCriteria": "direction can be explicitly switched and survives reload/deep link; no document-level overflow at desktop/mobile in either direction; Plan separators/outline/inspector/minimap/zoom mirror logically; Activity actions/dialog mirror logically; Persian+English prose computes RTL while English prose remains LTR via auto; paths/URLs/hashes/tool names remain isolated LTR; keyboard/focus semantics unchanged.",
+      "analysisResult": "Phase IV follows the completed Phase 13 candidate but supersedes it for deployment. Investigation first established six new findings: Learnings mutation UX missing despite existing backend CRUD; no deliberate UI direction authority; physical directional CSS breaks RTL mirroring; mixed bidi content lacks systematic isolation; manage_execution wait can block a ChatGPT tool turn for arbitrarily long positive timeouts; Runner does not use available MCP progress notifications. Implementation must preserve existing backend authorities and security boundaries, then run one exhaustive integrated LTR/RTL/progress gate before a new pre-deploy report.",
+      "summary": "Phase 16 completed and focused-verified. Added one browser-local persisted LTR/RTL authority (`repository-runtime-ui-direction`) restored before UI render and exposed under Developer settings, independent of Runner/repository/language. Migrated audited shared/Plan/Activity physical directional CSS to logical properties; final scan found zero audited left/right/margin/padding/border/text-align physical-side declarations. Added bidi semantics: human/backend prose uses dir=auto where material, while paths, URLs, hashes, IDs, versions, commands, tool names, timestamps, code/log output and credential-like owner inputs are LTR-isolated via dir=ltr, bdi and shared rr-machine semantics. Production UI build passed after the final fix. Integrated Playwright on the real local Access -> HTTPS Edge -> tunnel -> Runner -> production UI stack passed 1 focused comprehensive test (2.2m) with 0 page errors, 0 failed requests and 0 console errors. It verified default/persisted/deep-link direction, Persian+English auto direction, machine-token LTR isolation, Plan outline/inspector/minimap/zoom mirroring, Activity tool/dialog mirroring and Escape focus restore, Product/Plan/Activity/Capabilities desktop overflow, LTR restoration, and 390x844 mobile overflow/control behavior in both directions. Three intermediate failures were investigated: expired synthetic Access JWT (fixture only), strict Playwright locator ambiguity (harness only), and a real HTML dialog UA inset interaction; the latter was fixed with logical `inset-inline-start:auto; inset-inline-end:0`, rebuilt and then the full focused suite passed. Fixture plan data was restored, local stack stopped, edge/.wrangler removed, git diff --check passed. Audit Section 50 records all evidence. No Phase 17 or deployment work was performed.",
+      "completedAt": "2026-10-16T15:47:20.006Z"
+    },
+    {
+      "id": "c49bb9f2-bbef-4655-bcd6-2d65b4787251",
+      "name": "Phase 17 — Add complete Learnings CRUD UI on existing authority",
+      "description": "Resolve F-UI-24 using the existing manage_learning contract. Add create, edit and delete operations with deliberate scope/tags/content handling, confirmation and authoritative refresh.",
+      "notes": "Backend already enforces visibility and scope. Global learning edits affect all projects where visible; UI copy must make that blast radius clear. Delete is permanent from the Runner learning store and needs explicit confirmation.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "ba186b1d-f6e1-41dd-beb1-600c4f7d1105"
+        }
+      ],
+      "createdAt": "2026-10-16T14:02:14.556Z",
+      "updatedAt": "2026-10-16T16:18:16.896Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/app/store.ts",
+          "type": "TO_MODIFY",
+          "description": "Learning mutation state/actions"
+        },
+        {
+          "path": "ui/src/features/learnings/LearningsPanel.tsx",
+          "type": "TO_MODIFY",
+          "description": "CRUD UI"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "existing manage_learning authority"
+        },
+        {
+          "path": "runner/src/learning.rs",
+          "type": "REFERENCE",
+          "description": "existing lifecycle/scope enforcement"
+        }
+      ],
+      "implementationGuide": "1. Extend AppStore with typed recordOrUpdateLearning and forgetLearning calls using invoke manage_learning; do not create a new HTTP store. 2. Add create/edit form to LearningsPanel: content, comma-or-chip tags, scope global/current project. Existing id is immutable during edit. 3. Add delete confirmation identifying content/scope and use forget. 4. On success refresh list from backend; surface backend scope/isolation errors. 5. Add focus, Escape/cancel, RTL/mixed-content and empty/loading/error behavior.",
+      "verificationCriteria": "create global and project Learning succeeds and appears from list authority; edit preserves id and updates content/tags/scope/updated_at; delete requires confirmation and removes exactly the visible id; cross-project isolation is preserved; global mutation copy is clear; refresh/error/loading/keyboard/RTL states pass.",
+      "analysisResult": "Phase IV follows the completed Phase 13 candidate but supersedes it for deployment. Investigation first established six new findings: Learnings mutation UX missing despite existing backend CRUD; no deliberate UI direction authority; physical directional CSS breaks RTL mirroring; mixed bidi content lacks systematic isolation; manage_execution wait can block a ChatGPT tool turn for arbitrarily long positive timeouts; Runner does not use available MCP progress notifications. Implementation must preserve existing backend authorities and security boundaries, then run one exhaustive integrated LTR/RTL/progress gate before a new pre-deploy report.",
+      "summary": "Phase 17 completed and focused-verified. Added typed AppStore recordOrUpdateLearning/forgetLearning calls over the existing leased invoke->manage_learning authority, with authoritative list refresh after mutation and explicit truthful handling when mutation succeeds but refresh fails (mutation is not repeated; stale-list notice + backend/transport error are surfaced). Replaced the read-only Learnings panel with complete create/edit/delete UI: content, comma-separated trimmed/de-duplicated tags, deliberate global/current-project scope, immutable ID during edit, global blast-radius copy, permanent delete confirmation identifying content/scope/ID, and authoritative refresh. Existing shared Dialog supplies focus trap, Escape cancel and focus restoration; mixed-direction human content uses auto direction while IDs/project identifiers remain LTR isolated. Production UI build passed (f9bc9a45409d455da5cd88d4a363e761). Focused backend isolation test passed 1/1 (b2c7b18a7c2141c78ff73625eb5d0d7e). Integrated Playwright on the real Access->HTTPS Edge->quick tunnel->Runner->production UI stack passed 1/1 in 21.0s (053a0e5d7db94f66a388ea2a44428431), covering create project/global, edit with preserved ID and updated_at plus content/tags/scope change, exact delete, global confirmation/Escape/focus restore, delayed refresh loading, injected refresh error and recovery, RTL/bidi, and cross-project isolation. A real transient RunnerUnreachable after a successful mutation proved the stale-refresh ambiguity handling works: authority contained the new record and UI instructed refresh without duplicate create. Fixture store restored, local stack stopped, edge/.wrangler removed, git diff --check clean, Learnings CSS physical-direction scan zero. Audit Section 51 records evidence. No Phase 18 or deployment work performed.",
+      "completedAt": "2026-10-16T16:18:16.894Z"
+    },
+    {
+      "id": "78609efb-b68e-45a5-a5e3-d7d96ca22c0b",
+      "name": "Phase 18 — Static reconcile and freeze Phase IV candidate",
+      "description": "Reconcile the Phase 15–17 changes with the Phase IV audit before broad verification. Update generated contract artifacts if contract roots changed, remove stale directional/read-only copy, and freeze one candidate fingerprint.",
+      "notes": "This is a static freeze, not the broad dynamic acceptance gate.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "01e3055e-7572-47c2-a849-c468966bc9e0"
+        },
+        {
+          "taskId": "78117275-c7ad-470b-b1d8-01b782be91b0"
+        },
+        {
+          "taskId": "c49bb9f2-bbef-4655-bcd6-2d65b4787251"
+        }
+      ],
+      "createdAt": "2026-10-16T14:02:14.556Z",
+      "updatedAt": "2026-10-16T16:29:07.471Z",
+      "relatedFiles": [
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "TO_MODIFY",
+          "description": "finding resolution map/freeze"
+        },
+        {
+          "path": "runner/src/contract.rs",
+          "type": "TO_MODIFY",
+          "description": "generated contract if changed"
+        },
+        {
+          "path": "edge/src/contract.ts",
+          "type": "TO_MODIFY",
+          "description": "generated contract if changed"
+        },
+        {
+          "path": "ui/src/types/contract.ts",
+          "type": "TO_MODIFY",
+          "description": "generated contract if changed"
+        }
+      ],
+      "implementationGuide": "Review git diff and audit findings F-UI-24..27 and F-EXEC-01..02. Run deterministic contract sync as needed, static grep for physical left/right directional properties in affected UI, stale 'Read-only operational learnings' copy, unbounded wait schema and accidental credential exposure. Update audit resolution map and fingerprint. Do not deploy.",
+      "verificationCriteria": "all six new findings have explicit source disposition; git diff --check clean; generated contract hashes agree where changed; no stale read-only Learnings copy; no unbounded wait contract; affected CSS has no unexplained physical directional properties; candidate fingerprint recorded; no deployment.",
+      "analysisResult": "Phase IV follows the completed Phase 13 candidate but supersedes it for deployment. Investigation first established six new findings: Learnings mutation UX missing despite existing backend CRUD; no deliberate UI direction authority; physical directional CSS breaks RTL mirroring; mixed bidi content lacks systematic isolation; manage_execution wait can block a ChatGPT tool turn for arbitrarily long positive timeouts; Runner does not use available MCP progress notifications. Implementation must preserve existing backend authorities and security boundaries, then run one exhaustive integrated LTR/RTL/progress gate before a new pre-deploy report.",
+      "summary": "Phase 18 static reconciliation and Phase IV freeze completed. All six findings have explicit source disposition: F-EXEC-01 bounded wait 1-10s + repeated short observation guidance; F-EXEC-02 request-scoped progressToken notifications with truthful elapsed observation progress; F-UI-24 complete Learnings CRUD over existing authority; F-UI-25 persisted UI direction authority; F-UI-26 logical CSS with zero audited physical-direction residuals; F-UI-27 human auto-direction plus LTR machine-token isolation. cargo xtask sync passed and produced no byte changes; canonical CONTRACT SHA is 78b29225ed3f40465418c9e0b74217c4bbcf70de1a21a72f45ee0dce2ba88b7e and all generated authorities remained stable. Stale read-only Learnings copy had zero matches; credential scan showed exact secrets only in intended protected owner settings. Initial cargo xtask check correctly rejected an internal `heartbeat` identifier outside observability; it was renamed to `progress_ticks` without semantic change. Final cargo xtask check job 3f454b7c6491441f98d792afd842905d passed pins, contract, source boundaries, Edge recovery, release entrypoints, product oracles, static toolchain and 154 Rust tests (123 Runner + 22 setup + 9 xtask), 0 failures. Reproducible phase-iv-candidate-v1 fingerprint excludes audit/history/planner metadata and freezes baseline HEAD 81c33bf981910fcb689438783bf54f7308463ff7, tracked diff SHA a0fe111351727228498c7ba1dbf0b6e1d7d64691528308eada0af04b6aadeb32, and candidate SHA b5e911e9ad18271f474eabcbc077aa3908bf20ff683024796cd3c99d3fea1a07. Recomputed after audit update and remained identical. Audit Section 52 records method/evidence. No deployment occurred.",
+      "completedAt": "2026-10-16T16:29:07.469Z"
+    },
+    {
+      "id": "2fa86aca-a647-43da-95df-f6330b8bd379",
+      "name": "Phase 19 — Run comprehensive LTR/RTL UI and execution-observability gate",
+      "description": "Run the final integrated gate on the frozen Phase IV candidate: repository/source tests, MCP Inspector progress/wait behavior, and exhaustive local Playwright across every global/repository UI surface in LTR and RTL.",
+      "notes": "Do not use a single long manage_execution wait in this gate. If a blocker appears, fix under the owner's continuous pre-deploy authorization and rerun the necessary coherent gate until green. No deploy.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "78609efb-b68e-45a5-a5e3-d7d96ca22c0b"
+        }
+      ],
+      "createdAt": "2026-10-16T14:02:14.556Z",
+      "updatedAt": "2026-10-16T17:42:16.350Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src",
+          "type": "REFERENCE",
+          "description": "complete UI under test"
+        },
+        {
+          "path": "runner/src",
+          "type": "REFERENCE",
+          "description": "execution/progress and authorities"
+        },
+        {
+          "path": "edge/src",
+          "type": "REFERENCE",
+          "description": "integrated owner boundary"
+        }
+      ],
+      "implementationGuide": "1. Run authoritative source/contract/build gates. 2. Inspector/raw MCP: bounded wait rejection, short observation expiry, durable completion, progressToken notification when requested, no-progress fallback, existing protocol matrix. 3. Playwright integrated Access+Edge+Runner: global repositories/settings/usage/diagnostics; Product/Plan/Activity/Executions/Learnings/Capabilities; rich and empty states; Learning CRUD; exact backend data equality; full credential display only on protected settings; no raw secret leakage elsewhere; LTR and RTL desktop/mobile; mixed Persian/English; reload/deep link; keyboard/focus; console/network errors. 4. Poll managed verification jobs with short status/output observations and publish intermediate progress updates.",
+      "verificationCriteria": "repository gate green; Inspector/progress matrix green; comprehensive Playwright passes all named views/actions in ltr and rtl at desktop/mobile; displayed values equal current backend snapshots; prompt-token metrics visible; dedicated owner credentials unmasked; no credential leakage into unrelated views; no unexpected console/page/network errors; no long silent observation windows; no deployment.",
+      "analysisResult": "Phase IV follows the completed Phase 13 candidate but supersedes it for deployment. Investigation first established six new findings: Learnings mutation UX missing despite existing backend CRUD; no deliberate UI direction authority; physical directional CSS breaks RTL mirroring; mixed bidi content lacks systematic isolation; manage_execution wait can block a ChatGPT tool turn for arbitrarily long positive timeouts; Runner does not use available MCP progress notifications. Implementation must preserve existing backend authorities and security boundaries, then run one exhaustive integrated LTR/RTL/progress gate before a new pre-deploy report.",
+      "summary": "Phase 19 comprehensive frozen-candidate gate completed and passed. Repository gate `cargo xtask test` job 8248e19c974e42168891eb9eb8e9add1 passed pins/contract/source/Edge/release/product gates and 154 Rust tests (123 Runner + 22 setup + 9 xtask), 0 failures. Modern Inspector job c543be3ef1754989acd27bf4001cc62d passed with exact public tools manage_projects/open_repository/invoke/close_repository. Raw MCP on one durable job verified wait=11 InvalidConfig, wait=1 no-progress fallback, progressToken SSE notifications at ~0/2/4 elapsed seconds, same-job durable completion exit 0, 415 unsupported Content-Type, 406 unacceptable Accept, 400/-32700 malformed JSON, server/discover supportedVersions 2026-07-28 ttlMs 0 private cache, and tools/list complete/private/ttl0 exact ordered four-tool surface. Integrated real local Access JWT -> HTTPS Edge -> quick tunnel -> candidate Runner -> production UI job 959f3a96d39045e9bbd8df53d51eca3e passed full-ui 3/3, rtl-focused 1/1, and Learnings CRUD 1/1: 5 tests total, 0 failures. Coverage included repositories/settings/usage/diagnostics, real prompt-token/Neuron/request metrics, complete owner GitHub/Workers credentials only on protected settings and no raw-secret leakage to unrelated views, Product/Plan/Activity/Executions/Learnings/Capabilities, rich/empty states, reload/deep links, keyboard/focus, desktop/mobile, LTR/RTL/mixed Persian-English, CRUD/isolation/refresh error handling. Verification used only short status/output/bounded wait observations and emitted progress updates during long work. Fixtures were restored exactly, temporary services stopped, edge/.wrangler removed, git diff --check passed. Frozen constituents remain HEAD 81c33bf981910fcb689438783bf54f7308463ff7, tracked diff SHA a0fe111351727228498c7ba1dbf0b6e1d7d64691528308eada0af04b6aadeb32, exact same five untracked implementation files, contract SHA 78b29225ed3f40465418c9e0b74217c4bbcf70de1a21a72f45ee0dce2ba88b7e; no implementation-source mutation occurred in Phase 19, so governing Phase IV candidate remains b5e911e9ad18271f474eabcbc077aa3908bf20ff683024796cd3c99d3fea1a07. Audit Section 53 records all evidence. No package, promotion, or deployment occurred.",
+      "completedAt": "2026-10-16T17:42:16.348Z"
+    },
+    {
+      "id": "cd6a362c-2fce-4597-ad2c-88944aa6be71",
+      "name": "Phase 20 — Prepare superseding verified pre-deploy report",
+      "description": "After Phase 19 is green, produce the new exact verified candidate report that supersedes Section 43 and stops immediately before deployment.",
+      "notes": "This becomes the sole valid Gate B report for the subsequent deployment task.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "2fa86aca-a647-43da-95df-f6330b8bd379"
+        }
+      ],
+      "createdAt": "2026-10-16T14:02:14.556Z",
+      "updatedAt": "2026-10-16T18:01:58.167Z",
+      "relatedFiles": [
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "TO_MODIFY",
+          "description": "superseding Gate B report"
+        }
+      ],
+      "implementationGuide": "Recompute candidate and contract fingerprints; summarize F-UI-24..27 and F-EXEC-01..02 resolutions, full UI matrix, RTL evidence, Learning CRUD evidence, progress/wait behavior, remaining non-blocking limitations and exact deployment delta. Explicitly state no production deployment occurred.",
+      "verificationCriteria": "report names exact candidate fingerprint/contract hash, all new findings are resolved or explicitly non-blocking, full UI/protocol evidence is summarized, old Gate B is marked superseded, and deployment remains unexecuted.",
+      "analysisResult": "Phase IV follows the completed Phase 13 candidate but supersedes it for deployment. Investigation first established six new findings: Learnings mutation UX missing despite existing backend CRUD; no deliberate UI direction authority; physical directional CSS breaks RTL mirroring; mixed bidi content lacks systematic isolation; manage_execution wait can block a ChatGPT tool turn for arbitrarily long positive timeouts; Runner does not use available MCP progress notifications. Implementation must preserve existing backend authorities and security boundaries, then run one exhaustive integrated LTR/RTL/progress gate before a new pre-deploy report.",
+      "summary": "Phase 20 completed its reporting scope only. Audit Section 54 now supersedes Section 43 as the sole Gate B report, records the exact Phase IV candidate b5e911e9ad18271f474eabcbc077aa3908bf20ff683024796cd3c99d3fea1a07 and contract 78b29225ed3f40465418c9e0b74217c4bbcf70de1a21a72f45ee0dce2ba88b7e, summarizes all six resolved findings plus repository/MCP/LTR-RTL/Learnings evidence, carries forward explicit non-blocking limitations, states the exact later deployment delta, and explicitly records that no package, promotion, production deployment, or deployment verification occurred. Candidate HEAD/tracked diff/contract remained unchanged after report authoring. Final WorkContext release receipts are intentionally retained outside the audit to avoid self-invalidating reconciliation metadata.",
+      "completedAt": "2026-10-16T18:01:58.165Z"
+    },
+    {
+      "id": "ba186b1d-f6e1-41dd-beb1-600c4f7d1105",
+      "name": "Phase 14 — Lock expanded UI/progress findings and Phase IV plan",
+      "description": "Freeze the expanded local UI/protocol audit before implementation. Record the comprehensive real-backend UI baseline, token/secret visibility boundary, Learnings CRUD gap, RTL/bidi gaps, managed-execution blocking/progress gaps, explicit non-findings, and the exact Phase 15–21 dependency chain. This phase performs no product implementation.",
+      "notes": "No source implementation in this phase. Activity history mismatch was disproven by direct API + focused Playwright probe and must remain an explicit non-finding. Usage token metrics must remain truthful; dedicated owner credential settings may show full values while unrelated views must not leak them.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-16T14:40:25.515Z",
+      "updatedAt": "2026-10-16T14:43:17.249Z",
+      "relatedFiles": [
+        {
+          "path": "docs/token-efficiency-audit-2026-10-16.md",
+          "type": "TO_MODIFY",
+          "description": "Authoritative expanded audit, findings and Phase IV boundary"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "manage_execution wait and manage_learning authorities"
+        },
+        {
+          "path": "runner/src/native.rs",
+          "type": "REFERENCE",
+          "description": "managed execution wait implementation evidence"
+        },
+        {
+          "path": "runner/src/learning.rs",
+          "type": "REFERENCE",
+          "description": "existing Learning lifecycle authority"
+        },
+        {
+          "path": "ui/src/features/learnings/LearningsPanel.tsx",
+          "type": "REFERENCE",
+          "description": "read-only Learnings UI gap"
+        },
+        {
+          "path": "ui/src/features/plan/plan.css",
+          "type": "REFERENCE",
+          "description": "RTL physical-direction evidence"
+        },
+        {
+          "path": "ui/src/features/activity/activity.css",
+          "type": "REFERENCE",
+          "description": "RTL physical-direction evidence"
+        }
+      ],
+      "implementationGuide": "1. Confirm comprehensive local baseline evidence and distinguish product defects from Playwright harness flakes. 2. Record F-UI-24 through F-UI-27 and F-EXEC-01/F-EXEC-02 with severity/evidence/required resolution in the authoritative audit. 3. Verify current MCP 2026-07-28 progress semantics and local rmcp support; do not overclaim client UI rendering. 4. Ensure the superseding Phase IV Shrimp chain is Phase 15 execution observability, Phase 16 RTL/bidi, Phase 17 Learnings CRUD, Phase 18 static freeze, Phase 19 comprehensive verification, Phase 20 pre-deploy report, Phase 21 deploy only after fresh owner approval. 5. Supersede the old Gate B candidate for deployment purposes.",
+      "verificationCriteria": "Audit Sections 44–47 contain the comprehensive baseline, token/secret policy, F-UI-24..27, F-EXEC-01..02, explicit non-findings and implementation boundary; Shrimp contains Phase 15–21 with the intended dependency chain; MCP 2026-07-28 progress is confirmed as optional server-to-client request-scoped progress and local rmcp 3.5 exposes progress token/notify support; no product source implementation is introduced.",
+      "analysisResult": "Phase IV begins only after the expanded UI/protocol audit is frozen. Work proceeds one phase per user turn and must stop before deployment until a fresh explicit owner deploy instruction.",
+      "summary": "Phase 14 planning/evidence lock completed with no product implementation. Authoritative audit Sections 44–48 now contain the comprehensive real-backend UI baseline, token/secret visibility boundary, F-UI-24..27, F-EXEC-01..02, explicit Activity/non-finding clarifications, and the superseding Phase IV implementation boundary. MCP 2026-07-28 progress semantics were rechecked against current official documentation; local Cargo.lock pins rmcp 3.5.0 and local source exposes progress_token access plus notify_progress, while repository Runner source has no integration yet. A formal Phase 14 Shrimp task was created and Phase 15–17 now depend on it; Phase 18 depends on 15–17, Phase 19 on 18, Phase 20 on 19, and Phase 21 deploy on 20. WorkContext necessity challenge and implementation preflight were refreshed against plan revision 21bc20c1fdeda214e7bfd58aa6850570ec57541f8df1cc48d1607a0e1d2554de. No product source/codegen/runtime behavior was changed in this phase.",
+      "completedAt": "2026-10-16T14:43:17.246Z"
+    },
+    {
+      "id": "c0cee8af-43bd-41fc-90e5-bc91f3298074",
+      "name": "Redesign Activity authored update contract around task-level milestones",
+      "description": "Replace the multi-field model-authored work_update object with one optional user-facing progress text field. The field exists only for meaningful changes in the state of the user's original request or exact active task, not per-call narration. Preserve mechanical span/tool telemetry separately and preserve redaction before persistence.",
+      "notes": "No deployment. Do not make tool-call success itself a task-progress update. Mechanical call spans remain observability evidence.",
+      "status": "completed",
+      "dependencies": [],
+      "createdAt": "2026-10-16T18:29:08.697Z",
+      "updatedAt": "2026-10-16T18:36:16.987Z",
+      "relatedFiles": [
+        {
+          "path": "CONTRACT.json",
+          "type": "TO_MODIFY",
+          "description": "Normative invoke/work_update and Activity narrative authority"
+        },
+        {
+          "path": "runner/src/activity.rs",
+          "type": "TO_MODIFY",
+          "description": "Activity update validation, sanitization and persistence"
+        },
+        {
+          "path": "xtask/src/contract_codegen.rs",
+          "type": "REFERENCE",
+          "description": "Generated contract authority"
+        }
+      ],
+      "implementationGuide": "Update CONTRACT.json invoke.work_update to a single optional string with a detailed research-backed generation instruction. Remove kind/goal/next_action/finding/why_it_matters/changed/hypothesis/unresolved/session_state from the model-facing schema. Update Runner Activity validation/persistence so the string is trimmed, owner-safe, and stored without deriving/injecting a per-call goal. Preserve correlation metadata internally if still useful. Regenerate contract authorities rather than hand-edit generated types.",
+      "verificationCriteria": "Public invoke schema exposes at most one model-authored Activity text field; descriptions explicitly require omission for routine tool calls/retries/polling and prohibit announcing the next invocation; Runner rejects empty/unsafe text and preserves execution independence; generated contract sync is clean.",
+      "analysisResult": "Activity needs two layers: sparse model-authored task-level milestone/status updates tied to the user's original request, and separate mechanically recorded execution evidence. Research across OpenAI Codex guidance, GitHub Copilot agent UX, Cloudflare/AG-UI lifecycle patterns and community feedback consistently favors meaningful grouped milestones over per-call play-by-play. The model-facing schema should be one optional text field with strong omission/writing instructions.",
+      "summary": "Replaced invoke.work_update with one optional string carrying the full task-level emission/writing policy; removed the model-facing kind/goal/next_action/finding/etc structure and automatic WorkContext goal injection. Runner now trims and owner-safely persists only the authored checkpoint string while unsafe prose is omitted fail-open and mechanical spans/Plan progress remain independent. Removed obsolete activity_goal state path. cargo xtask sync passed, generated InvokeInput now has work_update?: string, focused repository-runner Activity tests passed 11/11 after final formatting, and no deployment occurred.",
+      "completedAt": "2026-10-16T18:36:16.984Z"
+    },
+    {
+      "id": "02f4dbfd-b40f-434e-a8df-cf17f8fb2caa",
+      "name": "Make Activity UI milestone-first and execution evidence secondary",
+      "description": "Stop presenting every tool invocation as if it were a user-facing progress report. The default timeline should surface deliberate task-level updates and authoritative overall progress; low-level tool/call evidence remains available as secondary diagnostic detail rather than duplicated narrative.",
+      "notes": "Preserve historical session readability and security. Legacy multi-field records may be treated as execution-history compatibility data, but must not recreate the old noisy main feed.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "c0cee8af-43bd-41fc-90e5-bc91f3298074"
+        }
+      ],
+      "createdAt": "2026-10-16T18:29:08.697Z",
+      "updatedAt": "2026-10-16T18:40:11.056Z",
+      "relatedFiles": [
+        {
+          "path": "ui/src/features/activity/model.ts",
+          "type": "TO_MODIFY",
+          "description": "Activity view model and task-progress vs execution-evidence presentation"
+        },
+        {
+          "path": "ui/src/features/activity/ActivityView.tsx",
+          "type": "TO_MODIFY",
+          "description": "Owner-facing Activity timeline"
+        },
+        {
+          "path": "ui/src/api/activity.ts",
+          "type": "TO_MODIFY",
+          "description": "Activity payload validation"
+        },
+        {
+          "path": "ui/src/features/activity/activity.css",
+          "type": "TO_MODIFY",
+          "description": "Secondary execution evidence presentation if needed"
+        }
+      ],
+      "implementationGuide": "Adapt Activity model/API/view to the single authored message. In the default feed, render meaningful authored updates as the narrative and do not add Goal/Progress toward this goal/Legacy update/tool name/No exact Plan association/per-call progress boilerplate. Keep exact tool spans accessible through an explicit execution-evidence control or details surface. Keep one authoritative plan-progress presentation instead of repeating it per row. Live state may communicate generic work/liveness without exposing a play-by-play tool list.",
+      "verificationCriteria": "Default Activity view no longer produces the user's cited per-tool-call boilerplate; meaningful authored update text stands alone as task-level progress; routine spans are hidden/collapsed from the primary progress feed but remain inspectable; authoritative plan progress and call telemetry remain truthful and separate.",
+      "analysisResult": "Activity needs two layers: sparse model-authored task-level milestone/status updates tied to the user's original request, and separate mechanically recorded execution evidence. Research across OpenAI Codex guidance, GitHub Copilot agent UX, Cloudflare/AG-UI lifecycle patterns and community feedback consistently favors meaningful grouped milestones over per-call play-by-play. The model-facing schema should be one optional text field with strong omission/writing instructions.",
+      "summary": "Activity UI is now milestone-first by default. The primary Progress updates view renders only new string checkpoints and one authoritative current Shrimp progress context; routine tool spans, tool names, per-call Plan snapshots, call outcomes, Legacy update/Progress toward this goal boilerplate and unassociated-call text are absent from the primary feed. An explicit Execution evidence view retains exact call/tool/status/task/overlap diagnostics and the details dialog preserves legacy authored notes for historical sessions. sessionPresentation no longer trusts agent-authored session_state and uses generic mechanically grounded liveness. TypeScript and Vite build passed. A temporary rendered Playwright fixture verified default-progress suppression of routine/legacy call narration, explicit evidence switching, zero console/page errors, and 390x844 mobile readability: 2/2 passed. Fixture artifacts were removed; no deployment occurred.",
+      "completedAt": "2026-10-16T18:40:11.053Z"
+    },
+    {
+      "id": "71a11de8-4fa8-412d-898c-ff449942240b",
+      "name": "Verify research-backed Activity progress semantics end to end",
+      "description": "Verify the redesigned Activity contract/runtime/UI against the owner request and the research-derived milestone-not-play-by-play rule, without deployment.",
+      "notes": "Use managed execution with short observations for broad/indeterminate gates. No package/promote/deploy.",
+      "status": "completed",
+      "dependencies": [
+        {
+          "taskId": "02f4dbfd-b40f-434e-a8df-cf17f8fb2caa"
+        }
+      ],
+      "createdAt": "2026-10-16T18:29:08.697Z",
+      "updatedAt": "2026-10-16T18:43:00.182Z",
+      "relatedFiles": [
+        {
+          "path": "runner/src/activity.rs",
+          "type": "REFERENCE",
+          "description": "Focused runtime tests"
+        },
+        {
+          "path": "ui/src/features/activity",
+          "type": "REFERENCE",
+          "description": "Activity UI verification surface"
+        },
+        {
+          "path": "CONTRACT.json",
+          "type": "REFERENCE",
+          "description": "Final schema authority"
+        }
+      ],
+      "implementationGuide": "Run contract sync/checks, focused Runner Activity tests, UI type/build/tests and rendered Activity checks. Add/adjust tests for omission on routine calls, one-field schema shape, unsafe-text rejection, milestone-only primary feed, legacy history compatibility, and availability of low-level execution evidence. Run broader repository gates at the coherent milestone and inspect final diff/graph impact.",
+      "verificationCriteria": "Focused and broad gates pass; rendered/default Activity answers task-level state rather than tool mechanics; no fabricated percentages or secret leakage; exact execution evidence remains available; git diff --check and contract/codegen checks pass; no deployment occurs.",
+      "analysisResult": "Activity needs two layers: sparse model-authored task-level milestone/status updates tied to the user's original request, and separate mechanically recorded execution evidence. Research across OpenAI Codex guidance, GitHub Copilot agent UX, Cloudflare/AG-UI lifecycle patterns and community feedback consistently favors meaningful grouped milestones over per-call play-by-play. The model-facing schema should be one optional text field with strong omission/writing instructions.",
+      "summary": "End-to-end verification completed for the research-backed Activity progress redesign. Contract sync generated work_update?: string and canonical contract SHA e89d8bc2ab0f91f04f083c55f78e9a13f8f4d252dd37bfd794aba7145aee7012 with 227 types / 4 public roots. Focused Runner Activity tests passed 11/11; TypeScript noEmit and Vite production build passed; temporary rendered Playwright fixture using system Chrome passed 2/2 for default milestone-only progress, explicit execution evidence, zero console/page errors and 390x844 mobile. cargo fmt --check and git diff --check passed. Full cargo xtask test passed source/contract/Edge/release/product gates and 123 Runner + 22 setup + 9 xtask tests, 0 failures. verify_engineering declared proof complete. GitNexus change analysis was run; its critical aggregate reflects the repository's pre-existing 41-file Phase IV WIP as well as this delta, while focused Activity call-path impact had been inspected before mutation and the full gate is green. Audit Section 55 now explicitly invalidates the prior Section 54 deployment Gate B because source changed; no new deploy Gate B is claimed. No package, promotion, production mutation or deployment verification occurred.",
+      "completedAt": "2026-10-16T18:43:00.179Z"
+    }
+  ]
+}

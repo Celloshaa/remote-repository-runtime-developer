@@ -1,0 +1,25 @@
+node_modules/
+.pnpm-store/
+dist/
+target/
+ui/dist/
+edge/dist/
+*.tsbuildinfo
+
+.gitnexus/
+.goose/memory/
+/task_plan.md
+/findings.md
+/progress.md
+*:Zone.Identifier
+
+# Generated release staging; never source authority.
+setup/payload/
+
+# Desktop build products are never source authority.
+desktop/Developer.Desktop/bin/
+desktop/Developer.Desktop/obj/
+desktop/Developer.Desktop.BootstrapTests/bin/
+desktop/Developer.Desktop.BootstrapTests/obj/
+desktop/packaging/ComponentCatalogSigner/bin/
+desktop/packaging/ComponentCatalogSigner/obj/

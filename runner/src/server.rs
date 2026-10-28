@@ -1,0 +1,2683 @@
+//! Runner instance-scoped loopback surface: `POST /r/<self-slug>` and local-only `GET /version`.
+//! The only owner UI is the Edge `/r` application; no Runner embeds or serves UI assets.
+//!
+//! Every MCP POST is validated against its mirrored routing headers, because the Runner is
+//! one of the two body processors of `CONTRACT.json.mcpTransport.bodyProcessorValidation`.
+
+use std::convert::Infallible;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result};
+use futures_util::stream;
+use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
+use hyper::body::{Bytes, Frame, Incoming};
+use hyper::header::{ACCEPT, ALLOW, CONTENT_TYPE, ORIGIN};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde_json::{Map, Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::CancellationToken;
+
+use crate::contract::{
+    CONTRACT_SHA256, MCP_REVISION, ManageProjectsInput, OwnerActivityIdentity, RELEASE_VERSION,
+};
+use crate::lease::LeaseMap;
+use crate::{core, observability};
+
+type HttpBody = UnsyncBoxBody<Bytes, Infallible>;
+
+const VERSION_PATH: &str = "/version";
+const JSON: &str = "application/json";
+const EVENT_STREAM: &str = "text/event-stream";
+const OWNER_CAPABILITY_BODY_LIMIT: usize = 16 * 1024;
+// CONTRACT.json.heavyCompute.internalHeader. Missing/unknown is deliberately LOCAL.
+const HEAVY_COMPUTE_HEADER: &str = "X-Repository-Heavy-Compute";
+
+/// The immutable process state of LIFECYCLE.md §18 step 4: the exact Origin values this
+/// Runner accepts. Nothing else is loaded at startup and no Cloudflare API call is made.
+pub(crate) struct Runner {
+    origins: std::sync::RwLock<Vec<String>>,
+    pub(crate) slug: String,
+    listen: String,
+    pub(crate) config_dir: PathBuf,
+    pub(crate) leases: LeaseMap,
+    pub(crate) project_transition: Arc<tokio::sync::RwLock<()>>,
+    pub(crate) event_state_lock: tokio::sync::Mutex<()>,
+    pub(crate) event_changed: tokio::sync::Notify,
+    activity_enabled: AtomicBool,
+}
+
+fn validate_public_origin(public_origin: Option<String>) -> Result<Vec<String>> {
+    let Some(public_origin) = public_origin else {
+        return Ok(Vec::new());
+    };
+    let remote =
+        reqwest::Url::parse(&public_origin).context("install public_origin is not a valid URL")?;
+    if remote.scheme() != "https"
+        || remote.host_str().is_none()
+        || remote.port().is_some()
+        || remote.username() != ""
+        || remote.password().is_some()
+        || remote.path() != "/"
+        || remote.query().is_some()
+        || remote.fragment().is_some()
+        || remote.origin().ascii_serialization() != public_origin
+    {
+        anyhow::bail!("install public_origin must be an exact canonical HTTPS origin");
+    }
+    Ok(vec![public_origin])
+}
+
+impl Runner {
+    /// Load and validate the exact installation state of one explicit local instance.
+    pub(crate) fn load(config_dir: PathBuf) -> Result<Self> {
+        let install = observability::install(&config_dir)?;
+        // Reconcile legacy credential locations before accepting concurrent requests.
+        // This migration retains values and identities; subsequent reads never rewrite config.
+        if config_dir.join("runtime.json").exists()
+            && let Err(error) = crate::vault::reconcile_runtime(&config_dir)
+        {
+            // Credential migration is a convenience, not a bootstrap dependency. A broken
+            // runtime or conflicting legacy credential must leave the authenticated pre-lease
+            // Recovery/Doctor surface reachable.
+            eprintln!("Developer Vault reconciliation deferred until runtime recovery: {error:#}");
+        }
+        if !crate::lease::is_slug(&install.slug) {
+            anyhow::bail!("install.json contains an invalid Runner slug");
+        }
+        let address: SocketAddr = install
+            .listen
+            .parse()
+            .with_context(|| format!("install listener {:?} is invalid", install.listen))?;
+        match address.ip() {
+            IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST && address.port() != 0 => {}
+            _ => anyhow::bail!("install listener must be exactly 127.0.0.1:<1..65535>"),
+        }
+        let origins = validate_public_origin(install.public_origin)?;
+        let activity_enabled = crate::activity::load_settings(&config_dir)?.enabled;
+        Ok(Self {
+            origins: std::sync::RwLock::new(origins),
+            slug: install.slug,
+            listen: install.listen,
+            config_dir,
+            leases: LeaseMap::default(),
+            project_transition: Arc::new(tokio::sync::RwLock::new(())),
+            event_state_lock: tokio::sync::Mutex::new(()),
+            event_changed: tokio::sync::Notify::new(),
+            activity_enabled: AtomicBool::new(activity_enabled),
+        })
+    }
+
+    fn origin_allowed(&self, origin: Option<&str>) -> bool {
+        match origin {
+            // Origin is validated only when present; it is not an authorization mechanism.
+            None => true,
+            Some(origin) => self
+                .origins
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .any(|allowed| allowed == origin),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn listen(&self) -> &str {
+        &self.listen
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_public_origin(&self, public_origin: Option<String>) -> Result<()> {
+        let origins = validate_public_origin(public_origin)?;
+        *self
+            .origins
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = origins;
+        Ok(())
+    }
+
+    fn mcp_path(&self) -> String {
+        format!("/r/{}", self.slug)
+    }
+
+    pub(crate) fn activity_enabled(&self) -> bool {
+        self.activity_enabled.load(Ordering::Acquire)
+    }
+
+    fn set_activity_enabled(&self, enabled: bool) -> Result<()> {
+        crate::activity::save_settings(&self.config_dir, crate::activity::Settings { enabled })?;
+        self.activity_enabled.store(enabled, Ordering::Release);
+        self.leases.notify_activity();
+        Ok(())
+    }
+}
+
+/// LIFECYCLE.md §18 in order: bind or fail, verify the Phase-0-approved provider-free native
+/// integration path, then serve. The empty LeaseMap and the single Runner-wide configuration
+/// mutex of step 3 belong to that native runtime and are created with it, so nothing is
+/// started before step 2 succeeds.
+pub async fn serve(config_dir: PathBuf) -> Result<()> {
+    serve_with_shutdown(config_dir, CancellationToken::new(), false).await
+}
+
+pub(crate) async fn serve_with_shutdown(
+    config_dir: PathBuf,
+    shutdown: CancellationToken,
+    service_mode: bool,
+) -> Result<()> {
+    crate::platform::validate_runner_host()?;
+    #[cfg(windows)]
+    {
+        crate::remote_access::recover(&config_dir)
+            .context("cannot recover an interrupted remote-access configuration change")?;
+        crate::windows_release::reconcile(&config_dir)
+            .context("cannot reconcile packaged Developer engineering capabilities")?;
+    }
+    let runner = Arc::new(Runner::load(config_dir)?);
+    let listener = TcpListener::bind(&runner.listen)
+        .await
+        .with_context(|| format!("cannot bind {}", runner.listen))?;
+
+    // systemd Type=notify considers startup complete only after this listener is bound.
+    crate::platform::notify_ready(std::env::var_os("NOTIFY_SOCKET").as_deref())
+        .context("cannot notify the service manager that the Runner is ready")?;
+
+    #[cfg(windows)]
+    let _lifecycle =
+        crate::agent_lifecycle::Host::start(Arc::clone(&runner), shutdown.clone(), service_mode)?;
+    #[cfg(not(windows))]
+    let _ = service_mode;
+
+    crate::events::start(Arc::clone(&runner), shutdown.clone());
+    println!("Runner listening on http://{}", runner.listen);
+    accept(listener, runner, shutdown).await
+}
+
+/// One connection per accepted loopback socket. The duplicated read-only socket exists only
+/// to observe peer disconnect while Hyper owns transport reads. Cancellation is propagated to
+/// the active request-owned tool so process-backed tools cannot outlive their caller.
+async fn accept(
+    listener: TcpListener,
+    runner: Arc<Runner>,
+    shutdown: CancellationToken,
+) -> Result<()> {
+    loop {
+        let (stream, _) = tokio::select! {
+            _ = shutdown.cancelled() => return Ok(()),
+            accepted = listener.accept() => accepted.context("the loopback listener failed")?,
+        };
+        let (transport, observer) =
+            duplicate_stream(stream).context("cannot create the connection-disconnect observer")?;
+        let runner = Arc::clone(&runner);
+        tokio::task::spawn(async move {
+            let cancellation = CancellationToken::new();
+            let observer_cancellation = cancellation.clone();
+            let monitor = tokio::spawn(crate::platform::observe_disconnect(
+                observer,
+                observer_cancellation,
+            ));
+            let service_cancellation = cancellation.clone();
+            let service = service_fn(move |request: Request<Incoming>| {
+                let runner = Arc::clone(&runner);
+                let request_cancellation = service_cancellation.clone();
+                async move { Ok::<_, Infallible>(route(runner, request, &request_cancellation).await) }
+            });
+            if let Err(error) = http1::Builder::new()
+                .serve_connection(TokioIo::new(transport), service)
+                .with_upgrades()
+                .await
+            {
+                eprintln!("loopback connection failed: {error}");
+            }
+            cancellation.cancel();
+            monitor.abort();
+        });
+    }
+}
+
+fn duplicate_stream(stream: TcpStream) -> std::io::Result<(TcpStream, TcpStream)> {
+    let transport = stream.into_std()?;
+    let observer = transport.try_clone()?;
+    Ok((
+        TcpStream::from_std(transport)?,
+        TcpStream::from_std(observer)?,
+    ))
+}
+
+/// Instance MCP, owner Activity and local version only; no embedded SPA.
+async fn route(
+    runner: Arc<Runner>,
+    request: Request<Incoming>,
+    cancellation: &CancellationToken,
+) -> Response<HttpBody> {
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let mcp_path = runner.mcp_path();
+
+    if path == format!("{mcp_path}/usage") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        let snapshot = crate::usage::snapshot(&runner.config_dir).await;
+        return json_response(
+            StatusCode::OK,
+            &serde_json::to_value(snapshot).unwrap_or_else(|_| {
+                json!({
+                    "error": "Usage snapshot unavailable"
+                })
+            }),
+        );
+    }
+
+    if path == format!("{mcp_path}/onboarding") {
+        if method != Method::GET && method != Method::PUT {
+            return not_allowed("GET, PUT");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_onboarding_route(&runner, request).await;
+    }
+
+    if path == format!("{mcp_path}/projects") {
+        if method != Method::GET && method != Method::PUT && method != Method::POST {
+            return not_allowed("GET, PUT, POST");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_projects_route(&runner, request).await;
+    }
+
+    if path == format!("{mcp_path}/execution") {
+        if method != Method::GET && method != Method::PUT && method != Method::POST {
+            return not_allowed("GET, PUT, POST");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_execution_route(&runner, request).await;
+    }
+
+    if path == format!("{mcp_path}/network") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_network_route(&runner);
+    }
+
+    if path == format!("{mcp_path}/network/test") {
+        if method != Method::POST {
+            return not_allowed("POST");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_network_test_route(&runner).await;
+    }
+
+    if path == format!("{mcp_path}/learnings") {
+        if method != Method::GET && method != Method::PUT && method != Method::DELETE {
+            return not_allowed("GET, PUT, DELETE");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_learnings_route(&runner, request).await;
+    }
+
+    if path == format!("{mcp_path}/components") {
+        if method != Method::GET && method != Method::PUT {
+            return not_allowed("GET, PUT");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return components_route(Arc::clone(&runner), request).await;
+    }
+
+    if path == format!("{mcp_path}/capabilities") {
+        if method != Method::GET && method != Method::PUT {
+            return not_allowed("GET, PUT");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return capabilities_route(Arc::clone(&runner), request, cancellation).await;
+    }
+
+    if path == format!("{mcp_path}/credentials") {
+        if method != Method::GET && method != Method::POST {
+            return not_allowed("GET, POST");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_credentials_route(&runner, request).await;
+    }
+
+    if path == format!("{mcp_path}/workers-ai") {
+        if method != Method::GET && method != Method::PUT {
+            return not_allowed("GET, PUT");
+        }
+        if method == Method::PUT
+            && !runner.origin_allowed(
+                request
+                    .headers()
+                    .get(ORIGIN)
+                    .and_then(|value| value.to_str().ok()),
+            )
+        {
+            return forbidden();
+        }
+        if method == Method::PUT {
+            let bytes = match request.into_body().collect().await {
+                Ok(body) => body.to_bytes(),
+                Err(_) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Invalid settings"}),
+                    );
+                }
+            };
+            let mut value: Value = match serde_json::from_slice(&bytes) {
+                Ok(value) => value,
+                Err(_) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Invalid settings"}),
+                    );
+                }
+            };
+            // Settings own account/activation metadata; token edits belong to /credentials.
+            for (role, id) in [
+                ("primary", crate::retrieval::PRIMARY_CREDENTIAL),
+                ("backup", crate::retrieval::BACKUP_CREDENTIAL),
+            ] {
+                if let Some(account) = value.get_mut(role).and_then(Value::as_object_mut) {
+                    if account.contains_key("api_token") {
+                        return json_response(
+                            StatusCode::BAD_REQUEST,
+                            &json!({"error":"Edit tokens in Owner credentials"}),
+                        );
+                    }
+                    let token = crate::vault::read(&runner.config_dir, id).unwrap_or_default();
+                    account.insert("api_token".into(), json!(token));
+                }
+            }
+            let settings: crate::retrieval::Settings = match serde_json::from_value(value) {
+                Ok(settings) => settings,
+                Err(_) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Invalid settings"}),
+                    );
+                }
+            };
+            if let Err(error) = crate::retrieval::save(&runner.config_dir, settings).await {
+                return json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()}));
+            }
+        }
+        return match crate::retrieval::load(&runner.config_dir) {
+            Ok(settings) => json_response(
+                StatusCode::OK,
+                &json!({"settings":{"primary":{"account_id":settings.primary.account_id},
+                    "backup":settings.backup.map(|account|json!({"account_id":account.account_id})),"state":settings.state},"model":crate::retrieval::MODEL}),
+            ),
+            Err(_) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error":"Workers AI settings unavailable"}),
+            ),
+        };
+    }
+
+    if path == format!("{mcp_path}/events") {
+        if method != Method::POST {
+            return not_allowed("POST");
+        }
+        let owner_hash = match request
+            .headers()
+            .get(crate::events::PRINCIPAL_HEADER)
+            .and_then(|value| value.to_str().ok())
+        {
+            Some(value) => value.to_owned(),
+            None => return forbidden(),
+        };
+        let auth_expires = match request
+            .headers()
+            .get(crate::events::AUTH_EXPIRES_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            Some(value) => value,
+            None => return forbidden(),
+        };
+        let body = match Limited::new(request.into_body(), 64 * 1024).collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(_) => {
+                return json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    &json!({"jsonrpc":"2.0","id":Value::Null,"error":{"code":-32600,"message":"Invalid Request"}}),
+                );
+            }
+        };
+        let response =
+            crate::events::handle_json_rpc(&runner, &body, &owner_hash, auth_expires).await;
+        return json_response(StatusCode::OK, &response);
+    }
+
+    if path == format!("{mcp_path}/activity/receipt") {
+        if method != Method::POST {
+            return not_allowed("POST");
+        }
+        return activity_receipt_route(&runner, request).await;
+    }
+
+    if path == format!("{mcp_path}/activity") {
+        if method != Method::GET && method != Method::PUT && method != Method::DELETE {
+            return not_allowed("GET, PUT, DELETE");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        if method == Method::GET
+            && request.uri().query().is_some_and(|query| {
+                query
+                    .split('&')
+                    .any(|part| part.starts_with("payload=") || part.starts_with("job="))
+            })
+        {
+            return activity_diagnostic_route(&runner, &request);
+        }
+        if method == Method::PUT {
+            let bytes = match request.into_body().collect().await {
+                Ok(body) => body.to_bytes(),
+                Err(_) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Invalid Activity settings"}),
+                    );
+                }
+            };
+            let settings: crate::activity::Settings = match serde_json::from_slice(&bytes) {
+                Ok(settings) => settings,
+                Err(_) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Invalid Activity settings"}),
+                    );
+                }
+            };
+            return match runner.set_activity_enabled(settings.enabled) {
+                Ok(()) => json_response(StatusCode::OK, &json!({"enabled":settings.enabled})),
+                Err(error) => json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &json!({"error":error.to_string()}),
+                ),
+            };
+        }
+        if method == Method::GET && accepts_event_stream(&request) {
+            return activity_stream_route(Arc::clone(&runner), &request, cancellation.clone());
+        }
+        return activity_route(&runner, &request).await;
+    }
+    if path == mcp_path {
+        return if method == Method::POST {
+            mcp_post(Arc::clone(&runner), request, cancellation).await
+        } else {
+            not_allowed("POST")
+        };
+    }
+    if path == VERSION_PATH {
+        return if method == Method::GET {
+            version()
+        } else {
+            not_allowed("GET")
+        };
+    }
+    if method == Method::GET {
+        return not_found();
+    }
+    not_allowed("GET, POST, DELETE")
+}
+
+/// its `http_status:404` catch-all, so this never leaves the machine.
+fn colab_offload_enabled(header: Option<&str>) -> bool {
+    header == Some("colab")
+}
+
+fn version() -> Response<HttpBody> {
+    json_response(
+        StatusCode::OK,
+        &json!({
+            "release_version": RELEASE_VERSION,
+            "mcp_revision": MCP_REVISION,
+            "contract_sha256": CONTRACT_SHA256,
+        }),
+    )
+}
+
+/// One MCP POST handled directly by rmcp Streamable HTTP.
+async fn mcp_post(
+    runner: Arc<Runner>,
+    request: Request<
+        impl hyper::body::Body<Data = Bytes, Error: std::fmt::Display> + Send + 'static,
+    >,
+    cancellation: &CancellationToken,
+) -> Response<HttpBody> {
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    };
+    use tower::ServiceExt as _;
+
+    if !runner.origin_allowed(
+        request
+            .headers()
+            .get(ORIGIN)
+            .and_then(|value| value.to_str().ok()),
+    ) {
+        return forbidden();
+    }
+    let (mut parts, body) = request.into_parts();
+    // The SDK uses substring media checks. Parse exact media types before delegation,
+    // then canonicalize only these transport headers for its case-sensitive matcher.
+    let json_media = parts
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .is_some_and(|value| value.essence_str() == "application/json");
+    if !json_media {
+        return json_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            &json!({"error":"Content-Type must be application/json"}),
+        );
+    }
+    let accepted = parts
+        .headers
+        .get(hyper::header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(',')
+                .filter_map(|item| item.trim().parse::<mime::Mime>().ok())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !["application/json", "text/event-stream"]
+        .iter()
+        .all(|required| {
+            accepted
+                .iter()
+                .any(|value| value.essence_str() == *required)
+        })
+    {
+        return json_response(
+            StatusCode::NOT_ACCEPTABLE,
+            &json!({"error":"Accept must list application/json and text/event-stream"}),
+        );
+    }
+    parts.headers.insert(
+        CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static("application/json"),
+    );
+    parts.headers.insert(
+        hyper::header::ACCEPT,
+        hyper::header::HeaderValue::from_static("application/json, text/event-stream"),
+    );
+    // rmcp 3.5 still maps every body-deserialization failure to plain-text415.
+    // Retain bytes for error classification only; valid MCP parsing stays SDK-owned.
+    // This extra payload retention is the cost of correcting the SDK boundary without a fork.
+    let bytes = match body.collect().await {
+        Ok(body) => body.to_bytes(),
+        Err(error) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Cannot read request body","message":error.to_string()}),
+            );
+        }
+    };
+    let subscription_listen = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .as_deref()
+        == Some("subscriptions/listen");
+    let capture = Arc::new(crate::activity::transport::Capture::new(
+        bytes.clone(),
+        &parts.headers,
+    ));
+    let request = Request::from_parts(parts, Full::new(bytes.clone()));
+    let colab_offload_enabled = request
+        .headers()
+        .get(HEAVY_COMPUTE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| colab_offload_enabled(Some(value)));
+
+    let handler =
+        crate::mcp_server::DeveloperServer::new(Arc::clone(&runner), colab_offload_enabled);
+    let config = StreamableHttpServerConfig::default()
+        .disable_allowed_hosts()
+        .disable_allowed_origins()
+        .with_json_response(true)
+        .with_sse_keep_alive(None)
+        .with_sse_retry(None)
+        // No product requirement supports the SDK default4MiB ceiling. Addressability
+        // and the deployed provider remain the actual capacity boundaries.
+        .with_max_request_body_bytes(usize::MAX)
+        .with_legacy_session_mode(false)
+        .with_stateless_protocol_metadata_required(true)
+        .with_cancellation_token(cancellation.child_token());
+    let service: StreamableHttpService<crate::mcp_server::DeveloperServer, LocalSessionManager> =
+        StreamableHttpService::new(move || Ok(handler.clone()), Default::default(), config);
+
+    let service_result = crate::activity::transport::REQUEST
+        .scope(Arc::clone(&capture), service.oneshot(request))
+        .await;
+    match service_result {
+        Ok(response) if response.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+            malformed_json_response(&bytes)
+        }
+        Ok(response) => {
+            let (mut parts, body) = response.into_parts();
+            if subscription_listen {
+                parts
+                    .headers
+                    .remove(crate::activity::transport::CONTEXT_HEADER);
+                return Response::from_parts(parts, body.boxed_unsync());
+            }
+            let response_bytes = match body.collect().await {
+                Ok(body) => body.to_bytes(),
+                Err(error) => {
+                    return json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &json!({"error":"InternalError","message":error.to_string()}),
+                    );
+                }
+            };
+            if let Some(context) = capture.serialized(&response_bytes)
+                && let Ok(value) = hyper::header::HeaderValue::from_str(&context)
+            {
+                parts
+                    .headers
+                    .insert(crate::activity::transport::CONTEXT_HEADER, value);
+            }
+            Response::from_parts(parts, Full::new(response_bytes).boxed_unsync())
+        }
+        Err(error) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error":"InternalError","message":error.to_string()}),
+        ),
+    }
+}
+
+fn malformed_json_response(bytes: &[u8]) -> Response<HttpBody> {
+    let (code, message, id) = match serde_json::from_slice::<Value>(bytes) {
+        Err(_) => (-32700, "Parse error", None),
+        Ok(value) => (
+            -32600,
+            "Invalid request",
+            value
+                .get("id")
+                .filter(|id| id.is_string() || id.as_i64().is_some() || id.as_u64().is_some())
+                .cloned(),
+        ),
+    };
+    let mut response = json!({"jsonrpc":"2.0","error":{"code":code,"message":message}});
+    if let Some(id) = id {
+        response["id"] = id;
+    }
+    json_response(StatusCode::BAD_REQUEST, &response)
+}
+
+/// A disallowed Origin on `POST /r/<self-slug>`, in the Edge Worker's wording so both entry points
+/// refuse a cross-origin browser identically.
+fn forbidden() -> Response<HttpBody> {
+    json_response(StatusCode::FORBIDDEN, &json!({ "error": "Forbidden" }))
+}
+
+fn not_found() -> Response<HttpBody> {
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .body(Full::new(Bytes::new()).boxed_unsync())
+        .expect("an empty 404 is always constructible")
+}
+
+/// The wrong method on one of the fixed local paths.
+fn not_allowed(allow: &str) -> Response<HttpBody> {
+    Response::builder()
+        .status(StatusCode::METHOD_NOT_ALLOWED)
+        .header(ALLOW, allow)
+        .body(Full::new(Bytes::new()).boxed_unsync())
+        .expect("an empty 405 is always constructible")
+}
+
+fn json_response(status: StatusCode, body: &Value) -> Response<HttpBody> {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, JSON)
+        .body(Full::new(Bytes::from(bytes)).boxed_unsync())
+        .expect("a JSON response is always constructible")
+}
+
+/// Edge authorizes the owner before forwarding through the existing service-auth tunnel.
+/// Loopback is the local owner boundary, matching the existing Runner deployment model.
+async fn capability_snapshot(
+    runner: &Runner,
+    project: &str,
+    cancellation: &CancellationToken,
+) -> Result<Value> {
+    let config = crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir)?;
+    let project_config = config
+        .projects
+        .get(project)
+        .with_context(|| format!("project {project:?} is unavailable"))?;
+    let repository = std::fs::canonicalize(&project_config.repository)
+        .with_context(|| format!("repository {:?} is unavailable", project_config.repository))?;
+    let lease = runner.leases.get_by_repository(&repository);
+    let lease_active = lease.is_some();
+    let active_servers = lease
+        .as_ref()
+        .map(|lease| lease.runtime.owner_server_names())
+        .unwrap_or_default();
+    let active_skills = lease
+        .as_ref()
+        .map(|lease| lease.runtime.owner_skill_identities())
+        .unwrap_or_default();
+    let enabled_servers = config
+        .servers
+        .iter()
+        .filter(|(_, server)| server.enabled)
+        .map(|(name, _)| name.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let _ = cancellation; // Live provider tests are explicit owner actions.
+    let mut server_names = config
+        .servers
+        .keys()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    server_names.extend(active_servers.iter().cloned());
+    let mut mcp_servers = Vec::new();
+    for name in server_names {
+        let configured_on_runner = config.servers.contains_key(&name);
+        let enabled = enabled_servers.contains(&name);
+        let active_in_current_lease = lease.as_ref().map(|_| active_servers.contains(&name));
+        let mut row = crate::mcp_lifecycle::safe_inventory(&name, config.servers.get(&name));
+        row["configured_on_runner"] = json!(configured_on_runner);
+        row["enabled"] = json!(enabled);
+        row["active_in_current_lease"] = json!(active_in_current_lease);
+        row["projects"] = json!(if enabled {
+            vec![project.to_string()]
+        } else {
+            Vec::<String>::new()
+        });
+        row["active_projects"] = json!(if active_in_current_lease == Some(true) {
+            vec![project.to_string()]
+        } else {
+            Vec::<String>::new()
+        });
+        row["readiness_kind"] = json!(if enabled {
+            "not-probed"
+        } else {
+            "not-applicable"
+        });
+        row["readiness_state"] = json!(if enabled {
+            "configured-not-probed"
+        } else {
+            "disabled-on-runner"
+        });
+        row["remediation"] = json!(
+            "Configuration is not a live health check. Test this provider explicitly in the selected repository when needed."
+        );
+        mcp_servers.push(row);
+    }
+
+    let inventory = crate::skills::inventory(&runner.config_dir, project)?;
+    let current_items = inventory
+        .get("skills")
+        .and_then(Value::as_array)
+        .context("Skill inventory is unavailable")?;
+    let mut skills = std::collections::BTreeMap::<String, Value>::new();
+    for item in current_items {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .context("Skill inventory name is unavailable")?;
+        let mut row = json!({
+            "name": name,
+            "lifecycle_class": item["lifecycle_class"],
+            "installed": item["installed"],
+            "configured_for_project": item["configured_for_project"],
+            "active_in_current_lease": lease.as_ref().map(|_| active_skills.contains_key(name)),
+            "projects": if item["configured_for_project"].as_bool() == Some(true) { vec![project.to_string()] } else { Vec::<String>::new() },
+            "active_projects": if lease.as_ref().is_some_and(|_| active_skills.contains_key(name)) { vec![project.to_string()] } else { Vec::<String>::new() },
+            "default_for_new_projects": item["default_for_new_projects"],
+            "dependency_complete": item["dependency_complete"],
+            "allowed_actions": item["allowed_actions"],
+            "blocked_actions": item["blocked_actions"],
+            "provenance": item["provenance"]
+        });
+        if let Some(remediation) = item.get("remediation") {
+            row["remediation"] = remediation.clone();
+        }
+        skills.insert(name.to_string(), row);
+    }
+    for (name, identity) in active_skills {
+        skills.entry(name.clone()).or_insert_with(|| {
+            let reason =
+                "This Skill remains in the current immutable lease but is absent from current Runner configuration.";
+            json!({
+                "name": name,
+                "lifecycle_class": identity["lifecycle_class"],
+                "installed": false,
+                "configured_for_project": false,
+                "active_in_current_lease": true,
+                "projects": [],
+                "active_projects": [project],
+                "default_for_new_projects": false,
+                "dependency_complete": true,
+                "allowed_actions": [],
+                "blocked_actions": [
+                    {"action":"update","reason":reason},
+                    {"action":"enable","reason":reason},
+                    {"action":"disable","reason":reason},
+                    {"action":"set-default","reason":reason},
+                    {"action":"uninstall","reason":reason}
+                ],
+                "provenance": identity["provenance"],
+                "remediation": "Close/reopen the lease to drop the retained Skill, or install the alias again to configure it for a future lease."
+            })
+        });
+    }
+
+    let value = json!({
+        "project": project,
+        "lease_active": lease_active,
+        "projects": [project],
+        "mcp_servers": mcp_servers,
+        "skills": skills.into_values().collect::<Vec<_>>()
+    });
+    // CONTRACT.json is the wire authority. Generated types are synchronized at
+    // the static freeze gate; deserialization here prevents owner DTO drift.
+    let typed: crate::contract::OwnerCapabilitiesResponse = serde_json::from_value(value)?;
+    Ok(serde_json::to_value(typed)?)
+}
+
+async fn global_capability_snapshot(
+    runner: &Runner,
+    cancellation: &CancellationToken,
+) -> Result<Value> {
+    let config = crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir)?;
+    let mut projects = config.projects.keys().cloned().collect::<Vec<_>>();
+    projects.sort();
+    let mut lease_active = false;
+    let mut servers = std::collections::BTreeMap::<String, Value>::new();
+    let mut skills = std::collections::BTreeMap::<String, Value>::new();
+
+    for (name, server) in &config.servers {
+        let mut row = crate::mcp_lifecycle::safe_inventory(name, Some(server));
+        row["configured_on_runner"] = json!(true);
+        row["enabled"] = json!(server.enabled);
+        row["active_in_current_lease"] = json!(false);
+        row["projects"] = json!([]);
+        row["active_projects"] = json!([]);
+        row["readiness_kind"] = json!(if server.enabled {
+            "not-probed"
+        } else {
+            "not-applicable"
+        });
+        row["readiness_state"] = json!(if server.enabled {
+            "configured-not-probed"
+        } else {
+            "disabled-on-runner"
+        });
+        servers.insert(name.clone(), row);
+    }
+    for project in &projects {
+        let snapshot = capability_snapshot(runner, project, cancellation).await?;
+        lease_active |= snapshot["lease_active"].as_bool().unwrap_or(false);
+
+        for row in snapshot["mcp_servers"].as_array().into_iter().flatten() {
+            let name = row["name"]
+                .as_str()
+                .context("Capability MCP name is unavailable")?
+                .to_string();
+            let entry = servers.entry(name).or_insert_with(|| {
+                let mut initial = row.clone();
+                initial["projects"] = json!([]);
+                initial["active_projects"] = json!([]);
+                initial["enabled"] = json!(false);
+                initial["active_in_current_lease"] = json!(false);
+                initial
+            });
+            if row["enabled"].as_bool() == Some(true) {
+                entry["enabled"] = json!(true);
+                if let Some(array) = entry["projects"].as_array_mut() {
+                    array.push(json!(project));
+                }
+            }
+            if row["active_in_current_lease"].as_bool() == Some(true) {
+                entry["active_in_current_lease"] = json!(true);
+                if let Some(array) = entry["active_projects"].as_array_mut() {
+                    array.push(json!(project));
+                }
+            }
+            if entry["readiness_kind"] != row["readiness_kind"]
+                || entry["readiness_state"] != row["readiness_state"]
+            {
+                entry["readiness_kind"] = json!("not-probed");
+                entry["readiness_state"] = json!("varies-by-repository");
+                entry["remediation"] = json!(
+                    "Readiness differs by repository. Use the repository-scoped capability operation or representative provider tool when an exact live check is required."
+                );
+            }
+        }
+
+        for row in snapshot["skills"].as_array().into_iter().flatten() {
+            let name = row["name"]
+                .as_str()
+                .context("Capability Skill name is unavailable")?
+                .to_string();
+            let entry = skills.entry(name).or_insert_with(|| {
+                let mut initial = row.clone();
+                initial["projects"] = json!([]);
+                initial["active_projects"] = json!([]);
+                initial["configured_for_project"] = json!(false);
+                initial["active_in_current_lease"] = json!(false);
+                initial["allowed_actions"] = json!([]);
+                initial["blocked_actions"] = json!([]);
+                initial
+            });
+            entry["installed"] = json!(
+                entry["installed"].as_bool().unwrap_or(false)
+                    || row["installed"].as_bool().unwrap_or(false)
+            );
+            entry["default_for_new_projects"] = json!(
+                entry["default_for_new_projects"].as_bool().unwrap_or(false)
+                    || row["default_for_new_projects"].as_bool().unwrap_or(false)
+            );
+            entry["dependency_complete"] = json!(
+                entry["dependency_complete"].as_bool().unwrap_or(true)
+                    && row["dependency_complete"].as_bool().unwrap_or(true)
+            );
+            if row["configured_for_project"].as_bool() == Some(true) {
+                entry["configured_for_project"] = json!(true);
+                if let Some(array) = entry["projects"].as_array_mut() {
+                    array.push(json!(project));
+                }
+            }
+            if row["active_in_current_lease"].as_bool() == Some(true) {
+                entry["active_in_current_lease"] = json!(true);
+                if let Some(array) = entry["active_projects"].as_array_mut() {
+                    array.push(json!(project));
+                }
+            }
+            for action in row["allowed_actions"].as_array().into_iter().flatten() {
+                if let Some(array) = entry["allowed_actions"].as_array_mut()
+                    && !array.contains(action)
+                {
+                    array.push(action.clone());
+                }
+            }
+            for blocked in row["blocked_actions"].as_array().into_iter().flatten() {
+                if let Some(array) = entry["blocked_actions"].as_array_mut()
+                    && !array.contains(blocked)
+                {
+                    array.push(blocked.clone());
+                }
+            }
+        }
+    }
+
+    let value = json!({
+        "project": "global",
+        "lease_active": lease_active,
+        "projects": projects,
+        "mcp_servers": servers.into_values().collect::<Vec<_>>(),
+        "skills": skills.into_values().collect::<Vec<_>>()
+    });
+    let typed: crate::contract::OwnerCapabilitiesResponse = serde_json::from_value(value)?;
+    Ok(serde_json::to_value(typed)?)
+}
+
+fn owner_network_route(runner: &Runner) -> Response<HttpBody> {
+    match crate::network::snapshot(&runner.config_dir) {
+        Ok(snapshot) => json_response(
+            StatusCode::OK,
+            &serde_json::to_value(snapshot).unwrap_or_else(|_| json!({})),
+        ),
+        Err(error) => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error": error.to_string()}),
+        ),
+    }
+}
+
+async fn owner_network_test_route(runner: &Runner) -> Response<HttpBody> {
+    json_response(
+        StatusCode::OK,
+        &serde_json::to_value(crate::network::test(&runner.config_dir).await)
+            .unwrap_or_else(|_| json!({})),
+    )
+}
+
+async fn owner_execution_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+    if request.method() == Method::GET {
+        return match crate::execution_environment::snapshot(&runner.config_dir, &runner.leases)
+            .await
+        {
+            Ok(snapshot) => json_response(
+                StatusCode::OK,
+                &serde_json::to_value(snapshot).unwrap_or_else(|_| json!({})),
+            ),
+            Err(error) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error": error.to_string()}),
+            ),
+        };
+    }
+
+    let method = request.method().clone();
+    let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+        .collect()
+        .await
+    {
+        Ok(body) => body.to_bytes(),
+        Err(_) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"error":"Execution environment operation exceeds the owner request limit"}),
+            );
+        }
+    };
+
+    if method == Method::PUT {
+        let mutation: crate::execution_environment::SettingsMutation =
+            match serde_json::from_slice(&bytes) {
+                Ok(value) => value,
+                Err(_) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Invalid execution environment settings operation"}),
+                    );
+                }
+            };
+        {
+            let _transition = runner.project_transition.write().await;
+            if let Err(error) =
+                crate::execution_environment::mutate_settings(&runner.config_dir, mutation)
+            {
+                return json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()}));
+            }
+        }
+        return match crate::execution_environment::snapshot(&runner.config_dir, &runner.leases)
+            .await
+        {
+            Ok(snapshot) => json_response(
+                StatusCode::OK,
+                &serde_json::to_value(snapshot).unwrap_or_else(|_| json!({})),
+            ),
+            Err(error) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error":error.to_string()}),
+            ),
+        };
+    }
+
+    let action: crate::execution_environment::ProviderAction = match serde_json::from_slice(&bytes)
+    {
+        Ok(value) => value,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Invalid WSL recovery operation"}),
+            );
+        }
+    };
+    match crate::execution_environment::provider_action(action).await {
+        Ok(result) => {
+            let status = if result.accepted {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            };
+            json_response(
+                status,
+                &serde_json::to_value(result).unwrap_or_else(|_| json!({})),
+            )
+        }
+        Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()})),
+    }
+}
+
+async fn owner_credentials_route(
+    runner: &Runner,
+    request: Request<Incoming>,
+) -> Response<HttpBody> {
+    let result = if request.method() == Method::GET {
+        crate::owner_credentials::snapshot(&runner.config_dir)
+    } else {
+        let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+            .collect()
+            .await
+        {
+            Ok(body) => body.to_bytes(),
+            Err(_) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error":"Invalid credential request"}),
+                );
+            }
+        };
+        match serde_json::from_slice::<crate::owner_credentials::Mutation>(&bytes) {
+            Ok(mutation) => crate::owner_credentials::mutate(&runner.config_dir, mutation)
+                .await
+                .and_then(|()| crate::owner_credentials::snapshot(&runner.config_dir)),
+            Err(_) => Err(anyhow::anyhow!("Invalid credential request")),
+        }
+    };
+    let mut response = match result {
+        Ok(snapshot) => json_response(StatusCode::OK, &snapshot),
+        // Provider/IO errors may contain input. The owner can retry/resolve without echoing it.
+        Err(_) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"Credential operation failed. Check the source, resolve conflicts, or validate the replacement before retrying."}),
+        ),
+    };
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn owner_onboarding_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+    if request.method() == Method::GET {
+        return match crate::onboarding::read(&runner.config_dir) {
+            Ok(state) => json_response(
+                StatusCode::OK,
+                &serde_json::to_value(state)
+                    .unwrap_or_else(|_| json!({"error":"Onboarding state unavailable"})),
+            ),
+            Err(error) => {
+                json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()}))
+            }
+        };
+    }
+
+    let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+        .collect()
+        .await
+    {
+        Ok(body) => body.to_bytes(),
+        Err(_) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"error":"Onboarding update exceeds the owner request limit"}),
+            );
+        }
+    };
+    let mutation: crate::onboarding::OnboardingMutation = match serde_json::from_slice(&bytes) {
+        Ok(mutation) => mutation,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Invalid onboarding update"}),
+            );
+        }
+    };
+    match crate::onboarding::apply(&runner.config_dir, mutation) {
+        Ok(state) => json_response(
+            StatusCode::OK,
+            &serde_json::to_value(state)
+                .unwrap_or_else(|_| json!({"error":"Onboarding state unavailable"})),
+        ),
+        Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()})),
+    }
+}
+
+fn owner_repository_action_supported(input: &ManageProjectsInput) -> bool {
+    matches!(
+        input,
+        ManageProjectsInput::InspectRepository(_)
+            | ManageProjectsInput::InitializeRepository(_)
+            | ManageProjectsInput::ListRemoteRepositories(_)
+            | ManageProjectsInput::CloneRepository(_)
+            | ManageProjectsInput::FetchRepository(_)
+            | ManageProjectsInput::PullRepository(_)
+    )
+}
+
+fn owner_repository_action_read_only(input: &ManageProjectsInput) -> bool {
+    matches!(
+        input,
+        ManageProjectsInput::InspectRepository(_) | ManageProjectsInput::ListRemoteRepositories(_)
+    )
+}
+
+async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+    if request.method() == Method::GET {
+        return match crate::core::owner_projects(&runner.config_dir, &runner.leases) {
+            Ok(value) => {
+                let mut body = serde_json::to_value(value).unwrap_or_else(|_| json!({}));
+                body["active_sessions"] = json!(crate::activity::active_sessions(
+                    &runner.config_dir,
+                    &runner.leases
+                ));
+                json_response(StatusCode::OK, &body)
+            }
+            Err(_) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error":"Repository directory unavailable"}),
+            ),
+        };
+    }
+
+    let method = request.method().clone();
+    let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+        .collect()
+        .await
+    {
+        Ok(body) => body.to_bytes(),
+        Err(_) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"error":"Repository operation exceeds the owner request limit"}),
+            );
+        }
+    };
+    let payload: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Invalid repository operation"}),
+            );
+        }
+    };
+
+    if method == Method::PUT {
+        if let Some(root) = payload.get("repository_root").and_then(Value::as_str) {
+            let _transition = runner.project_transition.write().await;
+            return match crate::core::set_repository_root(&runner.config_dir, root) {
+                Ok(repository_root) => json_response(
+                    StatusCode::OK,
+                    &json!({"changed":true,"repository_root":repository_root}),
+                ),
+                Err(crate::core::CoreFailure::Tool { message, .. }) => {
+                    json_response(StatusCode::BAD_REQUEST, &json!({"error":message}))
+                }
+                Err(_) => json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error":"Repository root change failed"}),
+                ),
+            };
+        }
+
+        let Some(project) = payload.get("project").and_then(Value::as_str) else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"project is required"}),
+            );
+        };
+        let Some(visible) = payload.get("visible").and_then(Value::as_bool) else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"visible is required"}),
+            );
+        };
+        let _transition = runner.project_transition.write().await;
+        return match crate::core::set_project_visibility(&runner.config_dir, project, visible) {
+            Ok(()) => json_response(
+                StatusCode::OK,
+                &json!({"changed":true,"project":project,"visible":visible}),
+            ),
+            Err(crate::core::CoreFailure::Tool {
+                code: crate::contract::ToolErrorContentCode::ProjectNotFound,
+                ..
+            }) => json_response(StatusCode::NOT_FOUND, &json!({"error":"ProjectNotFound"})),
+            Err(_) => json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Repository visibility change failed"}),
+            ),
+        };
+    }
+
+    let input: ManageProjectsInput = match serde_json::from_value(payload) {
+        Ok(input) => input,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Invalid repository action"}),
+            );
+        }
+    };
+    if let Err(message) = input.validate() {
+        return json_response(StatusCode::BAD_REQUEST, &json!({"error":message}));
+    }
+    if !owner_repository_action_supported(&input) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"Unsupported owner repository action"}),
+        );
+    }
+
+    let _transition = if owner_repository_action_read_only(&input) {
+        None
+    } else {
+        Some(runner.project_transition.write().await)
+    };
+    match crate::core::manage_projects(&runner.config_dir, input, &runner.leases).await {
+        Ok(value) => json_response(
+            StatusCode::OK,
+            &serde_json::to_value(value).unwrap_or_else(|_| json!({})),
+        ),
+        Err(crate::core::CoreFailure::Tool { message, .. }) => {
+            json_response(StatusCode::BAD_REQUEST, &json!({"error":message}))
+        }
+        Err(_) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"Repository action failed"}),
+        ),
+    }
+}
+
+async fn owner_learnings_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+    let mut arguments = Map::new();
+    match *request.method() {
+        Method::GET => {
+            arguments.insert("action".into(), json!("list"));
+        }
+        Method::PUT => {
+            let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+                .collect()
+                .await
+            {
+                Ok(body) => body.to_bytes(),
+                Err(_) => {
+                    return json_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        &json!({"error":"Learning operation exceeds the owner request limit"}),
+                    );
+                }
+            };
+            arguments = match serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+            {
+                Some(value) => value,
+                None => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Invalid Learning operation"}),
+                    );
+                }
+            };
+            arguments.insert("action".into(), json!("record-or-update"));
+        }
+        Method::DELETE => {
+            let url = match reqwest::Url::parse(&format!("http://localhost{}", request.uri())) {
+                Ok(url) => url,
+                Err(_) => {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Invalid Learning request"}),
+                    );
+                }
+            };
+            let mut id = None;
+            for (key, value) in url.query_pairs() {
+                if key != "id" || id.is_some() {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Learning DELETE accepts exactly one id"}),
+                    );
+                }
+                id = Some(value.into_owned());
+            }
+            let Some(id) = id else {
+                return json_response(StatusCode::BAD_REQUEST, &json!({"error":"id is required"}));
+            };
+            arguments.insert("action".into(), json!("forget"));
+            arguments.insert("id".into(), json!(id));
+        }
+        _ => return not_allowed("GET, PUT, DELETE"),
+    }
+    let _transition = runner.project_transition.write().await;
+    match crate::learning::owner_manage(&runner.config_dir, &arguments) {
+        Ok(value) => json_response(StatusCode::OK, &value),
+        Err(crate::learning::Failure::Invalid(message)) => {
+            json_response(StatusCode::BAD_REQUEST, &json!({"error":message}))
+        }
+        Err(crate::learning::Failure::Internal(_)) => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error":"Learning store unavailable"}),
+        ),
+    }
+}
+
+async fn mcp_capability_operation(
+    runner: &Runner,
+    project: &str,
+    operation: &Map<String, Value>,
+    action: &str,
+) -> Result<Value> {
+    async fn perform(
+        runner: &Runner,
+        project: &str,
+        operation: &Map<String, Value>,
+        action: &str,
+    ) -> Result<Value> {
+        let result = crate::mcp_lifecycle::manage(&runner.config_dir, project, operation).await?;
+        let requires_lease_reopen =
+            result.changed && !runner.leases.repositories().is_empty() && action != "test-mcp";
+        let mut response =
+            json!({"changed":result.changed,"requires_lease_reopen":requires_lease_reopen});
+        if let Some(test) = result.test {
+            response["test"] = test;
+        }
+        Ok(response)
+    }
+
+    if action == "test-mcp" {
+        let _transition = runner.project_transition.read().await;
+        perform(runner, project, operation, action).await
+    } else {
+        let _transition = runner.project_transition.write().await;
+        perform(runner, project, operation, action).await
+    }
+}
+
+fn active_provider_names(runner: &Runner) -> std::collections::BTreeSet<String> {
+    let providers = runner
+        .leases
+        .live_leases()
+        .into_iter()
+        .flat_map(|lease| lease.runtime.owner_server_names().into_iter())
+        .collect::<std::collections::BTreeSet<_>>();
+    #[cfg(windows)]
+    let mut providers = providers;
+    #[cfg(windows)]
+    if runner.config_dir.join("tunnel-token.dpapi").is_file()
+        || runner.config_dir.join("tunnel.token").is_file()
+    {
+        providers.insert("remote-access".into());
+    }
+    providers
+}
+
+async fn components_route(runner: Arc<Runner>, request: Request<Incoming>) -> Response<HttpBody> {
+    if request.method() == Method::GET {
+        let _transition = runner.project_transition.read().await;
+        let providers = active_provider_names(&runner);
+        return match crate::components::snapshot(&runner.config_dir, &providers) {
+            Ok(snapshot) => json_response(
+                StatusCode::OK,
+                &serde_json::to_value(snapshot)
+                    .unwrap_or_else(|_| json!({"error":"Component inventory unavailable"})),
+            ),
+            Err(error) => {
+                json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()}))
+            }
+        };
+    }
+
+    let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+        .collect()
+        .await
+    {
+        Ok(body) => body.to_bytes(),
+        Err(_) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"error":"Component operation exceeds the owner request limit"}),
+            );
+        }
+    };
+    let payload: crate::components::MutationRequest = match serde_json::from_slice(&bytes) {
+        Ok(payload) => payload,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Invalid component operation"}),
+            );
+        }
+    };
+
+    let result = async {
+        let _transition = runner.project_transition.write().await;
+        let providers = active_provider_names(&runner);
+        let result = crate::components::mutate(&runner.config_dir, payload, &providers).await?;
+        #[cfg(windows)]
+        crate::windows_release::reconcile(&runner.config_dir)
+            .context("cannot reconcile components after mutation")?;
+        Ok::<_, anyhow::Error>(result)
+    }
+    .await;
+
+    match result {
+        Ok(result) => json_response(
+            StatusCode::OK,
+            &serde_json::to_value(result)
+                .unwrap_or_else(|_| json!({"error":"Component mutation unavailable"})),
+        ),
+        Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()})),
+    }
+}
+
+async fn capabilities_route(
+    runner: Arc<Runner>,
+    request: Request<Incoming>,
+    cancellation: &CancellationToken,
+) -> Response<HttpBody> {
+    if request.method() == Method::GET {
+        let result = async {
+            let url = reqwest::Url::parse(&format!("http://localhost{}", request.uri()))?;
+            let mut project = None;
+            for (key, value) in url.query_pairs() {
+                if key != "project" || project.is_some() {
+                    anyhow::bail!("Capabilities accepts exactly one project parameter");
+                }
+                project = Some(value.into_owned());
+            }
+            let _transition = runner.project_transition.read().await;
+            match project {
+                Some(project) => capability_snapshot(&runner, &project, cancellation).await,
+                None => global_capability_snapshot(&runner, cancellation).await,
+            }
+        }
+        .await;
+        return match result {
+            Ok(value) => json_response(StatusCode::OK, &value),
+            Err(error) => {
+                json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()}))
+            }
+        };
+    }
+
+    let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+        .collect()
+        .await
+    {
+        Ok(body) => body.to_bytes(),
+        Err(_) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"error":"Capability operation exceeds the owner request limit"}),
+            );
+        }
+    };
+    let payload: crate::contract::OwnerCapabilityMutationRequest =
+        match serde_json::from_slice(&bytes) {
+            Ok(payload) => payload,
+            Err(_) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error":"Invalid capability operation"}),
+                );
+            }
+        };
+    if let Err(error) = payload.validate() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"Invalid capability operation","message":error}),
+        );
+    }
+    let result = async {
+        let project = payload.project.unwrap_or_default();
+        let mut operation = serde_json::to_value(payload.operation)?
+            .as_object()
+            .cloned()
+            .context("Capability operation is invalid")?;
+        let action = operation
+            .get("action")
+            .and_then(Value::as_str)
+            .context("Capability action is required")?
+            .to_string();
+        let name = operation
+            .get("name")
+            .and_then(Value::as_str)
+            .context("Capability name is required")?
+            .to_string();
+        if crate::mcp_lifecycle::is_action(&action) {
+            return mcp_capability_operation(&runner, &project, &operation, &action).await;
+        }
+        if matches!(action.as_str(), "install" | "update") {
+            let source_path = operation
+                .remove("runner_source_path")
+                .context("Runner source path is required")?;
+            operation.insert("source_path".into(), source_path);
+        }
+        let _transition = runner.project_transition.write().await;
+        let config = crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir)?;
+        let project_config = config
+            .projects
+            .get(&project)
+            .with_context(|| format!("project {project:?} is unavailable"))?;
+        let repository = std::fs::canonicalize(&project_config.repository).with_context(|| {
+            format!("repository {:?} is unavailable", project_config.repository)
+        })?;
+        let lease = runner.leases.get_by_repository(&repository);
+        let active_before = lease
+            .as_ref()
+            .map(|lease| lease.runtime.owner_skill_identities().contains_key(&name))
+            .unwrap_or(false);
+        let before_package_sha256 = if action == "update" {
+            crate::skills::inventory(&runner.config_dir, &project)?
+                .get("skills")
+                .and_then(Value::as_array)
+                .and_then(|skills| {
+                    skills
+                        .iter()
+                        .find(|skill| skill.get("name").and_then(Value::as_str) == Some(&name))
+                })
+                .and_then(|skill| skill.pointer("/provenance/package_sha256"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else {
+            None
+        };
+
+        let domain = crate::skills::manage(&runner.config_dir, &project, &operation)?;
+        let changed = domain
+            .get("changed")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                if action == "update" {
+                    domain
+                        .get("sha256")
+                        .and_then(Value::as_str)
+                        .is_none_or(|after| before_package_sha256.as_deref() != Some(after))
+                } else {
+                    true
+                }
+            });
+        let requires_lease_reopen = changed
+            && lease.is_some()
+            && match action.as_str() {
+                "enable" => !active_before,
+                "disable" | "install" | "update" | "uninstall" => active_before,
+                "set-default" => false,
+                _ => false,
+            };
+        Ok::<Value, anyhow::Error>(json!({
+            "changed": changed,
+            "requires_lease_reopen": requires_lease_reopen
+        }))
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            let typed: crate::contract::OwnerCapabilityMutationResponse =
+                match serde_json::from_value(value) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return json_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            &json!({"error":format!("Capability response contract mismatch: {error}")}),
+                        );
+                    }
+                };
+            json_response(
+                StatusCode::OK,
+                &serde_json::to_value(typed).unwrap_or_else(|_| json!({})),
+            )
+        }
+        Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()})),
+    }
+}
+
+fn activity_payload_page(bytes: &[u8], payload: &str, offset: usize, max_bytes: usize) -> Value {
+    let start = offset.min(bytes.len());
+    let end = start.saturating_add(max_bytes).min(bytes.len());
+    json!({
+        "kind":"activity_payload_page",
+        "payload":payload,
+        "offset":start,
+        "next_offset":end,
+        "total_bytes":bytes.len(),
+        "at_end":end == bytes.len(),
+        "bytes":&bytes[start..end]
+    })
+}
+
+fn activity_job_linked(snapshot: &Value, job: &str) -> bool {
+    snapshot["transport"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|boundary| boundary.pointer("/payload/job_id").and_then(Value::as_str) == Some(job))
+        || snapshot["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|operation| {
+                operation.pointer("/result/job_id").and_then(Value::as_str) == Some(job)
+            })
+}
+
+fn activity_diagnostic_route(runner: &Runner, request: &Request<Incoming>) -> Response<HttpBody> {
+    let result = (|| -> Result<Value> {
+        let url = reqwest::Url::parse(&format!("http://localhost{}", request.uri()))?;
+        let mut project = None;
+        let mut session = None;
+        let mut payload = None;
+        let mut job = None;
+        let mut offset = None;
+        let mut max_bytes = None;
+        for (key, value) in url.query_pairs() {
+            let value = value.into_owned();
+            match key.as_ref() {
+                "project" => {
+                    if project.replace(value).is_some() {
+                        anyhow::bail!("Duplicate Activity project parameter");
+                    }
+                }
+                "session" => {
+                    if session.replace(value).is_some() {
+                        anyhow::bail!("Duplicate Activity session parameter");
+                    }
+                }
+                "payload" => {
+                    if payload.replace(value).is_some() {
+                        anyhow::bail!("Duplicate Activity payload parameter");
+                    }
+                }
+                "job" => {
+                    if job.replace(value).is_some() {
+                        anyhow::bail!("Duplicate Activity job parameter");
+                    }
+                }
+                "offset" => {
+                    if offset.replace(value).is_some() {
+                        anyhow::bail!("Duplicate Activity offset parameter");
+                    }
+                }
+                "max_bytes" => {
+                    if max_bytes.replace(value).is_some() {
+                        anyhow::bail!("Duplicate Activity max_bytes parameter");
+                    }
+                }
+                _ => anyhow::bail!("Unknown Activity diagnostic parameter"),
+            }
+        }
+        if payload.is_some() == job.is_some() {
+            anyhow::bail!("Exactly one Activity payload or job identity is required");
+        }
+        let project = project.context("Activity project is required")?;
+        let session = session.context("Activity session is required")?;
+        let offset = offset
+            .as_deref()
+            .unwrap_or("0")
+            .parse::<usize>()
+            .context("Activity diagnostic offset is invalid")?;
+        let max_bytes = max_bytes
+            .as_deref()
+            .unwrap_or("16384")
+            .parse::<usize>()
+            .context("Activity diagnostic max_bytes is invalid")?;
+        if max_bytes == 0 {
+            anyhow::bail!("Activity diagnostic max_bytes must be positive");
+        }
+        let resolved = core::resolve_repository(&runner.config_dir, &project)
+            .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
+
+        if let Some(payload) = payload {
+            let bytes = crate::activity::transport::payload(
+                &runner.config_dir,
+                &resolved.canonical_repository,
+                &session,
+                &payload,
+            )?;
+            return Ok(activity_payload_page(&bytes, &payload, offset, max_bytes));
+        }
+
+        let job = job.context("Activity job identity is required")?;
+        let snapshot = crate::activity::snapshot(
+            &runner.config_dir,
+            &resolved.canonical_repository,
+            &runner.leases,
+            Some(&session),
+        )?;
+        if !activity_job_linked(&snapshot, &job) {
+            anyhow::bail!("Managed job is not linked to this Activity session");
+        }
+        let status = crate::host_job::status(&resolved.canonical_repository, &job)?
+            .context("Managed job is unavailable")?;
+        let job_state = match status {
+            crate::host_job::Status::Idle => {
+                anyhow::bail!("Managed job has no recorded state")
+            }
+            crate::host_job::Status::Running { job } => {
+                json!({"state":"running","job":job})
+            }
+            crate::host_job::Status::Complete { job, .. } => {
+                json!({"state":"complete","job":job})
+            }
+        };
+        let output = crate::host_job::read_log_with_limit(
+            &resolved.canonical_repository,
+            &job,
+            offset as u64,
+            max_bytes,
+        )?
+        .context("Managed job output is unavailable")?;
+        Ok(json!({
+            "kind":"activity_job_page",
+            "job":job_state,
+            "output":output
+        }))
+    })();
+    match result {
+        Ok(value) => json_response(StatusCode::OK, &value),
+        Err(_) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"ActivityUnavailable","message":"Activity diagnostic evidence could not be read."}),
+        ),
+    }
+}
+
+async fn activity_receipt_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+    let bytes = match Limited::new(request.into_body(), 16 * 1024).collect().await {
+        Ok(body) => body.to_bytes(),
+        Err(_) => {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"error":"Invalid Activity receipt"}),
+            );
+        }
+    };
+    let receipt: crate::activity::transport::Receipt = match serde_json::from_slice(&bytes) {
+        Ok(receipt) => receipt,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Invalid Activity receipt"}),
+            );
+        }
+    };
+    let result = (|| {
+        let url = reqwest::Url::parse(&format!("http://activity.invalid/?{}", receipt.context))?;
+        let projects = url
+            .query_pairs()
+            .filter(|(key, _)| key == "project")
+            .map(|(_, value)| value.into_owned())
+            .collect::<Vec<_>>();
+        if projects.len() != 1 {
+            anyhow::bail!("Invalid Activity receipt context");
+        }
+        let resolved = core::resolve_repository(&runner.config_dir, &projects[0])
+            .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
+        crate::activity::transport::receipt(
+            &runner.config_dir,
+            &resolved.canonical_repository,
+            receipt,
+        )
+    })();
+    let mut response = match result {
+        Ok(()) => json_response(StatusCode::OK, &json!({"recorded":true})),
+        Err(_) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"Invalid Activity receipt"}),
+        ),
+    };
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+#[derive(Debug)]
+struct ActivityRequest {
+    project: String,
+    session: Option<String>,
+    after: Option<String>,
+}
+
+fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
+    let url = reqwest::Url::parse(&format!("http://localhost{}", request.uri()))?;
+    let mut project = None;
+    let mut session = None;
+    let mut after = None;
+    for (key, value) in url.query_pairs() {
+        let target = match key.as_ref() {
+            "project" => &mut project,
+            "session" => &mut session,
+            "after" => &mut after,
+            _ => anyhow::bail!("Unknown Activity parameter"),
+        };
+        if target.is_some() {
+            anyhow::bail!("Duplicate Activity parameter");
+        }
+        *target = Some(value.into_owned());
+    }
+    Ok(ActivityRequest {
+        project: project.context("Activity project is required")?,
+        session,
+        after,
+    })
+}
+
+fn accepts_event_stream(request: &Request<Incoming>) -> bool {
+    request
+        .headers()
+        .get(ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .any(|media| media.split(';').next() == Some(EVENT_STREAM))
+        })
+}
+
+fn owner_activity_snapshot(
+    runner: &Runner,
+    project: &str,
+    repository: &std::path::Path,
+    selected: Option<&str>,
+) -> Result<Value> {
+    let mut value =
+        crate::activity::snapshot(&runner.config_dir, repository, &runner.leases, selected)?;
+    enrich_owner_activity_snapshot(&mut value, project, repository)?;
+    Ok(value)
+}
+
+fn enrich_owner_activity_snapshot(
+    value: &mut Value,
+    project: &str,
+    repository: &std::path::Path,
+) -> Result<()> {
+    let revision = value["revision"]
+        .as_str()
+        .context("Activity snapshot revision is missing")?
+        .to_owned();
+    let identity = OwnerActivityIdentity {
+        contract_version: 1,
+        current: value["current"].as_str().map(str::to_owned),
+        project: project.to_owned(),
+        repository: repository.to_string_lossy().into_owned(),
+        revision,
+        selected: value["selected"].as_str().map(str::to_owned),
+    };
+    identity.validate().map_err(anyhow::Error::msg)?;
+    let Value::Object(object) = value else {
+        anyhow::bail!("Activity snapshot is not an object");
+    };
+    for (key, item) in serde_json::to_value(identity)?
+        .as_object()
+        .context("Activity identity is not an object")?
+    {
+        object.insert(key.clone(), item.clone());
+    }
+    Ok(())
+}
+
+fn activity_sse(snapshot: &Value) -> Result<Bytes> {
+    let revision = snapshot["revision"]
+        .as_str()
+        .context("Activity snapshot revision is missing")?;
+    let data = serde_json::to_string(snapshot)?;
+    Ok(Bytes::from(format!(
+        "id: {revision}\nevent: activity.snapshot\ndata: {data}\n\n"
+    )))
+}
+
+fn activity_stream_route(
+    runner: Arc<Runner>,
+    request: &Request<Incoming>,
+    cancellation: CancellationToken,
+) -> Response<HttpBody> {
+    let parsed = activity_request(request).and_then(|query| {
+        let resolved = core::resolve_repository(&runner.config_dir, &query.project)
+            .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
+        let resume = request
+            .headers()
+            .get("last-event-id")
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or(query.after);
+        Ok((
+            resolved.project_name,
+            resolved.canonical_repository,
+            query.session,
+            resume,
+        ))
+    });
+    let (project, repository, selected, resume) = match parsed {
+        Ok(value) => value,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"ActivityUnavailable","message":"Activity stream could not resolve the requested project/session."}),
+            );
+        }
+    };
+
+    let stream = stream::unfold(
+        (runner, project, repository, selected, resume, cancellation),
+        |(runner, project, repository, selected, after, cancellation)| async move {
+            let mut snapshot = match crate::activity::observe(
+                &runner.config_dir,
+                &repository,
+                &runner.leases,
+                selected.as_deref(),
+                after.as_deref(),
+                &cancellation,
+            )
+            .await
+            {
+                Ok(value) => value,
+                Err(_) => return None,
+            };
+            if enrich_owner_activity_snapshot(&mut snapshot, &project, &repository).is_err() {
+                return None;
+            }
+            let next_revision = snapshot["revision"].as_str().map(str::to_owned);
+            let bytes = match activity_sse(&snapshot) {
+                Ok(bytes) => bytes,
+                Err(_) => return None,
+            };
+            Some((
+                Ok::<Frame<Bytes>, Infallible>(Frame::data(bytes)),
+                (
+                    runner,
+                    project,
+                    repository,
+                    selected,
+                    next_revision,
+                    cancellation,
+                ),
+            ))
+        },
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, EVENT_STREAM)
+        .header(
+            hyper::header::CACHE_CONTROL,
+            "no-store, no-cache, no-transform",
+        )
+        .body(StreamBody::new(stream).boxed_unsync())
+        .expect("an Activity event stream response is always constructible")
+}
+
+async fn activity_route(runner: &Runner, request: &Request<Incoming>) -> Response<HttpBody> {
+    let result = (|| {
+        let query = activity_request(request)?;
+        let resolved = core::resolve_repository(&runner.config_dir, &query.project)
+            .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
+        if request.method() == Method::DELETE {
+            if query.after.is_some() {
+                anyhow::bail!("Delete does not accept a revision");
+            }
+            crate::activity::delete(
+                &runner.config_dir,
+                &resolved.canonical_repository,
+                &runner.leases,
+                query
+                    .session
+                    .as_deref()
+                    .context("Activity session is required")?,
+            )?;
+            return Ok(json!({"deleted":true}));
+        }
+        owner_activity_snapshot(
+            runner,
+            &resolved.project_name,
+            &resolved.canonical_repository,
+            query.session.as_deref(),
+        )
+    })();
+    let mut response = match result {
+        Ok(value) => json_response(StatusCode::OK, &value),
+        Err(_) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"ActivityUnavailable","message":"Activity could not be read or changed. Check the project/session and reconnect. Tool execution is unaffected."}),
+        ),
+    };
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(target_os = "linux")]
+    use tokio::io::AsyncWriteExt;
+
+    fn protocol_test_runner() -> Arc<Runner> {
+        Arc::new(Runner {
+            config_dir: std::env::temp_dir(),
+            origins: std::sync::RwLock::new(vec!["https://example.test".into()]),
+            slug: "test".into(),
+            listen: "127.0.0.1:1".into(),
+            leases: LeaseMap::default(),
+            project_transition: Arc::new(tokio::sync::RwLock::new(())),
+            event_state_lock: tokio::sync::Mutex::new(()),
+            event_changed: tokio::sync::Notify::new(),
+            activity_enabled: AtomicBool::new(true),
+        })
+    }
+
+    fn protocol_request(body: Bytes) -> Request<Full<Bytes>> {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/r/test")
+            .header(hyper::header::HOST, "127.0.0.1")
+            .header(CONTENT_TYPE, "application/json")
+            .header(hyper::header::ACCEPT, "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", MCP_REVISION)
+            .header("Mcp-Method", "tools/list")
+            .body(Full::new(body))
+            .unwrap()
+    }
+
+    #[test]
+    fn activity_diagnostic_payload_pages_reconstruct_large_evidence_without_gaps() {
+        let bytes = (0..70 * 1024)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut reconstructed = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = activity_payload_page(&bytes, "payload-fixture", offset, 16 * 1024);
+            assert_eq!(page["payload"], "payload-fixture");
+            assert_eq!(page["offset"].as_u64(), Some(offset as u64));
+            assert_eq!(page["total_bytes"].as_u64(), Some(bytes.len() as u64));
+            let chunk = page["bytes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|byte| byte.as_u64().unwrap() as u8)
+                .collect::<Vec<_>>();
+            assert!(chunk.len() <= 16 * 1024);
+            reconstructed.extend_from_slice(&chunk);
+            let next = page["next_offset"].as_u64().unwrap() as usize;
+            assert_eq!(next, offset + chunk.len());
+            if page["at_end"] == true {
+                break;
+            }
+            assert!(next > offset);
+            offset = next;
+        }
+        assert_eq!(reconstructed, bytes);
+    }
+
+    #[test]
+    fn activity_diagnostic_job_identity_must_be_linked_to_selected_session_evidence() {
+        let unlinked = json!({"transport":[],"operations":[]});
+        assert!(!activity_job_linked(&unlinked, "job-1"));
+
+        let transport_link = json!({
+            "transport":[{
+                "payload":{"job_id":"job-1"}
+            }],
+            "operations":[]
+        });
+        assert!(activity_job_linked(&transport_link, "job-1"));
+        assert!(!activity_job_linked(&transport_link, "job-2"));
+
+        let operation_link = json!({
+            "transport":[],
+            "operations":[{
+                "result":{"job_id":"job-2"}
+            }]
+        });
+        assert!(activity_job_linked(&operation_link, "job-2"));
+        assert!(!activity_job_linked(&operation_link, "job-1"));
+    }
+
+    #[test]
+    fn owner_repository_route_accepts_inspection_without_write_transition() {
+        let inspect: ManageProjectsInput = serde_json::from_value(json!({
+            "action": "inspect_repository",
+            "repository": r"C:\Canonical\Repo"
+        }))
+        .unwrap();
+        assert!(owner_repository_action_supported(&inspect));
+        assert!(owner_repository_action_read_only(&inspect));
+
+        let initialize: ManageProjectsInput = serde_json::from_value(json!({
+            "action": "initialize_repository",
+            "repository": r"C:\Canonical\NewRepo"
+        }))
+        .unwrap();
+        assert!(owner_repository_action_supported(&initialize));
+        assert!(!owner_repository_action_read_only(&initialize));
+
+        let clone: ManageProjectsInput = serde_json::from_value(json!({
+            "action": "clone_repository",
+            "github_repository": "owner/repo"
+        }))
+        .unwrap();
+        assert!(owner_repository_action_supported(&clone));
+        assert!(!owner_repository_action_read_only(&clone));
+
+        let create: ManageProjectsInput = serde_json::from_value(json!({
+            "action": "create",
+            "project": "sample",
+            "working_dirs": [r"C:\Canonical\Repo"]
+        }))
+        .unwrap();
+        assert!(!owner_repository_action_supported(&create));
+    }
+
+    #[tokio::test]
+    async fn global_provider_inventory_and_configuration_do_not_require_a_repository() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-global-provider-inventory-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("install.json"),
+            br#"{"slug":"fixture","listen":"127.0.0.1:57123"}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("runtime.json"),br#"{"servers":{"gitnexus":{"command":"missing-provider","args":["mcp"]}},"projects":{}}"#).unwrap();
+        let runner = Runner::load(root.clone()).unwrap();
+        let snapshot = global_capability_snapshot(&runner, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(snapshot["mcp_servers"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["mcp_servers"][0]["name"], "gitnexus");
+        assert_eq!(snapshot["mcp_servers"][0]["enabled"], true);
+        assert_eq!(snapshot["mcp_servers"][0]["readiness_kind"], "not-probed");
+        assert!(
+            snapshot["mcp_servers"][0]
+                .get("configured_for_project")
+                .is_none()
+        );
+        let typed: crate::contract::OwnerCapabilitiesResponse =
+            serde_json::from_value(snapshot).unwrap();
+        typed.validate().unwrap();
+        let request: crate::contract::OwnerCapabilityMutationRequest =
+            serde_json::from_value(json!({"operation":{"action":"disable-mcp","name":"gitnexus"}}))
+                .unwrap();
+        request.validate().unwrap();
+        assert!(request.project.is_none());
+        let response = mcp_capability_operation(
+            &runner,
+            "",
+            json!({"action":"disable-mcp","name":"gitnexus"})
+                .as_object()
+                .unwrap(),
+            "disable-mcp",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["changed"], true);
+        let snapshot = global_capability_snapshot(&runner, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(snapshot["mcp_servers"][0]["enabled"], false);
+        assert_eq!(
+            runner.leases.repositories().len(),
+            0,
+            "inventory/configuration never starts execution"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn malformed_json_and_message_shapes_are_standard_rpc_errors() {
+        for (body, code, id) in [
+            ("{", -32700, None),
+            (r#"{"jsonrpc":"2.0","id":19,"method":4}"#, -32600, Some(19)),
+        ] {
+            let response = mcp_post(
+                protocol_test_runner(),
+                protocol_request(Bytes::from(body)),
+                &CancellationToken::new(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let value: Value =
+                serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                    .unwrap();
+            assert_eq!(value["error"]["code"], code);
+            assert_eq!(value.get("id").and_then(Value::as_i64), id);
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_media_types_and_duplicate_headers_are_validated() {
+        let body = Bytes::from(serde_json::to_vec(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":MCP_REVISION,"io.modelcontextprotocol/clientCapabilities":{}}}})).unwrap());
+        let mut request = protocol_request(body.clone());
+        request
+            .headers_mut()
+            .insert(CONTENT_TYPE, "application/jsonp".parse().unwrap());
+        assert_eq!(
+            mcp_post(protocol_test_runner(), request, &CancellationToken::new())
+                .await
+                .status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        let mut request = protocol_request(body.clone());
+        request.headers_mut().insert(
+            CONTENT_TYPE,
+            "Application/JSON; charset=utf-8".parse().unwrap(),
+        );
+        assert_eq!(
+            mcp_post(protocol_test_runner(), request, &CancellationToken::new())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let mut request = protocol_request(body);
+        request
+            .headers_mut()
+            .append("Mcp-Method", "tools/list".parse().unwrap());
+        assert_eq!(
+            mcp_post(protocol_test_runner(), request, &CancellationToken::new())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_above_sdk_default_ceiling_are_not_artificially_rejected() {
+        // A finite test input above the SDK's former4MiB default; never a product ceiling.
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":MCP_REVISION,"io.modelcontextprotocol/clientCapabilities":{},"test-payload":"x".repeat(5*1024*1024)}}});
+        let response = mcp_post(
+            protocol_test_runner(),
+            protocol_request(Bytes::from(serde_json::to_vec(&body).unwrap())),
+            &CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn activity_identity_is_project_scoped_and_sse_id_is_revision() {
+        let repository = std::path::Path::new(r"C:\Canonical\Alpha");
+        let mut snapshot = json!({
+            "repository": r"C:\display\different",
+            "revision": "rev-2",
+            "selected": "session-1",
+            "current": "session-1"
+        });
+        enrich_owner_activity_snapshot(&mut snapshot, "Alpha", repository).unwrap();
+
+        let identity: OwnerActivityIdentity = serde_json::from_value(snapshot.clone()).unwrap();
+        identity.validate().unwrap();
+        assert_eq!(identity.contract_version, 1);
+        assert_eq!(identity.project, "Alpha");
+        assert_eq!(identity.repository, repository.to_string_lossy());
+        assert_eq!(identity.selected.as_deref(), Some("session-1"));
+
+        let event = String::from_utf8(activity_sse(&snapshot).unwrap().to_vec()).unwrap();
+        assert!(event.starts_with("id: rev-2\nevent: activity.snapshot\ndata: "));
+        assert!(event.ends_with("\n\n"));
+        assert!(event.contains("\"project\":\"Alpha\""));
+        assert!(event.contains("\"revision\":\"rev-2\""));
+    }
+
+    #[tokio::test]
+    async fn owner_credentials_stay_in_canonical_surface_and_reject_foreign_origins() {
+        let root = std::env::temp_dir().join(format!("owner-http-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut runner = protocol_test_runner();
+        Arc::get_mut(&mut runner).unwrap().config_dir = root.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(accept(listener, runner, shutdown.clone()));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mutation = json!({"action":"save","id":"fixture.owner","provider":"fixture","label":"Fixture","value":"full-synthetic-owner-token"});
+        let rejected = client
+            .post(format!("{origin}/r/test/credentials"))
+            .header("Origin", "https://foreign.test")
+            .json(&mutation)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::FORBIDDEN);
+        assert!(!crate::vault::contains(&root, "fixture.owner").unwrap());
+        let saved = client
+            .post(format!("{origin}/r/test/credentials"))
+            .header("Origin", "https://example.test")
+            .json(&mutation)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), reqwest::StatusCode::OK);
+        assert_eq!(saved.headers()["cache-control"], "no-store");
+        assert!(
+            saved
+                .text()
+                .await
+                .unwrap()
+                .contains("full-synthetic-owner-token")
+        );
+        let rejected = client
+            .get(format!("{origin}/r/test/credentials"))
+            .header("Origin", "https://foreign.test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::FORBIDDEN);
+        assert!(
+            !rejected
+                .text()
+                .await
+                .unwrap()
+                .contains("full-synthetic-owner-token")
+        );
+        let owner = client
+            .get(format!("{origin}/r/test/credentials"))
+            .header("Origin", "https://example.test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(owner.headers()["cache-control"], "no-store");
+        assert!(
+            owner
+                .text()
+                .await
+                .unwrap()
+                .contains("full-synthetic-owner-token")
+        );
+        for path in ["projects", "workers-ai"] {
+            let response = client
+                .get(format!("{origin}/r/test/{path}"))
+                .header("Origin", "https://example.test")
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                !response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("full-synthetic-owner-token")
+            );
+        }
+        let invalid=client.post(format!("{origin}/r/test/credentials")).header("Origin","https://example.test").json(&json!({"action":"save","id":"../invalid","provider":"fixture","label":"Fixture","value":"full-synthetic-owner-token"})).send().await.unwrap();
+        assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(
+            !invalid
+                .text()
+                .await
+                .unwrap()
+                .contains("full-synthetic-owner-token")
+        );
+        let competing = client
+            .post(format!("{origin}/r/test/projects"))
+            .header("Origin", "https://example.test")
+            .json(&json!({"action":"set_github_credential","token":"full-synthetic-owner-token"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(competing.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(
+            !competing
+                .text()
+                .await
+                .unwrap()
+                .contains("full-synthetic-owner-token")
+        );
+        let competing=client.put(format!("{origin}/r/test/workers-ai")).header("Origin","https://example.test")
+            .json(&json!({"primary":{"account_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","api_token":"full-synthetic-owner-token"},"backup":null,"state":"draft"})).send().await.unwrap();
+        assert_eq!(competing.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(
+            !competing
+                .text()
+                .await
+                .unwrap()
+                .contains("full-synthetic-owner-token")
+        );
+        assert!(!crate::vault::contains(&root, crate::core::GITHUB_CREDENTIAL_ID).unwrap());
+        assert!(!crate::vault::contains(&root, crate::retrieval::PRIMARY_CREDENTIAL).unwrap());
+        shutdown.cancel();
+        task.await.unwrap().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn external_agent_shutdown_stops_the_accept_loop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let runner = protocol_test_runner();
+        let observed_runner = Arc::clone(&runner);
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(accept(listener, runner, shutdown.clone()));
+        shutdown.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(observed_runner.leases.single_repository().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn readiness_notification_supports_filesystem_and_abstract_addresses() {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr, UnixDatagram};
+        let path = std::env::temp_dir().join(format!("developer-notify-{}", uuid::Uuid::new_v4()));
+        let filesystem = UnixDatagram::bind(&path).unwrap();
+        filesystem.set_nonblocking(true).unwrap();
+        crate::platform::notify_ready(Some(path.as_os_str())).unwrap();
+        let mut message = [0; 7];
+        assert_eq!(filesystem.recv(&mut message).unwrap(), 7);
+        assert_eq!(&message, b"READY=1");
+        std::fs::remove_file(&path).unwrap();
+
+        let name = format!("developer-notify-{}", uuid::Uuid::new_v4());
+        let abstract_socket =
+            UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(name.as_bytes()).unwrap())
+                .unwrap();
+        abstract_socket.set_nonblocking(true).unwrap();
+        let environment_value = format!("@{name}");
+        crate::platform::notify_ready(Some(std::ffi::OsStr::new(&environment_value))).unwrap();
+        assert_eq!(abstract_socket.recv(&mut message).unwrap(), 7);
+        assert_eq!(&message, b"READY=1");
+        crate::platform::notify_ready(None).unwrap();
+        assert!(crate::platform::notify_ready(Some(std::ffi::OsStr::new("relative"))).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn disconnect_events_ignore_unread_request_bytes_and_observe_peer_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let cancellation = CancellationToken::new();
+        let monitor = tokio::spawn(crate::platform::observe_disconnect(
+            server,
+            cancellation.clone(),
+        ));
+        client
+            .write_all(b"unread HTTP request bytes")
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(!cancellation.is_cancelled());
+        drop(client);
+        tokio::time::timeout(std::time::Duration::from_secs(2), cancellation.cancelled())
+            .await
+            .unwrap();
+        monitor.await.unwrap();
+    }
+}
