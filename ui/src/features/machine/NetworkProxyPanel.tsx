@@ -120,7 +120,7 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
     setSaveNotice(null);
     try {
       await applyDesktopNetworkSettings(mutation);
-      await props.store.loadNetworkSettings();
+      await Promise.all([props.store.loadNetworkSettings(), props.store.loadOnboarding()]);
       setEditing(false);
       setPassword('');
       setSaveNotice('Application network settings updated. In Manual mode, Cloudflare Tunnel will use the same proxy after Tunnel reconnect/restart; existing repository runtimes were not restarted.');

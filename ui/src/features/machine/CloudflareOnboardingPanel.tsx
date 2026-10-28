@@ -107,7 +107,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
       setProfiles(result.profiles);
       await loadStatus();
       setNotice('Cloudflare profile activated. The Agent and open repository leases stayed in place.');
-      await props.store.loadConnectionHealth();
+      await Promise.all([props.store.loadOnboarding(), props.store.loadConnectionHealth()]);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Cloudflare profile activation failed.');
     } finally {
@@ -238,7 +238,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
       setProfileLabel('');
       await loadProfiles();
       setNotice('Remote access is configured and saved as a named profile. The local Agent and open repository leases stayed in place while the Tunnel moved to the selected Cloudflare account.');
-      await props.store.loadConnectionHealth();
+      await Promise.all([props.store.loadOnboarding(), props.store.loadConnectionHealth()]);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Remote access setup failed.');
     } finally {

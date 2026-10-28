@@ -145,7 +145,30 @@ async fn ensure_application(
     domain: &str,
     options: ApplicationOptions<'_>,
 ) -> Result<Application> {
-    let body = json!({
+    let application = existing
+        .iter()
+        .find(|application| application.domain == domain)
+        .or_else(|| {
+            existing.iter().find(|application| {
+                options
+                    .legacy_domains
+                    .contains(&application.domain.as_str())
+            })
+        });
+    // Access PUT replaces application settings. Fetch the full resource first so an
+    // Apply/Repair retains owner-managed settings and previously registered callbacks.
+    // https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/
+    let mut body = match application {
+        Some(application) => {
+            api.get::<Value>(
+                &format!("/accounts/{account_id}/access/apps/{}", application.id),
+                &format!("Access application settings {domain}"),
+            )
+            .await?
+        }
+        None => json!({}),
+    };
+    let owned_settings = json!({
         "name": name,
         "type": "self_hosted",
         "domain": domain,
@@ -155,19 +178,13 @@ async fn ensure_application(
         "allowed_idps": [identity_provider_id],
         "http_only_cookie_attribute": true,
         "path_cookie_attribute": options.path_cookie_attribute,
-        "oauth_configuration": { "enabled": options.managed_oauth },
     });
+    body.as_object_mut()
+        .context("Access application settings must be an object")?
+        .extend(owned_settings.as_object().unwrap().clone());
+    configure_managed_oauth(&mut body, options.managed_oauth)?;
 
-    match existing
-        .iter()
-        .find(|application| application.domain == domain)
-        .or_else(|| {
-            existing.iter().find(|application| {
-                options
-                    .legacy_domains
-                    .contains(&application.domain.as_str())
-            })
-        }) {
+    match application {
         Some(application) => {
             api.put::<Application>(
                 &format!("/accounts/{account_id}/access/apps/{}", application.id),
@@ -185,6 +202,60 @@ async fn ensure_application(
             .await
         }
     }
+}
+
+// ChatGPT uses a callback-specific URI for new connections and a stable URI for
+// eligible issuer-identifying servers and existing connections. Cloudflare supports
+// a trailing /* path match; do not broaden this to all paths on chatgpt.com.
+// https://developers.openai.com/plugins/build/auth#redirect-url
+const CHATGPT_REDIRECT_URIS: [&str; 2] = [
+    "https://chatgpt.com/connector_platform_oauth_redirect",
+    "https://chatgpt.com/connector/oauth/*",
+];
+
+fn configure_managed_oauth(body: &mut Value, enabled: bool) -> Result<()> {
+    let oauth = body
+        .as_object_mut()
+        .context("Access application settings must be an object")?
+        .entry("oauth_configuration")
+        .or_insert_with(|| json!({}));
+    if oauth.is_null() {
+        *oauth = json!({});
+    }
+    let oauth = oauth
+        .as_object_mut()
+        .context("Access OAuth configuration must be an object")?;
+    oauth.insert("enabled".to_string(), json!(enabled));
+    if enabled {
+        let registration = oauth
+            .entry("dynamic_client_registration")
+            .or_insert_with(|| json!({}));
+        if registration.is_null() {
+            *registration = json!({});
+        }
+        let registration = registration
+            .as_object_mut()
+            .context("Access OAuth client registration must be an object")?;
+        registration.insert("enabled".to_string(), json!(true));
+        let allowed = registration
+            .entry("allowed_uris")
+            .or_insert_with(|| json!([]));
+        if allowed.is_null() {
+            *allowed = json!([]);
+        }
+        let allowed = allowed
+            .as_array_mut()
+            .context("Access OAuth allowed redirect URIs must be an array")?;
+        for uri in CHATGPT_REDIRECT_URIS {
+            if !allowed
+                .iter()
+                .any(|existing| existing.as_str() == Some(uri))
+            {
+                allowed.push(json!(uri));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One policy of one application, matched by its frozen name so an owner-added extra policy
@@ -419,4 +490,70 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
         runner_service_client_id: service_token.client_id,
         runner_service_client_secret: service_token.client_secret,
     })
+}
+
+#[cfg(test)]
+mod oauth_tests {
+    use super::*;
+
+    #[test]
+    fn chatgpt_callbacks_are_added_without_losing_owner_settings() {
+        let mut body = json!({
+            "session_duration": "24h",
+            "oauth_configuration": {
+                "grant": {"access_token_lifetime": "15m"},
+                "dynamic_client_registration": {
+                    "enabled": false,
+                    "allow_any_on_loopback": false,
+                    "allowed_uris": ["https://owner.example/callback"]
+                }
+            }
+        });
+        configure_managed_oauth(&mut body, true).unwrap();
+        let once = body.clone();
+        configure_managed_oauth(&mut body, true).unwrap();
+        assert_eq!(body, once, "reconciliation must be idempotent");
+        assert_eq!(body["session_duration"], "24h");
+        assert_eq!(
+            body["oauth_configuration"]["grant"]["access_token_lifetime"],
+            "15m"
+        );
+        let registration = &body["oauth_configuration"]["dynamic_client_registration"];
+        assert_eq!(registration["enabled"], true);
+        assert_eq!(registration["allow_any_on_loopback"], false);
+        assert_eq!(
+            registration["allowed_uris"],
+            json!([
+                "https://owner.example/callback",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+                "https://chatgpt.com/connector/oauth/*"
+            ])
+        );
+    }
+
+    #[test]
+    fn new_public_app_has_chatgpt_registration_but_runner_does_not() {
+        let mut public = json!({"oauth_configuration": null});
+        configure_managed_oauth(&mut public, true).unwrap();
+        assert_eq!(public["oauth_configuration"]["enabled"], true);
+        assert_eq!(
+            public["oauth_configuration"]["dynamic_client_registration"]["allowed_uris"],
+            json!(CHATGPT_REDIRECT_URIS)
+        );
+        let mut runner = json!({});
+        configure_managed_oauth(&mut runner, false).unwrap();
+        assert_eq!(runner, json!({"oauth_configuration": {"enabled": false}}));
+    }
+
+    #[test]
+    fn malformed_redirect_settings_fail_instead_of_erasing_them() {
+        let mut body = json!({
+            "oauth_configuration": {"dynamic_client_registration": {"allowed_uris": "invalid"}}
+        });
+        assert!(configure_managed_oauth(&mut body, true).is_err());
+        assert_eq!(
+            body["oauth_configuration"]["dynamic_client_registration"]["allowed_uris"],
+            "invalid"
+        );
+    }
 }

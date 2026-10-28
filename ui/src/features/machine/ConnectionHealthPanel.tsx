@@ -93,11 +93,13 @@ export function ConnectionHealthPanel(props: {
     }
   };
 
+  const remoteConfigured = (): boolean => Boolean(
+    state.onboarding?.requirements.remote_configured ?? health()?.remote_configured,
+  );
+
   onMount(() => {
-    if (!health()) void props.store.loadConnectionHealth();
+    if (remoteConfigured() && !health()) void props.store.loadConnectionHealth();
     void loadCredentialStatus();
-
-
   });
 
   const checkedAt = (): string | null => {
@@ -143,7 +145,11 @@ export function ConnectionHealthPanel(props: {
         when={health()}
         fallback={
           <p class="rr-empty" role={state.connectionHealthError ? 'alert' : undefined}>
-            {state.connectionHealthError ?? 'Connection health has not been checked yet.'}
+            {!remoteConfigured()
+              ? 'Remote access is not configured yet. Complete Cloudflare setup before checking connection health.'
+              : state.connectionHealthError && /(HTTP 401|HTTP 403|unauthori[sz]ed|forbidden|authentication)/i.test(state.connectionHealthError)
+                ? 'The public endpoint is reachable, but authentication is required.'
+                : state.connectionHealthError ?? 'Connection health has not been checked yet.'}
           </p>
         }
       >

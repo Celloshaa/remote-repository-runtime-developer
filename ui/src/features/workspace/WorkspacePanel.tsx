@@ -75,7 +75,7 @@ export function WorkspacePanel(props: {
     try {
       const saved = await writeRepositoryRoot(selectedRunner, root);
       setRepositoryRootDraft(saved);
-      await props.store.listProjects();
+      await Promise.all([props.store.listProjects(), props.store.loadOnboarding()]);
       setRepositoryNotice('Canonical host repository root updated. Existing repositories were not moved.');
     } catch (cause) {
       setRepositoryError(cause instanceof Error ? cause.message : 'Repository root change failed.');

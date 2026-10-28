@@ -1,12 +1,22 @@
 import { managedPath } from '../app/environment';
 
 export type OnboardingStep =
-  | 'workspace'
-  | 'github'
-  | 'components'
+  | 'network'
   | 'cloudflare'
+  | 'github'
+  | 'workspace'
+  | 'components'
   | 'review'
   | 'ready';
+
+export interface OnboardingRequirements {
+  network_ready: boolean;
+  cloudflare_credential_ready: boolean;
+  remote_configured: boolean;
+  github_credential_ready: boolean;
+  workspace_ready: boolean;
+  components_ready: boolean;
+}
 
 export interface OnboardingState {
   schema: 1;
@@ -15,6 +25,7 @@ export interface OnboardingState {
   completed_steps: OnboardingStep[];
   updated_at: number;
   install_path?: string;
+  requirements: OnboardingRequirements;
 }
 
 export interface OnboardingMutation {

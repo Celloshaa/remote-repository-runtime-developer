@@ -22,7 +22,7 @@ test('commercial setup is one signed Inno EXE with owner-selectable install dire
   assert.match(script, /OutputBaseFilename=DeveloperSetup/);
   assert.match(script, /SignedUninstaller=yes/);
   assert.match(script, /SignTool=developer/);
-  assert.match(script, /DefaultDirName=\{autopf\}\\Developer/);
+  assert.match(script, /DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__/);
   assert.match(script, /SetupArchitecture=x64/);
   assert.match(script, /ArchitecturesInstallIn64BitMode=x64compatible/);
   assert.match(script, /runasoriginaluser/);
@@ -51,23 +51,32 @@ test('shared onboarding is resumable and reuses existing product authorities', (
   const projectsApi = readFileSync('ui/src/api/projects.ts', 'utf8');
   const state = readFileSync('runner/src/onboarding.rs', 'utf8');
 
-  for (const step of ['workspace', 'github', 'components', 'cloudflare', 'review', 'ready']) {
+  for (const step of ['network', 'cloudflare', 'github', 'workspace', 'components', 'review', 'ready']) {
     assert.match(state, new RegExp(`"${step}"`));
   }
   assert.match(state, /onboarding\.json/);
+  assert.match(state, /OnboardingRequirements/);
+  assert.match(state, /remote_configured/);
+  assert.match(state, /github_credential_ready/);
+  assert.match(state, /workspace_ready/);
+  assert.match(state, /components_ready/);
   assert.match(state, /assert!\(!serialized\.contains\("token"\)\)/);
   assert.match(state, /assert!\(!serialized\.contains\("password"\)\)/);
+  assert.match(wizard, /NetworkProxyPanel store=\{props\.store\}/);
+  assert.match(wizard, /CloudflareOnboardingPanel store=\{props\.store\}/);
+  assert.match(wizard, /GitHubTokenPanel store=\{props\.store\}/);
   assert.match(wizard, /WorkspacePanel store=\{props\.store\} mode="storage"/);
-  assert.match(wizard, /WorkspacePanel store=\{props\.store\} mode="github"/);
   assert.match(wizard, /ExecutionEnvironmentPanel store=\{props\.store\}/);
   assert.match(wizard, /ComponentsPanel store=\{props\.store\}/);
-  assert.match(wizard, /CloudflareOnboardingPanel store=\{props\.store\}/);
+  assert.match(wizard, /Cannot start yet/);
   assert.match(wizard, /Verify & finish/);
+  assert.doesNotMatch(wizard, /This step is optional/);
   assert.match(manage, /resolveManageSurface/);
   assert.match(manage, /surface\(\) === 'setup-wizard'/);
   assert.doesNotMatch(manage, /state\.runnersLoaded && state\.selectedRunner/);
   assert.match(workspace, /mode\?: 'all' \| 'storage' \| 'github'/);
-  assert.match(workspace, /accessible repositories loaded automatically/);
+  assert.match(workspace, /catalogAutoLoadedRunner/);
+  assert.match(workspace, /void loadCatalog\(1\)/);
   assert.match(workspace, /Browse for Git repository/);
   assert.match(workspace, /Register repository/);
   assert.match(workspace, /Initialize Git &amp; register/);

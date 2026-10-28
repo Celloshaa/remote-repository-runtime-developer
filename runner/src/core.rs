@@ -160,6 +160,14 @@ pub fn set_project_visibility(
     projects::set_visibility(config_dir, project, visible).map_err(map_project_failure)
 }
 
+pub fn repository_root(config_dir: &Path) -> Result<Option<String>, CoreFailure> {
+    projects::repository_root(config_dir).map_err(map_project_failure)
+}
+
+pub fn github_credential_configured(config_dir: &Path) -> bool {
+    projects::github_credential_configured(config_dir)
+}
+
 pub fn set_repository_root(config_dir: &Path, root: &str) -> Result<String, CoreFailure> {
     projects::set_repository_root(config_dir, root).map_err(map_project_failure)
 }

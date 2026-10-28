@@ -10,10 +10,13 @@ export function OperationalStatus(props: { store: AppStore; inert?: boolean }): 
   let trigger: HTMLButtonElement | undefined;
   const close = (): void => { setOpen(false); queueMicrotask(() => trigger?.focus()); };
   const [open, setOpen] = createSignal(false);
-  const status = () => !state.onboarding?.completed && state.connectionHealth?.state === 'online'
-    ? { label: 'Needs setup/attention', tone: 'warn', detail: 'Finish setup and verify the public model connection.' }
-    : operationalHealth(state.connectionHealth, state.connectionHealthError,
-    state.connectionHealthConnection === 'loading', state.networkTest);
+  const remoteConfigured = () => Boolean(state.onboarding?.requirements.remote_configured ?? state.connectionHealth?.remote_configured);
+  const status = () => !remoteConfigured()
+    ? { label: 'Setup required', tone: 'neutral' as const, detail: 'Finish Network and Cloudflare setup before connection health is relevant.' }
+    : !state.onboarding?.completed && state.connectionHealth?.state === 'online'
+      ? { label: 'Needs setup/attention', tone: 'warn' as const, detail: 'Finish the remaining setup stages and verify the public model connection.' }
+      : operationalHealth(state.connectionHealth, state.connectionHealthError,
+        state.connectionHealthConnection === 'loading', state.networkTest);
   return <footer class="rr-operational-status" inert={props.inert}>
     <button ref={trigger} type="button" class="rr-operational-status__button" data-tone={status().tone}
       aria-label={`Connection: ${status().label}. Open connection details`}
@@ -27,7 +30,12 @@ export function OperationalStatus(props: { store: AppStore; inert?: boolean }): 
         onCancel={event => { event.preventDefault(); close(); }}>
         <Button onClick={close}>Close connection details</Button>
         <p role="status" class="rr-health-dialog__summary"><strong>{status().label}</strong> · {status().detail}</p>
-        <ConnectionHealthPanel store={props.store} detail />
+        <Show
+          when={remoteConfigured()}
+          fallback={<p class="rr-empty">Connection health becomes available after Cloudflare remote access is provisioned.</p>}
+        >
+          <ConnectionHealthPanel store={props.store} detail />
+        </Show>
         <section class="rr-stack" aria-label="Application network diagnosis">
           <h2>Application HTTP / configured proxy</h2>
           <p>Tunnel transport and WSL networking retain their own diagnostics. A failed application request alone does not establish a proxy root cause.</p>

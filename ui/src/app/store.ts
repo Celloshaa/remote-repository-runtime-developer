@@ -1076,6 +1076,7 @@ export function createAppStore() {
         componentsMutation: mutation,
         notice: effect,
       });
+      await loadOnboarding();
       return true;
     } catch (cause) {
       if (generation === componentsGeneration && state.selectedRunner === runner) {

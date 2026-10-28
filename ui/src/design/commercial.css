@@ -2061,7 +2061,7 @@ select {
 
 .rr-setup__steps {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
   padding: 0;
   margin: 12px 0 22px;
@@ -2095,6 +2095,22 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.rr-setup__step > div {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.rr-setup__step small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rr-setup__step.is-locked {
+  opacity: .62;
 }
 
 .rr-setup__step.is-current {

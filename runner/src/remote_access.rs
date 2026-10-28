@@ -230,6 +230,26 @@ fn active_install(config_dir: &Path) -> Option<RemoteInstall> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
+pub(crate) fn owner_api_credential_configured(config_dir: &Path) -> bool {
+    if config_dir.join(CLOUDFLARE_SECRET_FILE).is_file() {
+        return true;
+    }
+    read_profile_index(config_dir)
+        .map(|index| {
+            index
+                .profiles
+                .iter()
+                .any(|profile| profile_api_path(config_dir, &profile.id).is_file())
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn remote_configured(config_dir: &Path) -> bool {
+    active_install(config_dir).is_some()
+        && config_dir.join(CLOUDFLARE_SECRET_FILE).is_file()
+        && config_dir.join(TUNNEL_SECRET_FILE).is_file()
+}
+
 fn same_remote(left: &RemoteInstall, right: &RemoteInstall) -> bool {
     left.account_id == right.account_id
         && left.zone_id == right.zone_id

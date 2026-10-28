@@ -1277,6 +1277,25 @@ pub(crate) fn snapshot(config_dir: &Path, active_providers: &BTreeSet<String>) -
     })
 }
 
+pub(crate) fn required_ready(config_dir: &Path) -> bool {
+    snapshot(config_dir, &BTreeSet::new())
+        .map(|snapshot| {
+            !snapshot.supported
+                || snapshot
+                    .components
+                    .iter()
+                    .filter(|item| item.class == ComponentClass::Core)
+                    .all(|item| {
+                        item.compatible
+                            && matches!(
+                                item.status.as_str(),
+                                "installed" | "provided_by_system" | "in_use" | "update_available"
+                            )
+                    })
+        })
+        .unwrap_or(false)
+}
+
 pub(crate) async fn mutate(
     config_dir: &Path,
     request: MutationRequest,
