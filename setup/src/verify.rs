@@ -30,7 +30,10 @@ struct Version {
 }
 
 fn local_client() -> Result<reqwest::Client> {
+    // These probes are strictly loopback-only. Never let a user/system proxy intercept
+    // Runner readiness checks; proxy policy belongs to outbound application/Tunnel traffic.
     reqwest::Client::builder()
+        .no_proxy()
         .user_agent(concat!("repository-runtime/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("cannot build the verification client")
