@@ -36,8 +36,12 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         DesktopDiagnostics.Mark("main-window-titlebar-set");
-        SystemBackdrop = new MicaBackdrop();
-        DesktopDiagnostics.Mark("main-window-backdrop-set");
+        // The native Mica controller transitions on activation/deactivation. On this release
+        // stack that transition can raise a system-level Unknown Hard Error before WinUI can
+        // surface a managed exception. Use the theme background explicitly; WebView content
+        // keeps the same visual surface without a compositor backdrop dependency.
+        SystemBackdrop = null;
+        DesktopDiagnostics.Mark("main-window-backdrop-disabled-for-stability");
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hwnd);

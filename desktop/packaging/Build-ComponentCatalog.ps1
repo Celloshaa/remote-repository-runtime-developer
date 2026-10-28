@@ -166,9 +166,9 @@ $lspPython=New-ComponentBundle "lsp-python" "Python language pack" "Pyright lang
 } $null @("https://registry.npmjs.org/pyright")
 
 $lspRust=New-ComponentBundle "lsp-rust" "Rust language pack" "Managed rust-analyzer for clean Windows repositories." "recommended" @("lsp-core") @("lsp") @(
-  @{Source=(Join-Path $Stage "runtime/rust-analyzer.exe");Relative="rust-analyzer.exe"}
+  @{Source=(Join-Path $Stage "runtime/rust-analyzer");Relative="rust-analyzer"}
 ) @{
-  rust_analyzer="rust-analyzer.exe"
+  rust_analyzer="rust-analyzer/rust-analyzer.exe"
 } $null @("https://static.rust-lang.org/")
 
 $octofs=New-ComponentBundle "octofs" "Host file tools" "Host-native Octofs provider for repository file reads and edits." "core" @() @("octofs") @(

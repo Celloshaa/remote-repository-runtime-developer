@@ -800,7 +800,13 @@ foreach($row in $rows){
   if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $rustAnalyzer)){
     throw "Official rust-analyzer is unavailable for $rustAnalyzerToolchain"
   }
-  Copy-Item -LiteralPath $rustAnalyzer -Destination (Join-Path $stage "runtime/rust-analyzer.exe") -Force
+  $rustAnalyzerRoot=Join-Path $stage "runtime/rust-analyzer"
+  New-Item -ItemType Directory -Force $rustAnalyzerRoot|Out-Null
+  Copy-Item -LiteralPath $rustAnalyzer -Destination (Join-Path $rustAnalyzerRoot "rust-analyzer.exe") -Force
+  $rustAnalyzerBin=Split-Path -Parent $rustAnalyzer
+  $rustDriver=Get-ChildItem -LiteralPath $rustAnalyzerBin -Filter "rustc_driver-*.dll" -File
+  if(-not $rustDriver){throw "Official rust-analyzer companion rustc_driver DLL is unavailable for $rustAnalyzerToolchain"}
+  Copy-Item -LiteralPath $rustDriver.FullName -Destination $rustAnalyzerRoot -Force
 
   # Browser automation is always Windows-host-owned, independent of repository shell target.
   # Chrome for Testing does not currently publish a Windows ARM64 archive, so both package
