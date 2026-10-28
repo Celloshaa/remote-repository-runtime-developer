@@ -117,6 +117,10 @@ try {
   Check ($v7Channel.state_root -eq "DeveloperV7") "V7 state root must be independent"
   Check ($v7Channel.slug -eq "mcp-v7") "V7 Runner slug must be independent"
   Check ($v7Channel.preferred_port -eq 57724) "V7 preferred local port must not collide with existing channels"
+  Check ($scriptText -match '\$setupDisplayName=switch\(\$Channel\).*"V7"\{"Developer v7"\}') "V7 installer display identity must be independent"
+  Check ($scriptText -match '\$installDirName=switch\(\$Channel\).*"V7"\{"Developer v7"\}') "V7 default install directory must be independent"
+  $issText=Get-Content -Raw (Join-Path $root "DeveloperSetup.iss.in")
+  Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
 
   Write-Output "PASS: release script parses; acquisition/cache reuse, mandatory audit retry, audited-lock WSL reuse, and V7 side-by-side identity (zero build/signing)"
 } finally {

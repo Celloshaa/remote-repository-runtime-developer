@@ -677,6 +677,8 @@ $rows=@(
 if(-not $rows){throw "At least one Windows package architecture is required"}
 $packageName=switch($Channel){"Preview"{"Developer.Preview"};"V7"{"Developer.V7"};default{"Developer"}}
 $displayName=switch($Channel){"Preview"{"Developer Desktop"};"V7"{"Developer v7"};default{"Developer"}}
+$setupDisplayName=switch($Channel){"V7"{"Developer v7"};default{"Developer"}}
+$installDirName=switch($Channel){"V7"{"Developer v7"};default{"Developer"}}
 $applicationId="Developer"
 $setupStage=$null
 $identityPackage=$null
@@ -948,6 +950,8 @@ $setupTemplate=$setupTemplate.Replace("__VERSION__",$Version)
 $setupTemplate=$setupTemplate.Replace("__FILE_VERSION__",$MsixVersion)
 $setupTemplate=$setupTemplate.Replace("__APP_ID__",$appId)
 $setupTemplate=$setupTemplate.Replace("__PACKAGE_NAME__",$packageName)
+$setupTemplate=$setupTemplate.Replace("__SETUP_DISPLAY_NAME__",$setupDisplayName)
+$setupTemplate=$setupTemplate.Replace("__INSTALL_DIR_NAME__",$installDirName)
 $setupTemplate=$setupTemplate.Replace("__PUBLISHER_DISPLAY_NAME__",$PublisherDisplayName.Replace('"','""'))
 $setupTemplate=$setupTemplate.Replace("__STAGE__",$setupStage)
 $setupTemplate=$setupTemplate.Replace("__OUTPUT_DIR__",$Dist)
