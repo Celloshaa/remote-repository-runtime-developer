@@ -336,6 +336,23 @@ fn validate_https_url(value: &str, what: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
+fn marketplace_request(
+    config_dir: &Path,
+    client: &reqwest::Client,
+    url: reqwest::Url,
+) -> Result<reqwest::RequestBuilder> {
+    let request = client.get(url.clone());
+    if matches!(url.host_str(), Some("github.com" | "api.github.com"))
+        && crate::vault::contains(config_dir, crate::core::GITHUB_CREDENTIAL_ID)?
+    {
+        return Ok(request.bearer_auth(crate::vault::read(
+            config_dir,
+            crate::core::GITHUB_CREDENTIAL_ID,
+        )?));
+    }
+    Ok(request)
+}
+
 fn component_version(value: &str) -> Result<Version> {
     let value = value.trim_start_matches('v');
     if let Some((base, windows)) = value.split_once(".windows.") {
@@ -544,8 +561,7 @@ async fn refresh_catalog(config_dir: &Path) -> Result<bool> {
     let (authority, public_key) = channel_authority()?;
     let url = validate_https_url(&authority.component_catalog_uri, "component catalog")?;
     let client = crate::network::client_builder(config_dir)?.build()?;
-    let response = client
-        .get(url)
+    let response = marketplace_request(config_dir, &client, url)?
         .send()
         .await
         .map_err(|error| crate::network::classify_http_error(config_dir, &error))?;
@@ -762,9 +778,12 @@ async fn download_artifact(config_dir: &Path, asset: &ComponentAsset) -> Result<
         let url = validate_https_url(url, "component artifact")?;
         let attempt = async {
             let client = crate::network::client_builder(config_dir)?.build()?;
-            let mut response = client.get(url).send().await.map_err(|error| {
-                anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
-            })?;
+            let mut response = marketplace_request(config_dir, &client, url)?
+                .send()
+                .await
+                .map_err(|error| {
+                    anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+                })?;
             if let Err(error) = response.error_for_status_ref() {
                 return Err(anyhow::Error::new(crate::network::classify_http_error(
                     config_dir, &error,
