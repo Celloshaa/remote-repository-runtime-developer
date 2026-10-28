@@ -330,6 +330,8 @@ pub async fn resolve(
     let settings = InstanceSettings::load(config_dir)?;
     let configured = effective_config(&settings, project_override);
     configured.validate()?;
+    #[cfg(not(windows))]
+    let _ = host_repository;
 
     #[cfg(not(windows))]
     match configured {
@@ -789,11 +791,15 @@ mod tests {
             "developer-instance-settings-{}",
             uuid::Uuid::new_v4()
         ));
+        #[cfg(windows)]
+        let repository_root = r"D:\DeveloperRepositories".to_string();
+        #[cfg(not(windows))]
+        let repository_root = root.join("repositories").to_string_lossy().into_owned();
         let settings = InstanceSettings {
             default_execution_target: Some(ExecutionTargetConfig::Wsl {
                 distribution: "DeveloperWSL".into(),
             }),
-            repository_root: Some(r"D:\DeveloperRepositories".into()),
+            repository_root: Some(repository_root),
             ..Default::default()
         };
         settings.save(&root).unwrap();

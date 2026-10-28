@@ -57,20 +57,6 @@ impl DeveloperServer {
             .with_cache_scope(CacheScope::Private))
     }
 
-    fn is_deferred_session_call(request: &CallToolRequestParams) -> bool {
-        if request.name.as_ref() != "call_session_tool" {
-            return false;
-        }
-        let Some(arguments) = request.arguments.as_ref() else {
-            return false;
-        };
-        serde_json::from_value::<crate::contract::CallSessionToolInput>(
-            serde_json::Value::Object(arguments.clone()),
-        )
-        .ok()
-        .is_some_and(|input| crate::native::semantic_session::should_defer(&input))
-    }
-
     fn task_timestamp(millis: u64) -> String {
         i64::try_from(millis)
             .ok()
@@ -88,7 +74,10 @@ impl DeveloperServer {
             return Ok(task_id);
         };
         let Some((runner_slug, operation_ref)) = routed.split_once(':') else {
-            return Err(rmcp::ErrorData::invalid_params("task id is malformed", None));
+            return Err(rmcp::ErrorData::invalid_params(
+                "task id is malformed",
+                None,
+            ));
         };
         if runner_slug != self.runner.slug {
             return Err(rmcp::ErrorData::invalid_params(
@@ -97,7 +86,10 @@ impl DeveloperServer {
             ));
         }
         if operation_ref.is_empty() {
-            return Err(rmcp::ErrorData::invalid_params("task id is malformed", None));
+            return Err(rmcp::ErrorData::invalid_params(
+                "task id is malformed",
+                None,
+            ));
         }
         Ok(operation_ref)
     }
@@ -127,9 +119,7 @@ impl DeveloperServer {
         else {
             return Ok(None);
         };
-        let state = structured
-            .get("state")
-            .and_then(serde_json::Value::as_str);
+        let state = structured.get("state").and_then(serde_json::Value::as_str);
         if !matches!(state, Some("running" | "working")) {
             return Ok(None);
         }
@@ -347,13 +337,14 @@ impl DeveloperServer {
         let crate::host_job::Status::Running { job } = status else {
             return Ok(());
         };
-        let events = crate::host_job::JobEvents::new(&repository, &job.job_id, job.pid)
-            .map_err(|error| {
+        let events = crate::host_job::JobEvents::new(&repository, &job.job_id, job.pid).map_err(
+            |error| {
                 rmcp::ErrorData::internal_error(
                     format!("managed task event registration failed: {error:#}"),
                     None,
                 )
-            })?;
+            },
+        )?;
         events.changed().await.map_err(|error| {
             rmcp::ErrorData::internal_error(
                 format!("managed task event observation failed: {error:#}"),
@@ -503,9 +494,7 @@ impl ServerHandler for DeveloperServer {
 
         let (repository, status) = self.managed_job(&request.task_id)?;
         if matches!(status, crate::host_job::Status::Running { .. }) {
-            let job_id = operation_ref
-                .strip_prefix("job:")
-                .unwrap_or(&operation_ref);
+            let job_id = operation_ref.strip_prefix("job:").unwrap_or(&operation_ref);
             match crate::host_job::request_stop(&repository, job_id) {
                 Ok(Some(_)) => {}
                 Ok(None) => {
@@ -535,11 +524,7 @@ impl ServerHandler for DeveloperServer {
                 .filter(|task_id| self.operation_ref(task_id).is_ok())
                 .cloned()
                 .collect::<Vec<_>>();
-            (!accepted.is_empty()).then(|| {
-                SubscriptionFilter::builder()
-                    .task_ids(accepted)
-                    .build()
-            })
+            (!accepted.is_empty()).then(|| SubscriptionFilter::builder().task_ids(accepted).build())
         })
     }
 
@@ -608,7 +593,6 @@ impl ServerHandler for DeveloperServer {
                 None,
             ));
         }
-        let deferred = Self::is_deferred_session_call(&request);
         let tasks_supported = context
             .client_capabilities()
             .is_some_and(|capabilities| capabilities.supports_tasks());
@@ -619,23 +603,14 @@ impl ServerHandler for DeveloperServer {
         };
         let result = crate::activity::REQUEST_ID
             .scope(context.id.clone(), async {
-                if deferred {
-                    crate::native::semantic_session::defer(
-                        Arc::clone(&self.runner),
-                        &call,
-                        self.colab_offload_enabled,
-                    )
-                    .await
-                } else {
-                    native::dispatch_native(
-                        self.runner.as_ref(),
-                        &call,
-                        Some(&self.runner.slug),
-                        self.colab_offload_enabled,
-                        &cancellation,
-                    )
-                    .await
-                }
+                native::dispatch_native(
+                    self.runner.as_ref(),
+                    &call,
+                    Some(&self.runner.slug),
+                    self.colab_offload_enabled,
+                    &cancellation,
+                )
+                .await
             })
             .await
             .map_err(|error| {
@@ -694,43 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn long_browser_wait_and_explicit_defer_use_the_deferred_contract() {
-        let browser_wait: CallToolRequestParams = serde_json::from_value(serde_json::json!({
-            "name": "call_session_tool",
-            "arguments": {
-                "session_ref": "fixture",
-                "tool": "chrome-devtools__wait_for",
-                "arguments": {}
-            }
-        }))
-        .unwrap();
-        assert!(DeveloperServer::is_deferred_session_call(&browser_wait));
-
-        let explicit: CallToolRequestParams = serde_json::from_value(serde_json::json!({
-            "name": "call_session_tool",
-            "arguments": {
-                "session_ref": "fixture",
-                "tool": "provider__slow",
-                "arguments": {},
-                "defer": true
-            }
-        }))
-        .unwrap();
-        assert!(DeveloperServer::is_deferred_session_call(&explicit));
-
-        let ordinary: CallToolRequestParams = serde_json::from_value(serde_json::json!({
-            "name": "call_session_tool",
-            "arguments": {
-                "session_ref": "fixture",
-                "tool": "discover_tools",
-                "arguments": {"query": "wait"}
-            }
-        }))
-        .unwrap();
-        assert!(!DeveloperServer::is_deferred_session_call(&ordinary));
-    }
-
-    #[test]
     fn managed_execution_run_projects_to_task_only_for_tasks_capable_clients() {
         let running = CallToolResult::structured(serde_json::json!({
             "state": "running",
@@ -746,8 +684,7 @@ mod tests {
             }
         }));
 
-        let task =
-            DeveloperServer::project_call_result(running.clone(), true, "runner").unwrap();
+        let task = DeveloperServer::project_call_result(running.clone(), true, "runner").unwrap();
         match task {
             CallToolResponse::Task(task) => {
                 assert_eq!(task.task.task_id, "runner:runner:job:job-1");
@@ -757,8 +694,7 @@ mod tests {
             other => panic!("expected task response, got {other:?}"),
         }
 
-        let fallback =
-            DeveloperServer::project_call_result(running, false, "runner").unwrap();
+        let fallback = DeveloperServer::project_call_result(running, false, "runner").unwrap();
         match fallback {
             CallToolResponse::Complete(result) => {
                 assert_eq!(
@@ -929,8 +865,7 @@ mod tests {
             other => panic!("expected deferred Task response, got {other:?}"),
         }
 
-        let fallback =
-            DeveloperServer::project_call_result(working, false, "runner-one").unwrap();
+        let fallback = DeveloperServer::project_call_result(working, false, "runner-one").unwrap();
         match fallback {
             CallToolResponse::Complete(result) => assert_eq!(
                 result
@@ -938,7 +873,9 @@ mod tests {
                     .as_ref()
                     .and_then(|value| value.get("operation_ref"))
                     .and_then(serde_json::Value::as_str),
-                Some("call:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222")
+                Some(
+                    "call:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222"
+                )
             ),
             other => panic!("expected operation_ref fallback, got {other:?}"),
         }
@@ -979,12 +916,19 @@ mod tests {
             Some("private")
         );
         let tools = encoded["tools"].as_array().unwrap();
-        for name in ["start_session", "find_capabilities", "call_session_tool", "set_execution_environment", "end_session"] {
-            assert!(tools.iter().any(|tool| tool["name"] == name), "missing semantic tool {name}");
-        }
-        for old in ["open_repository", "invoke", "close_repository"] {
-            assert!(!tools.iter().any(|tool| tool["name"] == old), "legacy runtime operation must remain private");
-        }
+        let names = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "manage_projects",
+                "open_repository",
+                "invoke",
+                "close_repository"
+            ]
+        );
         for tool in tools {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
             for hint in ["destructiveHint", "idempotentHint", "openWorldHint"] {

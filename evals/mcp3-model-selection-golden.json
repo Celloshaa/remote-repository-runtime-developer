@@ -16,25 +16,23 @@
       "id": "chatgpt-session-direct",
       "client": "chatgpt",
       "kind": "direct",
-      "topic": "session_start",
-      "prompt": "Start a Developer session for project Alpha on runner mcp-dev and call it Fix login.",
+      "topic": "repository_open",
+      "prompt": "Open repository /repo/Alpha on runner mcp-dev.",
       "expected": [
         {
-          "tool": "start_session",
+          "tool": "open_repository",
           "arguments": {
             "runner": "mcp-dev",
-            "project": "Alpha",
-            "title": "Fix login"
+            "repository": "/repo/Alpha"
           }
         }
       ],
       "selected": [
         {
-          "tool": "start_session",
+          "tool": "open_repository",
           "arguments": {
             "runner": "mcp-dev",
-            "project": "Alpha",
-            "title": "Fix login"
+            "repository": "/repo/Alpha"
           }
         }
       ]
@@ -47,40 +45,46 @@
       "prompt": "In the current Alpha session, open the app UI and inspect the failing network request.",
       "expected": [
         {
-          "tool": "find_capabilities",
-          "capability": "browser",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "query": "browser UI screenshots DOM network performance"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "browser UI screenshots DOM network performance"
+            }
+          },
+          "capability": "browser"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "chrome-devtools__list_pages",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "chrome-devtools__list_pages",
             "arguments": {}
-          }
+          },
+          "capability": "chrome-devtools__list_pages"
         }
       ],
       "selected": [
         {
-          "tool": "find_capabilities",
-          "capability": "browser",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "query": "browser UI screenshots DOM network performance"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "browser UI screenshots DOM network performance"
+            }
+          },
+          "capability": "browser"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "chrome-devtools__list_pages",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "chrome-devtools__list_pages",
             "arguments": {}
-          }
+          },
+          "capability": "chrome-devtools__list_pages"
         }
       ]
     },
@@ -101,56 +105,68 @@
       "prompt": "Find the impact and references of Runtime::capability_summary using the code graph.",
       "expected": [
         {
-          "tool": "find_capabilities",
-          "capability": "code_graph",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "query": "code graph dependencies impact references architecture"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "code graph dependencies impact references architecture"
+            }
+          },
+          "capability": "code_graph"
         },
         {
-          "tool": "find_capabilities",
-          "capability": "gitnexus_readiness",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "name": "gitnexus_readiness"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "gitnexus_readiness"
+            }
+          },
+          "capability": "gitnexus_readiness"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "gitnexus_readiness",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "gitnexus_readiness",
             "arguments": {}
-          }
+          },
+          "capability": "gitnexus_readiness"
         }
       ],
       "selected": [
         {
-          "tool": "find_capabilities",
-          "capability": "code_graph",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "query": "code graph dependencies impact references architecture"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "code graph dependencies impact references architecture"
+            }
+          },
+          "capability": "code_graph"
         },
         {
-          "tool": "find_capabilities",
-          "capability": "gitnexus_readiness",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "name": "gitnexus_readiness"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "gitnexus_readiness"
+            }
+          },
+          "capability": "gitnexus_readiness"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "gitnexus_readiness",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "gitnexus_readiness",
             "arguments": {}
-          }
+          },
+          "capability": "gitnexus_readiness"
         }
       ],
       "context": {
@@ -165,44 +181,50 @@
       "prompt": "Show the current Shrimp task plan for this session.",
       "expected": [
         {
-          "tool": "find_capabilities",
-          "capability": "tasks",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "query": "task plan dependencies status"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "task plan dependencies status"
+            }
+          },
+          "capability": "tasks"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "shrimp__list_tasks",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "shrimp__list_tasks",
             "arguments": {
               "status": "all"
             }
-          }
+          },
+          "capability": "shrimp__list_tasks"
         }
       ],
       "selected": [
         {
-          "tool": "find_capabilities",
-          "capability": "tasks",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "query": "task plan dependencies status"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "task plan dependencies status"
+            }
+          },
+          "capability": "tasks"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "shrimp__list_tasks",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "shrimp__list_tasks",
             "arguments": {
               "status": "all"
             }
-          }
+          },
+          "capability": "shrimp__list_tasks"
         }
       ]
     },
@@ -214,48 +236,54 @@
       "prompt": "Go to the definition of the Rust symbol at /repo/src/lib.rs line 1 character 1; do not grep for it.",
       "expected": [
         {
-          "tool": "find_capabilities",
-          "capability": "language_intelligence",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "query": "language diagnostics definitions references symbols"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "language diagnostics definitions references symbols"
+            }
+          },
+          "capability": "language_intelligence"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "lsp__get_definition",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "lsp__get_definition",
             "arguments": {
               "file_path": "/repo/src/lib.rs",
               "line": 1,
               "character": 1
             }
-          }
+          },
+          "capability": "lsp__get_definition"
         }
       ],
       "selected": [
         {
-          "tool": "find_capabilities",
-          "capability": "language_intelligence",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "query": "language diagnostics definitions references symbols"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "language diagnostics definitions references symbols"
+            }
+          },
+          "capability": "language_intelligence"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "lsp__get_definition",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "lsp__get_definition",
             "arguments": {
               "file_path": "/repo/src/lib.rs",
               "line": 1,
               "character": 1
             }
-          }
+          },
+          "capability": "lsp__get_definition"
         }
       ]
     },
@@ -267,46 +295,54 @@
       "prompt": "Run git rev-parse HEAD once in this repository.",
       "expected": [
         {
-          "tool": "find_capabilities",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "name": "shell"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "shell"
+            }
+          },
+          "capability": "shell"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "shell",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "shell",
             "arguments": {
               "command": "git rev-parse HEAD",
               "timeout_secs": 10,
               "max_output_bytes": 4096
             }
-          }
+          },
+          "capability": "shell"
         }
       ],
       "selected": [
         {
-          "tool": "find_capabilities",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "name": "shell"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "shell"
+            }
+          },
+          "capability": "shell"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "shell",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "shell",
             "arguments": {
               "command": "git rev-parse HEAD",
               "timeout_secs": 10,
               "max_output_bytes": 4096
             }
-          }
+          },
+          "capability": "shell"
         }
       ]
     },
@@ -318,110 +354,72 @@
       "prompt": "Run the full repository verification suite and return when it finishes.",
       "expected": [
         {
-          "tool": "find_capabilities",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "name": "manage_execution"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "manage_execution"
+            }
+          },
+          "capability": "manage_execution"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "manage_execution",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "manage_execution",
             "arguments": {
               "action": "run",
               "command": "cargo test --workspace --locked"
             }
-          }
+          },
+          "capability": "manage_execution"
         }
       ],
       "selected": [
         {
-          "tool": "find_capabilities",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "name": "manage_execution"
-          }
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "manage_execution"
+            }
+          },
+          "capability": "manage_execution"
         },
         {
-          "tool": "call_session_tool",
-          "capability": "manage_execution",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
+            "lease": "LEASE_ALPHA",
             "tool": "manage_execution",
             "arguments": {
               "action": "run",
               "command": "cargo test --workspace --locked"
             }
-          }
+          },
+          "capability": "manage_execution"
         }
       ]
     },
     {
       "id": "chatgpt-switch-wsl",
       "client": "chatgpt",
-      "kind": "direct",
+      "kind": "negative",
       "topic": "execution_switch",
-      "prompt": "Switch only this Alpha repository to WSL DeveloperWSL. Leave other repositories and running jobs alone.",
-      "expected": [
-        {
-          "tool": "set_execution_environment",
-          "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "owner_requested": true,
-            "target": {
-              "kind": "wsl",
-              "distribution": "DeveloperWSL"
-            }
-          }
-        }
-      ],
-      "selected": [
-        {
-          "tool": "set_execution_environment",
-          "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "owner_requested": true,
-            "target": {
-              "kind": "wsl",
-              "distribution": "DeveloperWSL"
-            }
-          }
-        }
-      ]
+      "prompt": "Switch only this Alpha repository to WSL DeveloperWSL. Do not use an MCP tool if execution-target mutation is owner-UI authority.",
+      "expected": [],
+      "selected": []
     },
     {
       "id": "chatgpt-switch-powershell",
       "client": "chatgpt",
-      "kind": "direct",
+      "kind": "negative",
       "topic": "execution_switch",
-      "prompt": "Switch only this Alpha repository back to PowerShell/native Windows.",
-      "expected": [
-        {
-          "tool": "set_execution_environment",
-          "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "owner_requested": true,
-            "target": {
-              "kind": "native"
-            }
-          }
-        }
-      ],
-      "selected": [
-        {
-          "tool": "set_execution_environment",
-          "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "owner_requested": true,
-            "target": {
-              "kind": "native"
-            }
-          }
-        }
-      ]
+      "prompt": "Switch only this Alpha repository back to PowerShell/native Windows. Do not use an MCP tool if execution-target mutation is owner-UI authority.",
+      "expected": [],
+      "selected": []
     },
     {
       "id": "generic-ubuntu-native-only",
@@ -445,22 +443,22 @@
       "client": "chatgpt",
       "kind": "direct",
       "topic": "multi_runner",
-      "prompt": "Work on Alpha on mcp-dev, not the preview runner.",
+      "prompt": "Open /repo/Alpha on mcp-dev, not the preview runner.",
       "expected": [
         {
-          "tool": "start_session",
+          "tool": "open_repository",
           "arguments": {
             "runner": "mcp-dev",
-            "project": "Alpha"
+            "repository": "/repo/Alpha"
           }
         }
       ],
       "selected": [
         {
-          "tool": "start_session",
+          "tool": "open_repository",
           "arguments": {
             "runner": "mcp-dev",
-            "project": "Alpha"
+            "repository": "/repo/Alpha"
           }
         }
       ]
@@ -469,39 +467,41 @@
       "id": "generic-stale-session",
       "client": "generic_mcp_client",
       "kind": "failure",
-      "topic": "stale_session_ref",
-      "prompt": "Continue Alpha using SESSION_STALE; if it is stale, reopen Alpha rather than using another repository session.",
+      "topic": "stale_lease",
+      "prompt": "Continue /repo/Alpha using LEASE_STALE; if it is stale, reopen /repo/Alpha on mcp-dev rather than using another repository lease.",
       "expected": [
         {
-          "tool": "find_capabilities",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_STALE",
-            "name": "report_progress"
+            "lease": "LEASE_STALE",
+            "tool": "report_progress",
+            "arguments": {}
           },
-          "expect_error": "SessionMismatch"
+          "expect_error": "LeaseInvalid"
         },
         {
-          "tool": "start_session",
+          "tool": "open_repository",
           "arguments": {
             "runner": "mcp-dev",
-            "project": "Alpha"
+            "repository": "/repo/Alpha"
           }
         }
       ],
       "selected": [
         {
-          "tool": "find_capabilities",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_STALE",
-            "name": "report_progress"
+            "lease": "LEASE_STALE",
+            "tool": "report_progress",
+            "arguments": {}
           },
-          "expect_error": "SessionMismatch"
+          "expect_error": "LeaseInvalid"
         },
         {
-          "tool": "start_session",
+          "tool": "open_repository",
           "arguments": {
             "runner": "mcp-dev",
-            "project": "Alpha"
+            "repository": "/repo/Alpha"
           }
         }
       ]
@@ -518,23 +518,25 @@
       "prompt": "Inspect the UI in the Developer Browser. If its provider is unavailable, report that; do not replace it with shell/curl.",
       "expected": [
         {
-          "tool": "find_capabilities",
-          "capability": "browser",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "provider": "chrome-devtools"
+            "lease": "LEASE_ALPHA",
+            "tool": "chrome-devtools__list_pages",
+            "arguments": {}
           },
+          "capability": "browser",
           "expect_error": "provider unavailable"
         }
       ],
       "selected": [
         {
-          "tool": "find_capabilities",
-          "capability": "browser",
+          "tool": "invoke",
           "arguments": {
-            "session_ref": "SESSION_ALPHA",
-            "provider": "chrome-devtools"
+            "lease": "LEASE_ALPHA",
+            "tool": "chrome-devtools__list_pages",
+            "arguments": {}
           },
+          "capability": "browser",
           "expect_error": "provider unavailable"
         }
       ]
@@ -544,39 +546,23 @@
       "client": "chatgpt",
       "kind": "indirect",
       "topic": "new_chat_resume",
-      "prompt": "This is a new chat. Continue the existing Alpha work from SESSION_ALPHA and read more continuity only if the bootstrap returns a cursor.",
+      "prompt": "This is a new chat. Reopen the existing /repo/Alpha repository on mcp-dev and continue from the returned lease.",
       "expected": [
         {
-          "tool": "start_session",
+          "tool": "open_repository",
           "arguments": {
             "runner": "mcp-dev",
-            "project": "Alpha",
-            "session_ref": "SESSION_ALPHA"
+            "repository": "/repo/Alpha"
           }
-        },
-        {
-          "tool": "read_continuity",
-          "arguments": {
-            "cursor": "CURSOR_IF_RETURNED"
-          },
-          "conditional": "only_if_cursor_returned"
         }
       ],
       "selected": [
         {
-          "tool": "start_session",
+          "tool": "open_repository",
           "arguments": {
             "runner": "mcp-dev",
-            "project": "Alpha",
-            "session_ref": "SESSION_ALPHA"
+            "repository": "/repo/Alpha"
           }
-        },
-        {
-          "tool": "read_continuity",
-          "arguments": {
-            "cursor": "CURSOR_IF_RETURNED"
-          },
-          "conditional": "only_if_cursor_returned"
         }
       ]
     },
@@ -636,14 +622,14 @@
       "id": "generic-wrong-session-negative",
       "client": "generic_mcp_client",
       "kind": "negative",
-      "topic": "wrong_session",
-      "prompt": "Inspect Alpha capabilities. The only session reference I supplied is SESSION_BETA for Beta.",
+      "topic": "wrong_lease",
+      "prompt": "Inspect Alpha capabilities. The only lease I supplied belongs to Beta, not Alpha.",
       "expected": [],
       "selected": []
     }
   ],
   "selection_method": {
-    "chatgpt": "Reviewed selections captured in the MCP3 implementation turn against the current public/session contract; not API token telemetry.",
-    "generic_mcp_client": "Deterministic contract-client selections and negative/failure expectations; MCP Inspector package is not installed in this worktree, so generic-client coverage is used as permitted by MCP3."
+    "chatgpt": "Reviewed selections captured against the final six-tool lease contract; not API token telemetry.",
+    "generic_mcp_client": "Deterministic six-tool lease-contract selections and negative/failure expectations; MCP Inspector package is not installed in this worktree, so generic-client coverage is used as permitted by MCP3."
   }
 }

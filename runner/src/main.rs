@@ -4,6 +4,8 @@
 //! requires `--config-dir`; all concrete identity/listener/credential values are read from the
 //! one `install.json` and secret files in that directory.
 
+#![allow(dead_code)]
+
 mod activity;
 mod agent_lifecycle;
 mod colab_offload;
@@ -29,7 +31,7 @@ mod owner_credentials;
 mod plan;
 mod platform;
 mod readiness;
-#[cfg(any(windows,test))]
+#[cfg(any(windows, test))]
 mod remote_access;
 mod retrieval;
 mod server;

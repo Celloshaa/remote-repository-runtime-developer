@@ -234,7 +234,6 @@ fn effective_bypass(settings: &ManualProxySettings) -> String {
     entries.into_iter().collect::<Vec<_>>().join(",")
 }
 
-
 pub fn client_builder(config_dir: &Path) -> Result<reqwest::ClientBuilder> {
     let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
     settings.validate()?;
@@ -364,7 +363,8 @@ impl std::error::Error for TransportFailure {}
 
 pub(crate) fn transport_failure(config_dir: &Path, kind: &'static str) -> TransportFailure {
     let mode = crate::execution_target::InstanceSettings::load(config_dir)
-        .map(|settings| settings.network.mode).unwrap_or_default();
+        .map(|settings| settings.network.mode)
+        .unwrap_or_default();
     TransportFailure {
         layer: "application_http",
         kind,
@@ -372,7 +372,9 @@ pub(crate) fn transport_failure(config_dir: &Path, kind: &'static str) -> Transp
         message: match kind {
             "proxy_authentication" => "The configured HTTP proxy rejected authentication.",
             "timeout" => "Application HTTP timed out using the configured proxy mode.",
-            "connection" => "Application HTTP could not connect using the configured proxy mode; proxy and destination reachability require diagnosis.",
+            "connection" => {
+                "Application HTTP could not connect using the configured proxy mode; proxy and destination reachability require diagnosis."
+            }
             "http_status" => "The application HTTP destination rejected the request.",
             _ => "The remote MCP HTTP transport failed using the configured proxy mode.",
         },
@@ -382,47 +384,70 @@ pub(crate) fn transport_failure(config_dir: &Path, kind: &'static str) -> Transp
 pub(crate) fn classify_http_error(config_dir: &Path, error: &reqwest::Error) -> TransportFailure {
     let kind = if error.status().is_some_and(|status| status.as_u16() == 407) {
         "proxy_authentication"
-    } else if error.is_timeout() { "timeout" }
-    else if error.is_connect() { "connection" }
-    else if error.status().is_some() { "http_status" }
-    else { "transport" };
+    } else if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connection"
+    } else if error.status().is_some() {
+        "http_status"
+    } else {
+        "transport"
+    };
     transport_failure(config_dir, kind)
 }
 
 // Preserve protocol/application errors; only typed HTTP failures become network evidence.
 pub(crate) fn classify_mcp_error(config_dir: &Path, error: anyhow::Error) -> anyhow::Error {
-    fn classify(config: &Path, cause: &(dyn std::error::Error + 'static)) -> Option<TransportFailure> {
+    fn classify(
+        config: &Path,
+        cause: &(dyn std::error::Error + 'static),
+    ) -> Option<TransportFailure> {
         use rmcp::service::{ClientInitializeError, ServiceError};
         use rmcp::transport::streamable_http_client::StreamableHttpError;
         if let Some(http) = cause.downcast_ref::<reqwest13::Error>() {
-            let kind = if http.status().is_some_and(|status| status.as_u16() == 407) { "proxy_authentication" }
-                else if http.is_timeout() { "timeout" }
-                else if http.is_connect() { "connection" }
-                else if http.status().is_some() { "http_status" }
-                else { "transport" };
+            let kind = if http.status().is_some_and(|status| status.as_u16() == 407) {
+                "proxy_authentication"
+            } else if http.is_timeout() {
+                "timeout"
+            } else if http.is_connect() {
+                "connection"
+            } else if http.status().is_some() {
+                "http_status"
+            } else {
+                "transport"
+            };
             return Some(transport_failure(config, kind));
         }
         // rmcp's typed wrapper fields are not all std::error::source links.
-        if let Some(ClientInitializeError::TransportError { error, .. }) = cause.downcast_ref::<ClientInitializeError>() {
+        if let Some(ClientInitializeError::TransportError { error, .. }) =
+            cause.downcast_ref::<ClientInitializeError>()
+        {
             return classify(config, error.error.as_ref());
         }
         if let Some(ServiceError::TransportSend(error)) = cause.downcast_ref::<ServiceError>() {
             return classify(config, error.error.as_ref());
         }
-        if let Some(StreamableHttpError::Client(error)) = cause.downcast_ref::<StreamableHttpError<reqwest13::Error>>() {
+        if let Some(StreamableHttpError::Client(error)) =
+            cause.downcast_ref::<StreamableHttpError<reqwest13::Error>>()
+        {
             return classify(config, error);
         }
         cause.source().and_then(|source| classify(config, source))
     }
     for cause in error.chain() {
-        if let Some(failure) = classify(config_dir, cause) { return failure.into(); }
+        if let Some(failure) = classify(config_dir, cause) {
+            return failure.into();
+        }
     }
     error
 }
 
 fn request_failure(config_dir: &Path, error: &reqwest::Error) -> NetworkTestLayer {
     let failure = classify_http_error(config_dir, error);
-    NetworkTestLayer { state: NetworkTestState::Failed, message: failure.message.into() }
+    NetworkTestLayer {
+        state: NetworkTestState::Failed,
+        message: failure.message.into(),
+    }
 }
 
 async fn application_http_test(config_dir: &Path) -> NetworkTestLayer {
@@ -458,7 +483,9 @@ async fn application_http_test(config_dir: &Path) -> NetworkTestLayer {
     match client.get(public_origin).send().await {
         Ok(response) if response.status().as_u16() == 407 => NetworkTestLayer {
             state: NetworkTestState::Failed,
-            message: transport_failure(config_dir, "proxy_authentication").message.into(),
+            message: transport_failure(config_dir, "proxy_authentication")
+                .message
+                .into(),
         },
         Ok(response) => NetworkTestLayer {
             state: NetworkTestState::Ready,
@@ -624,8 +651,11 @@ mod tests {
         let mut settings = crate::execution_target::InstanceSettings::default();
         settings.network.mode = NetworkMode::Manual;
         settings.network.manual = Some(ManualProxySettings {
-            scheme: ProxyScheme::Http, host: "127.0.0.1".into(), port: address.port(),
-            username: None, bypass: vec![],
+            scheme: ProxyScheme::Http,
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            username: None,
+            bypass: vec![],
         });
         settings.save(&root).unwrap();
         let server = tokio::spawn(async move {
@@ -634,15 +664,24 @@ mod tests {
             let _ = socket.read(&mut request).await.unwrap();
             socket.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
         });
-        let error = mcp_client_builder(&root).unwrap().build().unwrap()
+        let error = mcp_client_builder(&root)
+            .unwrap()
+            .build()
+            .unwrap()
             .get("http://fixture.invalid/SYNTHETIC_PRIVATE_TOKEN")
-            .send().await.unwrap().error_for_status().unwrap_err();
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
         let transport = rmcp::transport::DynamicTransportError::from_parts(
-            "streamable_http", std::any::TypeId::of::<reqwest13::Client>(),
+            "streamable_http",
+            std::any::TypeId::of::<reqwest13::Client>(),
             Box::new(rmcp::transport::streamable_http_client::StreamableHttpError::Client(error)),
         );
         let wrapped = rmcp::service::ClientInitializeError::TransportError {
-            error: transport, context: "initialize".into(),
+            error: transport,
+            context: "initialize".into(),
         };
         let failure = classify_mcp_error(&root, anyhow::Error::new(wrapped));
         let result = crate::mcp::internal_tool_error(&failure);

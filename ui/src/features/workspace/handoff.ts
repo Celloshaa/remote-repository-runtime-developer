@@ -1,4 +1,4 @@
-import type { ManageProjectsOutputRepositorySyncStatus as SyncStatus, StartSessionOutput } from '../../types/contract';
+import type { ManageProjectsOutputRepositorySyncStatus as SyncStatus, OpenRepositoryOutput } from '../../types/contract';
 
 export class SourceUnavailable extends Error {}
 export interface HandoffResult {
@@ -6,15 +6,15 @@ export interface HandoffResult {
   reason: string;
   sourceUnverified: boolean;
   identity?: SyncStatus;
-  targetSession?: StartSessionOutput;
+  targetSession?: OpenRepositoryOutput;
 }
 export interface HandoffPorts {
   inspect(runner: string, selector: { project: string } | { github_repository: string }): Promise<SyncStatus>;
-  fetch(runner: string, project: string): Promise<void>;
+  fetchRepository(runner: string, project: string): Promise<void>;
   clone(runner: string, githubRepository: string): Promise<{ project: string }>;
   pull(runner: string, project: string): Promise<void>;
   closeSource(): Promise<void>;
-  openTarget(runner: string, project: string): Promise<StartSessionOutput>;
+  openTarget(runner: string, repository: string): Promise<OpenRepositoryOutput>;
   progress(message: string): void;
 }
 
@@ -50,7 +50,7 @@ export async function handoffWorkspace(input: {
       identity = await ports.inspect(input.source, { project: input.project });
       const reason = syncBlock(identity, 'source');
       if (reason) return blocked(`Source: ${reason}`);
-      await ports.fetch(input.source, input.project);
+      await ports.fetchRepository(input.source, input.project);
       const refreshed = await ports.inspect(input.source, { project: input.project });
       const changed = syncBlock(refreshed, 'source', identity);
       identity = refreshed;
@@ -85,7 +85,7 @@ export async function handoffWorkspace(input: {
     }
     let reason = syncBlock(target, 'target', identity);
     if (reason || !target.project) return blocked(`Target: ${reason ?? 'No registered clone is available.'}`);
-    await ports.fetch(input.target, target.project);
+    await ports.fetchRepository(input.target, target.project);
     target = await ports.inspect(input.target, { project: target.project });
     reason = syncBlock(target, 'target', identity);
     if (reason || !target.project) return blocked(`Target: ${reason ?? 'Registration disappeared.'}`);
@@ -95,11 +95,11 @@ export async function handoffWorkspace(input: {
       target = await ports.inspect(input.target, { project: target.project });
     }
     reason = syncBlock(target, 'target', identity);
-    if (reason || target.state !== 'ready' || !target.project) return blocked(`Target: ${reason ?? 'Git synchronization is not ready.'}`);
+    if (reason || target.state !== 'ready' || !target.project || !target.repository) return blocked(`Target: ${reason ?? 'Git synchronization is not ready.'}`);
     ports.progress('Opening a new target work session');
-    const targetSession = await ports.openTarget(input.target, target.project);
-    if (!targetSession.session_ref.startsWith(`${input.target}.`)) return blocked('Target returned a session handle for a different Runner.');
-    return { state: 'ready', reason: sourceUnverified ? 'Ready from GitHub-visible latest; source remains unverified and its lease closure is unknown.' : 'Ready on the target machine with a new Runner-bound session.', sourceUnverified, identity, targetSession };
+    const targetSession = await ports.openTarget(input.target, target.repository);
+    if (!targetSession.lease.startsWith(`${input.target}.`)) return blocked('Target returned a lease for a different Runner.');
+    return { state: 'ready', reason: sourceUnverified ? 'Ready from GitHub-visible latest; source remains unverified and its lease closure is unknown.' : 'Ready on the target machine with a new Runner-bound lease.', sourceUnverified, identity, targetSession };
   } catch (cause) {
     return blocked(cause instanceof Error ? cause.message : 'Handoff could not verify Git safety.');
   }

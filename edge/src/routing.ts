@@ -6,7 +6,7 @@ import {
   HEADER_CONTENT_TYPE,
   HEADER_MCP_METHOD,
   HEADER_MCP_NAME,
-  HEADER_MCP_PARAM_SESSION_REF,
+  HEADER_MCP_PARAM_LEASE,
   HEADER_MCP_PROTOCOL_VERSION,
   EDGE_PUBLIC_TOOL_ORDER,
   MCP_REVISION,
@@ -59,8 +59,8 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
-const PRE_LEASE_TOOLS: readonly PublicToolName[] = ['manage_projects', 'start_session'];
-const LEASE_TOOLS: readonly PublicToolName[] = ['find_capabilities', 'call_session_tool', 'set_execution_environment', 'end_session'];
+const PRE_LEASE_TOOLS: readonly PublicToolName[] = ['manage_projects', 'open_repository'];
+const LEASE_TOOLS: readonly PublicToolName[] = ['invoke', 'close_repository'];
 const TASK_METHODS = ['tasks/get', 'tasks/update', 'tasks/cancel'] as const;
 const TASK_SUBSCRIPTION_METHOD = 'subscriptions/listen';
 const EVENTS_LIST_METHOD = 'events/list';
@@ -114,7 +114,7 @@ export function validateRoutingHeaders(request: Request): TransportErrorName | n
   if (
     isPublicTool(name) &&
     LEASE_TOOLS.includes(name) &&
-    request.headers.get(HEADER_MCP_PARAM_SESSION_REF) === null
+    request.headers.get(HEADER_MCP_PARAM_LEASE) === null
   ) {
     return 'HeaderMismatch';
   }
@@ -172,7 +172,7 @@ async function forward(
     HEADER_MCP_PROTOCOL_VERSION,
     HEADER_MCP_METHOD,
     HEADER_MCP_NAME,
-    HEADER_MCP_PARAM_SESSION_REF,
+    HEADER_MCP_PARAM_LEASE,
     HEADER_CONTENT_TYPE,
     HEADER_ACCEPT,
     'Origin',
@@ -302,8 +302,8 @@ async function forwardToRunner(
     const checked = await envelope(request, body);
     if ('error' in checked) return transportError(checked.error, checked.id, request.headers.get(HEADER_MCP_PROTOCOL_VERSION));
     return toolErrorResponse(
-      'SessionMismatch',
-      'session_ref is missing, malformed, or names an unknown Runner',
+      'LeaseInvalid',
+      'lease is missing, malformed, or names an unknown Runner',
       checked.id,
     );
   }
@@ -350,7 +350,7 @@ function explicitRunnerRequest(
       ok: false,
       response: toolErrorResponse(
         'InvalidConfig',
-        'runner is required on the public Edge for session startup and project management',
+        'runner is required on the public Edge for repository opening and project management',
         parsed.id,
       ),
     };
@@ -382,10 +382,17 @@ function explicitRunnerRequest(
     };
   }
 
-  const runner = args.runner as string;
-  // Runner-aware inputs model the public routing selector. Preserve the exact validated
-  // request bytes so Activity can prove Edge-to-Runner byte continuity.
-  return { ok: true, id: parsed.id, runner, body };
+  const forwardedArgs = { ...args };
+  const runner = forwardedArgs.runner as string;
+  delete forwardedArgs.runner;
+  const forwarded = {
+    ...parsed,
+    params: {
+      ...params,
+      arguments: forwardedArgs,
+    },
+  };
+  return { ok: true, id: parsed.id, runner, body: JSON.stringify(forwarded) };
 }
 
 export interface RunnerProbe {
@@ -843,7 +850,7 @@ export async function routePublicMcp(
     return forwardToRunner(
       request,
       env,
-      leaseSlug(decodedHeader(request.headers.get(HEADER_MCP_PARAM_SESSION_REF))),
+      leaseSlug(decodedHeader(request.headers.get(HEADER_MCP_PARAM_LEASE))),
       body,
     );
   }
@@ -863,7 +870,7 @@ export async function routeManagedRunnerMcp(
   if (headerFailure) return transportError(headerFailure, undefined, request.headers.get(HEADER_MCP_PROTOCOL_VERSION));
   const body = await request.text();
 
-  const lease = decodedHeader(request.headers.get(HEADER_MCP_PARAM_SESSION_REF));
+  const lease = decodedHeader(request.headers.get(HEADER_MCP_PARAM_LEASE));
   if (lease !== null && leaseSlug(lease) !== slug) {
     return forwardToRunner(request, env, null, body);
   }

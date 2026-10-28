@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 3d01baa0c60a23db161e833605ee23512ad1398a152c29eafbd7af381492fb27
+// sha256: 71612b23f8120b6be301af2d1220e08d0e292bab72bdaf56041f05690ce27e41
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "3d01baa0c60a23db161e833605ee23512ad1398a152c29eafbd7af381492fb27";
-export const RELEASE_VERSION = "20.5.3";
+export const CONTRACT_SHA256 = "71612b23f8120b6be301af2d1220e08d0e292bab72bdaf56041f05690ce27e41";
+export const RELEASE_VERSION = "7.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"20.5.3"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"7.0.0"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -25,11 +25,11 @@ export const HEADER_CONTENT_TYPE = "Content-Type";
 export const HEADER_MCP_PROTOCOL_VERSION = "MCP-Protocol-Version";
 export const HEADER_MCP_METHOD = "Mcp-Method";
 export const HEADER_MCP_NAME = "Mcp-Name";
-export const HEADER_MCP_PARAM_SESSION_REF = "Mcp-Param-Session-Ref";
+export const HEADER_MCP_PARAM_LEASE = "Mcp-Param-Lease";
 
-export const PUBLIC_TOOL_ORDER = ["manage_projects","start_session","find_capabilities","call_session_tool","set_execution_environment","end_session"] as const;
+export const PUBLIC_TOOL_ORDER = ["manage_projects","open_repository","invoke","close_repository"] as const;
 export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
-export const EDGE_PUBLIC_TOOL_ORDER = ["manage_runners","manage_projects","start_session","get_logs","find_capabilities","call_session_tool","set_execution_environment","end_session"] as const;
+export const EDGE_PUBLIC_TOOL_ORDER = ["manage_runners","manage_projects","open_repository","get_logs","invoke","close_repository"] as const;
 export type EdgePublicToolName = (typeof EDGE_PUBLIC_TOOL_ORDER)[number];
 export const TRANSPORT_ERRORS = {
   "HeaderMismatch": {
@@ -58,7 +58,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "20.5.3"
+      "version": "7.0.0"
     }
   },
   "cacheScope": "private",
@@ -66,7 +66,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "tools": {}
   },
-  "instructions": "Use manage_runners list only when the Runner is unknown and manage_projects list only when the project is unknown. start_session starts or continues one titled project session; keep session_ref and inspect its continuity before mutation. Use find_capabilities for discovery and exact authoritative schemas, then call_session_tool. Read more continuity only when a cursor is returned. Change execution environment only on explicit owner request. MUST use manage_execution run for long or indeterminate validation; shell timeout_secs is not a job boundary. Activity is work-history authority and Shrimp is task-state authority. end_session is optional and never cancels durable jobs. Diagnose on failure. Use required host-native Octofs view/text_editor/batch_edit/extract_lines for repository file work; native write/edit and Octofs shell/workdir are not available. Interactive terminal is PTY-only; normal commands stay with Developer shell/manage_execution. Repair missing/unhealthy Host file tools in Components before opening model work.",
+  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before open_repository; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -1222,297 +1222,110 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Start a titled Developer work session on a registered project. Name the Runner on the public Edge. Reuse an existing session only by supplying its exact session_ref. Repository runtime/leases stay internal. Returns the effective execution environment, semantic capability directory, and a compact revisioned continuity bootstrap reconstructed from current Shrimp/runtime/job authorities plus Activity checkpoint hints. Raw history is not injected eagerly; use read_continuity only when the returned cursor says more checkpoint evidence exists. Optional providers must not prevent starting work.",
+    "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "project": {
-          "minLength": 1,
+        "repository": {
           "type": "string"
         },
         "runner": {
           "minLength": 1,
           "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
           "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "title": {
-          "minLength": 1,
-          "type": "string"
         }
       },
       "required": [
-        "project"
+        "repository"
       ],
       "type": "object"
     },
-    "name": "start_session",
+    "name": "open_repository",
     "outputSchema": {
       "anyOf": [
         {
           "additionalProperties": false,
           "properties": {
-            "activity_session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "activity_warning": {
-              "type": "string"
-            },
-            "capability_directory": {
-              "additionalProperties": false,
-              "properties": {
-                "cards": {
-                  "description": "Compact semantic provider directory. Cards expose only selection state and a natural-language find_capabilities query; provider schemas remain lazy and authoritative through exact discovery.",
-                  "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "name": {
-                        "enum": [
-                          "browser",
-                          "code_graph",
-                          "tasks",
-                          "language_intelligence"
-                        ],
-                        "type": "string"
-                      },
-                      "query": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "state": {
-                        "enum": [
-                          "disabled",
-                          "not_started",
-                          "starting",
-                          "ready",
-                          "unavailable"
-                        ],
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "name",
-                      "state",
-                      "query"
-                    ],
-                    "type": "object"
-                  },
-                  "maxItems": 4,
-                  "type": "array"
-                },
-                "catalog_revision": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "discovery_tool": {
-                  "const": "find_capabilities"
-                },
-                "invoke_tool": {
-                  "const": "call_session_tool"
-                },
-                "mcp_tools": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "native_tools": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "operation_tool": {
-                  "const": "manage_operation"
-                },
-                "resume_tool": {
-                  "const": "read_continuity"
-                },
-                "skills": {
-                  "minimum": 0,
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "catalog_revision",
-                "discovery_tool",
-                "invoke_tool",
-                "operation_tool",
-                "resume_tool",
-                "cards",
-                "native_tools",
-                "mcp_tools",
-                "skills"
-              ],
-              "type": "object"
-            },
-            "continuity": {
-              "additionalProperties": false,
-              "properties": {
-                "artifact_refs": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "bootstrap_revision": {
-                  "minLength": 64,
-                  "type": "string"
-                },
-                "checkpoint_state": {
-                  "enum": [
-                    "fresh",
-                    "stale",
-                    "missing"
-                  ],
-                  "type": "string"
-                },
-                "completed_milestones": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "constraints": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "current_task": {
-                  "type": "object"
-                },
-                "cursor": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "decisions": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "do_not_repeat": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "next_action": {
-                  "type": "string"
-                },
-                "objective": {
-                  "type": "string"
-                },
-                "operations": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "running_jobs": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "suppressed": {
-                  "type": "boolean"
-                },
-                "unresolved_items": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "suppressed",
-                "bootstrap_revision",
-                "next_action"
-              ],
-              "type": "object"
-            },
-            "execution_environment": {
-              "oneOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "kind": {
-                      "enum": [
-                        "native"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "kind"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "distribution": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "kind": {
-                      "enum": [
-                        "wsl"
-                      ],
-                      "type": "string"
-                    },
-                    "repository": {
-                      "minLength": 1,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "distribution",
-                    "repository"
-                  ],
-                  "type": "object"
-                }
-              ],
-              "type": "object"
-            },
-            "execution_label": {
-              "minLength": 1,
-              "type": "string"
-            },
             "instructions": {
               "type": "string"
             },
+            "lease": {
+              "type": "string"
+            },
             "project": {
-              "minLength": 1,
               "type": "string"
             },
             "repository": {
-              "minLength": 1,
               "type": "string"
             },
-            "session_ref": {
-              "minLength": 1,
-              "type": "string"
+            "skills": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
-            "title": {
-              "minLength": 1,
-              "type": "string"
+            "tools": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "_meta": {
+                    "type": "object"
+                  },
+                  "annotations": {
+                    "type": "object"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "icons": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "inputSchema": {
+                    "type": "object"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "outputSchema": {
+                    "type": "object"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description",
+                  "inputSchema"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             }
           },
           "required": [
-            "session_ref",
-            "activity_session_id",
-            "capability_directory",
-            "continuity",
-            "title",
-            "project",
+            "lease",
             "repository",
-            "execution_environment",
-            "execution_label",
-            "instructions"
+            "project",
+            "instructions",
+            "skills",
+            "tools"
           ],
           "type": "object"
         },
@@ -1563,86 +1376,29 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Find tools and Skills for this Developer session. Search with query, then use name for the exact authoritative schema before calling it. Discovery never starts execution or authorizes a provider.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "limit": {
-          "default": 10,
-          "description": "Page size; default 10, maximum 50.",
-          "maximum": 50,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "name": {
-          "description": "Exact leased capability name; tool returns descriptor, Skill returns load instruction.",
-          "minLength": 1,
-          "type": "string"
-        },
-        "offset": {
-          "default": 0,
-          "description": "Zero-based page offset.",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "provider": {
-          "description": "Exact provider filter; never starts or authorizes a provider.",
-          "minLength": 1,
-          "type": "string"
-        },
-        "query": {
-          "description": "Natural-language navigation query over leased capabilities.",
-          "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string",
-          "x-mcp-header": "Session-Ref"
-        }
-      },
-      "required": [
-        "session_ref"
-      ],
-      "type": "object"
-    },
-    "name": "find_capabilities"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "Call one exact capability within this Developer session. May run commands, change files or contact external services according to the capability schema. Long native commands use manage_execution and eligible long child MCP calls may use defer=true; both start once and return a Task or operation_ref so the caller remains usable. Long Chrome DevTools waits/evaluations are deferred automatically. Wrong or stale session_ref is rejected.",
+    "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
           "type": "object"
         },
-        "defer": {
-          "description": "For an eligible child MCP capability, start exactly once and return immediately with an operation handle instead of holding this request open. Long browser wait/evaluation calls may be deferred automatically even when omitted.",
-          "type": "boolean"
-        },
-        "session_ref": {
-          "minLength": 1,
+        "lease": {
           "type": "string",
-          "x-mcp-header": "Session-Ref"
+          "x-mcp-header": "Lease"
         },
         "tool": {
-          "minLength": 1,
           "type": "string"
         }
       },
       "required": [
-        "session_ref",
+        "lease",
         "tool",
         "arguments"
       ],
       "type": "object"
     },
-    "name": "call_session_tool"
+    "name": "invoke"
   },
   {
     "annotations": {
@@ -1651,97 +1407,16 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Change only this session repository execution environment on explicit owner request. Set owner_requested=true only when the owner asked. target.kind=machine_default inherits the machine default; native uses the host-native shell/tooling (PowerShell/native tools on Windows, native Linux shell/tooling on Linux); wsl is a Windows-host capability and requires an exact installed WSL2 distribution. Returns a replacement session_ref after transition. Existing durable jobs keep their captured environment and are never restarted.",
+    "description": "Close a lease. After any in-flight invocation finishes, remove the lease and drop its runtime.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "owner_requested": {
-          "const": true,
-          "type": "boolean"
-        },
-        "session_ref": {
-          "minLength": 1,
+        "lease": {
           "type": "string",
-          "x-mcp-header": "Session-Ref"
+          "x-mcp-header": "Lease"
         },
-        "target": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "machine_default"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "native"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "distribution": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "kind": {
-                  "enum": [
-                    "wsl"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "distribution"
-              ],
-              "type": "object"
-            }
-          ],
-          "type": "object"
-        }
-      },
-      "required": [
-        "session_ref",
-        "owner_requested",
-        "target"
-      ],
-      "type": "object"
-    },
-    "name": "set_execution_environment"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "End this Developer work session. This does not cancel independently running durable jobs. outcome is an explicit owner/model report, not proof of completion. Other conversations retain their own session context.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
         "outcome": {
-          "description": "Explicit agent-reported work outcome. Omit when only ending a session; ending alone does not prove task completion.",
+          "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
           "enum": [
             "completed",
             "completed_open",
@@ -1750,27 +1425,21 @@ export const PUBLIC_TOOLS = [
             "failed"
           ],
           "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string",
-          "x-mcp-header": "Session-Ref"
         }
       },
       "required": [
-        "session_ref"
+        "lease"
       ],
       "type": "object"
     },
-    "name": "end_session",
+    "name": "close_repository",
     "outputSchema": {
       "anyOf": [
         {
           "additionalProperties": false,
           "properties": {
             "closed": {
-              "const": true,
-              "type": "boolean"
+              "const": true
             }
           },
           "required": [
@@ -2953,297 +2622,110 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Start a titled Developer work session on a registered project. Name the Runner on the public Edge. Reuse an existing session only by supplying its exact session_ref. Repository runtime/leases stay internal. Returns the effective execution environment, semantic capability directory, and a compact revisioned continuity bootstrap reconstructed from current Shrimp/runtime/job authorities plus Activity checkpoint hints. Raw history is not injected eagerly; use read_continuity only when the returned cursor says more checkpoint evidence exists. Optional providers must not prevent starting work.",
+    "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "project": {
-          "minLength": 1,
+        "repository": {
           "type": "string"
         },
         "runner": {
           "minLength": 1,
           "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
           "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "title": {
-          "minLength": 1,
-          "type": "string"
         }
       },
       "required": [
-        "project"
+        "repository"
       ],
       "type": "object"
     },
-    "name": "start_session",
+    "name": "open_repository",
     "outputSchema": {
       "anyOf": [
         {
           "additionalProperties": false,
           "properties": {
-            "activity_session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "activity_warning": {
-              "type": "string"
-            },
-            "capability_directory": {
-              "additionalProperties": false,
-              "properties": {
-                "cards": {
-                  "description": "Compact semantic provider directory. Cards expose only selection state and a natural-language find_capabilities query; provider schemas remain lazy and authoritative through exact discovery.",
-                  "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "name": {
-                        "enum": [
-                          "browser",
-                          "code_graph",
-                          "tasks",
-                          "language_intelligence"
-                        ],
-                        "type": "string"
-                      },
-                      "query": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "state": {
-                        "enum": [
-                          "disabled",
-                          "not_started",
-                          "starting",
-                          "ready",
-                          "unavailable"
-                        ],
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "name",
-                      "state",
-                      "query"
-                    ],
-                    "type": "object"
-                  },
-                  "maxItems": 4,
-                  "type": "array"
-                },
-                "catalog_revision": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "discovery_tool": {
-                  "const": "find_capabilities"
-                },
-                "invoke_tool": {
-                  "const": "call_session_tool"
-                },
-                "mcp_tools": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "native_tools": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "operation_tool": {
-                  "const": "manage_operation"
-                },
-                "resume_tool": {
-                  "const": "read_continuity"
-                },
-                "skills": {
-                  "minimum": 0,
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "catalog_revision",
-                "discovery_tool",
-                "invoke_tool",
-                "operation_tool",
-                "resume_tool",
-                "cards",
-                "native_tools",
-                "mcp_tools",
-                "skills"
-              ],
-              "type": "object"
-            },
-            "continuity": {
-              "additionalProperties": false,
-              "properties": {
-                "artifact_refs": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "bootstrap_revision": {
-                  "minLength": 64,
-                  "type": "string"
-                },
-                "checkpoint_state": {
-                  "enum": [
-                    "fresh",
-                    "stale",
-                    "missing"
-                  ],
-                  "type": "string"
-                },
-                "completed_milestones": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "constraints": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "current_task": {
-                  "type": "object"
-                },
-                "cursor": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "decisions": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "do_not_repeat": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "next_action": {
-                  "type": "string"
-                },
-                "objective": {
-                  "type": "string"
-                },
-                "operations": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "running_jobs": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "suppressed": {
-                  "type": "boolean"
-                },
-                "unresolved_items": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "suppressed",
-                "bootstrap_revision",
-                "next_action"
-              ],
-              "type": "object"
-            },
-            "execution_environment": {
-              "oneOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "kind": {
-                      "enum": [
-                        "native"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "kind"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "distribution": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "kind": {
-                      "enum": [
-                        "wsl"
-                      ],
-                      "type": "string"
-                    },
-                    "repository": {
-                      "minLength": 1,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "distribution",
-                    "repository"
-                  ],
-                  "type": "object"
-                }
-              ],
-              "type": "object"
-            },
-            "execution_label": {
-              "minLength": 1,
-              "type": "string"
-            },
             "instructions": {
               "type": "string"
             },
+            "lease": {
+              "type": "string"
+            },
             "project": {
-              "minLength": 1,
               "type": "string"
             },
             "repository": {
-              "minLength": 1,
               "type": "string"
             },
-            "session_ref": {
-              "minLength": 1,
-              "type": "string"
+            "skills": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
-            "title": {
-              "minLength": 1,
-              "type": "string"
+            "tools": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "_meta": {
+                    "type": "object"
+                  },
+                  "annotations": {
+                    "type": "object"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "icons": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "inputSchema": {
+                    "type": "object"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "outputSchema": {
+                    "type": "object"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description",
+                  "inputSchema"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             }
           },
           "required": [
-            "session_ref",
-            "activity_session_id",
-            "capability_directory",
-            "continuity",
-            "title",
-            "project",
+            "lease",
             "repository",
-            "execution_environment",
-            "execution_label",
-            "instructions"
+            "project",
+            "instructions",
+            "skills",
+            "tools"
           ],
           "type": "object"
         },
@@ -3395,86 +2877,29 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Find tools and Skills for this Developer session. Search with query, then use name for the exact authoritative schema before calling it. Discovery never starts execution or authorizes a provider.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "limit": {
-          "default": 10,
-          "description": "Page size; default 10, maximum 50.",
-          "maximum": 50,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "name": {
-          "description": "Exact leased capability name; tool returns descriptor, Skill returns load instruction.",
-          "minLength": 1,
-          "type": "string"
-        },
-        "offset": {
-          "default": 0,
-          "description": "Zero-based page offset.",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "provider": {
-          "description": "Exact provider filter; never starts or authorizes a provider.",
-          "minLength": 1,
-          "type": "string"
-        },
-        "query": {
-          "description": "Natural-language navigation query over leased capabilities.",
-          "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string",
-          "x-mcp-header": "Session-Ref"
-        }
-      },
-      "required": [
-        "session_ref"
-      ],
-      "type": "object"
-    },
-    "name": "find_capabilities"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "Call one exact capability within this Developer session. May run commands, change files or contact external services according to the capability schema. Long native commands use manage_execution and eligible long child MCP calls may use defer=true; both start once and return a Task or operation_ref so the caller remains usable. Long Chrome DevTools waits/evaluations are deferred automatically. Wrong or stale session_ref is rejected.",
+    "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
           "type": "object"
         },
-        "defer": {
-          "description": "For an eligible child MCP capability, start exactly once and return immediately with an operation handle instead of holding this request open. Long browser wait/evaluation calls may be deferred automatically even when omitted.",
-          "type": "boolean"
-        },
-        "session_ref": {
-          "minLength": 1,
+        "lease": {
           "type": "string",
-          "x-mcp-header": "Session-Ref"
+          "x-mcp-header": "Lease"
         },
         "tool": {
-          "minLength": 1,
           "type": "string"
         }
       },
       "required": [
-        "session_ref",
+        "lease",
         "tool",
         "arguments"
       ],
       "type": "object"
     },
-    "name": "call_session_tool"
+    "name": "invoke"
   },
   {
     "annotations": {
@@ -3483,97 +2908,16 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Change only this session repository execution environment on explicit owner request. Set owner_requested=true only when the owner asked. target.kind=machine_default inherits the machine default; native uses the host-native shell/tooling (PowerShell/native tools on Windows, native Linux shell/tooling on Linux); wsl is a Windows-host capability and requires an exact installed WSL2 distribution. Returns a replacement session_ref after transition. Existing durable jobs keep their captured environment and are never restarted.",
+    "description": "Close a lease. After any in-flight invocation finishes, remove the lease and drop its runtime.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "owner_requested": {
-          "const": true,
-          "type": "boolean"
-        },
-        "session_ref": {
-          "minLength": 1,
+        "lease": {
           "type": "string",
-          "x-mcp-header": "Session-Ref"
+          "x-mcp-header": "Lease"
         },
-        "target": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "machine_default"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "native"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "distribution": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "kind": {
-                  "enum": [
-                    "wsl"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "distribution"
-              ],
-              "type": "object"
-            }
-          ],
-          "type": "object"
-        }
-      },
-      "required": [
-        "session_ref",
-        "owner_requested",
-        "target"
-      ],
-      "type": "object"
-    },
-    "name": "set_execution_environment"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "End this Developer work session. This does not cancel independently running durable jobs. outcome is an explicit owner/model report, not proof of completion. Other conversations retain their own session context.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
         "outcome": {
-          "description": "Explicit agent-reported work outcome. Omit when only ending a session; ending alone does not prove task completion.",
+          "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
           "enum": [
             "completed",
             "completed_open",
@@ -3582,27 +2926,21 @@ export const EDGE_PUBLIC_TOOLS = [
             "failed"
           ],
           "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string",
-          "x-mcp-header": "Session-Ref"
         }
       },
       "required": [
-        "session_ref"
+        "lease"
       ],
       "type": "object"
     },
-    "name": "end_session",
+    "name": "close_repository",
     "outputSchema": {
       "anyOf": [
         {
           "additionalProperties": false,
           "properties": {
             "closed": {
-              "const": true,
-              "type": "boolean"
+              "const": true
             }
           },
           "required": [
@@ -3652,31 +2990,15 @@ export const EDGE_PUBLIC_TOOLS = [
   }
 ] as const;
 
-export interface CallSessionToolInput {
-  "arguments": JsonObject;
-  "defer"?: boolean;
-  "session_ref": string;
-  "tool": string;
+export type CloseRepositoryInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
+
+export interface CloseRepositoryInput {
+  "lease": string;
+  "outcome"?: CloseRepositoryInputOutcome;
 }
 
-export type EndSessionInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
-
-export interface EndSessionInput {
-  "outcome"?: EndSessionInputOutcome;
-  "session_ref": string;
-}
-
-export interface EndSessionOutput {
+export interface CloseRepositoryOutput {
   "closed": true;
-}
-
-export interface FindCapabilitiesInput {
-  "limit"?: number;
-  "name"?: string;
-  "offset"?: number;
-  "provider"?: string;
-  "query"?: string;
-  "session_ref": string;
 }
 
 export interface GetLogsInput {
@@ -3689,6 +3011,12 @@ export interface GetLogsOutput {
   "connections": Array<JsonObject>;
   "tunnel": JsonObject;
   "worker_events": Array<JsonObject>;
+}
+
+export interface InvokeInput {
+  "arguments": JsonObject;
+  "lease": string;
+  "tool": string;
 }
 
 export type ManageProjectsInputListAction = "list";
@@ -4037,142 +3365,6 @@ export interface ManageRunnersOutputRunnerDiagnosis {
 export type ManageRunnersOutput =
   | ManageRunnersOutputVariant1
   | ManageRunnersOutputRunnerDiagnosis;
-
-export type SetExecutionEnvironmentInputTargetVariant1Kind = "machine_default";
-
-export interface SetExecutionEnvironmentInputTargetVariant1 {
-  "kind": SetExecutionEnvironmentInputTargetVariant1Kind;
-}
-
-export type SetExecutionEnvironmentInputTargetVariant2Kind = "native";
-
-export interface SetExecutionEnvironmentInputTargetVariant2 {
-  "kind": SetExecutionEnvironmentInputTargetVariant2Kind;
-}
-
-export type SetExecutionEnvironmentInputTargetVariant3Kind = "wsl";
-
-export interface SetExecutionEnvironmentInputTargetVariant3 {
-  "distribution": string;
-  "kind": SetExecutionEnvironmentInputTargetVariant3Kind;
-}
-
-export type SetExecutionEnvironmentInputTarget =
-  | SetExecutionEnvironmentInputTargetVariant1
-  | SetExecutionEnvironmentInputTargetVariant2
-  | SetExecutionEnvironmentInputTargetVariant3;
-
-export interface SetExecutionEnvironmentInput {
-  "owner_requested": true;
-  "session_ref": string;
-  "target": SetExecutionEnvironmentInputTarget;
-}
-
-export interface StartSessionInput {
-  "project": string;
-  "runner"?: string;
-  "session_ref"?: string;
-  "title"?: string;
-}
-
-export type StartSessionOutputCapabilityDirectoryCardsItemName = "browser" | "code_graph" | "tasks" | "language_intelligence";
-
-export type StartSessionOutputCapabilityDirectoryCardsItemState = "disabled" | "not_started" | "starting" | "ready" | "unavailable";
-
-export interface StartSessionOutputCapabilityDirectoryCardsItem {
-  "name": StartSessionOutputCapabilityDirectoryCardsItemName;
-  "query": string;
-  "state": StartSessionOutputCapabilityDirectoryCardsItemState;
-}
-
-export type StartSessionOutputCapabilityDirectoryDiscoveryTool = "find_capabilities";
-
-export type StartSessionOutputCapabilityDirectoryInvokeTool = "call_session_tool";
-
-export type StartSessionOutputCapabilityDirectoryOperationTool = "manage_operation";
-
-export type StartSessionOutputCapabilityDirectoryResumeTool = "read_continuity";
-
-export interface StartSessionOutputCapabilityDirectory {
-  "cards": Array<StartSessionOutputCapabilityDirectoryCardsItem>;
-  "catalog_revision": string;
-  "discovery_tool": StartSessionOutputCapabilityDirectoryDiscoveryTool;
-  "invoke_tool": StartSessionOutputCapabilityDirectoryInvokeTool;
-  "mcp_tools": number;
-  "native_tools": number;
-  "operation_tool": StartSessionOutputCapabilityDirectoryOperationTool;
-  "resume_tool": StartSessionOutputCapabilityDirectoryResumeTool;
-  "skills": number;
-}
-
-export type StartSessionOutputContinuityCheckpointState = "fresh" | "stale" | "missing";
-
-export interface StartSessionOutputContinuity {
-  "artifact_refs"?: Array<JsonObject>;
-  "bootstrap_revision": string;
-  "checkpoint_state"?: StartSessionOutputContinuityCheckpointState;
-  "completed_milestones"?: Array<string>;
-  "constraints"?: Array<string>;
-  "current_task"?: JsonObject;
-  "cursor"?: string;
-  "decisions"?: Array<string>;
-  "do_not_repeat"?: Array<string>;
-  "next_action": string;
-  "objective"?: string;
-  "operations"?: Array<JsonObject>;
-  "running_jobs"?: Array<JsonObject>;
-  "suppressed": boolean;
-  "unresolved_items"?: Array<string>;
-}
-
-export type StartSessionOutputExecutionEnvironmentVariant1Kind = "native";
-
-export interface StartSessionOutputExecutionEnvironmentVariant1 {
-  "kind": StartSessionOutputExecutionEnvironmentVariant1Kind;
-}
-
-export type StartSessionOutputExecutionEnvironmentVariant2Kind = "wsl";
-
-export interface StartSessionOutputExecutionEnvironmentVariant2 {
-  "distribution": string;
-  "kind": StartSessionOutputExecutionEnvironmentVariant2Kind;
-  "repository": string;
-}
-
-export type StartSessionOutputExecutionEnvironment =
-  | StartSessionOutputExecutionEnvironmentVariant1
-  | StartSessionOutputExecutionEnvironmentVariant2;
-
-export interface StartSessionOutput {
-  "activity_session_id": string;
-  "activity_warning"?: string;
-  "capability_directory": StartSessionOutputCapabilityDirectory;
-  "continuity": StartSessionOutputContinuity;
-  "execution_environment": StartSessionOutputExecutionEnvironment;
-  "execution_label": string;
-  "instructions": string;
-  "project": string;
-  "repository": string;
-  "session_ref": string;
-  "title": string;
-}
-
-export type CloseRepositoryInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
-
-export interface CloseRepositoryInput {
-  "lease": string;
-  "outcome"?: CloseRepositoryInputOutcome;
-}
-
-export interface CloseRepositoryOutput {
-  "closed": true;
-}
-
-export interface InvokeInput {
-  "arguments": JsonObject;
-  "lease": string;
-  "tool": string;
-}
 
 export interface OpenRepositoryInput {
   "repository": string;
@@ -4823,7 +4015,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "20.5.3";
+export type VersionResponseReleaseVersion = "7.0.0";
 
 export interface VersionResponse {
   "contract_sha256": string;

@@ -262,8 +262,14 @@ pub(crate) fn continuity(config_dir: &Path, project: &str) -> Result<Value> {
                     .is_none_or(|id| !current_dependencies.contains(id))
             })
             .collect::<Vec<_>>();
-        recent.sort_by_key(|task| std::cmp::Reverse(task["updatedAt"].as_str().unwrap_or_default()));
-        completed.extend(recent.into_iter().take(6 - completed.len()).map(task_projection));
+        recent
+            .sort_by_key(|task| std::cmp::Reverse(task["updatedAt"].as_str().unwrap_or_default()));
+        completed.extend(
+            recent
+                .into_iter()
+                .take(6 - completed.len())
+                .map(task_projection),
+        );
     }
 
     let ready = tasks
@@ -463,25 +469,32 @@ mod tests {
         let value = continuity(&root, "test").unwrap();
         assert_eq!(value["current_task"]["id"], "current");
         assert_eq!(value["current_task"]["name"], "Current continuity slice");
-        assert_eq!(value["objective"], "Restore the current objective from Shrimp.");
+        assert_eq!(
+            value["objective"],
+            "Restore the current objective from Shrimp."
+        );
         assert_eq!(value["completed_tasks"][0]["id"], "done");
         assert_eq!(value["constraints"][0], "Preserve the dirty worktree.");
         assert_eq!(
             value["decisions"][0],
             "Activity is history; Shrimp owns task state."
         );
-        assert!(value["do_not_repeat"][0]
-            .as_str()
-            .unwrap()
-            .contains("already completed"));
+        assert!(
+            value["do_not_repeat"][0]
+                .as_str()
+                .unwrap()
+                .contains("already completed")
+        );
         assert_eq!(
             value["unresolved_items"][0],
             "Prove bootstrap and pagination."
         );
-        assert!(value["next_action"]
-            .as_str()
-            .unwrap()
-            .contains("Current continuity slice"));
+        assert!(
+            value["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("Current continuity slice")
+        );
         assert!(value["ready_tasks"].as_array().unwrap().is_empty());
         assert_eq!(value["plan_revision"].as_str().unwrap().len(), 64);
         fs::remove_dir_all(root).unwrap();

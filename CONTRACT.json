@@ -67,7 +67,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "20.5.3",
+    "serverVersion": "7.0.0",
     "skillsCliVersion": "1.5.22",
     "termuxCloudflaredVersion": "2026.8.0 (reviewed Termux package; platform-native exception)"
   },
@@ -3249,7 +3249,7 @@
       "MCP-Protocol-Version": "every POST",
       "Mcp-Method": "every POST",
       "Mcp-Name": "every tools/call",
-      "Mcp-Param-Session-Ref": "find_capabilities, call_session_tool, set_execution_environment and end_session; produced by x-mcp-header: Session-Ref"
+      "Mcp-Param-Lease": "invoke and close_repository, produced by x-mcp-header: Lease"
     },
     "responseMode": "MCP tool calls use the rmcp request/response transport. Developer adds no parallel WebSocket/session transport.",
     "resultMeta": "Every successful Edge- and Runner-produced response MUST stamp _meta[io.modelcontextprotocol/serverInfo] with name repository-runtime and version equal to constants.serverVersion. This product-level determinism requirement is display/debug metadata only.",
@@ -3417,200 +3417,202 @@
     "type": "object"
   },
   "publicTools": {
-    "call_session_tool": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": true
+    "manage_runners": {
+      "actionRules": {
+        "diagnose_runner": "runner is required and must be a registered slug. Edge reads official Cloudflare Tunnel state, performs exactly one authenticated MCP server/discover probe, and returns transport/protocol health with an explicit generic failure layer. No retry, repair, health registry or Runner state is created.",
+        "list": "Return registered RUNNERS entries as slug+origin; no Runner hop, Control state, database, or Cloudflare REST call."
       },
-      "description": "Call one exact capability within this Developer session. May run commands, change files or contact external services according to the capability schema. Long native commands use manage_execution and eligible long child MCP calls may use defer=true; both start once and return a Task or operation_ref so the caller remains usable. Long Chrome DevTools waits/evaluations are deferred automatically. Wrong or stale session_ref is rejected.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "arguments": {
-            "type": "object"
-          },
-          "defer": {
-            "description": "For an eligible child MCP capability, start exactly once and return immediately with an operation handle instead of holding this request open. Long browser wait/evaluation calls may be deferred automatically even when omitted.",
-            "type": "boolean"
-          },
-          "session_ref": {
-            "minLength": 1,
-            "type": "string",
-            "x-mcp-header": "Session-Ref"
-          },
-          "tool": {
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "session_ref",
-          "tool",
-          "arguments"
-        ],
-        "type": "object"
-      }
-    },
-    "end_session": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "description": "End this Developer work session. This does not cancel independently running durable jobs. outcome is an explicit owner/model report, not proof of completion. Other conversations retain their own session context.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "outcome": {
-            "description": "Explicit agent-reported work outcome. Omit when only ending a session; ending alone does not prove task completion.",
-            "enum": [
-              "completed",
-              "completed_open",
-              "cancelled",
-              "interrupted",
-              "failed"
-            ],
-            "type": "string"
-          },
-          "session_ref": {
-            "minLength": 1,
-            "type": "string",
-            "x-mcp-header": "Session-Ref"
-          }
-        },
-        "required": [
-          "session_ref"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "closed": {
-            "const": true,
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "closed"
-        ],
-        "type": "object"
-      }
-    },
-    "find_capabilities": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "description": "Find tools and Skills for this Developer session. Search with query, then use name for the exact authoritative schema before calling it. Discovery never starts execution or authorizes a provider.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "limit": {
-            "default": 10,
-            "description": "Page size; default 10, maximum 50.",
-            "maximum": 50,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "name": {
-            "description": "Exact leased capability name; tool returns descriptor, Skill returns load instruction.",
-            "minLength": 1,
-            "type": "string"
-          },
-          "offset": {
-            "default": 0,
-            "description": "Zero-based page offset.",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "provider": {
-            "description": "Exact provider filter; never starts or authorizes a provider.",
-            "minLength": 1,
-            "type": "string"
-          },
-          "query": {
-            "description": "Natural-language navigation query over leased capabilities.",
-            "type": "string"
-          },
-          "session_ref": {
-            "minLength": 1,
-            "type": "string",
-            "x-mcp-header": "Session-Ref"
-          }
-        },
-        "required": [
-          "session_ref"
-        ],
-        "type": "object"
-      }
-    },
-    "get_logs": {
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "cloudflareHistoryOnly": true,
-      "description": "Read Cloudflare-owned Worker telemetry and current Tunnel state for an explicitly selected Runner. Public Edge requires runner; managed /r/<slug> derives it from the path. lookback_ms and limit are optional caller-selected Cloudflare query controls; omission adds no Developer time window or result ceiling.",
-      "failureRule": "Any Edge observability secret/API failure returns deterministic ObservabilityUnavailable. Public/managed get_logs performs no Runner hop, retry or stale fallback.",
+      "description": "List setup-owned registered Runners or diagnose one Runner from the stateless Edge. This tool never selects a global active Runner and never mutates routing state.",
+      "edgeOnly": true,
       "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "limit": {
-            "description": "Optional caller-selected Cloudflare event limit. When omitted Developer sends no limit; Cloudflare's documented API behavior remains authoritative.",
-            "minimum": 1,
-            "type": "integer"
-          },
-          "lookback_ms": {
-            "description": "Optional caller-selected Cloudflare telemetry lookback window. When omitted Developer queries from Unix epoch to now, subject only to Cloudflare retention.",
-            "minimum": 1,
-            "type": "integer"
-          },
-          "runner": {
-            "minLength": 1,
-            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "connections": {
-            "description": "Sanitized current Cloudflare Tunnel client diagnostics returned from the official dedicated connections API; client/session identifiers and IP details are omitted.",
-            "items": {
-              "type": "object"
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list"
+              }
             },
-            "type": "array"
-          },
-          "tunnel": {
-            "description": "Sanitized current Cloudflare Tunnel diagnostics returned from the official Get Tunnel API; embedded client/session identifiers and IP details are omitted.",
+            "required": [
+              "action"
+            ],
             "type": "object"
           },
-          "worker_events": {
-            "description": "One sanitized diagnostic object per Cloudflare Worker invocation, grouped by Cloudflare request ID and combining the custom MCP route log with the official invocation outcome/timing event when both exist. Raw headers, Access assertions, client/session identifiers, IP details, and request query strings are never model-visible.",
-            "items": {
-              "type": "object"
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "diagnose_runner"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "action",
+              "runner"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "worker_events",
-          "tunnel",
-          "connections"
         ],
         "type": "object"
       },
-      "routingRule": "No lease is required. Public Edge requires runner; managed /r/<slug> uses the path slug; no active/global Runner state exists."
+      "outputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "runners": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "origin": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "slug": {
+                      "minLength": 1,
+                      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "slug",
+                    "origin"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "runners"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "connections": {
+                "description": "Sanitized current Cloudflare Tunnel client diagnostics; client/session identifiers and IP details are omitted.",
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "failure_layer": {
+                "enum": [
+                  "none",
+                  "transport",
+                  "runner_process"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "const": "runner_diagnosis"
+              },
+              "probe": {
+                "additionalProperties": false,
+                "properties": {
+                  "cause": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "http_status": {
+                    "anyOf": [
+                      {
+                        "maximum": 599,
+                        "minimum": 100,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "ok",
+                  "http_status",
+                  "cause"
+                ],
+                "type": "object"
+              },
+              "reachable": {
+                "type": "boolean"
+              },
+              "recovery_commands": {
+                "additionalProperties": false,
+                "properties": {
+                  "linux_systemd": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "termux": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "termux",
+                  "linux_systemd"
+                ],
+                "type": "object"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "type": "string"
+              },
+              "summary": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "tunnel": {
+                "description": "Sanitized current Cloudflare Tunnel diagnostics for this Runner; embedded client/session identifiers and IP details are omitted.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "kind",
+              "runner",
+              "summary",
+              "reachable",
+              "probe",
+              "tunnel",
+              "connections",
+              "recovery_commands",
+              "failure_layer"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "routingRule": "Edge only. list reads RUNNERS only. diagnose_runner uses Cloudflare diagnostics plus one read-only MCP server/discover Runner probe. There is no set_active action or shared active Runner."
     },
     "manage_projects": {
       "actionRules": {
@@ -4482,582 +4484,260 @@
       },
       "routingRule": "Public Edge requires runner and removes it before forwarding. Managed Runner path derives runner from /r/<slug>. No global active Runner exists."
     },
-    "manage_runners": {
-      "actionRules": {
-        "diagnose_runner": "runner is required and must be a registered slug. Edge reads official Cloudflare Tunnel state, performs exactly one authenticated MCP server/discover probe, and returns transport/protocol health with an explicit generic failure layer. No retry, repair, health registry or Runner state is created.",
-        "list": "Return registered RUNNERS entries as slug+origin; no Runner hop, Control state, database, or Cloudflare REST call."
-      },
+    "open_repository": {
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": false
       },
-      "description": "List setup-owned registered Runners or diagnose one Runner from the stateless Edge. This tool never selects a global active Runner and never mutates routing state.",
-      "edgeOnly": true,
-      "inputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "list"
-              }
-            },
-            "required": [
-              "action"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "diagnose_runner"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "runner"
-            ],
-            "type": "object"
-          }
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "runners": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "origin": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "slug": {
-                      "minLength": 1,
-                      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "slug",
-                    "origin"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "runners"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "connections": {
-                "description": "Sanitized current Cloudflare Tunnel client diagnostics; client/session identifiers and IP details are omitted.",
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "failure_layer": {
-                "enum": [
-                  "none",
-                  "transport",
-                  "runner_process"
-                ],
-                "type": "string"
-              },
-              "kind": {
-                "const": "runner_diagnosis"
-              },
-              "probe": {
-                "additionalProperties": false,
-                "properties": {
-                  "cause": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "http_status": {
-                    "anyOf": [
-                      {
-                        "maximum": 599,
-                        "minimum": 100,
-                        "type": "integer"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "ok": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "ok",
-                  "http_status",
-                  "cause"
-                ],
-                "type": "object"
-              },
-              "reachable": {
-                "type": "boolean"
-              },
-              "recovery_commands": {
-                "additionalProperties": false,
-                "properties": {
-                  "linux_systemd": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "termux": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "required": [
-                  "termux",
-                  "linux_systemd"
-                ],
-                "type": "object"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-                "type": "string"
-              },
-              "summary": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "tunnel": {
-                "description": "Sanitized current Cloudflare Tunnel diagnostics for this Runner; embedded client/session identifiers and IP details are omitted.",
-                "type": "object"
-              }
-            },
-            "required": [
-              "kind",
-              "runner",
-              "summary",
-              "reachable",
-              "probe",
-              "tunnel",
-              "connections",
-              "recovery_commands",
-              "failure_layer"
-            ],
-            "type": "object"
-          }
-        ],
-        "type": "object"
-      },
-      "routingRule": "Edge only. list reads RUNNERS only. diagnose_runner uses Cloudflare diagnostics plus one read-only MCP server/discover Runner probe. There is no set_active action or shared active Runner."
-    },
-    "set_execution_environment": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "description": "Change only this session repository execution environment on explicit owner request. Set owner_requested=true only when the owner asked. target.kind=machine_default inherits the machine default; native uses the host-native shell/tooling (PowerShell/native tools on Windows, native Linux shell/tooling on Linux); wsl is a Windows-host capability and requires an exact installed WSL2 distribution. Returns a replacement session_ref after transition. Existing durable jobs keep their captured environment and are never restarted.",
+      "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "owner_requested": {
-            "const": true,
-            "type": "boolean"
-          },
-          "session_ref": {
-            "minLength": 1,
-            "type": "string",
-            "x-mcp-header": "Session-Ref"
-          },
-          "target": {
-            "oneOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "machine_default"
-                    ],
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "native"
-                    ],
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "distribution": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "kind": {
-                    "enum": [
-                      "wsl"
-                    ],
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind",
-                  "distribution"
-                ],
-                "type": "object"
-              }
-            ],
-            "type": "object"
-          }
-        },
-        "required": [
-          "session_ref",
-          "owner_requested",
-          "target"
-        ],
-        "type": "object"
-      }
-    },
-    "start_session": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "description": "Start a titled Developer work session on a registered project. Name the Runner on the public Edge. Reuse an existing session only by supplying its exact session_ref. Repository runtime/leases stay internal. Returns the effective execution environment, semantic capability directory, and a compact revisioned continuity bootstrap reconstructed from current Shrimp/runtime/job authorities plus Activity checkpoint hints. Raw history is not injected eagerly; use read_continuity only when the returned cursor says more checkpoint evidence exists. Optional providers must not prevent starting work.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "project": {
-            "minLength": 1,
+          "repository": {
             "type": "string"
           },
           "runner": {
             "minLength": 1,
             "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
             "type": "string"
-          },
-          "session_ref": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "title": {
-            "minLength": 1,
-            "type": "string"
           }
         },
         "required": [
-          "project"
+          "repository"
         ],
         "type": "object"
       },
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
-          "activity_session_id": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "activity_warning": {
-            "type": "string"
-          },
-          "capability_directory": {
-            "additionalProperties": false,
-            "properties": {
-              "catalog_revision": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "discovery_tool": {
-                "const": "find_capabilities"
-              },
-              "invoke_tool": {
-                "const": "call_session_tool"
-              },
-              "operation_tool": {
-                "const": "manage_operation"
-              },
-              "resume_tool": {
-                "const": "read_continuity"
-              },
-              "cards": {
-                "description": "Compact semantic provider directory. Cards expose only selection state and a natural-language find_capabilities query; provider schemas remain lazy and authoritative through exact discovery.",
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "name": {
-                      "enum": [
-                        "browser",
-                        "code_graph",
-                        "tasks",
-                        "language_intelligence"
-                      ],
-                      "type": "string"
-                    },
-                    "state": {
-                      "enum": [
-                        "disabled",
-                        "not_started",
-                        "starting",
-                        "ready",
-                        "unavailable"
-                      ],
-                      "type": "string"
-                    },
-                    "query": {
-                      "minLength": 1,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "name",
-                    "state",
-                    "query"
-                  ],
-                  "type": "object"
-                },
-                "maxItems": 4,
-                "type": "array"
-              },
-              "native_tools": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "mcp_tools": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "skills": {
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "catalog_revision",
-              "discovery_tool",
-              "invoke_tool",
-              "operation_tool",
-              "resume_tool",
-              "cards",
-              "native_tools",
-              "mcp_tools",
-              "skills"
-            ],
-            "type": "object"
-          },
-          "continuity": {
-            "additionalProperties": false,
-            "properties": {
-              "suppressed": {
-                "type": "boolean"
-              },
-              "bootstrap_revision": {
-                "minLength": 64,
-                "type": "string"
-              },
-              "objective": {
-                "type": "string"
-              },
-              "current_task": {
-                "type": "object"
-              },
-              "completed_milestones": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "constraints": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "decisions": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "do_not_repeat": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "unresolved_items": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "running_jobs": {
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "operations": {
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "artifact_refs": {
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "checkpoint_state": {
-                "enum": [
-                  "fresh",
-                  "stale",
-                  "missing"
-                ],
-                "type": "string"
-              },
-              "next_action": {
-                "type": "string"
-              },
-              "cursor": {
-                "minLength": 1,
-                "type": "string"
-              }
-            },
-            "required": [
-              "suppressed",
-              "bootstrap_revision",
-              "next_action"
-            ],
-            "type": "object"
-          },
-          "execution_environment": {
-            "oneOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "native"
-                    ],
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "distribution": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "kind": {
-                    "enum": [
-                      "wsl"
-                    ],
-                    "type": "string"
-                  },
-                  "repository": {
-                    "minLength": 1,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "kind",
-                  "distribution",
-                  "repository"
-                ],
-                "type": "object"
-              }
-            ],
-            "type": "object"
-          },
-          "execution_label": {
-            "minLength": 1,
-            "type": "string"
-          },
           "instructions": {
             "type": "string"
           },
+          "lease": {
+            "type": "string"
+          },
           "project": {
-            "minLength": 1,
             "type": "string"
           },
           "repository": {
-            "minLength": 1,
             "type": "string"
           },
-          "session_ref": {
-            "minLength": 1,
-            "type": "string"
+          "skills": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "description"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
-          "title": {
+          "tools": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "_meta": {
+                  "type": "object"
+                },
+                "annotations": {
+                  "type": "object"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "icons": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "inputSchema": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "outputSchema": {
+                  "type": "object"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "description",
+                "inputSchema"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lease",
+          "repository",
+          "project",
+          "instructions",
+          "skills",
+          "tools"
+        ],
+        "type": "object"
+      },
+      "resultSemantics": {
+        "instructions": "Lease-specific delta only. Stable workflow/discovery policy belongs to server instructions and engineering authority, not repeated per open.",
+        "readiness": "Do not serialize mutable provider/readiness state as current truth from the immutable Runtime snapshot. Current mutable readiness is queried through dedicated status/readiness tools when needed.",
+        "skills": "Do not eagerly embed optional Skill bodies or summaries; enabled Skill discovery remains on-demand through discover_tools/load_skill.",
+        "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
+      },
+      "routingRule": "Public Edge requires runner; returned lease begins with that Runner slug and all later lease-bound tools route from the lease. Managed /r/<slug> calls derive the Runner from the path."
+    },
+    "get_logs": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "cloudflareHistoryOnly": true,
+      "description": "Read Cloudflare-owned Worker telemetry and current Tunnel state for an explicitly selected Runner. Public Edge requires runner; managed /r/<slug> derives it from the path. lookback_ms and limit are optional caller-selected Cloudflare query controls; omission adds no Developer time window or result ceiling.",
+      "failureRule": "Any Edge observability secret/API failure returns deterministic ObservabilityUnavailable. Public/managed get_logs performs no Runner hop, retry or stale fallback.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Optional caller-selected Cloudflare event limit. When omitted Developer sends no limit; Cloudflare's documented API behavior remains authoritative.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lookback_ms": {
+            "description": "Optional caller-selected Cloudflare telemetry lookback window. When omitted Developer queries from Unix epoch to now, subject only to Cloudflare retention.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "runner": {
             "minLength": 1,
+            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "connections": {
+            "description": "Sanitized current Cloudflare Tunnel client diagnostics returned from the official dedicated connections API; client/session identifiers and IP details are omitted.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tunnel": {
+            "description": "Sanitized current Cloudflare Tunnel diagnostics returned from the official Get Tunnel API; embedded client/session identifiers and IP details are omitted.",
+            "type": "object"
+          },
+          "worker_events": {
+            "description": "One sanitized diagnostic object per Cloudflare Worker invocation, grouped by Cloudflare request ID and combining the custom MCP route log with the official invocation outcome/timing event when both exist. Raw headers, Access assertions, client/session identifiers, IP details, and request query strings are never model-visible.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "worker_events",
+          "tunnel",
+          "connections"
+        ],
+        "type": "object"
+      },
+      "routingRule": "No lease is required. Public Edge requires runner; managed /r/<slug> uses the path slug; no active/global Runner state exists."
+    },
+    "invoke": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
+      "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "type": "object"
+          },
+          "lease": {
+            "type": "string",
+            "x-mcp-header": "Lease"
+          },
+          "tool": {
             "type": "string"
           }
         },
         "required": [
-          "session_ref",
-          "activity_session_id",
-          "capability_directory",
-          "continuity",
-          "title",
-          "project",
-          "repository",
-          "execution_environment",
-          "execution_label",
-          "instructions"
+          "lease",
+          "tool",
+          "arguments"
+        ],
+        "type": "object"
+      },
+      "resultContract": "Return the called tool's MCP result without semantic rewriting: preserve content, structuredContent, and isError exactly as returned. When the caller opts into the MCP Tasks extension and the selected leased tool is manage_execution run, Developer may project that durable host job as the standards-native task result; tasks/get then projects the same authoritative host-job terminal result. Developer adds no agent-control, continuation, recovery, retry, or success guidance to tool results."
+    },
+    "close_repository": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Close a lease. After any in-flight invocation finishes, remove the lease and drop its runtime.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "lease": {
+            "type": "string",
+            "x-mcp-header": "Lease"
+          },
+          "outcome": {
+            "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
+            "enum": [
+              "completed",
+              "completed_open",
+              "cancelled",
+              "interrupted",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "closed": {
+            "const": true
+          }
+        },
+        "required": [
+          "closed"
         ],
         "type": "object"
       }
@@ -5561,7 +5241,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "20.5.3"
+          "version": "7.0.0"
         }
       },
       "cacheScope": "private",
@@ -5569,7 +5249,7 @@
         "tools": {},
         "events": {}
       },
-      "instructions": "Use manage_runners list only when the Runner is unknown and manage_projects list only when the project is unknown. start_session starts or continues one titled project session; keep session_ref and inspect its continuity before mutation. Use find_capabilities for discovery and exact authoritative schemas, then call_session_tool. Read more continuity only when a cursor is returned. Change execution environment only on explicit owner request. MUST use manage_execution run for long or indeterminate validation; shell timeout_secs is not a job boundary. Activity is work-history authority and Shrimp is task-state authority. end_session is optional and never cancels durable jobs. Diagnose on failure. Use required host-native Octofs view/text_editor/batch_edit/extract_lines for repository file work; native write/edit and Octofs shell/workdir are not available. Interactive terminal is PTY-only; normal commands stay with Developer shell/manage_execution. Repair missing/unhealthy Host file tools in Components before opening model work.",
+      "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before open_repository; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -5606,12 +5286,10 @@
     "edgeOrder": [
       "manage_runners",
       "manage_projects",
-      "start_session",
+      "open_repository",
       "get_logs",
-      "find_capabilities",
-      "call_session_tool",
-      "set_execution_environment",
-      "end_session"
+      "invoke",
+      "close_repository"
     ],
     "handledBy": {
       "localMcp": "Runner",
@@ -5622,17 +5300,15 @@
     "openAiDeferredLoading": "This repository serves MCP and does not construct OpenAI Responses or Agents requests. Host integrations that use the Responses API SHOULD configure the MCP server with defer_loading=true and tool_search where supported; Agents API MCP integrations should rely on their supported automatic MCP discovery/deferred loading. Keep tool definitions/order stable for prompt-cache reuse. This requirement is host-owned and must not be implemented here as unused OpenAI client configuration.",
     "order": [
       "manage_projects",
-      "start_session",
-      "find_capabilities",
-      "call_session_tool",
-      "set_execution_environment",
-      "end_session"
+      "open_repository",
+      "invoke",
+      "close_repository"
     ],
     "result": {
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "20.5.3"
+          "version": "7.0.0"
         }
       },
       "cacheScope": "private",
@@ -5647,7 +5323,7 @@
       "publicMcp": 0
     }
   },
-  "version": "20.5.3",
+  "version": "7.0.0",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -5664,7 +5340,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "20.5.3"
+          "const": "7.0.0"
         }
       },
       "required": [

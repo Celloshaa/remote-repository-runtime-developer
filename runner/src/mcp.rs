@@ -52,10 +52,18 @@ pub fn tool_error_result(
 }
 
 pub fn internal_tool_error(error: &anyhow::Error) -> JsonObject {
-    if let Some(failure) = error.chain().find_map(|cause| cause.downcast_ref::<crate::network::TransportFailure>()) {
+    if let Some(failure) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::network::TransportFailure>())
+    {
         let details = json!({"source":"runner.tools_call", "diagnostic":failure})
-            .as_object().cloned();
-        return tool_error_result(ToolErrorContentCode::InternalError, failure.message, details);
+            .as_object()
+            .cloned();
+        return tool_error_result(
+            ToolErrorContentCode::InternalError,
+            failure.message,
+            details,
+        );
     }
     let mut details = JsonObject::new();
     details.insert(

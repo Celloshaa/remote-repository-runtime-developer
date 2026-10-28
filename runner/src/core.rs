@@ -266,6 +266,6 @@ fn map_execution_failure(failure: runtime::ExecutionFailure) -> CoreFailure {
 mod tests {
     #[test]
     fn server_instructions_keep_discovery_guidance() {
-        assert!(super::server_instructions().contains("find_capabilities"));
+        assert!(super::server_instructions().contains("discover_tools"));
     }
 }

@@ -46,7 +46,7 @@ import type {
   ManageProjectsOutputRepositorySyncStatus,
   ManageProjectsOutputProjectListBrowser,
   ManageProjectsOutputProjectListProjectsItem,
-  StartSessionOutput,
+  OpenRepositoryOutput,
   OwnerCapabilitiesResponse,
   OwnerCapabilityMutationResponse,
 } from '../types/contract';
@@ -88,7 +88,7 @@ export interface AppState {
   githubCredentialConfigured: boolean;
   activeRepository: string | null;
   activeSessions: OwnerActiveSession[];
-  repository: StartSessionOutput | null;
+  repository: OpenRepositoryOutput | null;
   workspaceSyncStatus: ManageProjectsOutputRepositorySyncStatus | null;
   handoff: (Omit<HandoffResult, 'state'> & { state: HandoffResult['state'] | 'synchronizing' }) | null;
   capabilities: OwnerCapabilitiesResponse | null;
@@ -361,9 +361,9 @@ export function createAppStore() {
     setState({ busy: true, error: null, notice: null });
     let outcome: ToolOutcome<T>;
     try {
-      outcome = await callTool<T>(managedPath(slug), name, args, { sessionRef: lease });
+      outcome = await callTool<T>(managedPath(slug), name, args, { lease });
     } catch (cause) {
-      if (slug !== state.selectedRunner || (name === 'call_session_tool' && context !== state.workspacePath)) {
+      if (slug !== state.selectedRunner || (name === 'invoke' && context !== state.workspacePath)) {
         setState({ busy: false });
         return false;
       }
@@ -375,7 +375,7 @@ export function createAppStore() {
     }
 
     setState({ busy: false });
-    if (slug !== state.selectedRunner || (name === 'call_session_tool' && context !== state.workspacePath)) return false;
+    if (slug !== state.selectedRunner || (name === 'invoke' && context !== state.workspacePath)) return false;
     if (outcome.kind === 'ok') {
       apply(outcome.structured, outcome.content);
       return true;
@@ -398,14 +398,14 @@ export function createAppStore() {
     arguments_: JsonObject,
     apply: (structured: T | undefined, content: ContentBlock[]) => void,
   ): Promise<boolean> {
-    const lease = workspaceLease()?.session_ref;
+    const lease = workspaceLease()?.lease;
     if (!lease) {
       setState({ error: 'Open a workspace first.' });
       return false;
     }
     return request<T>(
-      'call_session_tool',
-      toArgs({ session_ref: lease, tool, arguments: arguments_ }),
+      'invoke',
+      toArgs({ lease, tool, arguments: arguments_ }),
       lease,
       apply,
     );
@@ -634,9 +634,9 @@ export function createAppStore() {
     );
   }
 
-  async function handoffTool<T>(runner: string, name: string, args: object, sessionRef?: string): Promise<T> {
+  async function handoffTool<T>(runner: string, name: string, args: object, lease?: string): Promise<T> {
     let outcome: ToolOutcome<T>;
-    try { outcome = await callTool<T>(managedPath(runner), name, toArgs(args), { sessionRef }); }
+    try { outcome = await callTool<T>(managedPath(runner), name, toArgs(args), { lease }); }
     catch (cause) {
       if (cause instanceof TypeError) throw new SourceUnavailable(`Runner ${runner} is unavailable.`);
       throw cause;
@@ -654,7 +654,7 @@ export function createAppStore() {
     if (!runner || !session) return;
     try {
       const status = await handoffTool<ManageProjectsOutputRepositorySyncStatus>(runner, 'manage_projects', { action: 'repository_sync_status', project: session.project });
-      if (state.repository?.session_ref === session.session_ref && state.selectedRunner === runner) setState({ workspaceSyncStatus: status });
+      if (state.repository?.lease === session.lease && state.selectedRunner === runner) setState({ workspaceSyncStatus: status });
     } catch { /* Missing evidence blocks source-unverified continuation; ordinary work remains available. */ }
   }
 
@@ -671,14 +671,14 @@ export function createAppStore() {
       handoffTool<ManageProjectsOutputRepositorySyncStatus>(runner, 'manage_projects', { action: 'repository_sync_status', ...selector });
     const result = await handoffWorkspace({ source, target, project: session.project, cachedIdentity: state.workspaceSyncStatus, allowSourceUnverified }, {
       inspect,
-      fetch: async (runner, project) => { await handoffTool(runner, 'manage_projects', { action: 'fetch_repository', project }); },
+      fetchRepository: async (runner, project) => { await handoffTool(runner, 'manage_projects', { action: 'fetch_repository', project }); },
       clone: (runner, github_repository) => handoffTool<{ project: string }>(runner, 'manage_projects', { action: 'clone_repository', github_repository }),
       pull: async (runner, project) => { await handoffTool(runner, 'manage_projects', { action: 'pull_repository', project }); },
       closeSource: async () => {
-        await handoffTool(source, 'end_session', { session_ref: session.session_ref }, session.session_ref);
+        await handoffTool(source, 'close_repository', { lease: session.lease }, session.lease);
         setState({ repository: null, activeRepository: null, workspaceSyncStatus: null });
       },
-      openTarget: (runner, project) => handoffTool<StartSessionOutput>(runner, 'start_session', { project }),
+      openTarget: (runner, repository) => handoffTool<OpenRepositoryOutput>(runner, 'open_repository', { repository }),
       progress: reason => setState({ handoff: { state: 'synchronizing', reason, sourceUnverified: allowSourceUnverified } }),
     });
     if (result.state === 'ready' && result.targetSession) {
@@ -699,9 +699,9 @@ export function createAppStore() {
       return;
     }
     navigate(destinationView, repository, true);
-    const opened = await request<StartSessionOutput>(
-      'start_session',
-      toArgs({ project: workspaceProject()?.name ?? repository }),
+    const opened = await request<OpenRepositoryOutput>(
+      'open_repository',
+      toArgs({ repository }),
       undefined,
       (structured) => {
         if (!structured) return;
@@ -709,7 +709,7 @@ export function createAppStore() {
         setState({
           repository: structured,
           activeRepository: structured.repository,
-          notice: `Work session started for ${structured.project}.`,
+          notice: `Repository lease opened for ${structured.project}.`,
         });
       },
     );
@@ -719,11 +719,11 @@ export function createAppStore() {
 
   async function closeRepository(): Promise<void> {
     if (state.handoff?.state === 'synchronizing') return;
-    const lease = state.repository?.session_ref;
+    const lease = state.repository?.lease;
     if (!lease) return;
     const closed = await request<{ closed: true }>(
-      'end_session',
-      toArgs({ session_ref: lease }),
+      'close_repository',
+      toArgs({ lease }),
       lease,
       () => undefined,
     );
@@ -731,7 +731,7 @@ export function createAppStore() {
     setState({
       repository: null,
       activeRepository: null,
-      notice: 'Work session ended.',
+      notice: 'Repository lease closed.',
     });
     setState({ learnings: null, executions: [], executionOutput: null });
     await listProjects();

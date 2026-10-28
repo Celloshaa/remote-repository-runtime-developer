@@ -1,9 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[path = "semantic_session.rs"]
-pub(crate) mod semantic_session;
-
 const MANAGED_EXECUTION_WAIT_MAX_SECS: u64 = 10;
 
 use anyhow::{Context, Result};
@@ -70,15 +67,6 @@ pub async fn dispatch_native(
     cancellation: &CancellationToken,
 ) -> Result<Outcome> {
     match call.name.as_str() {
-        "start_session" => semantic_session::start(runner, call, runner_slug, cancellation).await,
-        "find_capabilities" => semantic_session::find(runner, call, cancellation).await,
-        "call_session_tool" => {
-            semantic_session::call(runner, call, colab_offload_enabled, cancellation).await
-        }
-        "set_execution_environment" => {
-            semantic_session::set_environment(runner, call, runner_slug, cancellation).await
-        }
-        "end_session" => semantic_session::end(runner, call).await,
         MANAGE_PROJECTS => manage_projects(runner, call, cancellation).await,
         OPEN_REPOSITORY => open_repository(runner, call, runner_slug, cancellation).await,
         INVOKE => invoke(runner, call, colab_offload_enabled, cancellation).await,

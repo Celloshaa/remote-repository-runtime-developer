@@ -179,7 +179,8 @@ fn load(config: &Path) -> Result<Store> {
             if metadata.permissions().mode() & 0o077 != 0 {
                 bail!("MCP Events subscription state must be owner-only");
             }
-            let store: Store = serde_json::from_slice(&bytes).context("Invalid MCP Events state")?;
+            let store: Store =
+                serde_json::from_slice(&bytes).context("Invalid MCP Events state")?;
             if store.version != STORE_VERSION {
                 bail!("Unsupported MCP Events state version");
             }
@@ -206,10 +207,7 @@ fn save(config: &Path, store: &Store) -> Result<()> {
 fn supported_name(name: &str) -> bool {
     matches!(
         name,
-        "operation.completed"
-            | "operation.failed"
-            | "operation.input_required"
-            | "watch.triggered"
+        "operation.completed" | "operation.failed" | "operation.input_required" | "watch.triggered"
     )
 }
 fn operation_event(name: &str) -> bool {
@@ -270,7 +268,12 @@ fn canonical_json(value: &Value, output: &mut String) -> Result<()> {
     }
     Ok(())
 }
-fn subscription_id(owner_hash: &str, callback_url: &str, name: &str, arguments: &Value) -> Result<String> {
+fn subscription_id(
+    owner_hash: &str,
+    callback_url: &str,
+    name: &str,
+    arguments: &Value,
+) -> Result<String> {
     let mut canonical = String::new();
     canonical_json(arguments, &mut canonical)?;
     let mut digest = Sha256::new();
@@ -336,7 +339,10 @@ fn public_ip(ip: IpAddr) -> bool {
         }
     }
 }
-async fn callback_client(url: &str, allow_private: bool) -> Result<(reqwest::Client, reqwest::Url)> {
+async fn callback_client(
+    url: &str,
+    allow_private: bool,
+) -> Result<(reqwest::Client, reqwest::Url)> {
     let parsed = reqwest::Url::parse(url).context("callback URL is invalid")?;
     if parsed.scheme() != "https"
         || parsed.host_str().is_none()
@@ -415,8 +421,16 @@ async fn verify_callback(callback_url: &str, secret: &str, subscription_id: &str
     let challenge = Uuid::new_v4().simple().to_string();
     let message_id = format!("msg_verification_{}", Uuid::new_v4().simple());
     let body = serde_json::to_vec(&json!({"type":"verification","challenge":challenge}))?;
-    let mut response =
-        post_signed(callback_url, secret, None, subscription_id, &message_id, &body, false).await?;
+    let mut response = post_signed(
+        callback_url,
+        secret,
+        None,
+        subscription_id,
+        &message_id,
+        &body,
+        false,
+    )
+    .await?;
     if !response.status().is_success() {
         bail!("callback verification returned HTTP {}", response.status());
     }
@@ -437,7 +451,9 @@ async fn verify_callback(callback_url: &str, secret: &str, subscription_id: &str
         || echoed
             .bytes()
             .zip(challenge.bytes())
-            .fold(0_u8, |difference, (left, right)| difference | (left ^ right))
+            .fold(0_u8, |difference, (left, right)| {
+                difference | (left ^ right)
+            })
             != 0
     {
         bail!("callback verification challenge did not match");
@@ -496,7 +512,12 @@ async fn subscribe(
         return rpc_error(id, -32602, "only webhook event delivery is supported", None);
     }
     let Some(secret) = params.delivery.secret.as_deref() else {
-        return rpc_error(id, -32602, "events/subscribe requires a signing secret", None);
+        return rpc_error(
+            id,
+            -32602,
+            "events/subscribe requires a signing secret",
+            None,
+        );
     };
     if let Err(error) = validate_secret(secret) {
         return rpc_error(id, -32602, &error.to_string(), None);
@@ -529,7 +550,9 @@ async fn subscribe(
             store
                 .subscriptions
                 .iter()
-                .find(|existing| existing.id == subscription_id && existing.owner_hash == owner_hash)
+                .find(|existing| {
+                    existing.id == subscription_id && existing.owner_hash == owner_hash
+                })
                 .cloned(),
             store
                 .verifications
@@ -608,10 +631,18 @@ async fn subscribe(
         .as_ref()
         .is_some_and(|existing| existing.cursor == initial_cursor);
     let pending = preserve_pending
-        .then(|| existing.as_ref().and_then(|existing| existing.pending.clone()))
+        .then(|| {
+            existing
+                .as_ref()
+                .and_then(|existing| existing.pending.clone())
+        })
         .flatten();
     let last_error = preserve_pending
-        .then(|| existing.as_ref().and_then(|existing| existing.last_error.clone()))
+        .then(|| {
+            existing
+                .as_ref()
+                .and_then(|existing| existing.last_error.clone())
+        })
         .flatten();
 
     let secret_ref = secret_ref(&subscription_id);
@@ -640,20 +671,22 @@ async fn subscribe(
         .and_then(|existing| existing.previous_secret_until)
         .filter(|deadline| *deadline > now);
 
-    if old_current_secret.as_deref().is_some_and(|old| old != secret) {
-        if let Some(old) = old_current_secret.as_deref() {
-            if let Err(error) = crate::vault::set_owner_value(
-                &runner.config_dir,
-                &previous_secret_ref_name,
-                PROVIDER,
-                "Previous MCP Events webhook signing secret",
-                old.as_bytes(),
-            ) {
-                return rpc_error(id, -32603, &error.to_string(), None);
-            }
-            previous_secret_ref = Some(previous_secret_ref_name.clone());
-            previous_secret_until = Some(now.saturating_add(SECRET_ROTATION_SECS));
+    if old_current_secret
+        .as_deref()
+        .is_some_and(|old| old != secret)
+        && let Some(old) = old_current_secret.as_deref()
+    {
+        if let Err(error) = crate::vault::set_owner_value(
+            &runner.config_dir,
+            &previous_secret_ref_name,
+            PROVIDER,
+            "Previous MCP Events webhook signing secret",
+            old.as_bytes(),
+        ) {
+            return rpc_error(id, -32603, &error.to_string(), None);
         }
+        previous_secret_ref = Some(previous_secret_ref_name.clone());
+        previous_secret_until = Some(now.saturating_add(SECRET_ROTATION_SECS));
     }
     if let Err(error) = crate::vault::set_owner_value(
         &runner.config_dir,
@@ -662,7 +695,10 @@ async fn subscribe(
         "MCP Events webhook signing secret",
         secret.as_bytes(),
     ) {
-        if old_current_secret.as_deref().is_some_and(|old| old != secret) {
+        if old_current_secret
+            .as_deref()
+            .is_some_and(|old| old != secret)
+        {
             if let Some(old_previous_secret) = old_previous_secret.as_deref() {
                 let _ = crate::vault::set_owner_value(
                     &runner.config_dir,
@@ -672,10 +708,8 @@ async fn subscribe(
                     old_previous_secret.as_bytes(),
                 );
             } else {
-                let _ = crate::vault::remove_owner_value(
-                    &runner.config_dir,
-                    &previous_secret_ref_name,
-                );
+                let _ =
+                    crate::vault::remove_owner_value(&runner.config_dir, &previous_secret_ref_name);
             }
         }
         return rpc_error(id, -32603, &error.to_string(), None);
@@ -725,10 +759,8 @@ async fn subscribe(
                     old_previous_secret.as_bytes(),
                 );
             } else if previous_secret_ref.as_deref() == Some(previous_secret_ref_name.as_str()) {
-                let _ = crate::vault::remove_owner_value(
-                    &runner.config_dir,
-                    &previous_secret_ref_name,
-                );
+                let _ =
+                    crate::vault::remove_owner_value(&runner.config_dir, &previous_secret_ref_name);
             }
             return rpc_error(id, -32603, &error.to_string(), None);
         }
@@ -776,10 +808,7 @@ async fn subscribe(
                 old_previous_secret.as_bytes(),
             );
         } else if previous_secret_ref.as_deref() == Some(previous_secret_ref_name.as_str()) {
-            let _ = crate::vault::remove_owner_value(
-                &runner.config_dir,
-                &previous_secret_ref_name,
-            );
+            let _ = crate::vault::remove_owner_value(&runner.config_dir, &previous_secret_ref_name);
         }
         return rpc_error(id, -32603, &error.to_string(), None);
     }
@@ -804,12 +833,7 @@ async fn subscribe(
     }
 }
 
-async fn unsubscribe(
-    runner: &Arc<Runner>,
-    owner_hash: &str,
-    id: Value,
-    params: Value,
-) -> Value {
+async fn unsubscribe(runner: &Arc<Runner>, owner_hash: &str, id: Value, params: Value) -> Value {
     let params: UnsubscribeParams = match serde_json::from_value(params) {
         Ok(value) => value,
         Err(error) => return rpc_error(id, -32602, &error.to_string(), None),
@@ -834,11 +858,13 @@ async fn unsubscribe(
     let removed = store
         .subscriptions
         .iter()
-        .find(|subscription| subscription.id == subscription_id && subscription.owner_hash == owner_hash)
+        .find(|subscription| {
+            subscription.id == subscription_id && subscription.owner_hash == owner_hash
+        })
         .cloned();
-    store
-        .subscriptions
-        .retain(|subscription| !(subscription.id == subscription_id && subscription.owner_hash == owner_hash));
+    store.subscriptions.retain(|subscription| {
+        !(subscription.id == subscription_id && subscription.owner_hash == owner_hash)
+    });
     if let Err(error) = save(&runner.config_dir, &store) {
         return rpc_error(id, -32603, &error.to_string(), None);
     }
@@ -878,7 +904,11 @@ pub(crate) async fn handle_json_rpc(
     }
 }
 
-fn event_payload(runner: &Runner, subscription: &Subscription, event: &crate::activity::ActivityEvent) -> Result<Vec<u8>> {
+fn event_payload(
+    runner: &Runner,
+    subscription: &Subscription,
+    event: &crate::activity::ActivityEvent,
+) -> Result<Vec<u8>> {
     let status = match event.name {
         "operation.completed" => "completed",
         "operation.failed" => "failed",
@@ -922,7 +952,11 @@ where
 async fn remove_subscription(runner: &Runner, id: &str) -> Result<()> {
     let _guard = runner.event_state_lock.lock().await;
     let mut store = load(&runner.config_dir)?;
-    let removed = store.subscriptions.iter().find(|item| item.id == id).cloned();
+    let removed = store
+        .subscriptions
+        .iter()
+        .find(|item| item.id == id)
+        .cloned();
     store.subscriptions.retain(|item| item.id != id);
     save(&runner.config_dir, &store)?;
     drop(_guard);
@@ -951,7 +985,10 @@ fn retry_pending(event_id: &str, current: Option<&Pending>, now_ms: u64) -> Pend
     }
 }
 
-async fn process_subscription(runner: &Arc<Runner>, mut subscription: Subscription) -> Result<Option<u64>> {
+async fn process_subscription(
+    runner: &Arc<Runner>,
+    mut subscription: Subscription,
+) -> Result<Option<u64>> {
     let now = now_secs();
     if subscription.expires_at <= now {
         remove_subscription(runner, &subscription.id).await?;
@@ -1124,10 +1161,8 @@ mod tests {
     #[test]
     fn deterministic_subscription_identity_canonicalizes_argument_key_order() {
         let left = json!({"runner":"r","project":"p","operation_ref":"x"});
-        let right: Value = serde_json::from_str(
-            r#"{"operation_ref":"x","project":"p","runner":"r"}"#,
-        )
-        .unwrap();
+        let right: Value =
+            serde_json::from_str(r#"{"operation_ref":"x","project":"p","runner":"r"}"#).unwrap();
         assert_eq!(
             subscription_id("a", "https://example.com/cb", "operation.completed", &left).unwrap(),
             subscription_id("a", "https://example.com/cb", "operation.completed", &right).unwrap()
@@ -1146,10 +1181,7 @@ mod tests {
                 br#"{"email":"test@example.com","username":"test_user"}"#,
             )
             .unwrap();
-        assert_eq!(
-            signature,
-            "v1,tZ1I4/hDygAJgO5TYxiSd6Sd0kDW6hPenDe+bTa3Kkw="
-        );
+        assert_eq!(signature, "v1,tZ1I4/hDygAJgO5TYxiSd6Sd0kDW6hPenDe+bTa3Kkw=");
         let previous = "whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         validate_secret(previous).unwrap();
         let (_, rotated) = signed_request(
@@ -1160,7 +1192,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rotated.split_whitespace().count(), 2);
-        assert!(rotated.split_whitespace().all(|value| value.starts_with("v1,")));
+        assert!(
+            rotated
+                .split_whitespace()
+                .all(|value| value.starts_with("v1,"))
+        );
         assert!(validate_secret("whsec_YQ==").is_err());
     }
 
@@ -1187,10 +1223,7 @@ mod tests {
 
     #[test]
     fn subscription_cursor_and_retry_metadata_survive_reload_without_secret_material() {
-        let root = std::env::temp_dir().join(format!(
-            "developer-events-state-{}",
-            Uuid::new_v4()
-        ));
+        let root = std::env::temp_dir().join(format!("developer-events-state-{}", Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
         #[cfg(unix)]
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();

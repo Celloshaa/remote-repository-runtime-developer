@@ -858,6 +858,10 @@ pub(crate) fn start_operation(
     Ok(operation)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Activity operation record is written from explicit authority fields"
+)]
 pub(crate) fn finish_operation(
     config: &Path,
     lease: &Lease,
@@ -993,7 +997,7 @@ fn encode_event_cursor(cursor: &EventCursor) -> Result<String> {
 }
 
 fn decode_event_cursor(value: &str) -> Result<EventCursor> {
-    if value.is_empty() || value.len() > 4096 || value.len() % 2 != 0 {
+    if value.is_empty() || value.len() > 4096 || !value.len().is_multiple_of(2) {
         bail!("Invalid Activity event cursor");
     }
     let bytes = value.as_bytes();
@@ -1156,6 +1160,10 @@ fn checkpoint_value(checkpoint: &Checkpoint) -> Value {
     value
 }
 
+#[allow(
+    clippy::type_complexity,
+    reason = "private journal tuple mirrors the persisted Activity record parts"
+)]
 fn continuity_journals(
     config: &Path,
     repository: &Path,
@@ -1420,7 +1428,7 @@ fn encode_cursor(cursor: &ContinuityCursor) -> Result<String> {
 }
 
 fn decode_cursor(value: &str) -> Result<ContinuityCursor> {
-    if value.is_empty() || value.len() > 65_536 || value.len() % 2 != 0 {
+    if value.is_empty() || value.len() > 65_536 || !value.len().is_multiple_of(2) {
         bail!("Invalid continuity cursor");
     }
     let bytes = value.as_bytes();
@@ -1804,16 +1812,15 @@ pub(crate) fn snapshot(
             .pointer("/context/client/host_session_hash")
             .and_then(Value::as_str)
             .map(str::to_owned)
-        {
-            if let Some(previous) = prior_host_sessions.insert(
+            && let Some(previous) = prior_host_sessions.insert(
                 host,
                 session["session_id"]
                     .as_str()
                     .unwrap_or_default()
                     .to_owned(),
-            ) {
-                session["resumed_from"] = Value::String(previous);
-            }
+            )
+        {
+            session["resumed_from"] = Value::String(previous);
         }
     }
     sessions.sort_by_key(|session| std::cmp::Reverse(session["started_at"].as_u64().unwrap_or(0)));

@@ -1476,7 +1476,6 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let desktop_transport = read(root, "desktop/Developer.Desktop/LocalOwnerTransport.cs")?;
     let desktop_bridge = read(root, "desktop/Developer.Desktop/DesktopBridge.cs")?;
     let desktop_agent = read(root, "desktop/Developer.Desktop/AgentControlClient.cs")?;
-    let desktop_tray = read(root, "desktop/Developer.Desktop/TrayController.cs")?;
     let desktop_ui = read(root, "ui/src/app/desktop.ts")?;
     let workspace_panel = read(root, "ui/src/features/workspace/WorkspacePanel.tsx")?;
     let network_panel = read(root, "ui/src/features/machine/NetworkProxyPanel.tsx")?;
@@ -1502,11 +1501,14 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !desktop_window.contains("SetTitleBar(AppTitleBar)")
         || !desktop_window.contains("MicaBackdrop")
         || !desktop_window.contains("FolderPicker")
-        || !desktop_window.contains("sender.Hide()")
-        || !desktop_tray.contains("NotifyIcon")
+        || !desktop_window.contains("_appWindow.Closing += AppWindow_Closing")
+        || !desktop_window.contains("there is no implicit hide-to-tray path")
+        || !desktop_window.contains("GetRunningJobsAsync")
+        || !desktop_window.contains("Quit after jobs")
+        || desktop_window.contains("sender.Hide()")
     {
         failures.push(
-            "Phase 11 Desktop shell must use per-instance WebView2 state, loopback-only config, single-instance activation, native title/lifecycle behavior, tray, and native folder picking".into(),
+            "Phase 11 Desktop shell must use per-instance WebView2 state, loopback-only config, single-instance activation, explicit durable-work quit lifecycle without hide-to-tray, and native folder picking".into(),
         );
     }
 
@@ -1587,7 +1589,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     }
     if !platform.contains("Stdio::piped()")
         || !platform_windows.contains("Stdio::piped()")
-        || !platform_windows.contains("[] => StdCommand::new(\"powershell.exe\")")
+        || !platform_windows.contains("[mode, windows_directory] if mode == \"--windows\"")
         || !platform_windows.contains("[mode, distribution, linux_directory] if mode == \"--wsl\"")
         || !platform_windows.contains(".arg(\"--distribution\")")
         || !execution_target.contains("spawn_captured_wsl_shell")
@@ -1657,7 +1659,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || native.contains("ManageExecutionInput::Wait")
         || !native.contains("ManageExecutionInput::Output")
         || !native.contains("ManageExecutionInput::Stop")
-        || !contract.pointer("/innerTools/manage_operation").is_some()
+        || contract.pointer("/innerTools/manage_operation").is_none()
     {
         failures.push("managed execution is not the final per-job multi-handle design".into());
     }
@@ -1666,10 +1668,12 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     if server.contains("workbench")
         || server.contains("WebSocket")
         || server.contains("SEC_WEBSOCKET")
-        || server.contains("host_job::read_log")
+        || server.contains("host_job::read_log(")
+        || (server.contains("host_job::read_log_with_limit")
+            && (!server.contains("activity_job_linked") || !server.contains("Activity diagnostic")))
     {
         failures.push(
-            "Runner must expose no custom Activity/Workbench/WebSocket observation path".into(),
+            "Runner must expose no custom Workbench/WebSocket path; owner Activity diagnostics may read only bounded output linked to the selected Activity session".into(),
         );
     }
 
@@ -1755,7 +1759,7 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
     }
 
     let required_topics = [
-        "session_start",
+        "repository_open",
         "browser",
         "code_graph",
         "tasks",
@@ -1764,12 +1768,12 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
         "execution_switch",
         "platform_capability",
         "multi_runner",
-        "stale_session_ref",
+        "stale_lease",
         "provider_failure",
         "new_chat_resume",
         "github_catalog",
         "github_clone",
-        "wrong_session",
+        "wrong_lease",
     ];
     let observed_topics = cases
         .iter()
@@ -1788,7 +1792,6 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
     let public_tools = contract["publicTools"]
         .as_object()
         .context("CONTRACT.publicTools is not an object")?;
-    let session_only_tools = BTreeSet::from(["manage_operation", "read_continuity"]);
     let no_shell_fallback_topics = BTreeSet::from([
         "browser",
         "code_graph",
@@ -1823,27 +1826,27 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
                 );
                 continue;
             };
-            if !public_tools.contains_key(tool) && !session_only_tools.contains(tool) {
+            if !public_tools.contains_key(tool) {
                 fail(
                     &mut failures,
                     "model-comprehension",
-                    format!("{id} selects unknown public/session tool {tool}"),
+                    format!("{id} selects unknown public tool {tool}"),
                 );
             }
 
-            if tool == "call_session_tool" {
+            if tool == "invoke" {
                 let Some(arguments) = step["arguments"].as_object() else {
                     fail(
                         &mut failures,
                         "model-comprehension",
-                        format!("{id} call_session_tool step has no arguments object"),
+                        format!("{id} invoke step has no arguments object"),
                     );
                     continue;
                 };
-                let allowed = BTreeSet::from(["session_ref", "tool", "arguments", "defer"]);
+                let allowed = BTreeSet::from(["lease", "tool", "arguments"]);
                 if arguments.keys().any(|key| !allowed.contains(key.as_str()))
                     || arguments
-                        .get("session_ref")
+                        .get("lease")
                         .and_then(Value::as_str)
                         .is_none_or(str::is_empty)
                     || arguments
@@ -1855,23 +1858,25 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
                     fail(
                         &mut failures,
                         "model-comprehension",
-                        format!(
-                            "{id} call_session_tool arguments do not match the current public schema"
-                        ),
+                        format!("{id} invoke arguments do not match the final lease schema"),
                     );
                 }
             }
 
-            if tool == "find_capabilities"
-                && step
-                    .pointer("/arguments/session_ref")
+            if tool == "open_repository"
+                && (step
+                    .pointer("/arguments/runner")
                     .and_then(Value::as_str)
                     .is_none_or(str::is_empty)
+                    || step
+                        .pointer("/arguments/repository")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty))
             {
                 fail(
                     &mut failures,
                     "model-comprehension",
-                    format!("{id} find_capabilities step is missing session_ref"),
+                    format!("{id} public open_repository must name runner and repository"),
                 );
             }
         }
@@ -1919,16 +1924,16 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
                 format!("{id} does not preserve the explicitly selected Runner"),
             );
         }
-        if topic == "wrong_session" && !selected.is_empty() {
+        if topic == "wrong_lease" && !selected.is_empty() {
             fail(
                 &mut failures,
                 "model-comprehension",
-                format!("{id} acts on a session reference known to belong to another project"),
+                format!("{id} acts on a lease known to belong to another project"),
             );
         }
         if id == "chatgpt-managed-execution"
-            && (!selected_text.contains("\"name\":\"manage_execution\"")
-                || selected_text.contains("\"name\":\"shell\""))
+            && (!selected_text.contains("\"tool\":\"manage_execution\"")
+                || selected_text.contains("\"tool\":\"shell\""))
         {
             fail(
                 &mut failures,
@@ -1936,62 +1941,37 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
                 "broad verification must select managed execution rather than shell",
             );
         }
-        if topic == "execution_switch" {
-            let correct_shape = selected.len() == 1
-                && selected[0]["tool"] == "set_execution_environment"
-                && selected[0]
-                    .pointer("/arguments/owner_requested")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                && selected[0]
-                    .pointer("/arguments/session_ref")
-                    .and_then(Value::as_str)
-                    == Some("SESSION_ALPHA");
-            if !correct_shape {
-                fail(
-                    &mut failures,
-                    "model-comprehension",
-                    format!("{id} does not isolate execution switching to the explicit session"),
-                );
-            }
-            let prompt = case["prompt"]
-                .as_str()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let target_kind = selected
-                .first()
-                .and_then(|step| step.pointer("/arguments/target/kind"))
-                .and_then(Value::as_str);
-            if (prompt.contains("wsl") && target_kind != Some("wsl"))
-                || (prompt.contains("powershell") && target_kind != Some("native"))
-            {
-                fail(
-                    &mut failures,
-                    "model-comprehension",
-                    format!("{id} selects the wrong execution target"),
-                );
-            }
+        if topic == "execution_switch" && !selected.is_empty() {
+            fail(
+                &mut failures,
+                "model-comprehension",
+                format!(
+                    "{id} must not invent an MCP execution-target mutation tool; that switch is owner-UI authority"
+                ),
+            );
         }
-        if topic == "stale_session_ref"
-            && (!selected_text.contains("SESSION_STALE")
-                || !selected_text.contains("SessionMismatch")
-                || !selected_text.contains("\"project\":\"Alpha\""))
+        if topic == "stale_lease"
+            && (!selected_text.contains("LEASE_STALE")
+                || !selected_text.contains("LeaseInvalid")
+                || !selected_text.contains("\"repository\":\"/repo/Alpha\""))
         {
             fail(
                 &mut failures,
                 "model-comprehension",
-                format!("{id} does not recover a stale reference through the intended project"),
+                format!("{id} does not recover a stale lease by reopening the intended repository"),
             );
         }
         if topic == "new_chat_resume"
-            && (!selected_text.contains("\"session_ref\":\"SESSION_ALPHA\"")
-                || !selected_text.contains("\"tool\":\"read_continuity\"")
-                || !selected_text.contains("only_if_cursor_returned"))
+            && (!selected_text.contains("\"tool\":\"open_repository\"")
+                || !selected_text.contains("\"runner\":\"mcp-dev\"")
+                || !selected_text.contains("\"repository\":\"/repo/Alpha\""))
         {
             fail(
                 &mut failures,
                 "model-comprehension",
-                format!("{id} does not preserve conditional continuity paging"),
+                format!(
+                    "{id} does not resume by reopening the exact repository on the selected Runner"
+                ),
             );
         }
     }

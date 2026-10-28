@@ -273,18 +273,17 @@ fn persist_settings(config: &Path, settings: &Settings) -> Result<()> {
             settings.backup.as_ref(),
         ),
     ] {
-        if let Some(account) = account.filter(|account| !account.api_token.is_empty()) {
-            if !crate::vault::contains(config, id)?
-                || crate::vault::read(config, id)? != account.api_token
-            {
-                crate::vault::set_owner_value(
-                    config,
-                    id,
-                    "cloudflare",
-                    label,
-                    account.api_token.as_bytes(),
-                )?;
-            }
+        if let Some(account) = account.filter(|account| !account.api_token.is_empty())
+            && (!crate::vault::contains(config, id)?
+                || crate::vault::read(config, id)? != account.api_token)
+        {
+            crate::vault::set_owner_value(
+                config,
+                id,
+                "cloudflare",
+                label,
+                account.api_token.as_bytes(),
+            )?;
         }
     }
     let metadata =

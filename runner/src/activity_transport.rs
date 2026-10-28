@@ -108,6 +108,10 @@ fn sensitive_key(name: &str) -> bool {
             | "authorization_code"
     )
 }
+#[allow(
+    clippy::unnecessary_fold,
+    reason = "redaction must visit every array element; Iterator::any would short-circuit"
+)]
 fn redact(value: &mut Value) -> bool {
     match value {
         Value::Object(map) => {

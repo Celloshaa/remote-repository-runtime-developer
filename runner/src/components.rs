@@ -885,8 +885,7 @@ pub(crate) fn snapshot(config_dir: &Path, active_providers: &BTreeSet<String>) -
                 .is_some_and(|receipt| receipt.management == "system");
         let installed_version = receipt.as_ref().map(|receipt| receipt.version.clone());
         let update_available = receipt.as_ref().is_some_and(|receipt| {
-            receipt.management != "system"
-                && item.version != receipt.version
+            receipt.management != "system" && item.version != receipt.version
         });
         let in_use = provider_in_use(item, active_providers);
         let status = if !compatible {

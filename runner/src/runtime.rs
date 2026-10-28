@@ -423,16 +423,16 @@ impl Runtime {
             "terminal" => Some(crate::core::runtime_config::PTY_TOOLS),
             _ => None,
         };
-        if let Some(required) = required {
-            if provider.config.tools.as_ref().is_some_and(|allow| {
+        if let Some(required) = required
+            && provider.config.tools.as_ref().is_some_and(|allow| {
                 required
                     .iter()
                     .any(|tool| !allow.iter().any(|allowed| allowed == tool))
-            }) {
-                child.close().await;
-                *state = ProviderState::Unavailable;
-                return Err(anyhow!("Provider {name:?} configuration omits required tools; repair its component configuration").into());
-            }
+            })
+        {
+            child.close().await;
+            *state = ProviderState::Unavailable;
+            return Err(anyhow!("Provider {name:?} configuration omits required tools; repair its component configuration").into());
         }
         let approved = required.map(|names| {
             names
@@ -1279,9 +1279,15 @@ async fn start_child(
             .build()
             .context("cannot construct remote MCP HTTP client")?;
         let transport = StreamableHttpClientTransport::with_client(http, transport_config);
-        client.serve(transport).await
-            .map_err(|error| crate::network::classify_mcp_error(config_dir, anyhow::Error::new(error)))
-            .with_context(|| format!("cannot initialize required remote MCP server {server_name:?}"))?
+        client
+            .serve(transport)
+            .await
+            .map_err(|error| {
+                crate::network::classify_mcp_error(config_dir, anyhow::Error::new(error))
+            })
+            .with_context(|| {
+                format!("cannot initialize required remote MCP server {server_name:?}")
+            })?
     };
 
     let tools = service
@@ -2283,9 +2289,9 @@ for line in sys.stdin:
         assert!(managed_description.contains("duplicate job"));
 
         let instructions = crate::core::server_instructions();
+        assert!(instructions.contains("Use shell only for short bounded commands"));
         assert!(instructions.contains("MUST use manage_execution run"));
-        assert!(instructions.contains("shell timeout_secs is not a job boundary"));
-        assert!(instructions.contains("inspect its continuity before mutation"));
+        assert!(instructions.contains("invoke discover_tools"));
     }
 
     #[test]

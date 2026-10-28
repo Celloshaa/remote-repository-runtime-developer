@@ -13,7 +13,7 @@
 import {
   HEADER_MCP_METHOD,
   HEADER_MCP_NAME,
-  HEADER_MCP_PARAM_SESSION_REF,
+  HEADER_MCP_PARAM_LEASE,
   HEADER_MCP_PROTOCOL_VERSION,
   MCP_REVISION,
   EDGE_PUBLIC_TOOLS,
@@ -159,11 +159,11 @@ export function validateEnvelope(body: McpRequestBody, request: Request): Envelo
     if (name !== decodedHeader(request.headers.get(HEADER_MCP_NAME))) return 'HeaderMismatch';
     const args = (params as { arguments?: unknown }).arguments;
     if (args !== undefined && !isObject(args)) return 'InvalidParams';
-    if (['find_capabilities', 'call_session_tool', 'set_execution_environment', 'end_session'].includes(name ?? '')) {
-      const lease = isObject(args) ? args.session_ref : undefined;
-      const header = decodedHeader(request.headers.get(HEADER_MCP_PARAM_SESSION_REF));
+    if (['invoke', 'close_repository'].includes(name ?? '')) {
+      const lease = isObject(args) ? args.lease : undefined;
+      const header = decodedHeader(request.headers.get(HEADER_MCP_PARAM_LEASE));
       if (typeof lease === 'string' ? lease !== header
-        : request.headers.has(HEADER_MCP_PARAM_SESSION_REF)) return 'HeaderMismatch';
+        : request.headers.has(HEADER_MCP_PARAM_LEASE)) return 'HeaderMismatch';
     }
   }
 

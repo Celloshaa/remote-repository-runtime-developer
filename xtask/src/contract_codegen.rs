@@ -443,10 +443,20 @@ fn validation_lines(
         }
         TypeRef::Nullable(inner) if ref_needs_validation(model, inner, &mut HashSet::new()) => {
             let value = format!("value{depth}");
-            let inner_lines = validation_lines(model, &value, inner, json_name, depth + 1)?;
-            lines.push(format!("if let Some({value}) = {expression}.as_ref() {{"));
-            lines.extend(inner_lines.into_iter().map(|line| format!("    {line}")));
-            lines.push("}".to_string());
+            if let TypeRef::String {
+                min_length: Some(min),
+            } = inner.as_ref()
+            {
+                lines.push(format!(
+                    "if let Some({value}) = {expression}.as_ref() && {value}.chars().count() < {min} {{ return Err(format!(\"{{}} must have at least {min} character(s)\", {})); }}",
+                    serde_json::to_string(json_name)?
+                ));
+            } else {
+                let inner_lines = validation_lines(model, &value, inner, json_name, depth + 1)?;
+                lines.push(format!("if let Some({value}) = {expression}.as_ref() {{"));
+                lines.extend(inner_lines.into_iter().map(|line| format!("    {line}")));
+                lines.push("}".to_string());
+            }
         }
         TypeRef::Named(name) if decl_needs_validation(model, name, &mut HashSet::new()) => {
             lines.push(format!("{expression}.validate()?;"));

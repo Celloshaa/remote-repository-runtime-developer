@@ -991,7 +991,7 @@ pub async fn list_remote_repositories(
     let repositories = records
         .into_iter()
         .filter(|record| {
-            filter.as_ref().map_or(true, |needle| {
+            filter.as_ref().is_none_or(|needle| {
                 record.full_name.to_ascii_lowercase().contains(needle)
                     || record.name.to_ascii_lowercase().contains(needle)
             })

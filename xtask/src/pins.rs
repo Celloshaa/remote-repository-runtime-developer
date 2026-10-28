@@ -45,7 +45,15 @@ pub struct Pins {
     pub octofs_x64_windows_sha256: String,
     pub octofs_arm64_windows_sha256: String,
     pub mcp_shell_server_sha256: String,
+    #[expect(
+        dead_code,
+        reason = "validated here and consumed by the Windows PowerShell release pipeline"
+    )]
     pub inno_setup: String,
+    #[expect(
+        dead_code,
+        reason = "validated here and consumed by the Windows PowerShell release pipeline"
+    )]
     pub inno_setup_x64_sha256: String,
     pub octofs_x64_linux_sha256: String,
     pub octofs_arm64_linux_sha256: String,

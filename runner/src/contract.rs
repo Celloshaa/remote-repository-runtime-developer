@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 3d01baa0c60a23db161e833605ee23512ad1398a152c29eafbd7af381492fb27
+// sha256: 71612b23f8120b6be301af2d1220e08d0e292bab72bdaf56041f05690ce27e41
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "3d01baa0c60a23db161e833605ee23512ad1398a152c29eafbd7af381492fb27";
-pub const RELEASE_VERSION: &str = "20.5.3";
+    "71612b23f8120b6be301af2d1220e08d0e292bab72bdaf56041f05690ce27e41";
+pub const RELEASE_VERSION: &str = "7.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
 pub const NODE_BUILD_VERSION: &str = "24.18.1";
@@ -67,15 +67,13 @@ pub const HEADER_CONTENT_TYPE: &str = "Content-Type";
 pub const HEADER_MCP_PROTOCOL_VERSION: &str = "MCP-Protocol-Version";
 pub const HEADER_MCP_METHOD: &str = "Mcp-Method";
 pub const HEADER_MCP_NAME: &str = "Mcp-Name";
-pub const HEADER_MCP_PARAM_SESSION_REF: &str = "Mcp-Param-Session-Ref";
+pub const HEADER_MCP_PARAM_LEASE: &str = "Mcp-Param-Lease";
 
-pub const PUBLIC_TOOL_ORDER: [&str; 6] = [
+pub const PUBLIC_TOOL_ORDER: [&str; 4] = [
     "manage_projects",
-    "start_session",
-    "find_capabilities",
-    "call_session_tool",
-    "set_execution_environment",
-    "end_session",
+    "open_repository",
+    "invoke",
+    "close_repository",
 ];
 pub const TOOL_ERROR_CODES: [&str; 16] = [
     "AmbiguousWorkingDir",
@@ -130,7 +128,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "20.5.3"
+      "version": "7.0.0"
     }
   },
   "cacheScope": "private",
@@ -138,7 +136,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "tools": {}
   },
-  "instructions": "Use manage_runners list only when the Runner is unknown and manage_projects list only when the project is unknown. start_session starts or continues one titled project session; keep session_ref and inspect its continuity before mutation. Use find_capabilities for discovery and exact authoritative schemas, then call_session_tool. Read more continuity only when a cursor is returned. Change execution environment only on explicit owner request. MUST use manage_execution run for long or indeterminate validation; shell timeout_secs is not a job boundary. Activity is work-history authority and Shrimp is task-state authority. end_session is optional and never cancels durable jobs. Diagnose on failure. Use required host-native Octofs view/text_editor/batch_edit/extract_lines for repository file work; native write/edit and Octofs shell/workdir are not available. Interactive terminal is PTY-only; normal commands stay with Developer shell/manage_execution. Repair missing/unhealthy Host file tools in Components before opening model work.",
+  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before open_repository; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -1294,297 +1292,110 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Start a titled Developer work session on a registered project. Name the Runner on the public Edge. Reuse an existing session only by supplying its exact session_ref. Repository runtime/leases stay internal. Returns the effective execution environment, semantic capability directory, and a compact revisioned continuity bootstrap reconstructed from current Shrimp/runtime/job authorities plus Activity checkpoint hints. Raw history is not injected eagerly; use read_continuity only when the returned cursor says more checkpoint evidence exists. Optional providers must not prevent starting work.",
+    "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "project": {
-          "minLength": 1,
+        "repository": {
           "type": "string"
         },
         "runner": {
           "minLength": 1,
           "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
           "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "title": {
-          "minLength": 1,
-          "type": "string"
         }
       },
       "required": [
-        "project"
+        "repository"
       ],
       "type": "object"
     },
-    "name": "start_session",
+    "name": "open_repository",
     "outputSchema": {
       "anyOf": [
         {
           "additionalProperties": false,
           "properties": {
-            "activity_session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "activity_warning": {
-              "type": "string"
-            },
-            "capability_directory": {
-              "additionalProperties": false,
-              "properties": {
-                "cards": {
-                  "description": "Compact semantic provider directory. Cards expose only selection state and a natural-language find_capabilities query; provider schemas remain lazy and authoritative through exact discovery.",
-                  "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "name": {
-                        "enum": [
-                          "browser",
-                          "code_graph",
-                          "tasks",
-                          "language_intelligence"
-                        ],
-                        "type": "string"
-                      },
-                      "query": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "state": {
-                        "enum": [
-                          "disabled",
-                          "not_started",
-                          "starting",
-                          "ready",
-                          "unavailable"
-                        ],
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "name",
-                      "state",
-                      "query"
-                    ],
-                    "type": "object"
-                  },
-                  "maxItems": 4,
-                  "type": "array"
-                },
-                "catalog_revision": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "discovery_tool": {
-                  "const": "find_capabilities"
-                },
-                "invoke_tool": {
-                  "const": "call_session_tool"
-                },
-                "mcp_tools": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "native_tools": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "operation_tool": {
-                  "const": "manage_operation"
-                },
-                "resume_tool": {
-                  "const": "read_continuity"
-                },
-                "skills": {
-                  "minimum": 0,
-                  "type": "integer"
-                }
-              },
-              "required": [
-                "catalog_revision",
-                "discovery_tool",
-                "invoke_tool",
-                "operation_tool",
-                "resume_tool",
-                "cards",
-                "native_tools",
-                "mcp_tools",
-                "skills"
-              ],
-              "type": "object"
-            },
-            "continuity": {
-              "additionalProperties": false,
-              "properties": {
-                "artifact_refs": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "bootstrap_revision": {
-                  "minLength": 64,
-                  "type": "string"
-                },
-                "checkpoint_state": {
-                  "enum": [
-                    "fresh",
-                    "stale",
-                    "missing"
-                  ],
-                  "type": "string"
-                },
-                "completed_milestones": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "constraints": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "current_task": {
-                  "type": "object"
-                },
-                "cursor": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "decisions": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "do_not_repeat": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "next_action": {
-                  "type": "string"
-                },
-                "objective": {
-                  "type": "string"
-                },
-                "operations": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "running_jobs": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "suppressed": {
-                  "type": "boolean"
-                },
-                "unresolved_items": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "suppressed",
-                "bootstrap_revision",
-                "next_action"
-              ],
-              "type": "object"
-            },
-            "execution_environment": {
-              "oneOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "kind": {
-                      "enum": [
-                        "native"
-                      ],
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "kind"
-                  ],
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "distribution": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "kind": {
-                      "enum": [
-                        "wsl"
-                      ],
-                      "type": "string"
-                    },
-                    "repository": {
-                      "minLength": 1,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "distribution",
-                    "repository"
-                  ],
-                  "type": "object"
-                }
-              ],
-              "type": "object"
-            },
-            "execution_label": {
-              "minLength": 1,
-              "type": "string"
-            },
             "instructions": {
               "type": "string"
             },
+            "lease": {
+              "type": "string"
+            },
             "project": {
-              "minLength": 1,
               "type": "string"
             },
             "repository": {
-              "minLength": 1,
               "type": "string"
             },
-            "session_ref": {
-              "minLength": 1,
-              "type": "string"
+            "skills": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
-            "title": {
-              "minLength": 1,
-              "type": "string"
+            "tools": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "_meta": {
+                    "type": "object"
+                  },
+                  "annotations": {
+                    "type": "object"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "icons": {
+                    "items": {
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "inputSchema": {
+                    "type": "object"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "outputSchema": {
+                    "type": "object"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "description",
+                  "inputSchema"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             }
           },
           "required": [
-            "session_ref",
-            "activity_session_id",
-            "capability_directory",
-            "continuity",
-            "title",
-            "project",
+            "lease",
             "repository",
-            "execution_environment",
-            "execution_label",
-            "instructions"
+            "project",
+            "instructions",
+            "skills",
+            "tools"
           ],
           "type": "object"
         },
@@ -1635,86 +1446,29 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Find tools and Skills for this Developer session. Search with query, then use name for the exact authoritative schema before calling it. Discovery never starts execution or authorizes a provider.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "limit": {
-          "default": 10,
-          "description": "Page size; default 10, maximum 50.",
-          "maximum": 50,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "name": {
-          "description": "Exact leased capability name; tool returns descriptor, Skill returns load instruction.",
-          "minLength": 1,
-          "type": "string"
-        },
-        "offset": {
-          "default": 0,
-          "description": "Zero-based page offset.",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "provider": {
-          "description": "Exact provider filter; never starts or authorizes a provider.",
-          "minLength": 1,
-          "type": "string"
-        },
-        "query": {
-          "description": "Natural-language navigation query over leased capabilities.",
-          "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string",
-          "x-mcp-header": "Session-Ref"
-        }
-      },
-      "required": [
-        "session_ref"
-      ],
-      "type": "object"
-    },
-    "name": "find_capabilities"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "Call one exact capability within this Developer session. May run commands, change files or contact external services according to the capability schema. Long native commands use manage_execution and eligible long child MCP calls may use defer=true; both start once and return a Task or operation_ref so the caller remains usable. Long Chrome DevTools waits/evaluations are deferred automatically. Wrong or stale session_ref is rejected.",
+    "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
           "type": "object"
         },
-        "defer": {
-          "description": "For an eligible child MCP capability, start exactly once and return immediately with an operation handle instead of holding this request open. Long browser wait/evaluation calls may be deferred automatically even when omitted.",
-          "type": "boolean"
-        },
-        "session_ref": {
-          "minLength": 1,
+        "lease": {
           "type": "string",
-          "x-mcp-header": "Session-Ref"
+          "x-mcp-header": "Lease"
         },
         "tool": {
-          "minLength": 1,
           "type": "string"
         }
       },
       "required": [
-        "session_ref",
+        "lease",
         "tool",
         "arguments"
       ],
       "type": "object"
     },
-    "name": "call_session_tool"
+    "name": "invoke"
   },
   {
     "annotations": {
@@ -1723,97 +1477,16 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Change only this session repository execution environment on explicit owner request. Set owner_requested=true only when the owner asked. target.kind=machine_default inherits the machine default; native uses the host-native shell/tooling (PowerShell/native tools on Windows, native Linux shell/tooling on Linux); wsl is a Windows-host capability and requires an exact installed WSL2 distribution. Returns a replacement session_ref after transition. Existing durable jobs keep their captured environment and are never restarted.",
+    "description": "Close a lease. After any in-flight invocation finishes, remove the lease and drop its runtime.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "owner_requested": {
-          "const": true,
-          "type": "boolean"
-        },
-        "session_ref": {
-          "minLength": 1,
+        "lease": {
           "type": "string",
-          "x-mcp-header": "Session-Ref"
+          "x-mcp-header": "Lease"
         },
-        "target": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "machine_default"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "native"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "distribution": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "kind": {
-                  "enum": [
-                    "wsl"
-                  ],
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "distribution"
-              ],
-              "type": "object"
-            }
-          ],
-          "type": "object"
-        }
-      },
-      "required": [
-        "session_ref",
-        "owner_requested",
-        "target"
-      ],
-      "type": "object"
-    },
-    "name": "set_execution_environment"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "End this Developer work session. This does not cancel independently running durable jobs. outcome is an explicit owner/model report, not proof of completion. Other conversations retain their own session context.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
         "outcome": {
-          "description": "Explicit agent-reported work outcome. Omit when only ending a session; ending alone does not prove task completion.",
+          "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
           "enum": [
             "completed",
             "completed_open",
@@ -1822,27 +1495,21 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "failed"
           ],
           "type": "string"
-        },
-        "session_ref": {
-          "minLength": 1,
-          "type": "string",
-          "x-mcp-header": "Session-Ref"
         }
       },
       "required": [
-        "session_ref"
+        "lease"
       ],
       "type": "object"
     },
-    "name": "end_session",
+    "name": "close_repository",
     "outputSchema": {
       "anyOf": [
         {
           "additionalProperties": false,
           "properties": {
             "closed": {
-              "const": true,
-              "type": "boolean"
+              "const": true
             }
           },
           "required": [
@@ -1892,33 +1559,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
   }
 ]"#;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CallSessionToolInput {
-    pub arguments: JsonObject,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub defer: Option<bool>,
-    pub session_ref: String,
-    pub tool: String,
-}
-
-impl CallSessionToolInput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.session_ref.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "session_ref"
-            ));
-        }
-        if self.tool.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "tool"));
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum EndSessionInputOutcome {
+pub enum CloseRepositoryInputOutcome {
     #[default]
     #[serde(rename = "completed")]
     Completed,
@@ -1934,66 +1576,16 @@ pub enum EndSessionInputOutcome {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EndSessionInput {
+pub struct CloseRepositoryInput {
+    pub lease: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<EndSessionInputOutcome>,
-    pub session_ref: String,
-}
-
-impl EndSessionInput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.session_ref.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "session_ref"
-            ));
-        }
-        Ok(())
-    }
+    pub outcome: Option<CloseRepositoryInputOutcome>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EndSessionOutput {
+pub struct CloseRepositoryOutput {
     pub closed: LiteralTrue,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FindCapabilitiesInput {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    pub session_ref: String,
-}
-
-impl FindCapabilitiesInput {
-    pub fn validate(&self) -> Result<(), String> {
-        if let Some(value0) = self.name.as_ref()
-            && value0.chars().count() < 1
-        {
-            return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        if let Some(value0) = self.provider.as_ref()
-            && value0.chars().count() < 1
-        {
-            return Err(format!("{} must have at least 1 character(s)", "provider"));
-        }
-        if self.session_ref.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "session_ref"
-            ));
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2024,6 +1616,14 @@ pub struct GetLogsOutput {
     pub connections: Vec<JsonObject>,
     pub tunnel: JsonObject,
     pub worker_events: Vec<JsonObject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeInput {
+    pub arguments: JsonObject,
+    pub lease: String,
+    pub tool: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2996,453 +2596,6 @@ impl ManageRunnersOutput {
             ManageRunnersOutput::RunnerDiagnosis(inner) => inner.validate(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SetExecutionEnvironmentInputTargetVariant1Kind {
-    #[default]
-    #[serde(rename = "machine_default")]
-    MachineDefault,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetExecutionEnvironmentInputTargetVariant1 {
-    pub kind: SetExecutionEnvironmentInputTargetVariant1Kind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SetExecutionEnvironmentInputTargetVariant2Kind {
-    #[default]
-    #[serde(rename = "native")]
-    Native,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetExecutionEnvironmentInputTargetVariant2 {
-    pub kind: SetExecutionEnvironmentInputTargetVariant2Kind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SetExecutionEnvironmentInputTargetVariant3Kind {
-    #[default]
-    #[serde(rename = "wsl")]
-    Wsl,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetExecutionEnvironmentInputTargetVariant3 {
-    pub distribution: String,
-    pub kind: SetExecutionEnvironmentInputTargetVariant3Kind,
-}
-
-impl SetExecutionEnvironmentInputTargetVariant3 {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.distribution.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "distribution"
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum SetExecutionEnvironmentInputTarget {
-    Variant1(SetExecutionEnvironmentInputTargetVariant1),
-    Variant2(SetExecutionEnvironmentInputTargetVariant2),
-    Variant3(SetExecutionEnvironmentInputTargetVariant3),
-}
-
-impl SetExecutionEnvironmentInputTarget {
-    pub fn validate(&self) -> Result<(), String> {
-        match self {
-            SetExecutionEnvironmentInputTarget::Variant1(_) => Ok(()),
-            SetExecutionEnvironmentInputTarget::Variant2(_) => Ok(()),
-            SetExecutionEnvironmentInputTarget::Variant3(inner) => inner.validate(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetExecutionEnvironmentInput {
-    pub owner_requested: LiteralTrue,
-    pub session_ref: String,
-    pub target: SetExecutionEnvironmentInputTarget,
-}
-
-impl SetExecutionEnvironmentInput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.session_ref.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "session_ref"
-            ));
-        }
-        self.target.validate()?;
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSessionInput {
-    pub project: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_ref: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-}
-
-impl StartSessionInput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.project.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "project"));
-        }
-        if let Some(value0) = self.runner.as_ref()
-            && value0.chars().count() < 1
-        {
-            return Err(format!("{} must have at least 1 character(s)", "runner"));
-        }
-        if let Some(value0) = self.session_ref.as_ref()
-            && value0.chars().count() < 1
-        {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "session_ref"
-            ));
-        }
-        if let Some(value0) = self.title.as_ref()
-            && value0.chars().count() < 1
-        {
-            return Err(format!("{} must have at least 1 character(s)", "title"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputCapabilityDirectoryCardsItemName {
-    #[default]
-    #[serde(rename = "browser")]
-    Browser,
-    #[serde(rename = "code_graph")]
-    CodeGraph,
-    #[serde(rename = "tasks")]
-    Tasks,
-    #[serde(rename = "language_intelligence")]
-    LanguageIntelligence,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputCapabilityDirectoryCardsItemState {
-    #[default]
-    #[serde(rename = "disabled")]
-    Disabled,
-    #[serde(rename = "not_started")]
-    NotStarted,
-    #[serde(rename = "starting")]
-    Starting,
-    #[serde(rename = "ready")]
-    Ready,
-    #[serde(rename = "unavailable")]
-    Unavailable,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSessionOutputCapabilityDirectoryCardsItem {
-    pub name: StartSessionOutputCapabilityDirectoryCardsItemName,
-    pub query: String,
-    pub state: StartSessionOutputCapabilityDirectoryCardsItemState,
-}
-
-impl StartSessionOutputCapabilityDirectoryCardsItem {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.query.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "query"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputCapabilityDirectoryDiscoveryTool {
-    #[default]
-    #[serde(rename = "find_capabilities")]
-    FindCapabilities,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputCapabilityDirectoryInvokeTool {
-    #[default]
-    #[serde(rename = "call_session_tool")]
-    CallSessionTool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputCapabilityDirectoryOperationTool {
-    #[default]
-    #[serde(rename = "manage_operation")]
-    ManageOperation,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputCapabilityDirectoryResumeTool {
-    #[default]
-    #[serde(rename = "read_continuity")]
-    ReadContinuity,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSessionOutputCapabilityDirectory {
-    pub cards: Vec<StartSessionOutputCapabilityDirectoryCardsItem>,
-    pub catalog_revision: String,
-    pub discovery_tool: StartSessionOutputCapabilityDirectoryDiscoveryTool,
-    pub invoke_tool: StartSessionOutputCapabilityDirectoryInvokeTool,
-    pub mcp_tools: i64,
-    pub native_tools: i64,
-    pub operation_tool: StartSessionOutputCapabilityDirectoryOperationTool,
-    pub resume_tool: StartSessionOutputCapabilityDirectoryResumeTool,
-    pub skills: i64,
-}
-
-impl StartSessionOutputCapabilityDirectory {
-    pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.cards.iter() {
-            item0.validate()?;
-        }
-        if self.catalog_revision.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "catalog_revision"
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputContinuityCheckpointState {
-    #[default]
-    #[serde(rename = "fresh")]
-    Fresh,
-    #[serde(rename = "stale")]
-    Stale,
-    #[serde(rename = "missing")]
-    Missing,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSessionOutputContinuity {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artifact_refs: Option<Vec<JsonObject>>,
-    pub bootstrap_revision: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkpoint_state: Option<StartSessionOutputContinuityCheckpointState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completed_milestones: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub constraints: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_task: Option<JsonObject>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decisions: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub do_not_repeat: Option<Vec<String>>,
-    pub next_action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub objective: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operations: Option<Vec<JsonObject>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub running_jobs: Option<Vec<JsonObject>>,
-    pub suppressed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unresolved_items: Option<Vec<String>>,
-}
-
-impl StartSessionOutputContinuity {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.bootstrap_revision.chars().count() < 64 {
-            return Err(format!(
-                "{} must have at least 64 character(s)",
-                "bootstrap_revision"
-            ));
-        }
-        if let Some(value0) = self.cursor.as_ref()
-            && value0.chars().count() < 1
-        {
-            return Err(format!("{} must have at least 1 character(s)", "cursor"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputExecutionEnvironmentVariant1Kind {
-    #[default]
-    #[serde(rename = "native")]
-    Native,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSessionOutputExecutionEnvironmentVariant1 {
-    pub kind: StartSessionOutputExecutionEnvironmentVariant1Kind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum StartSessionOutputExecutionEnvironmentVariant2Kind {
-    #[default]
-    #[serde(rename = "wsl")]
-    Wsl,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSessionOutputExecutionEnvironmentVariant2 {
-    pub distribution: String,
-    pub kind: StartSessionOutputExecutionEnvironmentVariant2Kind,
-    pub repository: String,
-}
-
-impl StartSessionOutputExecutionEnvironmentVariant2 {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.distribution.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "distribution"
-            ));
-        }
-        if self.repository.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "repository"
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum StartSessionOutputExecutionEnvironment {
-    Variant1(StartSessionOutputExecutionEnvironmentVariant1),
-    Variant2(StartSessionOutputExecutionEnvironmentVariant2),
-}
-
-impl StartSessionOutputExecutionEnvironment {
-    pub fn validate(&self) -> Result<(), String> {
-        match self {
-            StartSessionOutputExecutionEnvironment::Variant1(_) => Ok(()),
-            StartSessionOutputExecutionEnvironment::Variant2(inner) => inner.validate(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StartSessionOutput {
-    pub activity_session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub activity_warning: Option<String>,
-    pub capability_directory: StartSessionOutputCapabilityDirectory,
-    pub continuity: StartSessionOutputContinuity,
-    pub execution_environment: StartSessionOutputExecutionEnvironment,
-    pub execution_label: String,
-    pub instructions: String,
-    pub project: String,
-    pub repository: String,
-    pub session_ref: String,
-    pub title: String,
-}
-
-impl StartSessionOutput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.activity_session_id.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "activity_session_id"
-            ));
-        }
-        self.capability_directory.validate()?;
-        self.continuity.validate()?;
-        self.execution_environment.validate()?;
-        if self.execution_label.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "execution_label"
-            ));
-        }
-        if self.project.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "project"));
-        }
-        if self.repository.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "repository"
-            ));
-        }
-        if self.session_ref.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "session_ref"
-            ));
-        }
-        if self.title.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "title"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum CloseRepositoryInputOutcome {
-    #[default]
-    #[serde(rename = "completed")]
-    Completed,
-    #[serde(rename = "completed_open")]
-    CompletedOpen,
-    #[serde(rename = "cancelled")]
-    Cancelled,
-    #[serde(rename = "interrupted")]
-    Interrupted,
-    #[serde(rename = "failed")]
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CloseRepositoryInput {
-    pub lease: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<CloseRepositoryInputOutcome>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CloseRepositoryOutput {
-    pub closed: LiteralTrue,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InvokeInput {
-    pub arguments: JsonObject,
-    pub lease: String,
-    pub tool: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4466,10 +3619,10 @@ pub struct OwnerActivityIdentity {
 
 impl OwnerActivityIdentity {
     pub fn validate(&self) -> Result<(), String> {
-        if let Some(value0) = self.current.as_ref() {
-            if value0.chars().count() < 1 {
-                return Err(format!("{} must have at least 1 character(s)", "current"));
-            }
+        if let Some(value0) = self.current.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "current"));
         }
         if self.project.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "project"));
@@ -4483,10 +3636,10 @@ impl OwnerActivityIdentity {
         if self.revision.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "revision"));
         }
-        if let Some(value0) = self.selected.as_ref() {
-            if value0.chars().count() < 1 {
-                return Err(format!("{} must have at least 1 character(s)", "selected"));
-            }
+        if let Some(value0) = self.selected.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "selected"));
         }
         Ok(())
     }
@@ -5678,8 +4831,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "20.5.3")]
-    V2053,
+    #[serde(rename = "7.0.0")]
+    V700,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

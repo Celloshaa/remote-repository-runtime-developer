@@ -315,13 +315,19 @@ pub(crate) async fn owner_connection_health(
         .await;
     let response = match response {
         Ok(response) => response,
-        Err(error) => return Ok(local_control_health(runner_slug,
-            &crate::network::classify_http_error(config_dir, &error))),
+        Err(error) => {
+            return Ok(local_control_health(
+                runner_slug,
+                &crate::network::classify_http_error(config_dir, &error),
+            ));
+        }
     };
     let status = response.status();
     if status.as_u16() == 407 {
-        return Ok(local_control_health(runner_slug,
-            &crate::network::transport_failure(config_dir, "proxy_authentication")));
+        return Ok(local_control_health(
+            runner_slug,
+            &crate::network::transport_failure(config_dir, "proxy_authentication"),
+        ));
     }
     if !status.is_success() {
         bail!(
@@ -337,7 +343,10 @@ pub(crate) async fn owner_connection_health(
 
 // The local control channel is proven by this request; remote layers remain UNKNOWN.
 // This is recovery evidence, never an alternative operational Ready mode.
-fn local_control_health(runner: &str, diagnostic: &crate::network::TransportFailure) -> serde_json::Value {
+fn local_control_health(
+    runner: &str,
+    diagnostic: &crate::network::TransportFailure,
+) -> serde_json::Value {
     use serde_json::json;
     let unknown = json!({"state":"unknown", "message":"Public path could not be verified from local control."});
     json!({
@@ -411,7 +420,8 @@ mod connection_health_tests {
     #[test]
     fn local_control_is_recovery_and_cannot_certify_remote_layers() {
         let diagnostic = crate::network::TransportFailure {
-            layer: "application_http", kind: "proxy_authentication",
+            layer: "application_http",
+            kind: "proxy_authentication",
             proxy_mode: crate::network::NetworkMode::Manual,
             message: "The configured HTTP proxy rejected authentication.",
         };
@@ -421,6 +431,9 @@ mod connection_health_tests {
         for layer in ["runner", "edge", "auth", "tunnel", "runtime"] {
             assert_eq!(health["layers"][layer]["state"], "unknown");
         }
-        assert_eq!(health["evidence"]["network_diagnostic"]["kind"], "proxy_authentication");
+        assert_eq!(
+            health["evidence"]["network_diagnostic"]["kind"],
+            "proxy_authentication"
+        );
     }
 }

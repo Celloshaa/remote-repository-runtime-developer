@@ -193,13 +193,12 @@ pub fn import_legacy(source: &Path, target: &Path) -> Result<()> {
         (crate::retrieval::PRIMARY_CREDENTIAL, Some(&ai.primary)),
         (crate::retrieval::BACKUP_CREDENTIAL, ai.backup.as_ref()),
     ] {
-        if let Some(account) = account.filter(|account| !account.api_token.is_empty()) {
-            if values
+        if let Some(account) = account.filter(|account| !account.api_token.is_empty())
+            && values
                 .iter()
                 .any(|(entry, value)| entry.id == id && value != &account.api_token)
-            {
-                bail!("Legacy Workers AI source identities conflict; resolve them explicitly");
-            }
+        {
+            bail!("Legacy Workers AI source identities conflict; resolve them explicitly");
         }
     }
     crate::retrieval::check_credential_import(target, &ai)?;

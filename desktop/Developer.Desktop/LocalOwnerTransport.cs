@@ -22,7 +22,7 @@ public sealed class LocalOwnerTransport : IDisposable
         "MCP-Protocol-Version",
         "Mcp-Method",
         "Mcp-Name",
-        "Mcp-Param-Session-Ref"
+        "Mcp-Param-Lease"
     };
 
     private static readonly IReadOnlyDictionary<string, string> StaticContentTypes =

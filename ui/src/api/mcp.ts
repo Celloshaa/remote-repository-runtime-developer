@@ -11,7 +11,7 @@ import {
   HEADER_CONTENT_TYPE,
   HEADER_MCP_METHOD,
   HEADER_MCP_NAME,
-  HEADER_MCP_PARAM_SESSION_REF,
+  HEADER_MCP_PARAM_LEASE,
   HEADER_MCP_PROTOCOL_VERSION,
   MCP_REVISION,
   REQUEST_META_KEYS,
@@ -58,7 +58,7 @@ export async function callTool<T>(
   path: string,
   name: string,
   args: JsonObject,
-  options: { sessionRef?: string; signal?: AbortSignal } = {},
+  options: { lease?: string; signal?: AbortSignal } = {},
 ): Promise<ToolOutcome<T>> {
   const [protocolVersionKey, clientCapabilitiesKey] = REQUEST_META_KEYS;
   const headers: Record<string, string> = {
@@ -68,7 +68,7 @@ export async function callTool<T>(
     [HEADER_CONTENT_TYPE]: 'application/json',
     [HEADER_ACCEPT]: ACCEPT_MEDIA,
   };
-  if (options.sessionRef !== undefined) headers[HEADER_MCP_PARAM_SESSION_REF] = options.sessionRef;
+  if (options.lease !== undefined) headers[HEADER_MCP_PARAM_LEASE] = options.lease;
 
   const params: JsonObject = {
     name,

@@ -305,11 +305,11 @@ fn write_owner_value(
             source_path: expected_path,
         });
         write_index(config_dir, &entries)?;
-    } else if let Some(index) = existing {
-        if entries[index].source_path != expected_path {
-            entries[index].source_path = expected_path;
-            write_index(config_dir, &entries)?;
-        }
+    } else if let Some(index) = existing
+        && entries[index].source_path != expected_path
+    {
+        entries[index].source_path = expected_path;
+        write_index(config_dir, &entries)?;
     }
     Ok(())
 }

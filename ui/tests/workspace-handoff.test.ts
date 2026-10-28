@@ -2,18 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { handoffWorkspace, SourceUnavailable, syncBlock } from '../src/features/workspace/handoff.ts';
 import type { HandoffPorts } from '../src/features/workspace/handoff.ts';
-import type { ManageProjectsOutputRepositorySyncStatus as SyncStatus, StartSessionOutput } from '../src/types/contract.ts';
+import type { ManageProjectsOutputRepositorySyncStatus as SyncStatus, OpenRepositoryOutput } from '../src/types/contract.ts';
 const status = (overrides: Partial<SyncStatus> = {}): SyncStatus => ({kind:'repository_sync_status', state:'ready', reason:'clean',canonical_origin:'https://github.com/example/repo.git',project:'repo',repository:'/repo',branch:'main',upstream:'refs/remotes/origin/main',dirty:false,ahead:0,behind:0,active_operations:false,lease_held:false,...overrides});
 const input = {source:'source', target:'target', project:'repo', cachedIdentity:status(), allowSourceUnverified:false};
 function fixture(source: SyncStatus, target: SyncStatus) {
  const actions: string[]=[];let closed=false;let current=target;
  const ports:HandoffPorts={
   inspect:async(runner)=>{actions.push(`${runner}:inspect`);return runner==='source'?{...source,lease_held:!closed}:current;},
-  fetch:async(runner)=>{actions.push(`${runner}:fetch`);},
+  fetchRepository:async(runner)=>{actions.push(`${runner}:fetch`);},
   clone:async(runner)=>{actions.push(`${runner}:clone`);current=status();return {project:'repo'};},
   pull:async(runner)=>{actions.push(`${runner}:pull`);current=status();},
   closeSource:async()=>{actions.push('source:end');closed=true;},
-  openTarget:async()=>{actions.push('target:start');return {session_ref:'target.new.session',repository:'/target',project:'repo'} as StartSessionOutput;},
+  openTarget:async()=>{actions.push('target:start');return {lease:'target.new.lease',repository:'/target',project:'repo'} as OpenRepositoryOutput;},
   progress:()=>{},
  };return {ports,actions};
 }
@@ -33,7 +33,7 @@ test('all source/target unsafe state families block, with no forbidden Git actio
 });
 test('missing target clones after source closure and opens a new target handle',async()=>{
  const f=fixture(status(),status({state:'missing',project:null,repository:null}));const r=await handoffWorkspace(input,f.ports);
- assert.equal(r.state,'ready');assert.equal(r.targetSession?.session_ref,'target.new.session');
+ assert.equal(r.state,'ready');assert.equal(r.targetSession?.lease,'target.new.lease');
  assert(f.actions.indexOf('source:end')<f.actions.indexOf('target:clone'));assert(f.actions.indexOf('target:fetch')<f.actions.indexOf('target:start'));
 });
 test('only a clean matching behind target emits fast-forward pull',async()=>{
@@ -51,7 +51,7 @@ test('source-unavailable needs verified identity and explicit continuation; neve
  assert.equal(accepted.state,'ready');assert.equal(accepted.sourceUnverified,true);assert(!f.actions.includes('source:end'));assert.match(accepted.reason,/unverified/);
 });
 test('ordinary Git/auth errors cannot turn into source-unverified fallback',async()=>{
- const f=fixture(status(),status());f.ports.fetch=async()=>{throw new Error('Git auth failed');};
+ const f=fixture(status(),status());f.ports.fetchRepository=async()=>{throw new Error('Git auth failed');};
  assert.equal((await handoffWorkspace({...input,allowSourceUnverified:true},f.ports)).state,'blocked');assert(!f.actions.includes('source:end'));
 });
 test('closure conflict and post-fetch branch drift cannot open target',async()=>{
