@@ -60,7 +60,8 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
 
   const current = createMemo<OnboardingStep>(() => state.onboarding?.step === 'ready'
     ? 'review' : state.onboarding?.step ?? 'network');
-  const publicReady = createMemo(() => requirements().remote_configured
+  const publicReady = createMemo(() => requirements().cloudflare_credential_ready
+    && requirements().remote_configured
     && !state.connectionHealthError
     && modelConnectivityReady(state.connectionHealth, state.selectedRunner));
   const requiredComponentsReady = createMemo(() => requirements().components_ready
@@ -72,7 +73,7 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
     const req = requirements();
     switch (step) {
       case 'network': return req.network_ready;
-      case 'cloudflare': return req.remote_configured;
+      case 'cloudflare': return req.cloudflare_credential_ready && req.remote_configured;
       case 'github': return req.github_credential_ready;
       case 'workspace': return req.workspace_ready;
       case 'components': return req.components_ready;
@@ -86,7 +87,7 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
     switch (step) {
       case 'network': return false;
       case 'cloudflare': return !req.network_ready;
-      case 'github': return !req.remote_configured;
+      case 'github': return !(req.cloudflare_credential_ready && req.remote_configured);
       case 'workspace': return !req.github_credential_ready;
       case 'components': return !req.workspace_ready;
       case 'review': return !req.components_ready;
@@ -107,7 +108,7 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
       case 'network':
         return req.network_ready && Boolean(state.networkSettings) && !state.networkError;
       case 'cloudflare':
-        return req.remote_configured;
+        return req.cloudflare_credential_ready && req.remote_configured;
       case 'github':
         return req.github_credential_ready;
       case 'workspace':
@@ -296,7 +297,7 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
 
               <div class="rr-setup__review">
                 <div><span>Network</span><strong>{state.networkSettings?.mode ?? 'Not loaded'}</strong></div>
-                <div><span>Cloudflare</span><strong>{requirements().remote_configured ? 'Provisioned' : 'Not configured'}</strong></div>
+                <div><span>Cloudflare</span><strong>{requirements().cloudflare_credential_ready && requirements().remote_configured ? 'Credential + remote access ready' : 'Not configured'}</strong></div>
                 <div><span>GitHub</span><strong>{requirements().github_credential_ready ? 'Credential validated' : 'Not configured'}</strong></div>
                 <div><span>Repository root</span><strong><bdi dir="ltr">{state.repositoryRoot ?? 'Not selected'}</bdi></strong></div>
                 <div><span>Execution target</span><strong>{executionLabel(props.store)}</strong></div>

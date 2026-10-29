@@ -36,6 +36,7 @@ pub(crate) struct OnboardingRequirements {
 impl OnboardingRequirements {
     fn local_setup_ready(&self) -> bool {
         self.network_ready
+            && self.cloudflare_credential_ready
             && self.remote_configured
             && self.github_credential_ready
             && self.workspace_ready
@@ -46,7 +47,9 @@ impl OnboardingRequirements {
         match step {
             "network" => true,
             "cloudflare" => self.network_ready,
-            "github" => self.network_ready && self.remote_configured,
+            "github" => {
+                self.network_ready && self.cloudflare_credential_ready && self.remote_configured
+            }
             "workspace" => {
                 self.network_ready && self.remote_configured && self.github_credential_ready
             }
@@ -64,7 +67,7 @@ impl OnboardingRequirements {
     fn step_ready(&self, step: &str) -> bool {
         match step {
             "network" => self.network_ready,
-            "cloudflare" => self.remote_configured,
+            "cloudflare" => self.cloudflare_credential_ready && self.remote_configured,
             "github" => self.github_credential_ready,
             "workspace" => self.workspace_ready,
             "components" => self.components_ready,
@@ -296,6 +299,9 @@ fn prerequisite_message(step: &str, requirements: &OnboardingRequirements) -> &'
         "cloudflare" if !requirements.network_ready => {
             "Configure valid network settings before Cloudflare setup"
         }
+        "github" if !requirements.cloudflare_credential_ready => {
+            "Validate and save the Cloudflare owner credential before GitHub setup"
+        }
         "github" if !requirements.remote_configured => {
             "Finish Cloudflare remote-access provisioning before GitHub setup"
         }
@@ -404,6 +410,33 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("Cloudflare"));
+    }
+
+    #[test]
+    fn stale_remote_configuration_cannot_bypass_missing_cloudflare_credential() {
+        let requirements = OnboardingRequirements {
+            network_ready: true,
+            cloudflare_credential_ready: false,
+            remote_configured: true,
+            github_credential_ready: true,
+            workspace_ready: true,
+            components_ready: true,
+        };
+        assert!(!requirements.local_setup_ready());
+        assert!(!requirements.can_enter("github"));
+        assert!(!requirements.step_ready("cloudflare"));
+        let error = apply_with_requirements(
+            state("cloudflare"),
+            OnboardingMutation {
+                step: Some("github".into()),
+                complete_step: None,
+                completed: None,
+            },
+            requirements,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Cloudflare owner credential"));
     }
 
     #[test]
