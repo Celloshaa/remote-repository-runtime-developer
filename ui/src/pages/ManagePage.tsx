@@ -405,20 +405,26 @@ function ConnectionView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page">
       <PageHeader
         title="Connection"
-        description={<>See the path from this Developer machine to remote access and MCP. Runtime execution remains a separate concern.</>}
+        description={<>Choose the outbound network path first, then verify Cloudflare and public MCP reachability. Runtime execution remains a separate concern.</>}
         actions={<Button onClick={() => void props.store.loadConnectionHealth()}>Refresh status</Button>}
       />
+      <Show
+        when={desktopAvailable()}
+        fallback={
+          <section class="rr-context-callout">
+            <div>
+              <strong>Proxy changes require Developer Desktop</strong>
+              <p>Network and proxy settings are intentionally local-only so a remote session cannot disconnect the machine it is managing.</p>
+            </div>
+          </section>
+        }
+      >
+        <NetworkProxyPanel store={props.store} />
+      </Show>
       <ConnectionHealthPanel store={props.store} detail />
       <Show when={desktopAvailable()}>
         <CloudflareOnboardingPanel store={props.store} />
       </Show>
-      <section class="rr-context-callout">
-        <div>
-          <strong>Application network settings are separate</strong>
-          <p>Developer HTTP proxy settings live in Settings. Cloudflare Tunnel transport and WSL networking keep their own authorities.</p>
-        </div>
-        <Button onClick={() => props.store.navigate('settings')}>Open network settings</Button>
-      </section>
     </div>
   );
 }

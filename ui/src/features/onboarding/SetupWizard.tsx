@@ -322,6 +322,14 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
                 </For>
               </Show>
 
+              <Show when={!publicReady() && !errorLooksLikeAuthentication(state.connectionHealthError) && desktopAvailable()}>
+                <div class="rr-settings-group__intro">
+                  <h3>Fix the network path before verifying again</h3>
+                  <p>If this machine needs an upstream proxy, configure it here. Saving a Manual proxy reconnects the configured Cloudflare Tunnel before the next public verification.</p>
+                </div>
+                <NetworkProxyPanel store={props.store} />
+              </Show>
+
               <Button
                 disabled={state.connectionHealthConnection === 'loading'}
                 onClick={() => void props.store.loadConnectionHealth()}

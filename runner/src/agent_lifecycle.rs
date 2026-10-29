@@ -518,20 +518,21 @@ mod windows {
                 bail!("native cloudflared is not configured for this Developer instance");
             }
             let binary = self.binary();
+            let proxy = crate::network::tunnel_edge_proxy(&self.config_dir)?;
             let mut command = StdCommand::new(&binary);
-            command.args([
-                "tunnel",
-                "--no-autoupdate",
-                "--metrics",
-                "127.0.0.1:0",
-                "run",
-            ]);
-            // Keep the native Tunnel transport independent from Developer's manual
-            // application/provider proxy. On Windows, forcing cloudflared edge TLS
-            // through that HTTP/SOCKS path causes repeatable edge-handshake EOFs,
-            // while the same Tunnel credential establishes all HA connections over
-            // the direct OS route. Network proxy settings still apply to the clients
-            // that own them; they are deliberately not inherited by cloudflared.
+            command.args(["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0"]);
+            // Manual mode is explicit owner intent for both Developer HTTP and the
+            // Agent-owned Tunnel. The packaged cloudflared carries Developer's pinned
+            // edge-dialer patch; stock cloudflared proxy behavior is not assumed here.
+            // Force HTTP/2 because the explicit edge proxy carries TCP CONNECT/SOCKS5,
+            // while Direct/System modes retain cloudflared's normal protocol selection.
+            if proxy.is_some() {
+                command.args(["--protocol", "http2"]);
+            }
+            command.arg("run");
+            if let Some(proxy) = proxy {
+                command.env("TUNNEL_EDGE_PROXY", proxy);
+            }
             if let Some(token) = self.protected_token()? {
                 // Cloudflare officially supports TUNNEL_TOKEN. Keep the credential out of
                 // process arguments and protect it with DPAPI at rest.

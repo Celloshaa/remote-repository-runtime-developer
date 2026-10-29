@@ -291,6 +291,36 @@ fn client_builder_for(
     }
 }
 
+#[cfg(any(windows, test))]
+pub fn tunnel_edge_proxy(config_dir: &Path) -> Result<Option<String>> {
+    let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
+    settings.validate()?;
+    if settings.mode != NetworkMode::Manual {
+        return Ok(None);
+    }
+    let manual = settings
+        .manual
+        .as_ref()
+        .context("manual proxy mode requires proxy settings")?;
+    let mut url = proxy_url(manual)?;
+    if let Some(username) = manual.username.as_deref()
+        && crate::vault::contains(config_dir, PROXY_CREDENTIAL_ID)?
+    {
+        let password = crate::vault::read(config_dir, PROXY_CREDENTIAL_ID)?;
+        url.set_username(username).map_err(|_| {
+            anyhow::anyhow!("manual proxy username cannot be encoded for Tunnel transport")
+        })?;
+        url.set_password(Some(&password)).map_err(|_| {
+            anyhow::anyhow!("manual proxy password cannot be encoded for Tunnel transport")
+        })?;
+    }
+    let mut value = url.to_string();
+    if value.ends_with('/') {
+        value.pop();
+    }
+    Ok(Some(value))
+}
+
 pub fn snapshot(config_dir: &Path) -> Result<NetworkSnapshot> {
     let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
     settings.validate()?;
@@ -806,6 +836,75 @@ mod tests {
         let encoded = serde_json::to_string(&snapshot(&root).unwrap()).unwrap();
         assert!(!encoded.contains("secret-sentinel"));
         assert!(!encoded.contains("alice"));
+    }
+
+    #[test]
+    fn tunnel_edge_proxy_projects_only_active_manual_mode() {
+        let root = root();
+        apply_local(
+            &root,
+            NetworkMutation {
+                mode: NetworkMode::Manual,
+                manual: Some(ManualProxySettings {
+                    scheme: ProxyScheme::Http,
+                    host: "127.0.0.1".into(),
+                    port: 10808,
+                    username: None,
+                    bypass: Vec::new(),
+                }),
+                preserve_manual: false,
+                password: None,
+                clear_password: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            tunnel_edge_proxy(&root).unwrap().as_deref(),
+            Some("http://127.0.0.1:10808")
+        );
+
+        apply_local(
+            &root,
+            NetworkMutation {
+                mode: NetworkMode::Direct,
+                manual: None,
+                preserve_manual: true,
+                password: None,
+                clear_password: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(tunnel_edge_proxy(&root).unwrap(), None);
+    }
+
+    #[test]
+    fn tunnel_edge_proxy_reads_auth_from_vault_without_exposing_it_in_snapshot() {
+        let root = root();
+        apply_local(
+            &root,
+            NetworkMutation {
+                mode: NetworkMode::Manual,
+                manual: Some(ManualProxySettings {
+                    scheme: ProxyScheme::Https,
+                    host: "proxy.example".into(),
+                    port: 8443,
+                    username: Some("alice@example.com".into()),
+                    bypass: Vec::new(),
+                }),
+                preserve_manual: false,
+                password: Some("s e/c?ret".into()),
+                clear_password: false,
+            },
+        )
+        .unwrap();
+        let projected = tunnel_edge_proxy(&root).unwrap().unwrap();
+        assert!(projected.starts_with("https://alice%40example.com:"));
+        assert!(projected.ends_with("@proxy.example:8443"));
+        assert!(!projected.contains("s e/c?ret"));
+
+        let visible = serde_json::to_string(&snapshot(&root).unwrap()).unwrap();
+        assert!(!visible.contains("alice@example.com"));
+        assert!(!visible.contains("s e/c?ret"));
     }
 
     #[tokio::test]

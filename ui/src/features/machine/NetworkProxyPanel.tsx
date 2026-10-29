@@ -1,10 +1,11 @@
-import { For, Show, createSignal } from 'solid-js';
+import { For, Show, createSignal, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import type { NetworkMode, NetworkTestLayer, NetworkTestState, ProxyScheme } from '../../api/network';
 import {
   applyDesktopNetworkSettings,
   desktopAvailable,
+  reconnectDesktopTunnel,
   type DesktopNetworkMutation,
 } from '../../app/desktop';
 import { Panel } from '../../design/composites/Panel';
@@ -50,6 +51,10 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
   const [bypass, setBypass] = createSignal('');
   const [saveError, setSaveError] = createSignal<string | null>(null);
   const [saveNotice, setSaveNotice] = createSignal<string | null>(null);
+
+  onMount(() => {
+    if (!settings() && state.networkConnection !== 'loading') void props.store.loadNetworkSettings();
+  });
 
   const beginEdit = (): void => {
     const current = settings();
@@ -115,15 +120,36 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
       };
     }
 
+    const remoteConfigured = Boolean(
+      state.onboarding?.requirements.remote_configured || state.connectionHealth?.remote_configured,
+    );
     setSaving(true);
     setSaveError(null);
     setSaveNotice(null);
     try {
       await applyDesktopNetworkSettings(mutation);
+      let tunnelReconnected = false;
+      if (remoteConfigured) {
+        try {
+          await reconnectDesktopTunnel();
+          tunnelReconnected = true;
+        } catch {
+          // The setting is already durable. Keep recovery local and report the reconnect
+          // boundary separately instead of pretending the proxy save itself failed.
+        }
+      }
       await Promise.all([props.store.loadNetworkSettings(), props.store.loadOnboarding()]);
+      if (remoteConfigured) {
+        await props.store.runNetworkTest();
+        await props.store.loadConnectionHealth(true);
+      }
       setEditing(false);
       setPassword('');
-      setSaveNotice('Application network settings updated. In Manual mode, Cloudflare Tunnel will use the same proxy after Tunnel reconnect/restart; existing repository runtimes were not restarted.');
+      setSaveNotice(remoteConfigured
+        ? tunnelReconnected
+          ? 'Network settings saved. The Cloudflare Tunnel was reconnected with the selected network path and connection checks were refreshed.'
+          : 'Network settings saved, but the Cloudflare Tunnel could not reconnect. Review the connection test below and retry after confirming the proxy is reachable.'
+        : 'Network settings saved. Cloudflare Tunnel will use this explicit network path after remote access is configured.');
     } catch (cause) {
       setSaveError(cause instanceof Error ? cause.message : 'Network settings could not be saved.');
     } finally {
@@ -134,7 +160,7 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
   return (
     <Panel
       title="Network & proxy"
-      hint="Controls Developer application HTTP. In Manual mode, the same proxy is projected to Cloudflare Tunnel on reconnect; WSL networking remains separate."
+      hint="Choose the outbound path before connection verification. Manual mode applies the same explicit proxy to Developer HTTP and the packaged proxy-aware Cloudflare Tunnel; WSL networking remains separate."
       actions={
         <>
           <Button
@@ -206,7 +232,7 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
               <section class="rr-desktop-network-editor" aria-label="Change application network settings">
                 <div class="rr-settings-group__intro">
                   <h3>Change application network</h3>
-                  <p>This local Desktop action updates Developer application HTTP and the proxy profile that Cloudflare Tunnel will use on its next reconnect. It does not restart the Tunnel, Agent, repository runtimes, or running jobs.</p>
+                  <p>This local Desktop action updates Developer HTTP. If remote access is already configured, Save also reconnects the Agent-owned Cloudflare Tunnel so the selected path takes effect immediately. Repository runtimes and running jobs are not restarted.</p>
                 </div>
 
                 <label class="rr-field">
@@ -290,7 +316,7 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
               <div class="rr-item__main">
                 <strong>Connection scope</strong>
                 <span class="rr-item__detail">
-                  The setting above applies to Developer HTTP requests and remote MCP servers. In Manual mode, the Agent projects the same proxy to its signed Cloudflare Tunnel connector on reconnect. WSL network settings are not rewritten.
+                  The setting above applies to Developer HTTP requests and remote MCP servers. In Manual mode, the Agent explicitly projects the same proxy to Developer's signed proxy-aware Cloudflare Tunnel edge dialer. WSL network settings are not rewritten.
                 </span>
               </div>
             </div>
