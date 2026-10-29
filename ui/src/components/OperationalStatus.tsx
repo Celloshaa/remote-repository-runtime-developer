@@ -19,7 +19,6 @@ export function OperationalStatus(props: { store: AppStore; inert?: boolean }): 
         state.connectionHealthConnection === 'loading', state.networkTest);
   return <footer class="rr-operational-status" inert={props.inert}>
     <button ref={trigger} type="button" class="rr-operational-status__button" data-tone={status().tone}
-      aria-label={`Connection: ${status().label}. Open connection details`}
       onClick={() => setOpen(true)}>
       <strong aria-live="polite">{status().label}</strong>
       <span>{status().detail}</span><span>Details</span>

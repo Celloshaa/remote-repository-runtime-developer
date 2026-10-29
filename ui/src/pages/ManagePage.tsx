@@ -44,14 +44,15 @@ const CONNECTION_LABELS: Record<ConnectionState, string> = {
   connecting: 'Connecting',
   reconnecting: 'Reconnecting',
   degraded: 'Degraded',
-  local_only: 'Local only',
+  local_only: 'Local controls only',
   offline: 'Offline',
   needs_attention: 'Needs attention',
   not_configured: 'Not configured',
 };
 
 function connectionTone(state: ConnectionState): 'neutral' | 'ok' | 'warn' {
-  if (state === 'online' || state === 'local_only') return 'ok';
+  if (state === 'online') return 'ok';
+  if (state === 'local_only') return 'warn';
   if (state === 'connecting' || state === 'reconnecting' || state === 'not_configured') return 'neutral';
   return 'warn';
 }
@@ -135,7 +136,6 @@ function HomeView(props: { store: AppStore }): JSX.Element {
       <section class="rr-active-work" aria-labelledby="active-work-title">
         <div class="rr-section-heading">
           <div>
-            <span class="rr-eyebrow">CURRENT WORK</span>
             <h2 id="active-work-title">Active work</h2>
             <p>Live semantic sessions on this Developer machine. Repository inspection never starts execution.</p>
           </div>
@@ -220,7 +220,7 @@ function HomeView(props: { store: AppStore }): JSX.Element {
           <div class="rr-home-row__body">
             <span class="rr-home-row__label">Connection</span>
             <strong>{connection()?.summary ?? (state.connectionHealthConnection === 'loading' ? 'Checking connection…' : 'Connection not checked')}</strong>
-            <p>{connection()?.remote_configured ? 'Remote access is configured for this machine.' : 'Local-only operation is supported; remote access is optional.'}</p>
+            <p>{connection()?.remote_configured ? 'Remote access is configured for this machine.' : 'Local controls are available for setup and recovery, but public model connectivity is not ready.'}</p>
           </div>
           <div class="rr-home-row__action">
             <Show when={connection()}>
@@ -266,7 +266,7 @@ function HomeView(props: { store: AppStore }): JSX.Element {
       </section>
 
       <Show when={desktopAvailable() && connection() && !connection()?.remote_configured}>
-        <section class="rr-context-callout rr-context-callout--strong" aria-label="Optional remote access setup">
+        <section class="rr-context-callout rr-context-callout--strong" aria-label="Public model connectivity setup">
           <div>
             <strong>Public model connectivity needs setup</strong>
             <p>Local controls support setup and recovery. Model work requires the public Edge/Worker, Tunnel, Runner and MCP path.</p>

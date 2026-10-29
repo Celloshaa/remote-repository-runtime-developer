@@ -423,7 +423,7 @@ select {
 }
 
 .rr-header__repository-context label {
-  color: var(--rr-text-faint);
+  color: var(--rr-text-dim);
   font-size: 11px;
   font-weight: 600;
 }
