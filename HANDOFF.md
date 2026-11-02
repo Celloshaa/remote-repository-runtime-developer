@@ -28,8 +28,8 @@ Before the first planning turn and before each execution phase:
 10. Do not rely on conversational memory when D7/source/Shrimp evidence exists.
 
 Current Shrimp state to revalidate:
-- `P1 — Finalize Source Rebaseline & Canonical Commit`: in progress; exact next action is final clean-candidate recheck → canonical rebaseline commit/ref → record commit/tree → verify P1 → stop.
-- `P2` through `P10`: pending in strict dependency order.
+- `P1 — Finalize Source Rebaseline & Canonical Commit`: **completed**. Canonical ref `rebaseline/p1-canonical` is established; immutable source/closure commit and tree evidence are recorded below.
+- `P2 — Resolver Core & Resource Registry`: **completed** in source/acceptance; canonical closure ref is established in this turn. `P3 — Single-Entry Startup & Fallback Elimination` is next; `P3` through `P10` are otherwise pending in strict dependency order.
 - Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
 - `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
 
@@ -270,14 +270,16 @@ Execute `MIG-P3B` preservation-first:
 - `origin/v7-final` at `99e031a943d6e9acee60a31d4efa2e13db103aba` is the coherent v7 source baseline: it retains the v7 contract, patched dependencies, setup/tooling, docs/tests and other committed files absent from the mixed working tree.
 - The recovered working tree contains later but incomplete implementation evidence. Meaningful tracked modifications and untracked source are preserved, while `.developer/`, `.gitnexus-claude/`, Desktop `bin/` and `obj/`, `dist/`, `target/` and similar generated/cache state are not canonical source.
 - Preservation evidence was created outside the repository at `D:\Developer\Backups\p3b-v7\2026-11-02-p1`: Git bundle SHA-256 `700FE74BFD23FC170B6671CA3B27461A9A867BAB5D503558E652ED3D21F19527`, tracked binary patch SHA-256 `587C2BCFFCDEBDD78895D556E9AD3C14BC38ADB7BAD4140864F937C1B90B67C7`, and verified 89-entry meaningful-untracked archive SHA-256 `E245957756A856B96C876A0577CA8F5AB4E14B0274D2002D387F7EB98F7E1AAA`.
-- Isolated validation proved the broad recovered overlay is not a coherent source generation: it references later Work Session/Activity/contract APIs that are missing from the recovered snapshot. Therefore incomplete ACT/semantic-session changes are preserved for P3 reconciliation but are not promoted into the P1 canonical baseline.
-- Confirmed runtime path-authority violations to remove in P2: `desktop/Developer.Desktop/AgentProcessHost.cs` resolves `repository-runner.exe` as an executable sibling; `DesktopConfiguration.cs` resolves static content/config from executable adjacency and fallback chains; `ChannelConfiguration.cs` falls back to `LOCALAPPDATA`; `runner/src/agent_lifecycle.rs` independently derives packaged state from `LOCALAPPDATA`; `runner/src/host_job.rs` roots managed-execution state in OS temp; Windows shell helper startup is coupled to `current_exe`/its parent and must be reviewed under the resolver contract.
+- Isolated validation proved the broad recovered overlay is not a coherent source generation: it references later Work Session/Activity/contract APIs that are missing from the recovered snapshot. Therefore incomplete ACT/semantic-session changes are preserved for later reconciliation and map to P5/P6 as appropriate; they are not promoted into the P1 canonical baseline.
+- Confirmed runtime path-authority violations to remove in P2/P3 as appropriate: `desktop/Developer.Desktop/AgentProcessHost.cs` resolves `repository-runner.exe` as an executable sibling; `DesktopConfiguration.cs` resolves static content/config from executable adjacency and fallback chains; `ChannelConfiguration.cs` falls back to `LOCALAPPDATA`; `runner/src/agent_lifecycle.rs` independently derives packaged state from `LOCALAPPDATA`; `runner/src/host_job.rs` roots managed-execution state in OS temp; Windows shell helper startup is coupled to `current_exe`/its parent and must be reviewed under the resolver/startup contracts.
 - Explicit non-violations/exceptions: `%SystemRoot%\System32\wsl.exe` is a system-managed OS resource; build-time `target`/`dist` paths, tests/fixtures and provably disposable temporary scratch do not become runtime authority.
-- Final P1 source authority is a validated rebaseline commit descending from `origin/v7-final` `99e031a...`, plus only P1 governance/source-hygiene changes. The legacy 20.5 lineage and incomplete recovered implementation remain preserved and reachable as recovery evidence.
+- Final P1 source authority is `rebaseline/p1-canonical`, a coherent lineage descending from `origin/v7-final` `99e031a943d6e9acee60a31d4efa2e13db103aba`. The legacy 20.5 lineage and incomplete recovered implementation remain preserved and reachable as recovery evidence.
 - Rebaseline source commit: `4d9306bdf16a7ab14bd2db5656415d5019a4c627`.
 - Rebaseline source tree: `a08842ec89e78a20b7328f520a0ced5d286883a7`.
-- Rebaseline parent: `99e031a943d6e9acee60a31d4efa2e13db103aba` (`origin/v7-final`).
-- Canonical P1 closure ref: `rebaseline/p1-canonical` (created from the subsequent HANDOFF closure commit).
+- P1 HANDOFF closure commit: `7e97ee2688f4cc6b239bb0cfd15ec4ebd7f74354`.
+- P1 HANDOFF closure tree: `12674b182f61387e722ab1199f14780612239707`.
+- Canonical ref: `rebaseline/p1-canonical` → `7e97ee2688f4cc6b239bb0cfd15ec4ebd7f74354`; ancestry check from `99e031a...` returned exit 0.
+- Recovery ref remains reachable: `recovery/pre-p1-2026-11-02` → `dd0e75ba0c67ad6b5708b92a41c75c6e5e577279`.
 - Verification evidence: focused P1 regression job `9c382e99f7654d599bd817999a900b41` exit 0; Desktop x64/bootstrap job `47d4eaed810841a4af205f015d5cf3e6` exit 0; final contract-sync/diff-integrity job `0c9581c2094944e9b3c77c3220fd60bd` exit 0.
 
 ### Phase 1 acceptance
@@ -364,7 +366,23 @@ Allow only narrowly explicit:
 - non-authoritative disposable temp
 - explicit remote sandbox environment contracts
 
-### Phase 2 acceptance
+### P2 completion record — Resolver Core & Resource Registry
+
+- P2 source commit: `372f6a7863bdaa7ed3e19d257176b2775bc075c4`.
+- P2 source tree: `7e4c77e65c703c3e8b0958a6f0c4788dd432a33c`.
+- Parent: P1 canonical closure `7e97ee2688f4cc6b239bb0cfd15ec4ebd7f74354`.
+- One Runner-side `Resolver` now resolves logical resources with explicit logical identity, management class, physical path, optional version/integrity and authority metadata. It reuses component receipts/activations rather than creating a second persisted registry.
+- Instance resources are explicit and independently rooted: `state.instance`, `state.jobs`, `state.temp`, and `browser.profile`. Cross-instance tests prove distinct instance roots do not share managed state.
+- Durable managed-execution state now resolves from `state.jobs` under explicit instance `config_dir`; production `host_job` no longer uses OS Temp as durable authority, and all production call sites pass instance authority explicitly.
+- Component consumers migrated in P2 include system Git selection, release capability resources, remote-access Cloudflared, and browser readiness/activation. Direct production bypass through `components::resource` is statically prohibited for migrated consumers.
+- System Git fallback is explicit `system-managed` discovery. Developer-managed Cloudflared no longer falls back to an arbitrary executable search path.
+- P3 remains responsible for public `Developer.exe` startup orchestration and removal of Desktop/Runner sibling/AppData/other startup fallbacks. No P3 cutover/startup implementation was performed in P2.
+- Live Runner is intentionally still the pre-P2 deployed version until the final staged cutover; source acceptance does not mutate live runtime placement.
+- GitNexus final index completed successfully. `detect-changes` reports 16 changed files, 78 changed symbols, 157 affected execution flows and critical graph risk; this drove extra Native/Activity regression coverage. FTS/VECTOR optional extensions were unavailable, but structural indexing and change mapping completed.
+- Verification: focused resolver/jobs/components/release job `83652f40e220454b977155993cb11ab5` exit 0; final resolver + all-targets Clippy job `3b027dfe9b454f7b98ef5b6bf8a106c5` exit 0; Native managed-execution wait tests in job `3557a541bd9848c6ab6404f6a52aa4f3` passed 4/4; final Activity multi-job + all-targets Clippy job `7d02ddd32c694ad18baaf57b51c55515` exit 0.
+- `semantic_session.rs` is not part of the current compiled module graph; its host-job signatures were kept source-compatible, but zero-test filters are not counted as acceptance evidence.
+- Canonical P2 closure ref: `rebaseline/p2-resolver` (created from the subsequent HANDOFF closure commit).
+### Registry B integrated acceptance — P2 + P3
 
 - exactly one public executable model is implemented
 - Runner remains internal/supervised
