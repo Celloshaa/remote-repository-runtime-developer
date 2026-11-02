@@ -144,6 +144,15 @@ pub(crate) struct Receipt {
     pub resources: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResourceRecord {
+    pub path: PathBuf,
+    pub management: String,
+    pub version: String,
+    pub artifact_sha256: Option<String>,
+    pub catalog_version: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 struct Selection {
     #[serde(default)]
@@ -704,18 +713,36 @@ fn resource_exists(receipt: &Receipt) -> bool {
         .all(|resource| Path::new(resource).is_file())
 }
 
+pub(crate) fn resource_record(
+    config_dir: &Path,
+    id: &str,
+    version: Option<&str>,
+    key: &str,
+) -> Option<ResourceRecord> {
+    let receipt = match version {
+        Some(version) => version_receipt(config_dir, id, version)?,
+        None => active_receipt(config_dir, id)?,
+    };
+    let path = PathBuf::from(receipt.resources.get(key)?);
+    if !path.is_file() {
+        return None;
+    }
+    Some(ResourceRecord {
+        path,
+        management: receipt.management,
+        version: receipt.version,
+        artifact_sha256: receipt.artifact_sha256,
+        catalog_version: receipt.catalog_version,
+    })
+}
+
 pub(crate) fn resource(
     config_dir: &Path,
     id: &str,
     version: Option<&str>,
     key: &str,
 ) -> Option<PathBuf> {
-    let receipt = match version {
-        Some(version) => version_receipt(config_dir, id, version)?,
-        None => active_receipt(config_dir, id)?,
-    };
-    let path = PathBuf::from(receipt.resources.get(key)?);
-    path.is_file().then_some(path)
+    resource_record(config_dir, id, version, key).map(|record| record.path)
 }
 
 fn read_selection(config_dir: &Path) -> Selection {

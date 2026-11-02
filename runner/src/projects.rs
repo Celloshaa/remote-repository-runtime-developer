@@ -512,7 +512,7 @@ pub fn repository_sync_status(
         None
     };
     let lease = leases.get_by_repository(&repository);
-    let active = crate::host_job::has_running(&repository)?
+    let active = crate::host_job::has_running(config_dir, &repository)?
         || lease.as_ref().is_some_and(|l| {
             let sessions = l.sessions.lock().unwrap_or_else(|p| p.into_inner());
             l.execution.has_incompatible_operations()

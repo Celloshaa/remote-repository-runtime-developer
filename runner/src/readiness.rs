@@ -115,10 +115,9 @@ fn windows_browser_managed(
     else {
         return false;
     };
-    let browser_available = crate::components::read_activation(config_dir, activation_digest)
-        .ok()
-        .and_then(|activation| activation.resources.get("chrome").cloned())
-        .is_some_and(|path| Path::new(&path).is_file());
+    let browser_available = crate::resource_resolver::Resolver::new(config_dir)
+        .activation("component.browser.chrome", activation_digest, "chrome")
+        .is_some();
     server.args.is_empty()
         && server.execution_binding
             == Some(crate::core::runtime_config::ServerExecutionBinding::Host)

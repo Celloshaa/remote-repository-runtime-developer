@@ -40,8 +40,8 @@ pub struct JobEvents {
 }
 
 impl JobEvents {
-    pub fn new(repository: &Path, job_id: &str, pid: u32) -> Result<Self> {
-        let directory = DirectoryEvents::new(&state_dir(repository, job_id)?)?;
+    pub fn new(config_dir: &Path, repository: &Path, job_id: &str, pid: u32) -> Result<Self> {
+        let directory = DirectoryEvents::new(&state_dir(config_dir, repository, job_id)?)?;
         let process = crate::platform::ProcessEvents::new(pid, job_id)?;
         Ok(Self { directory, process })
     }
@@ -112,6 +112,7 @@ struct State {
 }
 
 pub struct HelperArguments {
+    pub config_dir: PathBuf,
     pub repository: PathBuf,
     pub state_dir: PathBuf,
     pub timeout_secs: u64,
@@ -124,8 +125,10 @@ fn repository_text(repository: &Path) -> String {
     repository.to_string_lossy().into_owned()
 }
 
-fn host_root() -> PathBuf {
-    std::env::temp_dir().join("repository-runtime-managed-execution")
+fn host_root(config_dir: &Path) -> PathBuf {
+    crate::resource_resolver::Resolver::new(config_dir)
+        .jobs_state()
+        .path
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -192,7 +195,7 @@ fn job_from_state(_directory: &Path, state: &State, result: Option<&JsonObject>)
     }
 }
 
-fn repository_state_dir(repository: &Path) -> Result<PathBuf> {
+fn repository_state_dir(config_dir: &Path, repository: &Path) -> Result<PathBuf> {
     let canonical = fs::canonicalize(repository).with_context(|| {
         format!(
             "managed execution repository {} is unavailable",
@@ -203,7 +206,7 @@ fn repository_state_dir(repository: &Path) -> Result<PathBuf> {
         bail!("managed execution repository path is not canonical");
     }
     let digest = sha256_hex(repository_text(&canonical).as_bytes());
-    Ok(host_root().join(digest))
+    Ok(host_root(config_dir).join(digest))
 }
 
 fn valid_job_id(job_id: &str) -> bool {
@@ -213,11 +216,11 @@ fn valid_job_id(job_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn state_dir(repository: &Path, job_id: &str) -> Result<PathBuf> {
+fn state_dir(config_dir: &Path, repository: &Path, job_id: &str) -> Result<PathBuf> {
     if !valid_job_id(job_id) {
         bail!("managed execution job_id is invalid");
     }
-    Ok(repository_state_dir(repository)?.join(job_id))
+    Ok(repository_state_dir(config_dir, repository)?.join(job_id))
 }
 
 fn ensure_private_directory(path: &Path) -> Result<()> {
@@ -421,6 +424,7 @@ pub struct LogChunk {
 }
 
 pub fn read_log_with_limit(
+    config_dir: &Path,
     repository: &Path,
     job_id: &str,
     offset: u64,
@@ -429,16 +433,17 @@ pub fn read_log_with_limit(
     if max_bytes == 0 {
         bail!("managed execution output max_bytes must be positive");
     }
-    read_log_inner(repository, job_id, offset, Some(max_bytes))
+    read_log_inner(config_dir, repository, job_id, offset, Some(max_bytes))
 }
 
 fn read_log_inner(
+    config_dir: &Path,
     repository: &Path,
     job_id: &str,
     offset: u64,
     max_bytes: Option<usize>,
 ) -> Result<Option<LogChunk>> {
-    let directory = state_dir(repository, job_id)?;
+    let directory = state_dir(config_dir, repository, job_id)?;
     if !directory.is_dir() {
         return Ok(None);
     }
@@ -484,8 +489,8 @@ fn read_log_inner(
     }))
 }
 
-pub fn status(repository: &Path, job_id: &str) -> Result<Option<Status>> {
-    let directory = state_dir(repository, job_id)?;
+pub fn status(config_dir: &Path, repository: &Path, job_id: &str) -> Result<Option<Status>> {
+    let directory = state_dir(config_dir, repository, job_id)?;
     if !directory.is_dir() {
         return Ok(None);
     }
@@ -493,8 +498,8 @@ pub fn status(repository: &Path, job_id: &str) -> Result<Option<Status>> {
     Ok(Some(status_unlocked(&directory, repository)?))
 }
 
-pub fn statuses(repository: &Path) -> Result<Vec<Status>> {
-    let root = repository_state_dir(repository)?;
+pub fn statuses(config_dir: &Path, repository: &Path) -> Result<Vec<Status>> {
+    let root = repository_state_dir(config_dir, repository)?;
     if !root.is_dir() {
         return Ok(Vec::new());
     }
@@ -510,7 +515,7 @@ pub fn statuses(repository: &Path) -> Result<Vec<Status>> {
         if !valid_job_id(&job_id) {
             continue;
         }
-        if let Some(status) = status(repository, &job_id)? {
+        if let Some(status) = status(config_dir, repository, &job_id)? {
             statuses.push(status);
         }
     }
@@ -521,8 +526,8 @@ pub fn statuses(repository: &Path) -> Result<Vec<Status>> {
     Ok(statuses)
 }
 
-pub fn has_running(repository: &Path) -> Result<bool> {
-    Ok(statuses(repository)?
+pub fn has_running(config_dir: &Path, repository: &Path) -> Result<bool> {
+    Ok(statuses(config_dir, repository)?
         .iter()
         .any(|status| matches!(status, Status::Running { .. })))
 }
@@ -542,6 +547,7 @@ fn prepare_executor(directory: &Path) -> Result<PathBuf> {
 }
 
 pub fn start(
+    config_dir: &Path,
     repository: &Path,
     execution: &crate::execution_target::ExecutionTarget,
     command: &str,
@@ -552,7 +558,7 @@ pub fn start(
         bail!("managed execution command must be non-empty");
     }
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let directory = state_dir(repository, &nonce)?;
+    let directory = state_dir(config_dir, repository, &nonce)?;
     let _lock = lock(&directory)?;
     let executor = prepare_executor(&directory)?;
     let log = open_private(&directory.join(LOG_FILE), true)?;
@@ -561,6 +567,8 @@ pub fn start(
     let mut child = Command::new(&executor);
     child
         .arg(HELPER_COMMAND)
+        .arg("--config-dir")
+        .arg(config_dir)
         .arg("--repository")
         .arg(repository)
         .arg("--state-dir")
@@ -630,9 +638,9 @@ impl Drop for TestRunningJob {
 }
 
 #[cfg(test)]
-pub(crate) fn test_running_job(repository: &Path) -> Result<TestRunningJob> {
+pub(crate) fn test_running_job(config_dir: &Path, repository: &Path) -> Result<TestRunningJob> {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let directory = state_dir(repository, &nonce)?;
+    let directory = state_dir(config_dir, repository, &nonce)?;
     let _lock = lock(&directory)?;
     let cancel_file = directory.join(CANCEL_FILE);
     fs::write(
@@ -705,8 +713,8 @@ pub(crate) fn test_running_job(repository: &Path) -> Result<TestRunningJob> {
     })
 }
 
-pub fn request_stop(repository: &Path, job_id: &str) -> Result<Option<Status>> {
-    let directory = state_dir(repository, job_id)?;
+pub fn request_stop(config_dir: &Path, repository: &Path, job_id: &str) -> Result<Option<Status>> {
+    let directory = state_dir(config_dir, repository, job_id)?;
     if !directory.is_dir() {
         return Ok(None);
     }
@@ -732,6 +740,7 @@ where
     I: IntoIterator<Item = String>,
 {
     let mut arguments = arguments.into_iter();
+    let config_dir = PathBuf::from(parse_flag(&mut arguments, "--config-dir")?);
     let repository = PathBuf::from(parse_flag(&mut arguments, "--repository")?);
     let state_dir = PathBuf::from(parse_flag(&mut arguments, "--state-dir")?);
     let timeout_secs = parse_flag(&mut arguments, "--timeout-secs")?
@@ -744,6 +753,7 @@ where
         bail!("invalid managed execution helper arguments");
     }
     Ok(HelperArguments {
+        config_dir,
         repository,
         state_dir,
         timeout_secs,
@@ -893,7 +903,8 @@ pub async fn run_helper(arguments: HelperArguments) -> Result<()> {
     if nonce.is_empty() {
         bail!("managed execution helper nonce is empty");
     }
-    if repository != arguments.repository || state_dir(&repository, &nonce)? != arguments.state_dir
+    if repository != arguments.repository
+        || state_dir(&arguments.config_dir, &repository, &nonce)? != arguments.state_dir
     {
         bail!("managed execution helper state identity does not match repository/job");
     }
@@ -988,6 +999,7 @@ mod tests {
         .unwrap();
         let linux_repository = resolved.target.repository_path(&root);
         let arguments = HelperArguments {
+            config_dir: root.clone(),
             repository: root.clone(),
             state_dir: root.clone(),
             timeout_secs: 5,
@@ -1037,8 +1049,14 @@ mod tests {
             std::env::temp_dir().join(format!("developer-process-events-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&repository).unwrap();
         let repository = fs::canonicalize(repository).unwrap();
-        let mut running = test_running_job(&repository).unwrap();
-        let events = JobEvents::new(&repository, running.job_id(), running.child.id()).unwrap();
+        let mut running = test_running_job(&repository, &repository).unwrap();
+        let events = JobEvents::new(
+            &repository,
+            &repository,
+            running.job_id(),
+            running.child.id(),
+        )
+        .unwrap();
         running.child.kill().unwrap();
         running.child.wait().unwrap();
         tokio::time::timeout(Duration::from_secs(2), events.changed())
@@ -1046,7 +1064,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(
-            status(&repository, running.job_id()).unwrap(),
+            status(&repository, &repository, running.job_id()).unwrap(),
             Some(Status::Complete { .. })
         ));
         drop(running);
@@ -1061,14 +1079,20 @@ mod tests {
         ));
         fs::create_dir(&repository).unwrap();
         let repository = fs::canonicalize(repository).unwrap();
-        let mut running = test_running_job(&repository).unwrap();
-        let events = JobEvents::new(&repository, running.job_id(), running.child.id()).unwrap();
+        let mut running = test_running_job(&repository, &repository).unwrap();
+        let events = JobEvents::new(
+            &repository,
+            &repository,
+            running.job_id(),
+            running.child.id(),
+        )
+        .unwrap();
 
         let observed =
             tokio::time::timeout(Duration::from_millis(100), events.process_exited()).await;
         assert!(observed.is_err());
         assert!(matches!(
-            status(&repository, running.job_id()).unwrap(),
+            status(&repository, &repository, running.job_id()).unwrap(),
             Some(Status::Running { .. })
         ));
 
@@ -1089,6 +1113,7 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         atomic_write(&directory.join(CANCEL_FILE), b"cancel\n").unwrap();
         let arguments = HelperArguments {
+            config_dir: directory.clone(),
             repository: directory.clone(),
             state_dir: directory.clone(),
             timeout_secs: 0,
@@ -1119,6 +1144,8 @@ mod tests {
     #[test]
     fn helper_arguments_carry_the_runtime_colab_policy() {
         let arguments = helper_arguments([
+            "--config-dir".to_string(),
+            "/tmp/config".to_string(),
             "--repository".to_string(),
             "/tmp/repository".to_string(),
             "--state-dir".to_string(),
@@ -1144,23 +1171,23 @@ mod tests {
         ));
         fs::create_dir(&repository).unwrap();
         let repository = fs::canonicalize(repository).unwrap();
-        let running = test_running_job(&repository).unwrap();
+        let running = test_running_job(&repository, &repository).unwrap();
         let job_id = running.job_id().to_string();
-        let directory = state_dir(&repository, &job_id).unwrap();
+        let directory = state_dir(&repository, &repository, &job_id).unwrap();
         fs::write(
             directory.join(LOG_FILE),
             "Compiling repository-runner v20.5.1\nrustc: release + LTO\n",
         )
         .unwrap();
 
-        match status(&repository, &job_id).unwrap().unwrap() {
+        match status(&repository, &repository, &job_id).unwrap().unwrap() {
             Status::Running { job } => {
                 assert!(job.stdout_tail.is_empty());
                 assert!(job.stderr_tail.is_empty());
             }
             _ => panic!("live job must remain running"),
         }
-        let log = read_log_with_limit(&repository, &job_id, 0, 65_536)
+        let log = read_log_with_limit(&repository, &repository, &job_id, 0, 65_536)
             .unwrap()
             .unwrap();
         assert!(log.data.contains("Compiling repository-runner"));
@@ -1177,37 +1204,39 @@ mod tests {
         ));
         fs::create_dir(&repository).unwrap();
         let repository = fs::canonicalize(repository).unwrap();
-        let running = test_running_job(&repository).unwrap();
+        let running = test_running_job(&repository, &repository).unwrap();
         let job_id = running.job_id().to_string();
 
-        let first = read_log_with_limit(&repository, &job_id, 0, 65_536)
+        let first = read_log_with_limit(&repository, &repository, &job_id, 0, 65_536)
             .unwrap()
             .expect("current job log must exist");
         assert!(first.data.contains("Compiling repository-runner"));
         assert!(first.next_offset > first.offset);
 
-        let none_yet = read_log_with_limit(&repository, &job_id, first.next_offset, 65_536)
-            .unwrap()
-            .expect("current job log identity must remain valid");
+        let none_yet =
+            read_log_with_limit(&repository, &repository, &job_id, first.next_offset, 65_536)
+                .unwrap()
+                .expect("current job log identity must remain valid");
         assert!(none_yet.data.is_empty());
         assert_eq!(none_yet.offset, first.next_offset);
         assert_eq!(none_yet.next_offset, first.next_offset);
         assert!(
-            read_log_with_limit(&repository, "wrong-job-id", 0, 65_536)
+            read_log_with_limit(&repository, &repository, "wrong-job-id", 0, 65_536)
                 .unwrap()
                 .is_none()
         );
 
-        let directory = state_dir(&repository, &job_id).unwrap();
+        let directory = state_dir(&repository, &repository, &job_id).unwrap();
         let mut log = OpenOptions::new()
             .append(true)
             .open(directory.join(LOG_FILE))
             .unwrap();
         writeln!(log, "next-live-chunk").unwrap();
         log.flush().unwrap();
-        let second = read_log_with_limit(&repository, &job_id, first.next_offset, 65_536)
-            .unwrap()
-            .expect("current job log must still exist");
+        let second =
+            read_log_with_limit(&repository, &repository, &job_id, first.next_offset, 65_536)
+                .unwrap()
+                .expect("current job log must still exist");
         assert_eq!(second.data, "next-live-chunk\n");
         assert_eq!(second.offset, first.next_offset);
         assert!(second.next_offset > second.offset);
@@ -1224,11 +1253,11 @@ mod tests {
         ));
         fs::create_dir(&repository).unwrap();
         let repository = fs::canonicalize(repository).unwrap();
-        let first = test_running_job(&repository).unwrap();
-        let second = test_running_job(&repository).unwrap();
+        let first = test_running_job(&repository, &repository).unwrap();
+        let second = test_running_job(&repository, &repository).unwrap();
         assert_ne!(first.job_id(), second.job_id());
 
-        let running = statuses(&repository).unwrap();
+        let running = statuses(&repository, &repository).unwrap();
         assert_eq!(
             running
                 .iter()
@@ -1237,11 +1266,11 @@ mod tests {
             2
         );
         assert!(matches!(
-            status(&repository, first.job_id()).unwrap(),
+            status(&repository, &repository, first.job_id()).unwrap(),
             Some(Status::Running { .. })
         ));
         assert!(matches!(
-            status(&repository, second.job_id()).unwrap(),
+            status(&repository, &repository, second.job_id()).unwrap(),
             Some(Status::Running { .. })
         ));
 
@@ -1259,7 +1288,7 @@ mod tests {
         fs::create_dir(&repository).unwrap();
         let repository = fs::canonicalize(repository).unwrap();
         let job_id = "definitely-not-a-live-process";
-        let directory = state_dir(&repository, job_id).unwrap();
+        let directory = state_dir(&repository, &repository, job_id).unwrap();
         let _lock = lock(&directory).unwrap();
         write_state(
             &directory,

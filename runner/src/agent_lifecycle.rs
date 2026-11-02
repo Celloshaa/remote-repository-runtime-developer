@@ -456,9 +456,15 @@ mod windows {
             }
         }
 
-        fn binary(&self) -> PathBuf {
-            crate::components::resource(&self.config_dir, "remote-access", None, "cloudflared")
-                .unwrap_or_else(|| PathBuf::from("cloudflared.exe"))
+        fn binary(&self) -> Option<PathBuf> {
+            crate::resource_resolver::Resolver::new(&self.config_dir)
+                .component(
+                    "component.remote-access.cloudflared",
+                    "remote-access",
+                    None,
+                    "cloudflared",
+                )
+                .map(|resource| resource.path)
         }
 
         fn protected_token_file(&self) -> PathBuf {
@@ -471,7 +477,7 @@ mod windows {
         }
 
         fn configured(&self) -> bool {
-            self.binary().is_file()
+            self.binary().is_some()
                 && (self.protected_token_file().is_file() || self.legacy_token_file().is_file())
         }
 
@@ -517,7 +523,9 @@ mod windows {
             if !self.configured() {
                 bail!("native cloudflared is not configured for this Developer instance");
             }
-            let binary = self.binary();
+            let binary = self
+                .binary()
+                .context("Developer-managed cloudflared component is unavailable")?;
             let proxy = crate::network::tunnel_edge_proxy(&self.config_dir)?;
             let mut command = StdCommand::new(&binary);
             command.args(["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0"]);
@@ -770,7 +778,9 @@ mod windows {
                         .projects
                         .values()
                         .filter_map(|project| std::fs::canonicalize(&project.repository).ok())
-                        .filter_map(|repository| crate::host_job::statuses(&repository).ok())
+                        .filter_map(|repository| {
+                            crate::host_job::statuses(&runner.config_dir, &repository).ok()
+                        })
                         .flatten()
                         .filter(|status| matches!(status, crate::host_job::Status::Running { .. }))
                         .count()

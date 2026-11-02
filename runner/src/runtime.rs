@@ -179,6 +179,10 @@ impl Runtime {
         &self.execution.target
     }
 
+    pub(crate) fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
     pub fn execution_instruction(&self) -> String {
         self.execution.instruction(&self.repository)
     }

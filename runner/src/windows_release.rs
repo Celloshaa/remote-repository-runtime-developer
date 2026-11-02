@@ -72,7 +72,14 @@ fn packaged_runtime_present(package_root: &Path) -> bool {
 }
 
 fn current_resource(config_dir: &Path, component: &str, key: &str) -> Option<PathBuf> {
-    crate::components::resource(config_dir, component, None, key)
+    crate::resource_resolver::Resolver::new(config_dir)
+        .component(
+            &format!("component.{component}.{key}"),
+            component,
+            None,
+            key,
+        )
+        .map(|resource| resource.path)
 }
 
 fn component_activation(config_dir: &Path, server: &str) -> Result<Option<String>> {

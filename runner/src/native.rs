@@ -463,8 +463,11 @@ async fn manage_execution(
                 },
                 None => 16_384,
             };
-            let running = match crate::host_job::status(&lease.canonical_repository, &output.job_id)
-            {
+            let running = match crate::host_job::status(
+                lease.runtime.config_dir(),
+                &lease.canonical_repository,
+                &output.job_id,
+            ) {
                 Ok(Some(crate::host_job::Status::Running { .. })) => true,
                 Ok(Some(crate::host_job::Status::Complete { .. })) => false,
                 Ok(Some(crate::host_job::Status::Idle)) | Ok(None) => {
@@ -476,6 +479,7 @@ async fn manage_execution(
                 Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
             };
             let log = crate::host_job::read_log_with_limit(
+                lease.runtime.config_dir(),
                 &lease.canonical_repository,
                 &output.job_id,
                 offset,
@@ -498,7 +502,11 @@ async fn manage_execution(
             }
         }
         ManageExecutionInput::Stop(stop) => {
-            match crate::host_job::request_stop(&lease.canonical_repository, &stop.job_id) {
+            match crate::host_job::request_stop(
+                lease.runtime.config_dir(),
+                &lease.canonical_repository,
+                &stop.job_id,
+            ) {
                 Ok(Some(status)) => managed_execution_outcome(status),
                 Ok(None) => Ok(tool_error(
                     ToolErrorContentCode::InvalidConfig,
@@ -524,6 +532,7 @@ async fn manage_execution(
                 return Ok(lease_not_live());
             }
             match crate::host_job::start(
+                lease.runtime.config_dir(),
                 &lease.canonical_repository,
                 lease.runtime.execution_target(),
                 &run.command,
@@ -571,7 +580,7 @@ pub(crate) fn managed_execution_outcome(status: crate::host_job::Status) -> Resu
 }
 
 fn managed_execution_status(lease: &Lease, offset: usize, limit: usize) -> Result<Outcome> {
-    match crate::host_job::statuses(&lease.canonical_repository) {
+    match crate::host_job::statuses(lease.runtime.config_dir(), &lease.canonical_repository) {
         Ok(statuses) => {
             let mut jobs = statuses
                 .into_iter()
@@ -612,7 +621,11 @@ async fn managed_execution_wait(
     };
     let mut events = None;
     loop {
-        let status = match crate::host_job::status(&lease.canonical_repository, job_id) {
+        let status = match crate::host_job::status(
+            lease.runtime.config_dir(),
+            &lease.canonical_repository,
+            job_id,
+        ) {
             Ok(Some(status)) => status,
             Ok(None) => {
                 return Ok(tool_error(
@@ -629,12 +642,15 @@ async fn managed_execution_wait(
             unreachable!()
         };
         if events.is_none() {
-            events =
-                match crate::host_job::JobEvents::new(&lease.canonical_repository, job_id, job.pid)
-                {
-                    Ok(events) => Some(events),
-                    Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
-                };
+            events = match crate::host_job::JobEvents::new(
+                lease.runtime.config_dir(),
+                &lease.canonical_repository,
+                job_id,
+                job.pid,
+            ) {
+                Ok(events) => Some(events),
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            };
             // Close the read/register race by reconciling again after registration.
             continue;
         }
@@ -708,7 +724,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             "repository has active foreground invocations",
         ));
     }
-    match crate::host_job::has_running(&lease.canonical_repository) {
+    match crate::host_job::has_running(lease.runtime.config_dir(), &lease.canonical_repository) {
         Ok(true) => {
             return Ok(tool_error(
                 ToolErrorContentCode::ExecutionInProgress,
@@ -819,7 +835,7 @@ mod tests {
             String::new(),
             runtime,
         );
-        let running = crate::host_job::test_running_job(&repository).unwrap();
+        let running = crate::host_job::test_running_job(&repository, &repository).unwrap();
         (repository, lease, running)
     }
 
@@ -862,10 +878,10 @@ mod tests {
         }
 
         assert!(matches!(
-            crate::host_job::status(&repository, &job_id).unwrap(),
+            crate::host_job::status(&repository, &repository, &job_id).unwrap(),
             Some(crate::host_job::Status::Running { .. })
         ));
-        let matching_jobs = crate::host_job::statuses(&repository)
+        let matching_jobs = crate::host_job::statuses(&repository, &repository)
             .unwrap()
             .into_iter()
             .filter(|status| match status {
@@ -900,7 +916,7 @@ mod tests {
                 .is_some_and(|message| message.contains("durable job continues"))
         );
         assert!(matches!(
-            crate::host_job::status(&repository, &job_id).unwrap(),
+            crate::host_job::status(&repository, &repository, &job_id).unwrap(),
             Some(crate::host_job::Status::Running { .. })
         ));
 
@@ -930,7 +946,7 @@ mod tests {
             Some("InvalidConfig")
         );
         assert!(matches!(
-            crate::host_job::status(&repository, &known_job_id).unwrap(),
+            crate::host_job::status(&repository, &repository, &known_job_id).unwrap(),
             Some(crate::host_job::Status::Running { .. })
         ));
 
@@ -942,7 +958,7 @@ mod tests {
     async fn execution_wait_observes_completion_of_the_same_job() {
         let (repository, lease, running) = execution_wait_fixture().await;
         let job_id = running.job_id().to_string();
-        crate::host_job::request_stop(&repository, &job_id)
+        crate::host_job::request_stop(&repository, &repository, &job_id)
             .unwrap()
             .expect("running job should exist");
 

@@ -373,13 +373,19 @@ pub(crate) fn git_program(config_dir: Option<&std::path::Path>) -> std::path::Pa
     #[cfg(windows)]
     {
         config_dir
-            .and_then(|config_dir| crate::components::resource(config_dir, "git", None, "git"))
-            .unwrap_or_else(|| std::path::PathBuf::from("git"))
+            .map(|config_dir| {
+                crate::resource_resolver::Resolver::new(config_dir)
+                    .component_or_system_program("system.git", "git", "git", "git")
+                    .path
+            })
+            .unwrap_or_else(|| {
+                crate::resource_resolver::Resolver::system_program("system.git", "git").path
+            })
     }
     #[cfg(not(windows))]
     {
         let _ = config_dir;
-        std::path::PathBuf::from("git")
+        crate::resource_resolver::Resolver::system_program("system.git", "git").path
     }
 }
 

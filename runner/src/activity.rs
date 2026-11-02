@@ -1870,7 +1870,7 @@ pub(crate) fn snapshot(
         }
     }
     let jobs = if is_live {
-        crate::host_job::statuses(repository).map(|values| values.into_iter().filter_map(|s| match s {crate::host_job::Status::Running{job}=>Some(json!({"job_id":job.job_id,"started_at":job.started_at,"state":"running"})),_=>None}).collect::<Vec<_>>()).unwrap_or_else(|_| {degraded=true;Vec::new()})
+        crate::host_job::statuses(config, repository).map(|values| values.into_iter().filter_map(|s| match s {crate::host_job::Status::Running{job}=>Some(json!({"job_id":job.job_id,"started_at":job.started_at,"state":"running"})),_=>None}).collect::<Vec<_>>()).unwrap_or_else(|_| {degraded=true;Vec::new()})
     } else {
         Vec::new()
     };
@@ -1897,11 +1897,11 @@ pub(crate) async fn observe(
         let events = DirectoryEvents::new(ancestor)?;
         let live = leases.get_by_repository(repository);
         let job_events = if live.is_some() {
-            crate::host_job::statuses(repository)?
+            crate::host_job::statuses(config, repository)?
                 .into_iter()
                 .filter_map(|s| match s {
                     crate::host_job::Status::Running { job } => Some(
-                        crate::host_job::JobEvents::new(repository, &job.job_id, job.pid),
+                        crate::host_job::JobEvents::new(config, repository, &job.job_id, job.pid),
                     ),
                     _ => None,
                 })
@@ -2439,15 +2439,20 @@ mod tests {
     }
     #[tokio::test]
     async fn managed_observation_notices_second_job_without_first_job_activity() {
-        let repository = fixture();
-        let first = crate::host_job::test_running_job(&repository).unwrap();
-        let second = crate::host_job::test_running_job(&repository).unwrap();
+        let repository = std::fs::canonicalize(fixture()).unwrap();
+        let first = crate::host_job::test_running_job(&repository, &repository).unwrap();
+        let second = crate::host_job::test_running_job(&repository, &repository).unwrap();
         let events = [first.job_id(), second.job_id()]
             .into_iter()
-            .map(|id| crate::host_job::status(&repository, id).unwrap().unwrap())
+            .map(|id| {
+                crate::host_job::status(&repository, &repository, id)
+                    .unwrap()
+                    .unwrap()
+            })
             .filter_map(|status| match status {
                 crate::host_job::Status::Running { job } => Some(
-                    crate::host_job::JobEvents::new(&repository, &job.job_id, job.pid).unwrap(),
+                    crate::host_job::JobEvents::new(&repository, &repository, &job.job_id, job.pid)
+                        .unwrap(),
                 ),
                 _ => None,
             })
@@ -2455,13 +2460,13 @@ mod tests {
         assert_eq!(events.len(), 2);
         // Only the second helper receives a cancellation publication;
         // the first helper remains running and emits no event.
-        crate::host_job::request_stop(&repository, second.job_id()).unwrap();
+        crate::host_job::request_stop(&repository, &repository, second.job_id()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), any_job_changed(&events))
             .await
             .unwrap()
             .unwrap();
         assert!(matches!(
-            crate::host_job::status(&repository, first.job_id()).unwrap(),
+            crate::host_job::status(&repository, &repository, first.job_id()).unwrap(),
             Some(crate::host_job::Status::Running { .. })
         ));
         drop(first);

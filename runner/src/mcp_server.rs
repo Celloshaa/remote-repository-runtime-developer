@@ -176,7 +176,7 @@ impl DeveloperServer {
         let operation_ref = self.operation_ref(task_id)?;
         let job_id = operation_ref.strip_prefix("job:").unwrap_or(operation_ref);
         for repository in self.runner.leases.repositories() {
-            match crate::host_job::status(&repository, job_id) {
+            match crate::host_job::status(&self.runner.config_dir, &repository, job_id) {
                 Ok(Some(crate::host_job::Status::Idle)) | Ok(None) => {}
                 Ok(Some(status)) => return Ok((repository, status)),
                 Err(error) => {
@@ -337,14 +337,18 @@ impl DeveloperServer {
         let crate::host_job::Status::Running { job } = status else {
             return Ok(());
         };
-        let events = crate::host_job::JobEvents::new(&repository, &job.job_id, job.pid).map_err(
-            |error| {
-                rmcp::ErrorData::internal_error(
-                    format!("managed task event registration failed: {error:#}"),
-                    None,
-                )
-            },
-        )?;
+        let events = crate::host_job::JobEvents::new(
+            &self.runner.config_dir,
+            &repository,
+            &job.job_id,
+            job.pid,
+        )
+        .map_err(|error| {
+            rmcp::ErrorData::internal_error(
+                format!("managed task event registration failed: {error:#}"),
+                None,
+            )
+        })?;
         events.changed().await.map_err(|error| {
             rmcp::ErrorData::internal_error(
                 format!("managed task event observation failed: {error:#}"),
@@ -495,7 +499,7 @@ impl ServerHandler for DeveloperServer {
         let (repository, status) = self.managed_job(&request.task_id)?;
         if matches!(status, crate::host_job::Status::Running { .. }) {
             let job_id = operation_ref.strip_prefix("job:").unwrap_or(&operation_ref);
-            match crate::host_job::request_stop(&repository, job_id) {
+            match crate::host_job::request_stop(&self.runner.config_dir, &repository, job_id) {
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     return Err(rmcp::ErrorData::invalid_params(

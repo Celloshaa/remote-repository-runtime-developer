@@ -78,6 +78,10 @@ impl CoreRuntime {
         self.runtime.execution_target()
     }
 
+    pub(crate) fn config_dir(&self) -> &Path {
+        self.runtime.config_dir()
+    }
+
     pub fn execution_instruction(&self) -> String {
         self.runtime.execution_instruction()
     }

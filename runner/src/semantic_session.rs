@@ -59,7 +59,7 @@ fn capability_directory(lease: &Lease) -> Value {
 }
 
 fn running_jobs(lease: &Lease) -> Result<Vec<Value>> {
-    Ok(crate::host_job::statuses(&lease.canonical_repository)?
+    Ok(crate::host_job::statuses(lease.runtime.config_dir(), &lease.canonical_repository)?
         .into_iter()
         .filter_map(|status| match status {
             crate::host_job::Status::Running { job } => Some(json!({
@@ -548,7 +548,7 @@ fn manage_operation(
         }
         return match input.action {
             ManageOperationInputAction::Status => {
-                match crate::host_job::status(&lease.canonical_repository, job_id) {
+                match crate::host_job::status(lease.runtime.config_dir(), &lease.canonical_repository, job_id) {
                     Ok(Some(status @ crate::host_job::Status::Running { .. }))
                     | Ok(Some(status @ crate::host_job::Status::Complete { .. })) => {
                         super::managed_execution_outcome(status)
@@ -571,10 +571,11 @@ fn manage_operation(
                     .filter(|value| (1..=65_536).contains(value))
                     .unwrap_or(16_384);
                 let running = matches!(
-                    crate::host_job::status(&lease.canonical_repository, job_id),
+                    crate::host_job::status(lease.runtime.config_dir(), &lease.canonical_repository, job_id),
                     Ok(Some(crate::host_job::Status::Running { .. }))
                 );
                 match crate::host_job::read_log_with_limit(
+                    lease.runtime.config_dir(),
                     &lease.canonical_repository,
                     job_id,
                     offset,
@@ -596,7 +597,7 @@ fn manage_operation(
                 }
             }
             ManageOperationInputAction::Cancel => {
-                match crate::host_job::request_stop(&lease.canonical_repository, job_id) {
+                match crate::host_job::request_stop(lease.runtime.config_dir(), &lease.canonical_repository, job_id) {
                     Ok(Some(status)) => super::managed_execution_outcome(status),
                     Ok(None) => Ok(tool_error(
                         ToolErrorContentCode::InvalidConfig,
@@ -931,7 +932,7 @@ pub(super) async fn set_environment(
             "finish in-flight repository calls before changing execution environment; durable jobs may continue",
         ));
     }
-    let previous_jobs_running = crate::host_job::has_running(&lease.canonical_repository)?;
+    let previous_jobs_running = crate::host_job::has_running(lease.runtime.config_dir(), &lease.canonical_repository)?;
     if let Err(error) = crate::execution_environment::mutate_settings(
         &runner.config_dir,
         crate::execution_environment::SettingsMutation::SetProject {
@@ -1354,7 +1355,7 @@ mod tests {
         .await["structuredContent"]
             .clone();
         let repository = std::fs::canonicalize(root.join("repo-a")).unwrap();
-        let job = crate::host_job::test_running_job(&repository).unwrap();
+        let job = crate::host_job::test_running_job(&repository, &repository).unwrap();
         let operation_ref = format!("job:{}", job.job_id());
 
         let resumed = dispatch(
@@ -1823,8 +1824,8 @@ mod tests {
         let denied = dispatch(&runner,"set_execution_environment",json!({"session_ref":opened["session_ref"],"owner_requested":false,"target":{"kind":"native"}})).await;
         assert_eq!(denied["isError"], true);
         let repository = std::fs::canonicalize(root.join("repo-a")).unwrap();
-        let job = crate::host_job::test_running_job(&repository).unwrap();
-        let before = match crate::host_job::status(&repository, job.job_id())
+        let job = crate::host_job::test_running_job(&repository, &repository).unwrap();
+        let before = match crate::host_job::status(&repository, &repository, job.job_id())
             .unwrap()
             .unwrap()
         {
@@ -1837,7 +1838,7 @@ mod tests {
         assert_ne!(new["session_ref"], opened["session_ref"]);
         assert_eq!(new["previous_jobs_running"], true);
         assert_eq!(new["title"], opened["title"]);
-        let after = match crate::host_job::status(&repository, job.job_id())
+        let after = match crate::host_job::status(&repository, &repository, job.job_id())
             .unwrap()
             .unwrap()
         {

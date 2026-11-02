@@ -1913,8 +1913,9 @@ fn activity_diagnostic_route(runner: &Runner, request: &Request<Incoming>) -> Re
         if !activity_job_linked(&snapshot, &job) {
             anyhow::bail!("Managed job is not linked to this Activity session");
         }
-        let status = crate::host_job::status(&resolved.canonical_repository, &job)?
-            .context("Managed job is unavailable")?;
+        let status =
+            crate::host_job::status(&runner.config_dir, &resolved.canonical_repository, &job)?
+                .context("Managed job is unavailable")?;
         let job_state = match status {
             crate::host_job::Status::Idle => {
                 anyhow::bail!("Managed job has no recorded state")
@@ -1927,6 +1928,7 @@ fn activity_diagnostic_route(runner: &Runner, request: &Request<Incoming>) -> Re
             }
         };
         let output = crate::host_job::read_log_with_limit(
+            &runner.config_dir,
             &resolved.canonical_repository,
             &job,
             offset as u64,
