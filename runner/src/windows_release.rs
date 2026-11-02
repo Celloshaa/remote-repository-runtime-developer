@@ -498,6 +498,16 @@ pub(crate) fn parse_logical_command(command: &str) -> Option<(&str, &str)> {
     Some((server, activation))
 }
 
+pub(crate) fn packaged_skill_path(alias: &str) -> Option<PathBuf> {
+    if !matches!(
+        alias,
+        "architecture-governance" | "rust-engineering" | "chrome-devtools"
+    ) {
+        return None;
+    }
+    let path = package_root().ok()?.join("skills").join(alias);
+    path.join("SKILL.md").is_file().then_some(path)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,15 +577,4 @@ mod tests {
         );
         std::fs::remove_dir_all(config).unwrap();
     }
-}
-
-pub(crate) fn packaged_skill_path(alias: &str) -> Option<PathBuf> {
-    if !matches!(
-        alias,
-        "architecture-governance" | "rust-engineering" | "chrome-devtools"
-    ) {
-        return None;
-    }
-    let path = package_root().ok()?.join("skills").join(alias);
-    path.join("SKILL.md").is_file().then_some(path)
 }

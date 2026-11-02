@@ -8,6 +8,8 @@ edge/dist/
 
 .gitnexus/
 .goose/memory/
+.gitnexus-claude/
+.developer/
 /task_plan.md
 /findings.md
 /progress.md

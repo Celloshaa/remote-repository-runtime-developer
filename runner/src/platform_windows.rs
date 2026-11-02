@@ -717,12 +717,11 @@ fn shell_host_executable() -> Result<PathBuf> {
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|name| name.eq_ignore_ascii_case("deps"))
+            && let Some(debug_dir) = current.parent().and_then(Path::parent)
         {
-            if let Some(debug_dir) = current.parent().and_then(Path::parent) {
-                let candidate = debug_dir.join("repository-runner.exe");
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
+            let candidate = debug_dir.join("repository-runner.exe");
+            if candidate.is_file() {
+                return Ok(candidate);
             }
         }
     }

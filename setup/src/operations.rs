@@ -327,6 +327,7 @@ async fn status(paths: &Paths, instance: &str, wait_for_ha: bool) -> Result<()> 
     Ok(())
 }
 
+#[cfg_attr(windows, allow(unreachable_code, unused_variables))]
 pub async fn run(instance: String, operation: Operation) -> Result<()> {
     if operation == Operation::Help {
         println!("{USAGE}");

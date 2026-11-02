@@ -142,8 +142,10 @@ fn source_path(directory: &Path, stored: &Path) -> std::path::PathBuf {
         let share = directory
             .strip_prefix(r"\\wsl.localhost\")
             .or_else(|| directory.strip_prefix(r"\\?\UNC\wsl.localhost\"));
-        if stored.to_string_lossy().starts_with('/') && share.is_some() {
-            let prefix = share.unwrap().split('\\').next().unwrap_or_default();
+        if let Some(share) = share
+            && stored.to_string_lossy().starts_with('/')
+        {
+            let prefix = share.split('\\').next().unwrap_or_default();
             return std::path::PathBuf::from(format!(
                 r"\\wsl.localhost\{}{}",
                 prefix,

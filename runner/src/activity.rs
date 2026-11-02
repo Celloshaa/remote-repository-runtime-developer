@@ -58,6 +58,7 @@ pub(crate) fn save_settings(config: &Path, settings: Settings) -> Result<()> {
     file.write_all(&serde_json::to_vec_pretty(&settings)?)?;
     file.sync_all()?;
     fs::rename(&temporary, config.join(SETTINGS_FILE))?;
+    #[cfg(unix)]
     fs::File::open(config)?.sync_all()?;
     Ok(())
 }

@@ -57,7 +57,7 @@ pub fn validate_host_repository_root(raw: &str) -> Result<()> {
     validate_repository_root_text(raw)?;
     #[cfg(windows)]
     {
-        return validate_windows_repository_root(raw);
+        validate_windows_repository_root(raw)
     }
     #[cfg(not(windows))]
     {

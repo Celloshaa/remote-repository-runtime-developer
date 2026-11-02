@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
@@ -856,12 +856,17 @@ pub fn resolve_repository(
 const MATERIALIZE_ROOT: &str = "/content";
 
 fn safe_content_path(path: &Path) -> bool {
-    path.is_absolute()
-        && path != Path::new(MATERIALIZE_ROOT)
-        && path.starts_with(MATERIALIZE_ROOT)
-        && path
-            .components()
-            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+    let Some(raw) = path.to_str() else {
+        return false;
+    };
+    let Some(relative) = raw.strip_prefix("/content/") else {
+        return false;
+    };
+    !relative.is_empty()
+        && !raw.contains('\\')
+        && relative
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 fn materialize_destination(raw: &str) -> Result<PathBuf, ProjectFailure> {

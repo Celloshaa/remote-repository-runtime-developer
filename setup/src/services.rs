@@ -40,6 +40,7 @@ pub fn termux_tunnel_service(instance: &str) -> String {
     format!("{TUNNEL_SERVICE_BASE}-{instance}")
 }
 
+#[cfg_attr(windows, allow(unused_variables))]
 fn write_executable(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
