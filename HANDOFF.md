@@ -1,0 +1,721 @@
+# HANDOFF — p3b-v7 turn-sized ten-phase execution plan
+
+Date: 2026-11-02
+Repository: `D:\Developer\Repositories\p3b-v7`
+D7 Runner: `mcp`
+
+This document merges the prior architecture handoff with the current handoff. It is the single execution authority for the remaining work.
+
+Completed work is intentionally excluded from the phases:
+- `OPS-D7-STORAGE` is already completed.
+- old `ACT-I0` Journal-filtering isolation is `REJECTED/SUPERSEDED` and must not be revived.
+
+## Mandatory onboarding before planning or every phase
+
+Use only D7 for this repository.
+
+Before the first planning turn and before each execution phase:
+
+1. Diagnose Runner/Tunnel health.
+2. Run project `list` and `doctor`.
+3. Open `p3b-v7` and establish a Work Session.
+4. Read this HANDOFF completely.
+5. Read live Shrimp and reconcile task status from source/test/runtime evidence.
+6. Inspect durable jobs; do not rerun old work blindly.
+7. Inspect Git branch/HEAD/status/refs and determine actual source authority.
+8. Verify the currently running DeveloperV7/Runner/Cloudflare control plane is healthy.
+9. Re-check the currently deployed/runtime version before any cutover.
+10. Do not rely on conversational memory when D7/source/Shrimp evidence exists.
+
+Current Shrimp state to revalidate:
+- `P1 — Finalize Source Rebaseline & Canonical Commit`: in progress; exact next action is final clean-candidate recheck → canonical rebaseline commit/ref → record commit/tree → verify P1 → stop.
+- `P2` through `P10`: pending in strict dependency order.
+- Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
+- `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
+
+## Execution governance
+
+After onboarding, use the **ten turn-sized phases** defined below as the execution and Shrimp authority. The older five large sections remain only as a detailed scope registry so nothing is discarded.
+
+For every execution turn:
+- execute at most one phase;
+- produce one concrete outcome plus focused verification;
+- reconcile Shrimp and HANDOFF before stopping;
+- do not automatically continue into the next phase;
+- do not run broad full-suite acceptance unless the active phase requires it.
+
+The first turn of any new chat may perform onboarding/reconciliation and then continue the currently active phase only if its exact next action is already explicit in Shrimp/HANDOFF and no new ambiguity is discovered.
+
+## Live-safety / zero-downtime rule
+
+The running DeveloperV7 is the D7 control plane and must remain available.
+
+Target **zero downtime**.
+
+Use:
+- isolated worktrees/clones
+- side-by-side builds
+- staged artifacts/state
+- candidate validation
+- atomic cutover
+- prevalidated rollback/recovery
+
+Do not stop live Runner/Desktop/Cloudflare for ordinary build, test, migration, or development.
+
+If restart/cutover is unavoidable:
+- perform it only at the final validated cutover
+- keep it minimal and bounded
+- verify replacement before switching
+- immediately verify D7 reconnect/health
+- if risk of prolonged D7 loss appears, abort cutover and redesign
+
+---
+
+# Turn-sized execution sequence — authoritative
+
+The detailed five legacy phase sections below are retained as a scope registry so no requirement is lost. They are no longer the turn boundaries. Execution and Shrimp use the ten phases below.
+
+1. **P1 — Finalize Source Rebaseline & Canonical Commit**
+   - Finish only the already-started rebaseline: recheck the clean candidate, create the canonical rebaseline commit/ref descending from `origin/v7-final`, record commit/tree evidence, preserve recovery refs/backups, reconcile HANDOFF/Shrimp, and stop.
+   - No resolver/workspace/activity/auth feature implementation in this turn.
+2. **P2 — Resolver Core & Resource Registry**
+   - Define and implement the single logical Installation/Resource/Component Resolver and migrate resource discovery/configuration to it, with explicit `developer-managed` vs `system-managed` metadata.
+3. **P3 — Single-Entry Startup & Fallback Elimination**
+   - Make `Developer.exe` the sole public startup authority for Runner resolution/validation/launch/supervision; remove sibling/AppData/Temp/implicit-root fallbacks and enforce no-hardcode/static contracts.
+4. **P4 — Workspace Authority & Durable Ephemeral Workspace**
+   - Implement Repository/Ephemeral Workspace semantics, workspace-owned state, isolation, restart/resume, explicit transactional promotion, and no last-repository/fake-project/implicit-git behavior.
+5. **P5 — Activity Journal Durability & Recovery**
+   - Complete permanent Activity journal recovery and workspace ownership: recover only provably incomplete trailing records, preserve interior-corruption detection, quarantine deterministically, and prevent one bad session from blocking others.
+6. **P6 — Live Activity Transport & UI Acceptance**
+   - Complete ACT-I1 Runner SSE → Edge → Desktop trusted bridge with revision resume/no polling/no duplicate authority, then ACT-I2 RTL/relative-age/display-path polish without mutating canonical identity.
+7. **P7 — ConnectionProfile & Silent OAuth Refresh**
+   - Diagnose reconnect root cause; implement exact ConnectionProfile identity, secure credential authority, 90d/365d/≥365d policy, single-flight silent refresh, and per-profile reauthentication semantics.
+8. **P8 — Multi-Origin / Multi-Runner Isolation & Cloudflare Separation**
+   - Prove and implement concurrent origins/Runners, runner switching without login, outage/revoke isolation, preservation of prior grants, and strict separation of Cloudflare Access from MCP OAuth.
+9. **P9 — Relocation & Integrated Conformance**
+   - Run the relocation matrix and all architecture/workspace/activity/auth/no-hardcode regression matrices; build/stage and validate the side-by-side candidate and rollback readiness without touching live control-plane availability.
+10. **P10 — Staged Migration & Atomic Live Cutover**
+    - Perform only the final minimal/atomic cutover after P9 is green; immediately verify Runner protocol, tunnel, D7 open_repository, Desktop/UI, Activity and remote auth continuity; rollback on critical failure and reconcile all Shrimp/legacy work.
+
+## Per-turn boundary
+- One phase maximum per turn; never start the next phase automatically.
+- A phase must have one concrete outcome, focused verification, a Shrimp state update, and a short handoff/next action.
+- Broad full-suite tests are not repeated on every turn. Use focused tests during implementation; reserve full integrated matrices for P9/P10 unless a change specifically requires broader regression earlier.
+- If an unexpected blocker would make the turn unbounded, record the blocker/evidence and stop at a deterministic checkpoint instead of expanding scope.
+
+## Complete scope mapping
+- `ARCH-W0` → P1 architecture lock already recorded; P1 now only finalizes the source baseline.
+- `MIG-P3B` → P1.
+- Resolver/path/component authority → P2.
+- Developer.exe startup/supervision/no-hardcode/fallback removal → P3.
+- Workspace + durable ephemeral + promotion/isolation → P4.
+- Permanent Activity journal recovery → P5.
+- `ACT-I1` + `ACT-I2` → P6.
+- Reconnect diagnosis + ConnectionProfile + secure credentials + silent refresh → P7.
+- Multi-origin/multi-Runner + grant/outage isolation + Cloudflare Access separation → P8.
+- Relocation + complete conformance/regression + side-by-side candidate/rollback validation → P9.
+- Final staged migration/cutover + post-cutover control-plane acceptance + Shrimp closure → P10.
+- `OPS-D7-STORAGE` remains completed. old `ACT-I0` remains rejected/superseded.
+# SCOPE REGISTRY A — Architecture lock + source authority + safe rebaseline
+
+## Goal
+
+Establish one coherent source lineage and freeze the final architecture decisions before broad implementation.
+
+## Included work
+
+### 1. Reconcile all existing Shrimp work
+
+Classify every existing task as:
+- implemented
+- partially implemented
+- pending
+- blocked
+- obsolete/superseded
+
+Do not infer completion from task labels alone.
+
+### 2. Final architecture decision for DeveloperV7
+
+Lock these invariants:
+
+**One product / one public executable**
+- exactly one public entrypoint: `Developer.exe`
+- Runner may remain a separate OS process only as an internal supervised implementation detail
+
+**No physical path as architectural contract**
+No fixed:
+- drive letter
+- `C:\` / `D:\`
+- install root
+- state root
+- temp root
+- component root
+- browser root/profile
+- repository root
+- workspace root
+- Runner subpath
+- `LOCALAPPDATA` or `TEMP` runtime authority
+
+Current `D:\DeveloperV7\...` paths are deployment facts only.
+
+**Single resolution authority**
+Desktop, Runner, Browser, Cloudflare, Shrimp, Node, GitNexus and jobs must not independently synthesize physical paths.
+
+Define one Installation / Path / Component Resolver authority based on:
+- logical identity
+- authoritative metadata
+- component activation
+- validated resolved resources
+- explicit `developer-managed` vs `system-managed`
+
+System Git and Microsoft WebView2 may resolve outside Developer-owned storage when explicitly `system-managed`.
+
+**Startup authority**
+`Developer.exe` must:
+1. resolve installation/config/state authority
+2. resolve internal Runner by logical identity
+3. validate version/integrity/compatibility
+4. launch and supervise Runner
+5. pass resolved resources/context
+6. surface resolution/repair errors
+
+Runner must not independently fall back to AppData/Temp/another implicit root.
+
+### 3. Final Workspace architecture decision
+
+Every model Work Session has exactly one Workspace.
+
+Workspace kinds:
+- Repository Workspace
+- durable Ephemeral Workspace
+
+Ephemeral Workspace must have independent:
+- folder/root
+- Activity
+- Journal
+- Plan/Shrimp
+- executions/logs
+- resume state
+
+Rules:
+- no fallback to last repository
+- no fake Project
+- no automatic `git init`
+- promotion to Repository Workspace only explicit + owner-authorized
+- old ACT-I0 Journal-filtering isolation remains rejected
+
+Compare and choose explicitly:
+- `open_workspace(repository | ephemeral)`
+- or `open_repository` + `open_ephemeral_workspace`
+
+Do not optionalize repository inside `open_repository` merely for convenience.
+
+### 4. Final Remote/Auth architecture decision
+
+Product requirements:
+- OAuth access token = 90 days
+- refresh token = 365 days
+- client registration >= 365 days
+- `revokeExistingGrants=false`
+- silent refresh while refresh authorization remains valid
+- repeated interactive reconnect before refresh expiry = failure
+
+Do not blindly change TTL constants; current source already encodes 90d/365d/365d.
+
+Cloudflare Access and MCP OAuth remain separate lifecycles.
+
+Define first-class `ConnectionProfile` identity from exact:
+- OAuth issuer
+- resource/public_origin
+- OAuth client identity
+
+No global token slot.
+
+### 5. Source authority / MIG-P3B
+
+Execute `MIG-P3B` preservation-first:
+
+- no in-place reset/checkout/rebase
+- do not discard meaningful tracked/untracked recovered source
+- do not assume clean `main` alone is authoritative
+- preserve current meaningful source/planner evidence before Git metadata changes
+- reconstruct/reconcile in isolated clone/worktree
+- reconcile generated outputs from canonical contract authority
+- port current valid ACT/CF/recovered work deliberately
+- reach one coherent Git lineage
+- compile/test before canonical cutover
+
+## Phase 1 locked decisions and source-authority record
+
+### Architecture lock
+- Public product boundary: exactly one public executable, `Developer.exe`; Runner remains an internal supervised process only.
+- Runtime physical paths are deployment facts, never architectural identities. All Developer-managed logical resources converge on one Installation / Resource / Component Resolver in Phase 2; system Git, Windows system binaries and Microsoft WebView2 may remain explicit `system-managed` resources.
+- Startup authority remains `Developer.exe`: resolve installation/config/state, resolve the internal Runner by logical identity, validate version/integrity/compatibility, launch/supervise it, pass resolved runtime context, and surface repair errors. Runner may not invent an AppData/Temp/sibling fallback authority.
+- Workspace public API decision: retain `open_repository(repository)` for Repository Workspace and add a distinct `open_ephemeral_workspace` for durable no-repository work. Internally both converge on one Workspace abstraction. `open_repository` does not gain an optional repository parameter. This preserves explicit Git capability semantics and avoids a compatibility/fallback ambiguity.
+- Every Work Session has exactly one Workspace. Ephemeral Workspace is durable and independently owns Activity, Journal, Shrimp/Plan, executions/logs and resume state; there is no last-repository fallback, fake Project, implicit Git initialization or implicit promotion.
+- Remote/Auth identity is `ConnectionProfile = exact(OAuth issuer, resource/public_origin, OAuth client identity)`. There is no global token slot. Cloudflare Access and MCP OAuth remain separate lifecycles. Required policy remains access token 90 days, refresh token 365 days, client registration >=365 days, `revokeExistingGrants=false`, and silent refresh while the refresh authorization remains valid.
+
+### Legacy task reconciliation
+- `OPS-D7-STORAGE`: implemented/completed; do not reopen.
+- `ARCH-W0`: architecture-review intent is implemented by the Phase 1 lock above and absorbed into P1.
+- `MIG-P3B`: executed by the preservation-first rebaseline in this phase; completion requires isolated candidate validation and one coherent Git lineage.
+- `ACT-I1`: partially implemented source exists (`runner/src/activity_transport.rs`, Edge/Desktop/UI changes) but acceptance is not established; remains mapped to P3.
+- `ACT-I2`: partial UI/source changes exist but acceptance is not established; remains mapped to P3.
+- Permanent Activity journal recovery: pending and mapped to P3.
+- old `ACT-I0`: rejected/superseded; must not be revived.
+
+### Source authority and duplicate-authority catalogue
+- Pre-rebaseline local `main` and `origin/main` are the same legacy 20.5 commit: `bc741587fb97c4ad8ab944203a71c0b126bd3f09`. They are a separate lineage from the coherent v7 branch and are preserved as recovery/history evidence, not as the final source base.
+- `origin/v7-final` at `99e031a943d6e9acee60a31d4efa2e13db103aba` is the coherent v7 source baseline: it retains the v7 contract, patched dependencies, setup/tooling, docs/tests and other committed files absent from the mixed working tree.
+- The recovered working tree contains later but incomplete implementation evidence. Meaningful tracked modifications and untracked source are preserved, while `.developer/`, `.gitnexus-claude/`, Desktop `bin/` and `obj/`, `dist/`, `target/` and similar generated/cache state are not canonical source.
+- Preservation evidence was created outside the repository at `D:\Developer\Backups\p3b-v7\2026-11-02-p1`: Git bundle SHA-256 `700FE74BFD23FC170B6671CA3B27461A9A867BAB5D503558E652ED3D21F19527`, tracked binary patch SHA-256 `587C2BCFFCDEBDD78895D556E9AD3C14BC38ADB7BAD4140864F937C1B90B67C7`, and verified 89-entry meaningful-untracked archive SHA-256 `E245957756A856B96C876A0577CA8F5AB4E14B0274D2002D387F7EB98F7E1AAA`.
+- Isolated validation proved the broad recovered overlay is not a coherent source generation: it references later Work Session/Activity/contract APIs that are missing from the recovered snapshot. Therefore incomplete ACT/semantic-session changes are preserved for P3 reconciliation but are not promoted into the P1 canonical baseline.
+- Confirmed runtime path-authority violations to remove in P2: `desktop/Developer.Desktop/AgentProcessHost.cs` resolves `repository-runner.exe` as an executable sibling; `DesktopConfiguration.cs` resolves static content/config from executable adjacency and fallback chains; `ChannelConfiguration.cs` falls back to `LOCALAPPDATA`; `runner/src/agent_lifecycle.rs` independently derives packaged state from `LOCALAPPDATA`; `runner/src/host_job.rs` roots managed-execution state in OS temp; Windows shell helper startup is coupled to `current_exe`/its parent and must be reviewed under the resolver contract.
+- Explicit non-violations/exceptions: `%SystemRoot%\System32\wsl.exe` is a system-managed OS resource; build-time `target`/`dist` paths, tests/fixtures and provably disposable temporary scratch do not become runtime authority.
+- Final P1 source authority is a validated rebaseline commit descending from `origin/v7-final` `99e031a...`, plus only P1 governance/source-hygiene changes. The legacy 20.5 lineage and incomplete recovered implementation remain preserved and reachable as recovery evidence.
+- Rebaseline source commit: `4d9306bdf16a7ab14bd2db5656415d5019a4c627`.
+- Rebaseline source tree: `a08842ec89e78a20b7328f520a0ced5d286883a7`.
+- Rebaseline parent: `99e031a943d6e9acee60a31d4efa2e13db103aba` (`origin/v7-final`).
+- Canonical P1 closure ref: `rebaseline/p1-canonical` (created from the subsequent HANDOFF closure commit).
+- Verification evidence: focused P1 regression job `9c382e99f7654d599bd817999a900b41` exit 0; Desktop x64/bootstrap job `47d4eaed810841a4af205f015d5cf3e6` exit 0; final contract-sync/diff-integrity job `0c9581c2094944e9b3c77c3220fd60bd` exit 0.
+
+### Phase 1 acceptance
+
+- architecture decisions above are explicit and internally consistent
+- all Shrimp statuses reconciled
+- source-level hardcode/fallback/duplicate authorities are catalogued
+- repository source lineage is coherent
+- meaningful recovered work is not lost
+- no broad feature implementation occurs before coherent baseline
+- live DeveloperV7 remains healthy
+
+---
+
+# SCOPE REGISTRY B — Unified resolver + single-entry startup/runtime architecture
+
+## Goal
+
+Implement the one-product/one-entrypoint runtime model and eliminate duplicate path authority.
+
+## Included work
+
+### 1. Unified Installation / Resource / Component Resolver
+
+Introduce one authoritative resolution layer for logical resources such as:
+- `core.runner`
+- `component.browser.chrome`
+- `component.remote-access`
+- `component.shrimp`
+- `component.gitnexus`
+- `state.instance`
+- `state.jobs`
+- `state.temp`
+- `browser.profile`
+- Workspace resources
+
+Resolved resource must carry enough validated metadata to distinguish:
+- logical identity
+- management: developer-managed/system-managed
+- resolved path
+- version
+- integrity/digest where applicable
+- authority/source
+
+Different components may live in unrelated folders/drives.
+
+### 2. Remove duplicate/fallback path authorities
+
+Eliminate runtime dependence on:
+- executable sibling assumptions
+- fixed Runner filename/subpath
+- fixed install/component/browser roots
+- `LOCALAPPDATA` fallback as runtime authority
+- `TEMP`/OS temp for durable state
+- independent path construction in Desktop/Runner/providers/jobs
+- fixed component subpath assumptions in consumer modules
+
+Provisioning defaults may exist only as explicit first-install placement choices, not hidden runtime contracts.
+
+### 3. `Developer.exe` startup orchestration
+
+Implement:
+- resolve installation/state/config
+- resolve Runner by logical identity
+- validate version/integrity/compatibility
+- launch/supervise Runner
+- pass resolved runtime context
+- preserve crash isolation / Job Object supervision where appropriate
+- no independent Runner fallback authority
+
+### 4. Static no-hardcode contract
+
+Add automated checks preventing runtime reintroduction of:
+- fixed drive letters
+- AppData/Temp assumptions
+- fixed install root
+- fixed component subpaths
+- duplicate logical-id -> physical-path construction outside resolver
+
+Allow only narrowly explicit:
+- tests/fixtures
+- docs/examples
+- system-managed discovery
+- non-authoritative disposable temp
+- explicit remote sandbox environment contracts
+
+### Phase 2 acceptance
+
+- exactly one public executable model is implemented
+- Runner remains internal/supervised
+- all relevant consumers use resolver authority
+- components can resolve from independent roots
+- system-managed resources remain explicit
+- static no-hardcode tests pass
+- live version remains available until final validated cutover
+
+---
+
+# SCOPE REGISTRY C — Workspace authority + Activity reliability/live UX
+
+## Goal
+
+Make Workspace the semantic execution boundary and complete Activity correctness, durability and UI behavior.
+
+## Included work
+
+### 1. Workspace identity/model
+
+Implement stable Workspace identity independent of raw repository path.
+
+Repository Workspace:
+- real registered repository semantics
+- Git-specific capabilities available
+
+Ephemeral Workspace:
+- durable non-Git folder
+- own Activity/Journal/Plan/executions/logs
+- resumable across app/Runner restart
+- no fake Project
+- no automatic Git init
+- no last-repository fallback
+
+### 2. Public API
+
+Implement the Phase-1-selected API shape while preserving clear repository semantics.
+
+If compatibility allows, preferred clear split may remain:
+- `open_repository`
+- `open_ephemeral_workspace`
+
+Internally unify both through Workspace abstraction.
+
+### 3. Workspace-owned state
+
+Move semantic identity away from repository-path hashing where inappropriate.
+
+Workspace identity must own:
+- Work Session binding
+- Activity
+- Journal
+- Plan/Shrimp
+- execution/job state
+- continuity/resume
+- provider working-directory context
+
+Repository-only capabilities must remain gated to Repository Workspace.
+
+### 4. Ephemeral lifecycle + promotion
+
+Implement:
+- create
+- open/resume
+- archive/delete
+- promotion to repository
+
+Promotion:
+- explicit
+- owner-authorized
+- transactional
+- refuses unsafe active work/jobs
+- leaves original authoritative state intact on failure/cancel
+- enables repository-only capabilities only after successful transition
+- no hidden duplicate writable roots
+
+### 5. Permanent Activity journal recovery fix
+
+Known defect:
+A prior Work Session ended with a 5,136-byte all-NUL trailing record after Runner failure and caused `open_repository` for the entire repository to fail. The corrupt abandoned journal was removed as immediate recovery.
+
+Permanent behavior:
+- crash/interrupted append/truncated final JSON/zero-filled trailing extent must never block future repository/workspace open
+- recover/quarantine only a provably incomplete trailing record
+- interior committed-history corruption must still fail loudly or be explicitly quarantined
+- one abandoned Activity session must not block all future Work Sessions
+- recovery semantics deterministic and tested
+
+Required regressions:
+- truncated final JSON
+- all-NUL trailing extent
+- interrupted final record
+- valid multi-session history
+- interior corruption remains detectable
+
+### 6. ACT-I1 — live Activity
+
+Complete existing `ACT-I1`:
+
+- preserve Runner Activity SSE
+- Edge forwards/streams SSE correctly
+- Desktop does not buffer infinite SSE through WebResourceRequested
+- Desktop host subscribes to Runner SSE and pushes typed Activity events through existing trusted bridge
+- no polling
+- no second Activity authority/store
+- reconnect resumes from revision without duplicate application
+- live acceptance: new Activity appears without manual Refresh
+
+### 7. ACT-I2 — Activity/UI polish
+
+Complete existing `ACT-I2`:
+
+- Persian Activity prose RTL only where appropriate
+- English remains LTR
+- compact relative age beside timestamps
+- display raw Win32 paths without `\\?\` prefix
+- never mutate canonical identity/path values for display convenience
+- UNC display normalization correct
+
+### Phase 3 acceptance
+
+Workspace matrix must prove:
+- repository A cannot contaminate B
+- ephemeral X cannot contaminate Y
+- no-repo work never falls back to last repository
+- ephemeral resume survives restart
+- promotion preserves correct state
+- failed promotion leaves original intact
+- one workspace delete/archive cannot affect another
+
+Activity tests and live Activity/UI acceptance all pass.
+
+---
+
+# SCOPE REGISTRY D — Long-lived OAuth + multi-host/multi-Runner connection authority
+
+## Goal
+
+Eliminate unnecessary reconnects and make multiple Developer hosts/connections first-class and isolated.
+
+## Included work
+
+### 1. Reconnect root-cause diagnosis
+
+Determine actual cause using evidence, including:
+- deployed Worker still using old policy
+- refresh token not persisted
+- client re-registering unnecessarily
+- global token/profile overwrite
+- issuer/resource/public_origin missing from key
+- no proactive refresh
+- `invalid_grant` incorrectly causing global reconnect
+- app restart losing ConnectionProfile
+- Cloudflare Access browser-session issue vs MCP OAuth issue
+
+Do not assume source equals deployed Worker.
+
+### 2. ConnectionProfile model
+
+Each profile keyed by exact:
+- OAuth issuer
+- resource/public_origin
+- OAuth client identity
+
+Each profile independently stores secure credential material.
+
+Non-sensitive metadata may persist separately.
+
+### 3. Secure secret handling
+
+Never expose access/refresh/client secrets in:
+- Activity
+- logs
+- URL
+- command line
+- repository files
+- RUNNERS
+- ordinary localStorage
+
+Use platform/client secure credential storage.
+
+Do not create an unnecessary parallel server database.
+
+Authorities remain:
+- OAUTH_KV/provider = provider grant/token authority
+- RUNNERS = routing inventory
+- secure client credential store = client credential authority
+- client metadata store = non-sensitive profile metadata only
+
+### 4. Silent refresh lifecycle
+
+Implement:
+- proactive/on-expiry silent refresh
+- single-flight refresh per ConnectionProfile
+- valid refresh window must not require interactive reconnect
+- `invalid_grant`, revocation or refresh expiry marks only that profile ReauthenticationRequired
+- other profiles remain usable
+- connection outage must not delete credentials
+
+### 5. Multi-origin + multi-Runner behavior
+
+Support simultaneously remembered/connected:
+- Connection A -> Machine A1/A2
+- Connection B -> Machine B1
+- Connection C -> Machine C1/C2
+
+Rules:
+- one origin never overwrites another
+- new authorization does not revoke prior grants
+- revoke/disconnect affects selected profile only
+- outage isolation between profiles
+- multiple Runners under one public_origin use same OAuth connection
+- switching Runner requires no new OAuth login
+- no server-side global active Runner
+- selection is explicit and request/tab/session scoped
+
+### 6. Cloudflare Access separation
+
+Cloudflare Access protects interactive `/authorize` and Owner UI.
+
+MCP OAuth provider independently owns:
+- client registration
+- authorization grants
+- access tokens
+- refresh tokens
+- token refresh/revocation
+
+Do not solve MCP reconnect merely by extending Cloudflare Access browser session.
+
+### Phase 4 acceptance
+
+Auth matrix must prove:
+- app restart without interactive reconnect
+- access expiry + silent refresh
+- refresh remains usable up to policy lifetime unless revoked
+- refresh expiry
+- explicit revoke
+- new authorization preserves prior grants
+- 2 and 3 public origins concurrently
+- multiple Runners per origin
+- switching Runner without login
+- one-host outage isolation
+- reauth only broken profile
+- concurrent refresh single-flight
+- no secret leakage
+- token/profile isolation across issuers/resources
+
+---
+
+# SCOPE REGISTRY E — Relocation, integrated conformance, staged deployment and final cutover
+
+## Goal
+
+Prove the complete product satisfies all architecture contracts together and deploy safely without losing D7 control.
+
+## Included work
+
+### 1. Full relocation matrix
+
+Prove Developer still works after independently moving:
+- whole installation
+- state root
+- temp/jobs root
+- Runner/internal runtime
+- one Developer-managed component
+- different components to different roots
+- browser binary independently from browser profile
+- repository root
+- ephemeral workspace root
+
+Restart after each move with no stale-path dependency.
+
+### 2. Full architecture conformance
+
+Verify:
+- only one public executable
+- Runner internal/supervised
+- resolver is sole logical-resource path authority
+- no hidden AppData/Temp/install-root fallback
+- system-managed components explicit
+- Workspace isolation correct
+- ephemeral lifecycle/promotion correct
+- Activity durability/recovery correct
+- ACT-I1 live updates correct
+- ACT-I2 UI behavior correct
+- auth/multi-host model correct
+
+### 3. Full regression/acceptance matrices
+
+Run:
+- no-hardcode/static contract matrix
+- relocation matrix
+- Workspace isolation/promotion matrix
+- Activity durability/live matrix
+- Auth/multi-host matrix
+- focused + broader feasible Runner/Desktop/UI/Edge tests
+- compile/build checks appropriate to the coherent baseline
+
+### 4. Side-by-side candidate validation
+
+Before touching live installation:
+- build candidate separately
+- stage candidate state/config migration if needed
+- verify artifacts/version/integrity
+- prevalidate rollback
+- verify startup and health in isolation where possible
+
+### 5. Minimal/atomic live cutover
+
+Only after candidate passes:
+- perform atomic/minimal cutover
+- restart only what is technically unavoidable
+- immediately verify Runner protocol
+- verify Cloudflare tunnel
+- verify D7 open_repository
+- verify Desktop/UI
+- verify Activity
+- verify remote connection/auth continuity
+- rollback immediately if critical health fails
+
+### Phase 5 acceptance
+
+- all five phase acceptance sets are green
+- deployed system matches approved architecture
+- no stale-path dependency remains
+- no unnecessary reconnect behavior remains
+- D7/control-plane health is confirmed after cutover
+- Shrimp is reconciled and all superseded/legacy tasks are closed or mapped correctly
+
+---
+
+# Shrimp mapping requirement
+
+Shrimp must contain these ten sequential top-level execution phases while retaining completed historical work:
+
+1. **P1 — Finalize Source Rebaseline & Canonical Commit**
+2. **P2 — Resolver Core & Resource Registry**
+3. **P3 — Single-Entry Startup & Fallback Elimination**
+4. **P4 — Workspace Authority & Durable Ephemeral Workspace**
+5. **P5 — Activity Journal Durability & Recovery**
+6. **P6 — Live Activity Transport & UI Acceptance**
+7. **P7 — ConnectionProfile & Silent OAuth Refresh**
+8. **P8 — Multi-Origin / Multi-Runner Isolation & Cloudflare Separation**
+9. **P9 — Relocation & Integrated Conformance**
+10. **P10 — Staged Migration & Atomic Live Cutover**
+
+Dependencies are strictly sequential P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8 → P9 → P10 unless later verified evidence justifies an explicit dependency change.
+
+Legacy mapping is authoritative as listed in `Complete scope mapping` above. If live evidence proves a mapped subtask already fully implemented and accepted, mark it accordingly; never silently omit it.
+
+# Next-turn rule
+
+At the start of each turn: perform lightweight D7 health/status onboarding, read the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop.
