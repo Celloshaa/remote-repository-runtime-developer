@@ -443,6 +443,96 @@ fn append(path: &Path, record: &Record, header: Option<&Record>) -> Result<()> {
     // persisted history survives UI/Runner restarts, not a claimed power-loss transaction guarantee.
     Ok(())
 }
+
+fn quarantine_tail(path: &Path, committed_len: usize, tail: &[u8]) -> Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Invalid Activity journal path")?;
+    let quarantine = path.with_file_name(format!(
+        "{file_name}.tail-{committed_len}-{}.quarantine",
+        hash(tail)
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    match options.open(&quarantine) {
+        Ok(mut file) => {
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || !owner_only(&metadata) {
+                bail!("Activity recovery quarantine must be a private regular file");
+            }
+            file.write_all(tail)?;
+            file.sync_all()?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(&quarantine)?;
+            if !metadata.is_file()
+                || metadata.file_type().is_symlink()
+                || !owner_only(&metadata)
+                || fs::read(&quarantine)? != tail
+            {
+                bail!("Activity recovery quarantine does not match the incomplete tail");
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+fn journal_records(path: &Path) -> Result<Option<Vec<Record>>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
+        bail!("Invalid private Activity journal");
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(path)?;
+    file.lock()?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !owner_only(&metadata) {
+        bail!("Invalid private Activity journal");
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+
+    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+        let committed_len = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        for line in bytes[..committed_len]
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            serde_json::from_slice::<Record>(line)
+                .context("Activity journal committed history is corrupt")?;
+        }
+        let tail = &bytes[committed_len..];
+        quarantine_tail(path, committed_len, tail)?;
+        if committed_len == 0 {
+            drop(file);
+            fs::remove_file(path)?;
+            return Ok(None);
+        }
+        file.set_len(committed_len as u64)?;
+        file.sync_data()?;
+        bytes.truncate(committed_len);
+    }
+
+    let records = bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            serde_json::from_slice::<Record>(line)
+                .context("Invalid committed Activity journal record")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(records))
+}
 pub(crate) struct Observation {
     session: Arc<Session>,
     path: PathBuf,
@@ -742,23 +832,15 @@ type JournalReplay = (
     Vec<Operation>,
 );
 
-fn read(path: &Path) -> Result<JournalReplay> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
-        bail!("Invalid private Activity journal");
-    }
-    let mut file = fs::File::open(path)?;
-    file.lock_shared()?;
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+fn replay_records(records: Vec<Record>) -> Result<JournalReplay> {
     let mut boundaries = Vec::new();
     let mut session = None;
     let mut spans = BTreeMap::new();
     let mut operations = BTreeMap::new();
     let mut checkpoints = Vec::new();
     let mut ending = None;
-    for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
-        match serde_json::from_slice::<Record>(line)? {
+    for record in records {
+        match record {
             Record::Session {
                 session_id,
                 started_at,
@@ -794,6 +876,14 @@ fn read(path: &Path) -> Result<JournalReplay> {
         boundaries,
         operations,
     ))
+}
+
+fn read_optional(path: &Path) -> Result<Option<JournalReplay>> {
+    journal_records(path)?.map(replay_records).transpose()
+}
+
+fn read(path: &Path) -> Result<JournalReplay> {
+    read_optional(path)?.context("Activity journal has no committed records")
 }
 fn operation_identity(operation_ref: &str) -> Result<(String, String)> {
     let mut parts = operation_ref.split(':');
@@ -1043,13 +1133,10 @@ pub(crate) fn operation_events(
         {
             continue;
         }
-        let metadata = fs::symlink_metadata(entry.path())?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
-            bail!("Invalid Activity journal");
-        }
-        use std::io::{BufRead, BufReader};
-        for line in BufReader::new(fs::File::open(entry.path())?).lines() {
-            let record: Record = serde_json::from_str(&line?)?;
+        let Some(records) = journal_records(&entry.path())? else {
+            continue;
+        };
+        for record in records {
             let Record::Operation {
                 event_id: Some(event_id),
                 event_sequence: Some(event_sequence),
@@ -1185,13 +1272,14 @@ fn continuity_journals(
         {
             continue;
         }
-        match read(&entry.path()) {
-            Ok((session_id, started_at, spans, checkpoints, _, _, operations)) => {
+        match read_optional(&entry.path()) {
+            Ok(Some((session_id, started_at, spans, checkpoints, _, _, operations))) => {
                 if file(&directory, &session_id)? != entry.path() {
                     bail!("Activity journal path does not match its session identity");
                 }
                 journals.push((session_id, started_at, spans, checkpoints, operations));
             }
+            Ok(None) => continue,
             Err(error) => {
                 return Err(error).context("Activity continuity requires valid private journals");
             }
@@ -1222,19 +1310,15 @@ pub(crate) fn prior_host_session(
         {
             continue;
         }
-        use std::io::{BufRead, BufReader};
-        let metadata = fs::symlink_metadata(entry.path())?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
-            bail!("Invalid Activity journal");
-        }
-        let mut line = String::new();
-        BufReader::new(fs::File::open(entry.path())?).read_line(&mut line)?;
-        let context = match serde_json::from_str::<Record>(&line)? {
-            Record::Session {
+        let Some(records) = journal_records(&entry.path())? else {
+            continue;
+        };
+        let context = match records.into_iter().next() {
+            Some(Record::Session {
                 session_id,
                 context,
                 ..
-            } if file(&directory, &session_id)? == entry.path() => context,
+            }) if file(&directory, &session_id)? == entry.path() => context,
             _ => bail!("Invalid Activity header"),
         };
         if context
@@ -1688,28 +1772,19 @@ pub(crate) fn snapshot(
                 continue;
             }
             let header = (|| {
-                use std::io::{BufRead, BufReader};
-                let metadata = fs::symlink_metadata(entry.path())?;
-                if !metadata.is_file()
-                    || metadata.file_type().is_symlink()
-                    || !owner_only(&metadata)
-                {
-                    bail!("Invalid Activity journal");
-                }
-                let mut line = String::new();
-                BufReader::new(fs::File::open(entry.path())?).read_line(&mut line)?;
-                let (session_id, started_at, title, context) =
-                    match serde_json::from_str::<Record>(&line)? {
-                        Record::Session {
-                            session_id,
-                            started_at,
-                            title,
-                            context,
-                        } if file(&directory, &session_id)? == entry.path() => {
-                            (session_id, started_at, title, context)
-                        }
-                        _ => bail!("Invalid Activity header"),
-                    };
+                let records = journal_records(&entry.path())?
+                    .context("Activity journal has no committed records")?;
+                let (session_id, started_at, title, context) = match records.into_iter().next() {
+                    Some(Record::Session {
+                        session_id,
+                        started_at,
+                        title,
+                        context,
+                    }) if file(&directory, &session_id)? == entry.path() => {
+                        (session_id, started_at, title, context)
+                    }
+                    _ => bail!("Invalid Activity header"),
+                };
                 let (_, _, spans, checkpoints, ending, boundaries, operations) =
                     read(&entry.path())?;
                 let mut last_activity = started_at;
@@ -2043,6 +2118,241 @@ mod tests {
             covers_through: None,
             source_revisions: None,
         }
+    }
+
+    fn append_raw(path: &Path, bytes: &[u8]) {
+        let mut file = OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    }
+
+    fn write_checkpoint_journal(directory: &Path, session: &Session, text: &str) -> PathBuf {
+        let path = file(directory, &session.id).unwrap();
+        append(
+            &path,
+            &Record::Checkpoint {
+                event_id: Uuid::new_v4().to_string(),
+                event_sequence: 1,
+                checkpoint: checkpoint(session, 1, session.started_at, text),
+            },
+            Some(&Record::Session {
+                session_id: session.id.clone(),
+                started_at: session.started_at,
+                title: session.title.clone(),
+                context: None,
+            }),
+        )
+        .unwrap();
+        path
+    }
+
+    fn quarantine_paths(directory: &Path, session: &str) -> Vec<PathBuf> {
+        let prefix = format!("{session}.jsonl.tail-");
+        let mut paths = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".quarantine"))
+            })
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn journal_recovery_truncated_final_json_is_quarantined_and_recovered() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let session = Session::new();
+        let path = write_checkpoint_journal(&directory, &session, "committed");
+        let committed = fs::read(&path).unwrap();
+        let tail = br#"{"kind":"checkpoint""#;
+        append_raw(&path, tail);
+
+        let (_, _, _, checkpoints, _, _, _) = read(&path).unwrap();
+        assert_eq!(checkpoints.len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), committed);
+        let quarantines = quarantine_paths(&directory, &session.id);
+        assert_eq!(quarantines.len(), 1);
+        assert_eq!(fs::read(&quarantines[0]).unwrap(), tail);
+
+        read(&path).unwrap();
+        assert_eq!(quarantine_paths(&directory, &session.id), quarantines);
+        fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn journal_recovery_all_nul_trailing_extent_is_quarantined_and_recovered() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let session = Session::new();
+        let path = write_checkpoint_journal(&directory, &session, "before nul tail");
+        let committed = fs::read(&path).unwrap();
+        let tail = vec![0_u8; 5_136];
+        append_raw(&path, &tail);
+
+        read(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), committed);
+        let quarantines = quarantine_paths(&directory, &session.id);
+        assert_eq!(quarantines.len(), 1);
+        assert_eq!(fs::read(&quarantines[0]).unwrap(), tail);
+        fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn journal_recovery_complete_unterminated_record_is_treated_as_interrupted() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let session = Session::new();
+        let path = write_checkpoint_journal(&directory, &session, "before interrupted end");
+        let committed = fs::read(&path).unwrap();
+        let tail = serde_json::to_vec(&Record::End {
+            outcome: "completed_open".into(),
+            ended_at: 42,
+        })
+        .unwrap();
+        append_raw(&path, &tail);
+
+        let (_, _, _, _, ending, _, _) = read(&path).unwrap();
+        assert!(ending.is_none());
+        assert_eq!(fs::read(&path).unwrap(), committed);
+        let quarantines = quarantine_paths(&directory, &session.id);
+        assert_eq!(quarantines.len(), 1);
+        assert_eq!(fs::read(&quarantines[0]).unwrap(), tail);
+        fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn journal_recovery_bad_session_does_not_block_valid_multi_session_history() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let damaged = Session::new();
+        let healthy = Session::new();
+        let damaged_path = write_checkpoint_journal(&directory, &damaged, "damaged session");
+        write_checkpoint_journal(&directory, &healthy, "healthy session");
+        append_raw(&damaged_path, b"{\"kind\":");
+
+        let journals = continuity_journals(&config, &repository).unwrap();
+        let ids = journals
+            .iter()
+            .map(|(session_id, _, _, _, _)| session_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(journals.len(), 2);
+        assert!(ids.contains(damaged.id.as_str()));
+        assert!(ids.contains(healthy.id.as_str()));
+        assert_eq!(quarantine_paths(&directory, &damaged.id).len(), 1);
+        assert!(quarantine_paths(&directory, &healthy.id).is_empty());
+        fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn journal_recovery_wholly_uncommitted_session_is_quarantined_without_blocking_history() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let healthy = Session::new();
+        write_checkpoint_journal(&directory, &healthy, "healthy session");
+
+        let abandoned = Session::new();
+        let abandoned_path = file(&directory, &abandoned.id).unwrap();
+        fs::write(&abandoned_path, b"{\"kind\":\"session\"").unwrap();
+
+        let journals = continuity_journals(&config, &repository).unwrap();
+        assert_eq!(journals.len(), 1);
+        assert_eq!(journals[0].0, healthy.id);
+        assert!(!abandoned_path.exists());
+        let quarantines = quarantine_paths(&directory, &abandoned.id);
+        assert_eq!(quarantines.len(), 1);
+        assert_eq!(fs::read(&quarantines[0]).unwrap(), b"{\"kind\":\"session\"");
+        fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn journal_recovery_interior_committed_corruption_remains_detectable() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let session = Session::new();
+        let path = write_checkpoint_journal(&directory, &session, "before corruption");
+        append_raw(&path, b"{not-json}\n");
+        append(
+            &path,
+            &Record::End {
+                outcome: "completed_open".into(),
+                ended_at: 42,
+            },
+            None,
+        )
+        .unwrap();
+        let corrupted = fs::read(&path).unwrap();
+
+        assert!(read(&path).is_err());
+        assert!(continuity_journals(&config, &repository).is_err());
+        assert_eq!(fs::read(&path).unwrap(), corrupted);
+        assert!(quarantine_paths(&directory, &session.id).is_empty());
+        fs::remove_dir_all(config).unwrap();
+    }
+
+    #[test]
+    fn journal_recovery_is_scoped_to_the_selected_workspace() {
+        let config = fixture();
+        let repository_a = config.join("repository-a");
+        let repository_b = config.join("repository-b");
+        register_repository(&config, &repository_a);
+        register_repository(&config, &repository_b);
+        private_directory(&config.join("activity")).unwrap();
+        let directory_a = root(&config, &repository_a).unwrap();
+        let directory_b = root(&config, &repository_b).unwrap();
+        private_directory(&directory_a).unwrap();
+        private_directory(&directory_b).unwrap();
+
+        let session_a = Session::new();
+        let session_b = Session::new();
+        let path_a = write_checkpoint_journal(&directory_a, &session_a, "workspace a");
+        let path_b = write_checkpoint_journal(&directory_b, &session_b, "workspace b");
+        let untouched_b = fs::read(&path_b).unwrap();
+        append_raw(&path_a, b"{\"kind\":");
+
+        assert_eq!(
+            continuity_journals(&config, &repository_a).unwrap().len(),
+            1
+        );
+        assert_eq!(fs::read(&path_b).unwrap(), untouched_b);
+        assert!(quarantine_paths(&directory_b, &session_b.id).is_empty());
+        assert_eq!(
+            continuity_journals(&config, &repository_b).unwrap().len(),
+            1
+        );
+        fs::remove_dir_all(config).unwrap();
     }
 
     #[test]
