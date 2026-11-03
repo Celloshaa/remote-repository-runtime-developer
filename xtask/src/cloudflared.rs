@@ -9,16 +9,9 @@ use std::{
     process::Command,
 };
 
-pub fn package(root: &Path, pins: &Pins) -> Result<PathBuf> {
-    package_for(root, pins, "linux", "amd64")
-}
-
-pub fn package_for(root: &Path, pins: &Pins, goos: &str, goarch: &str) -> Result<PathBuf> {
-    if !matches!(goos, "linux" | "windows") {
-        bail!("unsupported cloudflared GOOS {goos:?}");
-    }
+pub fn package_windows(root: &Path, pins: &Pins, goarch: &str) -> Result<PathBuf> {
     if !matches!(goarch, "amd64" | "arm64") {
-        bail!("unsupported cloudflared GOARCH {goarch:?}");
+        bail!("unsupported Windows cloudflared GOARCH {goarch:?}");
     }
     let patch = root.join("patches/cloudflared-edge-proxy.patch");
     let hash: String = Sha256::digest(fs::read(&patch)?)
@@ -37,20 +30,16 @@ pub fn package_for(root: &Path, pins: &Pins, goos: &str, goarch: &str) -> Result
         root.join("dist/dependencies")
     };
     let commit_key = pins
-        .cloudflared_linux_tag_commit
+        .cloudflared_tag_commit
         .chars()
         .take(12)
         .collect::<String>();
     let patch_key = hash.chars().take(12).collect::<String>();
     let directory = build_root.join(format!(
-        "cf-{commit_key}-go{}-{goos}-{goarch}-{patch_key}",
+        "cf-{commit_key}-go{}-windows-{goarch}-{patch_key}",
         pins.cloudflared_go
     ));
-    let binary = directory.join(if goos == "windows" {
-        "cloudflared.exe"
-    } else {
-        "cloudflared"
-    });
+    let binary = directory.join("cloudflared.exe");
     if binary.is_file() {
         return Ok(binary);
     }
@@ -79,7 +68,7 @@ pub fn package_for(root: &Path, pins: &Pins, goos: &str, goarch: &str) -> Result
             "--quiet",
             "--depth=1",
             "https://github.com/cloudflare/cloudflared.git",
-            &pins.cloudflared_linux_tag_commit,
+            &pins.cloudflared_tag_commit,
         ],
     )?;
     run("git", &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
@@ -94,13 +83,13 @@ pub fn package_for(root: &Path, pins: &Pins, goos: &str, goarch: &str) -> Result
     run("git", &["apply", patch.to_str().unwrap()])?;
     let version = format!(
         "-s -w -X main.Version={}+developer.proxy1",
-        pins.cloudflared_linux_release
+        pins.cloudflared_release
     );
     let status = Command::new("go")
         .current_dir(&source)
         .env("GOTOOLCHAIN", format!("go{}", pins.cloudflared_go))
         .env("CGO_ENABLED", "0")
-        .env("GOOS", goos)
+        .env("GOOS", "windows")
         .env("GOARCH", goarch)
         .args([
             "build",

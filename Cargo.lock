@@ -1192,14 +1192,10 @@ name = "repository-setup"
 version = "7.0.0"
 dependencies = [
  "anyhow",
- "flate2",
- "libc",
  "reqwest 0.12.28",
- "semver",
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "tokio",
  "uuid",
 ]

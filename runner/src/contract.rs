@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 39676825e41e9113e30def34bef3579202b3c2b5a277a3c7faadcde4be8d8255
+// sha256: c91544c5f608bbff854db1039f2f7a26aa336ab55a4a56cbd06ce877a7fa34db
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "39676825e41e9113e30def34bef3579202b3c2b5a277a3c7faadcde4be8d8255";
+    "c91544c5f608bbff854db1039f2f7a26aa336ab55a4a56cbd06ce877a7fa34db";
 pub const RELEASE_VERSION: &str = "7.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -2538,17 +2538,13 @@ pub struct ManageRunnersOutputRunnerDiagnosisProbe {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManageRunnersOutputRunnerDiagnosisRecoveryCommands {
-    pub linux_systemd: Vec<String>,
-    pub termux: Vec<String>,
+    pub windows: Vec<String>,
 }
 
 impl ManageRunnersOutputRunnerDiagnosisRecoveryCommands {
     pub fn validate(&self) -> Result<(), String> {
-        if self.linux_systemd.is_empty() {
-            return Err(format!("{} must have at least 1 item(s)", "linux_systemd"));
-        }
-        if self.termux.is_empty() {
-            return Err(format!("{} must have at least 1 item(s)", "termux"));
+        if self.windows.is_empty() {
+            return Err(format!("{} must have at least 1 item(s)", "windows"));
         }
         Ok(())
     }

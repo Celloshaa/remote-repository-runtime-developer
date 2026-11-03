@@ -279,27 +279,12 @@ export async function recentLogs(
   };
 }
 
-function instanceDiscovery(slug: string): string {
-  return `INSTANCE="$(for f in "$HOME"/.config/repository-runtime/instances/*/install.json; do [ -f "$f" ] || continue; grep -Eq '\"slug\"[[:space:]]*:[[:space:]]*\"${slug}\"' "$f" && { basename "$(dirname "$f")"; break; }; done)"; test -n "$INSTANCE" && printf 'instance=%s\\n' "$INSTANCE"`;
-}
-
-export function recoveryCommands(slug: string): { termux: string[]; linux_systemd: string[] } {
-  const discover = instanceDiscovery(slug);
+export function recoveryCommands(_slug: string): { windows: string[] } {
   return {
-    termux: [
-      'export SVDIR="${PREFIX:-/data/data/com.termux/files/usr}/var/service" LOGDIR="${PREFIX:-/data/data/com.termux/files/usr}/var/log"; service-daemon start',
-      discover,
-      'sv status "repository-runner-$INSTANCE" "repository-tunnel-$INSTANCE"',
-      'sv up "repository-runner-$INSTANCE" && sv up "repository-tunnel-$INSTANCE"',
-      'sv status "repository-runner-$INSTANCE" "repository-tunnel-$INSTANCE"',
-      'ps -ef | grep -E "repository-runner|cloudflared" | grep -v grep',
-    ],
-    linux_systemd: [
-      discover,
-      'sudo systemctl status "repository-runner@$INSTANCE.service" "repository-tunnel@$INSTANCE.service" --no-pager',
-      'sudo systemctl start "repository-runner@$INSTANCE.service" && sudo systemctl start "repository-tunnel@$INSTANCE.service"',
-      'sudo systemctl status "repository-runner@$INSTANCE.service" "repository-tunnel@$INSTANCE.service" --no-pager',
-      'sudo journalctl -u "repository-runner@$INSTANCE.service" -u "repository-tunnel@$INSTANCE.service" -n 120 --no-pager',
+    windows: [
+      'Open Developer and select the affected Runner.',
+      'Run Runner diagnostics, then restart the Runner from Developer if the local process is stopped.',
+      'If the Tunnel is unhealthy, use Developer remote-access diagnostics for the selected connection.',
     ],
   };
 }

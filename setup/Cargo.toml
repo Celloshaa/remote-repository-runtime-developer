@@ -13,19 +13,13 @@ path = "src/main.rs"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-semver.workspace = true
 tokio.workspace = true
 # Own HTTPS client for Cloudflare REST: no curl, jq, Node, npm, pnpm or Wrangler.
 # `multipart` is required by the official Workers script upload and Static Assets
 # direct-upload endpoints, which are both multipart/form-data.
 reqwest = { workspace = true, features = ["multipart"] }
-# SHA-256 verification of every dependency binary setup downloads directly.
+# SHA-256 is used for Windows bootstrap/resource integrity.
 sha2.workspace = true
-# Dependency archives are unpacked by the installer itself; recipients need no tar/xz tool.
-flate2.workspace = true
-tar.workspace = true
-# Terminal echo control is compiled in; recipients need no external stty command.
-libc.workspace = true
 # CSPRNG source for the short Runner-slug suffix of LIFECYCLE.md §12 and atomic temp paths.
 uuid.workspace = true
 

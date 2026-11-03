@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 39676825e41e9113e30def34bef3579202b3c2b5a277a3c7faadcde4be8d8255
+// sha256: c91544c5f608bbff854db1039f2f7a26aa336ab55a4a56cbd06ce877a7fa34db
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "39676825e41e9113e30def34bef3579202b3c2b5a277a3c7faadcde4be8d8255";
+export const CONTRACT_SHA256 = "c91544c5f608bbff854db1039f2f7a26aa336ab55a4a56cbd06ce877a7fa34db";
 export const RELEASE_VERSION = "7.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
@@ -1631,14 +1631,7 @@ export const EDGE_PUBLIC_TOOLS = [
                 "recovery_commands": {
                   "additionalProperties": false,
                   "properties": {
-                    "linux_systemd": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "minItems": 1,
-                      "type": "array"
-                    },
-                    "termux": {
+                    "windows": {
                       "items": {
                         "type": "string"
                       },
@@ -1647,8 +1640,7 @@ export const EDGE_PUBLIC_TOOLS = [
                     }
                   },
                   "required": [
-                    "termux",
-                    "linux_systemd"
+                    "windows"
                   ],
                   "type": "object"
                 },
@@ -3346,8 +3338,7 @@ export interface ManageRunnersOutputRunnerDiagnosisProbe {
 }
 
 export interface ManageRunnersOutputRunnerDiagnosisRecoveryCommands {
-  "linux_systemd": Array<string>;
-  "termux": Array<string>;
+  "windows": Array<string>;
 }
 
 export interface ManageRunnersOutputRunnerDiagnosis {

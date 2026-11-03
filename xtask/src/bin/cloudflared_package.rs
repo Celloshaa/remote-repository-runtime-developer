@@ -20,7 +20,6 @@ fn main() {
 
 fn run() -> Result<()> {
     let mut root = None;
-    let mut goos = None;
     let mut goarch = None;
     let mut output = None;
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -28,7 +27,6 @@ fn run() -> Result<()> {
     while index < args.len() {
         let target = match args[index].as_str() {
             "--root" => &mut root,
-            "--goos" => &mut goos,
             "--goarch" => &mut goarch,
             "--output" => &mut output,
             other => bail!("unknown argument {other:?}"),
@@ -42,11 +40,10 @@ fn run() -> Result<()> {
     }
 
     let root = PathBuf::from(root.context("--root is required")?);
-    let goos = goos.context("--goos is required")?;
     let goarch = goarch.context("--goarch is required")?;
     let output = PathBuf::from(output.context("--output is required")?);
     let pins = pins::load(&root)?;
-    let binary = cloudflared::package_for(&root, &pins, &goos, &goarch)?;
+    let binary = cloudflared::package_windows(&root, &pins, &goarch)?;
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)?;
     }

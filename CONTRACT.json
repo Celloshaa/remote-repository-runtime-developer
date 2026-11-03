@@ -61,8 +61,7 @@
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
     "serverVersion": "7.0.0",
-    "skillsCliVersion": "1.5.22",
-    "termuxCloudflaredVersion": "2026.8.0 (reviewed Termux package; platform-native exception)"
+    "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
   "deploymentAddressing": {
@@ -1290,7 +1289,7 @@
       "RunnerUnreachable": "After exactly one downstream fetch attempt fails: Edge performs no retry and returns HTTP 200 RunnerUnreachable with non-secret fetch cause details preserved."
     },
     "failureClassifications": {
-      "expected_self_disconnect": "the accepted instance-scoped lifecycle transient is still running; reconnect and reconcile that exact systemd operation instead of treating request loss as terminal failure",
+      "expected_self_disconnect": "the accepted Developer-supervised lifecycle transition is still running; reconnect and reconcile that exact Windows product operation instead of treating request loss as terminal failure",
       "managed_execution_interrupted": "the durable helper ownership disappeared without a verified terminal result; reconcile the current job state and do not infer a successful or source/build failure",
       "native_tool_failure": "an inner tool failed at its local boundary; preserve successful sibling work and fix only that boundary",
       "source_build_failure": "the durable managed command itself reached a terminal failed result/nonzero exit; this is command/source/build evidence rather than transport or lifecycle loss",
@@ -3565,14 +3564,7 @@
               "recovery_commands": {
                 "additionalProperties": false,
                 "properties": {
-                  "linux_systemd": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  },
-                  "termux": {
+                  "windows": {
                     "items": {
                       "type": "string"
                     },
@@ -3581,8 +3573,7 @@
                   }
                 },
                 "required": [
-                  "termux",
-                  "linux_systemd"
+                  "windows"
                 ],
                 "type": "object"
               },

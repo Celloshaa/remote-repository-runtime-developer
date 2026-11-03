@@ -16,7 +16,6 @@ foreach($name in @("Sha","Download","Run-WithRetry","Get-NpmAuditReceiptPath","W
 
 $testRoot=Join-Path $env:TEMP ("Developer-release-preparation-test-"+[guid]::NewGuid())
 $BuildRoot=Join-Path $testRoot "D-build"
-$LegacyBuildRoot=Join-Path $testRoot "legacy-build"
 $script:Downloads=0
 $script:DownloadText="verified fixture"
 function curl.exe {
@@ -55,13 +54,6 @@ try {
   Remove-Item -LiteralPath $destination
   Download $uri $destination $expected
   Check ($script:Downloads -eq 1) "Recreated staging must reuse the persistent cache"
-  $cache=Get-ChildItem (Join-Path $BuildRoot "download-cache") -File
-  $legacyCache=Join-Path $LegacyBuildRoot "download-cache"
-  New-Item -ItemType Directory -Force -Path $legacyCache | Out-Null
-  Move-Item -LiteralPath $cache.FullName -Destination $legacyCache
-  Remove-Item -LiteralPath $destination
-  Download $uri $destination $expected
-  Check ($script:Downloads -eq 1) "Moving future builds to D: must reuse the existing cache"
 
   [IO.File]::WriteAllText($destination,"corrupt")
   $rejected=$false
@@ -75,13 +67,14 @@ try {
   Remove-Item -LiteralPath $destination
   $script:DownloadText="incorrect upstream bytes"
   $rejected=$false
+  $cacheCountBefore=@(Get-ChildItem (Join-Path $BuildRoot "download-cache") -File | Where-Object {$_.Extension -ne ".partial"}).Count
   try {Download "https://example.invalid/other/fixture.bin" $destination $expected} catch {
     if($_.Exception.Message -notlike "Downloaded SHA-256 mismatch*"){throw}
     $rejected=$true
   }
   Check $rejected "Incorrect downloaded bytes must be rejected before cache activation"
   Check (-not(Test-Path $destination)) "Incorrect download must never reach staging"
-  Check (@(Get-ChildItem (Join-Path $BuildRoot "download-cache") -File | Where-Object {$_.Extension -ne ".partial"}).Count -eq 0) "Incorrect download must never become a cache entry"
+  Check (@(Get-ChildItem (Join-Path $BuildRoot "download-cache") -File | Where-Object {$_.Extension -ne ".partial"}).Count -eq $cacheCountBefore) "Incorrect download must never activate a new cache entry"
 
   Run-WithRetry "Invoke-AuditFixture" @() 3 0
   Check ($script:RetryAttempts -eq 3) "Transient audit failures must be retried but remain bounded"
@@ -100,10 +93,9 @@ try {
   $scriptText=[IO.File]::ReadAllText($scriptPath)
   Check ($scriptText -match 'Run-NpmAudit\s+\$npm\s+\$Destination') "Windows terminal audit must remain mandatory"
   Check ($scriptText -match 'Run-WithRetry\s+\$Npm\s+@\("audit","--omit=dev","--prefix",\$Destination\)\s+3\s+2') "Windows npm audit must use bounded retry"
-  Check ($scriptText -match '--exec /usr/bin/timeout 30s /usr/bin/npm audit --omit=dev --prefix \$linuxDestination') "WSL fallback audit must use explicit Linux executables with a finite deadline"
-  Check ($scriptText -match 'Test-FreshNpmAuditReceipt \$Destination 120') "Network outage fallback must require a fresh identical-lock audit receipt"
+  Check ($scriptText -match 'Test-FreshNpmAuditReceipt \$Destination 120') "Network outage fallback must require a fresh identical-lock Windows audit receipt"
   Check ($scriptText -match 'Write-NpmAuditReceipt \$Destination') "Successful official audit must persist a lock-bound receipt"
-  Check ($scriptText -match 'Run-NpmAudit\s+\(Join-Path \$nodeRuntime "npm\.cmd"\)\s+\$nodeTools') "Node-tools audit must use the same mandatory transport fallback"
+  Check ($scriptText -match '\$npm=Join-Path \$NodeRoot "npm\.cmd"') "Node-tools audit must use the packaged Windows npm client"
   Check (([regex]::Matches($scriptText,'--no-audit')).Count -ge 3) "npm ci must not duplicate the explicit mandatory audit gates"
   Check ($scriptText -match '\$terminalAuditLockSha=Sha \(Join-Path \$windowsTerminalRoot "package-lock\.json"\)') "Audited Windows terminal lock hash must be captured"
   Check ($scriptText -match 'lock_sha=\$\(sha256sum "\$terminal_root/package-lock\.json"') "WSL terminal must verify its rebuilt dependency lock hash"

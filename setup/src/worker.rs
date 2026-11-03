@@ -384,54 +384,6 @@ fn optional_text_binding(settings: &WorkerSettings, name: &str) -> Result<Option
     }
 }
 
-fn text_binding(settings: &WorkerSettings, name: &str) -> Result<String> {
-    let matches = settings
-        .bindings
-        .iter()
-        .filter(|binding| binding.name == name && binding.kind == "plain_text")
-        .collect::<Vec<_>>();
-    let [binding] = matches.as_slice() else {
-        bail!("Worker must contain exactly one plain-text {name} binding");
-    };
-    if binding.text.is_empty() {
-        bail!("Worker plain-text {name} binding is empty");
-    }
-    Ok(binding.text.clone())
-}
-
-fn configured_runners(settings: &WorkerSettings) -> Result<Vec<RunnerBinding>> {
-    let text = text_binding(settings, RUNNERS_BINDING)?;
-    let runners: Vec<RunnerBinding> =
-        serde_json::from_str(&text).context("Worker RUNNERS binding is not valid JSON")?;
-    let active_ids = runners
-        .iter()
-        .map(|runner| runner.tunnel_id.clone())
-        .collect::<std::collections::HashSet<_>>();
-    if active_ids.len() != runners.len() {
-        bail!("Worker RUNNERS contains duplicate tunnel_id values");
-    }
-    let mut slugs = std::collections::HashSet::new();
-    for runner in &runners {
-        if !valid_slug(&runner.slug)
-            || exact_https_origin(&runner.origin)? != runner.origin
-            || runner.tunnel_id.is_empty()
-            || !slugs.insert(runner.slug.clone())
-        {
-            bail!("Worker RUNNERS contains an invalid or duplicate entry");
-        }
-    }
-    Ok(runners)
-}
-
-fn existing_worker_access(settings: &WorkerSettings) -> Result<WorkerAccess> {
-    Ok(WorkerAccess {
-        team_domain: text_binding(settings, "ACCESS_TEAM_DOMAIN")?,
-        browser_aud: text_binding(settings, "ACCESS_AUD_BROWSER")?,
-        runner_service_client_id: text_binding(settings, "RUNNER_ACCESS_CLIENT_ID")?,
-        runner_service_client_secret: None,
-    })
-}
-
 /// The setup-owned exact Runner mapping the stateless Edge reads. Runtime never
 /// reconstructs Runner origins from zone/slug conventions.
 fn bindings(
@@ -669,123 +621,6 @@ pub async fn ensure(
     Ok(())
 }
 
-/// Forward-update only the existing Worker bytes/configuration. This path intentionally
-/// does not reconcile Access, Tunnel/DNS, RUNNERS, local services, Runner bytes or install.json.
-pub async fn update_edge_only(
-    api: &Cloudflare,
-    account_id: &str,
-    cloudflare_token: &str,
-    plan: &Plan,
-    current_tunnel_id: &str,
-) -> Result<()> {
-    ensure_protocol_browser_check(api, plan).await?;
-    let script = &plan.worker_script;
-
-    let settings: WorkerSettings = api
-        .get(
-            &format!("/accounts/{account_id}/workers/scripts/{script}/settings"),
-            "Worker settings discovery",
-        )
-        .await?;
-    if text_binding(&settings, "PUBLIC_ORIGIN")? != plan.public_origin {
-        bail!("Edge-only update refuses a Worker with a different PUBLIC_ORIGIN");
-    }
-    let access = existing_worker_access(&settings)?;
-    let developer_colab_bundle = optional_text_binding(&settings, DEVELOPER_COLAB_BUNDLE_BINDING)?;
-    let runners = configured_runners(&settings)?;
-    if !runners.iter().any(|runner| {
-        runner.slug == plan.slug
-            && runner.origin == plan.runner_origin
-            && runner.tunnel_id == current_tunnel_id
-    }) {
-        bail!(
-            "Edge-only update requires the existing RUNNERS binding to contain this exact Runner mapping"
-        );
-    }
-
-    let assets = prepare();
-    if assets.is_empty() {
-        bail!("this Edge updater embeds no UI assets");
-    }
-    let assets_jwt = upload_assets(api, account_id, script, &assets).await?;
-    let edge = embedded::edge()?;
-    let metadata = metadata(
-        account_id,
-        cloudflare_token,
-        plan,
-        &access,
-        &runners,
-        developer_colab_bundle.as_deref(),
-        &assets_jwt,
-        &edge.compatibility_date,
-    );
-    upload_worker_module(api, account_id, script, &metadata).await?;
-
-    let module = api
-        .get_text(
-            &format!("/accounts/{account_id}/workers/scripts/{script}/content/v2"),
-            "Edge-only Worker verification",
-        )
-        .await?;
-    if !module.contains(embedded::RELEASE) || !module.contains(&embedded::contract_sha256()) {
-        bail!(
-            "Edge-only update verification did not find the candidate release/contract in the Worker module"
-        );
-    }
-    let applied: Value = api
-        .get(
-            &format!("/accounts/{account_id}/workers/scripts/{script}/settings"),
-            "Edge-only Worker settings verification",
-        )
-        .await?;
-    if applied
-        .pointer("/observability/logs/persist")
-        .and_then(Value::as_bool)
-        != Some(true)
-    {
-        bail!("Edge-only update did not enable persisted Worker logs");
-    }
-    let bindings = applied
-        .get("bindings")
-        .and_then(Value::as_array)
-        .context("Edge-only update verification found no bindings")?;
-    for name in [
-        "ASSETS",
-        "ACCESS_TEAM_DOMAIN",
-        "ACCESS_AUD_BROWSER",
-        "RUNNER_ACCESS_CLIENT_ID",
-        "RUNNER_ACCESS_CLIENT_SECRET",
-        "PUBLIC_ORIGIN",
-        "CLOUDFLARE_ACCOUNT_ID",
-        "WORKER_SCRIPT",
-        "CLOUDFLARE_API_TOKEN",
-        RUNNERS_BINDING,
-    ] {
-        if !bindings
-            .iter()
-            .any(|binding| binding.get("name").and_then(Value::as_str) == Some(name))
-        {
-            bail!("Edge-only update verification is missing Worker binding {name}");
-        }
-    }
-    if let Some(expected) = developer_colab_bundle.as_deref() {
-        let preserved = bindings
-            .iter()
-            .filter(|binding| {
-                binding.get("name").and_then(Value::as_str) == Some(DEVELOPER_COLAB_BUNDLE_BINDING)
-                    && binding.get("type").and_then(Value::as_str) == Some("plain_text")
-                    && binding.get("text").and_then(Value::as_str) == Some(expected)
-            })
-            .count();
-        if preserved != 1 {
-            bail!(
-                "Edge-only update did not preserve the existing {DEVELOPER_COLAB_BUNDLE_BINDING} binding"
-            );
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,8 +647,6 @@ mod tests {
             runner_origin: "https://runner.example.com".into(),
             tunnel_name: "tunnel".into(),
             listen: "127.0.0.1:37600".into(),
-            network_namespace: None,
-            network_namespace_unit: None,
         }
     }
 

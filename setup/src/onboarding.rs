@@ -385,8 +385,6 @@ async fn candidate_plan(
         runner_origin,
         tunnel_name,
         listen: identity.listen.clone(),
-        network_namespace: None,
-        network_namespace_unit: None,
     };
 
     let existing_tunnel_id = if same_scope
@@ -533,8 +531,6 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
                 tunnel_name: plan.tunnel_name.clone(),
                 tunnel_id: tunnel.tunnel_id,
                 listen: plan.listen.clone(),
-                network_namespace: None,
-                network_namespace_unit: None,
                 release: crate::embedded::RELEASE.to_string(),
             };
 

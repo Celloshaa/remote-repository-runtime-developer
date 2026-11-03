@@ -69,11 +69,6 @@ pub async fn execute(
                 .context("offloaded shell command is missing")?,
         )
     };
-    if let Some(command) = command
-        && requires_clean_release_source(command)
-    {
-        require_clean_source(&repository).await?;
-    }
 
     let timeout_secs = arguments.get("timeout_secs").and_then(Value::as_u64);
     let provider = Provider::discover()?;
@@ -862,18 +857,6 @@ impl Workspace {
     }
 }
 
-async fn require_clean_source(repository: &Path) -> Result<()> {
-    let status = git_text(
-        repository,
-        &["status", "--porcelain=v1", "--untracked-files=all"],
-    )
-    .await?;
-    if !status.trim().is_empty() {
-        bail!("release offload requires one clean committed source snapshot before Colab")
-    }
-    Ok(())
-}
-
 fn requires_rust_tooling(command: &str) -> bool {
     let mut words = command.split_whitespace();
     let mut word = words.next();
@@ -886,13 +869,6 @@ fn requires_rust_tooling(command: &str) -> bool {
         return matches!(base, "rustc" | "cargo" | "cross");
     }
     false
-}
-
-fn requires_clean_release_source(command: &str) -> bool {
-    ["build", "package", "verify-release"].iter().any(|phase| {
-        command.contains(&format!("cargo xtask {phase}"))
-            || command.contains(&format!("cargo  xtask {phase}"))
-    })
 }
 
 fn excluded_untracked_path(path: &str) -> bool {
@@ -982,15 +958,6 @@ mod tests {
         ));
         assert!(!requires_rust_tooling("gcc --version"));
         assert!(!requires_rust_tooling("npm run build"));
-    }
-
-    #[test]
-    fn release_clean_gate_is_narrow() {
-        assert!(requires_clean_release_source("cargo xtask package"));
-        assert!(requires_clean_release_source("cargo xtask verify-release"));
-        assert!(requires_clean_release_source("cargo xtask build"));
-        assert!(!requires_clean_release_source("cargo xtask check"));
-        assert!(!requires_clean_release_source("cargo build"));
     }
 
     #[test]

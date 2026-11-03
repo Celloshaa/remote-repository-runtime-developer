@@ -29,14 +29,10 @@ node_build = "24.18.1"
 node_runtime_minimum = "22"
 pnpm_build = "11.21.0"
 
-[legacy]
-android_ndk_revision = "26.3.11579264"
-
 [windows]
 release_target = "x86_64-pc-windows-msvc"
 conditional_targets = [
   "aarch64-pc-windows-msvc",
-  "x86_64-pc-windows-gnu",
 ]
 windows_app_sdk = "2.5.1"
 webview2_sdk = "1.0.4258.31"
@@ -51,10 +47,6 @@ terminal_component_x64_sha256 = "8a4fabfaa9ee023329240105a02199ba1bcba47f9641b89
 inno_setup = "7.1.0"
 inno_setup_x64_sha256 = "0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f"
 
-[linux]
-octofs_x64_sha256 = "09c5a9725a5b82df96a790f2ea0d9eeee9755c6cd597f10476e4b35c2f3c8d48"
-octofs_arm64_sha256 = "c38462cec5d5f1f46b8ae3b7cf3fbeac62dc35ff86bbb026a4bbfca2d0876221"
-
 [browser]
 chrome_for_testing = "156.0.8078.47"
 # Chrome for Testing currently publishes win32/win64 rather than a native Windows ARM64 archive.
@@ -63,17 +55,10 @@ chrome_for_testing = "156.0.8078.47"
 chrome_for_testing_win64_sha256 = "a4e0d57245e167e98a9d465af1e3774d2b4ec9f04e483d19bcd97a6f63cf46dd"
 
 [cloudflared]
-linux_release = "2026.10.3"
-linux_tag_commit = "de6376c5af4a67cbc65258682e5a01781827643d"
+release = "2026.10.3"
+tag_commit = "de6376c5af4a67cbc65258682e5a01781827643d"
 build_go = "1.27.3"
-termux_reviewed_release = "2026.8.0"
 
 [runner]
 server_name = "repository-runtime"
 binary_name = "repository-runner"
-
-[legacy_targets]
-supported = [
-  "x86_64-unknown-linux-gnu",
-  "armv7-linux-androideabi",
-]

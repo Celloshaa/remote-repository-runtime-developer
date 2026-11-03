@@ -183,7 +183,7 @@ pub(crate) async fn serve_with_shutdown(
         .await
         .with_context(|| format!("cannot bind {}", runner.listen))?;
 
-    // systemd Type=notify considers startup complete only after this listener is bound.
+    // Platform readiness is emitted only after the Runner listener is actually bound.
     crate::platform::notify_ready(std::env::var_os("NOTIFY_SOCKET").as_deref())
         .context("cannot notify the service manager that the Runner is ready")?;
 

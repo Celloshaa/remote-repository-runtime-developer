@@ -39,8 +39,7 @@ struct Application {
 }
 
 #[derive(Clone, Copy)]
-struct ApplicationOptions<'a> {
-    legacy_domains: &'a [&'a str],
+struct ApplicationOptions {
     path_cookie_attribute: bool,
     managed_oauth: bool,
 }
@@ -143,18 +142,11 @@ async fn ensure_application(
     identity_provider_id: &str,
     name: &str,
     domain: &str,
-    options: ApplicationOptions<'_>,
+    options: ApplicationOptions,
 ) -> Result<Application> {
     let application = existing
         .iter()
-        .find(|application| application.domain == domain)
-        .or_else(|| {
-            existing.iter().find(|application| {
-                options
-                    .legacy_domains
-                    .contains(&application.domain.as_str())
-            })
-        });
+        .find(|application| application.domain == domain);
     // Access PUT replaces application settings. Fetch the full resource first so an
     // Apply/Repair retains owner-managed settings and previously registered callbacks.
     // https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/
@@ -258,28 +250,8 @@ fn configure_managed_oauth(body: &mut Value, enabled: bool) -> Result<()> {
     Ok(())
 }
 
-/// One policy of one application, matched by its frozen name so an owner-added extra policy
-/// on the same application is left untouched.
-async fn remove_duplicate_legacy_applications(
-    api: &Cloudflare,
-    account_id: &str,
-    existing: &[Application],
-    keep_id: &str,
-    legacy_domains: &[&str],
-) -> Result<()> {
-    for application in existing.iter().filter(|application| {
-        application.id != keep_id && legacy_domains.contains(&application.domain.as_str())
-    }) {
-        let _: Value = api
-            .delete(
-                &format!("/accounts/{account_id}/access/apps/{}", application.id),
-                &format!("remove obsolete Access application {}", application.domain),
-            )
-            .await?;
-    }
-    Ok(())
-}
-
+// One policy of one application, matched by its frozen name so owner-added
+// policies on the same current application are left untouched.
 async fn ensure_policy(
     api: &Cloudflare,
     account_id: &str,
@@ -303,28 +275,6 @@ async fn ensure_policy(
         None => {
             api.post::<Value>(&path, &body, &what).await?;
         }
-    }
-    Ok(())
-}
-
-async fn remove_policy(
-    api: &Cloudflare,
-    account_id: &str,
-    application: &Application,
-    policy_name: &str,
-) -> Result<()> {
-    let path = format!(
-        "/accounts/{account_id}/access/apps/{}/policies",
-        application.id
-    );
-    let existing: Vec<Policy> = api.get_all(&path, "Access policy discovery").await?;
-    if let Some(policy) = existing.iter().find(|policy| policy.name == policy_name) {
-        let _: Value = api
-            .delete(
-                &format!("{path}/{}", policy.id),
-                &format!("remove obsolete Access policy {policy_name}"),
-            )
-            .await?;
     }
     Ok(())
 }
@@ -417,16 +367,6 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
     // state. Setup never reconstructs a public hostname from a naming convention.
     let public_hostname = plan.public_hostname();
     let runner_hostname = plan.runner_hostname();
-    let legacy_public_domains = [
-        format!("{public_hostname}/r"),
-        format!("{public_hostname}/r*"),
-        format!("{public_hostname}/authorize"),
-        format!("{public_hostname}/authorize*"),
-    ];
-    let legacy_public_domain_refs = legacy_public_domains
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
     let public = ensure_application(
         api,
         account_id,
@@ -435,21 +375,12 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
         "Repository Runtime",
         public_hostname,
         ApplicationOptions {
-            legacy_domains: &legacy_public_domain_refs,
             path_cookie_attribute: false,
             managed_oauth: true,
         },
     )
     .await?;
     ensure_owner_policy(api, account_id, &public).await?;
-    remove_duplicate_legacy_applications(
-        api,
-        account_id,
-        &existing,
-        &public.id,
-        &legacy_public_domain_refs,
-    )
-    .await?;
 
     let runner = ensure_application(
         api,
@@ -459,7 +390,6 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
         &format!("Repository Runtime Runner {}", plan.slug),
         runner_hostname,
         ApplicationOptions {
-            legacy_domains: &[],
             path_cookie_attribute: false,
             managed_oauth: false,
         },
@@ -467,20 +397,6 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
     .await?;
     let service_token = ensure_runner_service_token(api, account_id, &plan.worker_script).await?;
     ensure_service_policy(api, account_id, &runner, &service_token.id).await?;
-    remove_policy(
-        api,
-        account_id,
-        &runner,
-        "Linked App Token trust for browser application",
-    )
-    .await?;
-    remove_policy(
-        api,
-        account_id,
-        &runner,
-        "Linked App Token trust for MCP application",
-    )
-    .await?;
 
     Ok(Access {
         team_domain,

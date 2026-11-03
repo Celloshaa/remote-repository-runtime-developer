@@ -4,65 +4,29 @@ Current source release is defined only by `release.toml`; acceptance remains evi
 
 Remote Repository Runtime exposes owner-controlled repositories and configured child MCP tools through a thin Rust Runner and public Cloudflare Edge. `runtime.json` owns project/server/skill configuration; Shrimp owns persisted implementation plans.
 
-## Release artifact
+## Windows release
 
-Every release produces one deployment-neutral executable:
-
-```text
-dist/release/repository-runtime-<version>.run
-```
-
-It is built exactly once from one clean committed XMCP source snapshot. The exact same SHA-256 bytes are promoted to every installation target; Developer/CarbonWSL never rebuilds a promoted release.
-
-The recipient does not need Node, pnpm, Rust, Wrangler or Cloudflare CLI. The universal file selects and verifies its embedded target-native setup payload and setup validates/reuses or installs its pinned runtime prerequisites.
-
-## Fresh install
+The product has one installable release artifact:
 
 ```text
-chmod +x repository-runtime-<version>.run
-./repository-runtime-<version>.run
+dist/windows/DeveloperSetup.exe
 ```
 
-Fresh setup asks for Cloudflare account/token and the exact instance deployment identity. Accepted values are persisted as installation state; runtime never reconstructs identity from a hard-coded naming convention.
+`desktop/packaging/Build-WindowsRelease.ps1` builds it from one clean committed source snapshot. The installer is signed and installs `Developer.exe`, the sole public executable. Runner, Desktop support files, Browser, Cloudflared and other managed components are internal product resources.
 
-## Forward update
+There is no standalone Linux, Termux or Android release, no universal `.run` installer, and no cross-platform promotion command.
 
-```text
-./repository-runtime-<version>.run update --instance <instance>
-```
+## Installation and updates
 
-A newer supported release updates the existing instance in place. It preserves the existing instance/slug/public and Runner origins/Worker/Tunnel/listener/service identity, stored credentials, `RUNNERS`, `runtime.json` projects/server/Skill membership, Developer Learning and owner-managed secret files, and repository files. Only release-owned executable/module/UI bytes and setup-owned current-schema metadata are replaced.
+Run `DeveloperSetup.exe` on Windows. The installer provisions the selected installation/state roots and invokes the internal `repository-setup.exe desktop-bootstrap` helper. Developer Desktop invokes `repository-setup.exe desktop-onboarding` when the owner configures Cloudflare remote access.
 
-Downgrade is rejected before mutation. Setup-time state migration is forward-only and exists only to move setup-owned installation metadata into the current schema; it does not retain old protocol/runtime execution paths.
+`repository-setup.exe` intentionally exposes only those two Windows-owned commands. It is not a second installer or release authority.
 
-For an explicitly Edge-only backward-compatible change, the phone can update only the existing Worker without rebuilding/restarting the Runner:
+Updates are staged and cut over through the Windows product pipeline. Unsupported downgrade/cross-platform migration paths are not retained.
 
-```text
-cargo xtask edge-build
-target/release/repository-setup edge-update --instance <instance>
-```
+## Windows and WSL execution
 
-`edge-build` requires a clean committed source snapshot and builds no Runner target. By default it builds the updater for the build host; `edge-build --target <supported-target>` builds that same Edge payload into an updater for one supported deployment target, so heavy Edge/UI/Rust work can stay on Colab while a phone only executes the resulting ARMv7 updater. The Edge updater preserves Worker identity, `RUNNERS`, Access/Tunnel/DNS and local services; `install.json.release` remains the local Runner version until a later full update aligns it.
-
-## Instance layout
-
-```text
-~/.config/repository-runtime/instances/<instance>/
-  install.json
-  cloudflare.token
-  tunnel.token
-  repository-runner
-  cloudflared
-```
-
-Linux services are instance-qualified:
-
-```text
-repository-runner@<instance>.service
-repository-tunnel@<instance>.service
-```
-
-Different instances have independent state, listeners, secrets and service lifecycle.
+WSL can be selected as an execution target from the Windows product. Any Linux-format helper bytes carried under the Windows package exist only to service that Windows WSL capability; they are not a Linux product, installer, release target or deployment authority.
 
 ## MCP surface
 
@@ -107,7 +71,7 @@ cargo xtask edge-build   # internal helper used by the Windows packaging pipelin
 cargo xtask test
 ```
 
-The older `cargo xtask build/package/verify-release/promote/verify-deployment` commands are retained only as legacy Linux/Termux compatibility tooling and do not define current Windows release acceptance. Colab is a source-check utility only and must not produce release artifacts.
+Standalone Linux/Termux/Android release commands and cross-platform promotion tooling do not exist. Colab is source-check-only and cannot produce a release artifact.
 
 `pnpm` and repository Node scripts are leaf implementation tools used by `xtask` and the Windows packaging script; they are not alternate product release orchestrators. Windows packaging requires one clean committed source snapshot and records exact source/artifact provenance.
 

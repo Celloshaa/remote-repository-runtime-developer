@@ -282,33 +282,49 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
             );
         }
     }
-    for (key, expected) in [
-        (
-            "cloudflaredVersion",
-            pins.cloudflared_linux_release.as_str(),
-        ),
-        (
-            "termuxCloudflaredVersion",
-            pins.cloudflared_termux_release.as_str(),
-        ),
-    ] {
-        let actual = contract
-            .pointer(&format!("/constants/{key}"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !actual.starts_with(expected) {
-            fail(
-                &mut failures,
-                "pins",
-                format!("constants.{key} expected prefix {expected}, found {actual}"),
-            );
-        }
+    let cloudflared = contract
+        .pointer("/constants/cloudflaredVersion")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !cloudflared.starts_with(&pins.cloudflared_release) {
+        fail(
+            &mut failures,
+            "pins",
+            format!(
+                "constants.cloudflaredVersion expected prefix {}, found {cloudflared}",
+                pins.cloudflared_release
+            ),
+        );
     }
     if contract.pointer("/constants/cacheTtlMs") != contract.pointer("/toolsList/ttlMs") {
         fail(
             &mut failures,
             "pins",
             "constants.cacheTtlMs disagrees with toolsList.ttlMs",
+        );
+    }
+    if pins.cloudflared_tag_commit.len() != 40
+        || !pins
+            .cloudflared_tag_commit
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        fail(
+            &mut failures,
+            "pins",
+            "cloudflared.tag_commit must be one exact 40-hex Git commit",
+        );
+    }
+    let go_parts = pins.cloudflared_go.split('.').collect::<Vec<_>>();
+    if go_parts.len() != 3
+        || go_parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        fail(
+            &mut failures,
+            "pins",
+            "cloudflared.build_go must be an exact numeric X.Y.Z version",
         );
     }
     if !failures.is_empty() {
@@ -521,18 +537,13 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         );
     }
     let release = tagged_notebook_source("repository-runtime.release").unwrap_or_default();
-    let check = release.find("cargo\", \"xtask\", \"check\"");
-    if check.is_none()
-        || release.contains("cargo\", \"xtask\", \"build\"")
-        || release.contains("cargo\", \"xtask\", \"package\"")
-        || release.contains("cargo\", \"xtask\", \"verify-release\"")
-        || release.contains("cargo\", \"xtask\", \"promote\"")
+    if !release.contains("cargo\", \"xtask\", \"check\"")
         || !release.contains("Build-WindowsRelease.ps1")
     {
         fail(
             &mut failures,
             "Colab release boundary",
-            "Colab may source-check the repository but must not build/package a release; current releases require the Windows packaging pipeline",
+            "Colab may source-check the repository but releases require the Windows packaging pipeline",
         );
     }
     if !routing.contains("action === 'diagnose_runner'")
@@ -637,25 +648,24 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
     if !setup_worker.contains("\"type\": \"secret_text\", \"name\": \"CLOUDFLARE_API_TOKEN\"")
         || !setup_worker.contains("\"keep_bindings\": [\"secret_text\", \"secret_key\"]")
         || !setup_worker.contains("\"persist\": true")
-        || !setup_worker.contains("pub async fn update_edge_only")
     {
         fail(
             &mut failures,
             "out-of-band observability deployment",
-            "setup must provision the encrypted observability secret, persisted Worker logs, and the Edge-only updater",
+            "setup must provision the encrypted observability secret and persisted Worker logs",
         );
     }
 
     let setup_plan = strip_comments(&read(root, "setup/src/plan.rs")?);
-    if !setup_plan.contains("pub fn management_url(&self) -> String")
-        || !setup_plan.contains("self.public_origin.clone()")
-        || setup_plan.contains("format!(\"{}/r\", self.public_origin)")
-        || setup_plan.contains("format!(\"{}/r/{}\", self.public_origin, self.slug)")
+    if !setup_plan.contains("pub public_origin: String")
+        || !setup_plan.contains("pub fn public_hostname(&self) -> &str")
+        || !setup_plan.contains("origin_hostname(&self.public_origin)")
+        || setup_plan.contains("\"/r")
     {
         fail(
             &mut failures,
             "owner UI URL",
-            "setup must expose the exact public origin as the one UI and MCP URL; no /r public suffix is allowed",
+            "setup must use the exact root public origin as the shared UI/MCP authority with no /r compatibility path",
         );
     }
 
@@ -704,26 +714,54 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
             }
         }
     }
-    let install = strip_comments(&read(root, "setup/src/install.rs")?);
-    if !install.contains("join(\"instances\")") || !install.contains("join(instance)") {
-        fail(
-            &mut failures,
-            "deployment neutrality",
-            "install state is not scoped by instances/<instance>",
-        );
-    }
-    let services = strip_comments(&read(root, "setup/src/services.rs")?);
+    let setup_main = strip_comments(&read(root, "setup/src/main.rs")?);
+    let setup_dispatch = setup_main
+        .split("#[cfg(test)]")
+        .next()
+        .unwrap_or(setup_main.as_str());
     for required in [
-        "repository-runner@.service",
-        "repository-tunnel@.service",
-        "KillMode=process",
-        "--config-dir",
+        "compile_error!(\"repository-setup is a Windows-only product helper\")",
+        "\"desktop-bootstrap\"",
+        "\"desktop-onboarding\"",
     ] {
-        if !services.contains(required) {
+        if !setup_main.contains(required) {
             fail(
                 &mut failures,
-                "deployment neutrality",
-                format!("services do not contain {required}"),
+                "Windows setup boundary",
+                format!("repository-setup is missing {required}"),
+            );
+        }
+    }
+    for forbidden in [
+        "\"update\"",
+        "\"edge-update\"",
+        "\"__verify-local\"",
+        "mod services;",
+        "mod prereq;",
+        "mod operations;",
+        "mod terminal;",
+        "mod verify;",
+    ] {
+        if setup_dispatch.contains(forbidden) {
+            fail(
+                &mut failures,
+                "Windows setup boundary",
+                format!("repository-setup still exposes removed compatibility path {forbidden}"),
+            );
+        }
+    }
+    for removed in [
+        "setup/src/services.rs",
+        "setup/src/prereq.rs",
+        "setup/src/operations.rs",
+        "setup/src/terminal.rs",
+        "setup/src/verify.rs",
+    ] {
+        if root.join(removed).exists() {
+            fail(
+                &mut failures,
+                "Windows setup boundary",
+                format!("removed cross-platform setup module still exists: {removed}"),
             );
         }
     }
@@ -813,21 +851,17 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         }
     }
 
-    if !install.contains("mode(0o600)") || !install.contains("from_mode(0o600)") {
-        fail(
-            &mut failures,
-            "token handling",
-            "secret files must be created and preserved at mode 0600",
-        );
-    }
+    let install = strip_comments(&read(root, "setup/src/install.rs")?);
     if let Some(start) = install.find("pub struct Install {")
         && let Some(end) = install[start..].find("\n}")
-        && install[start..start + end].contains("token")
+        && install[start..start + end]
+            .to_ascii_lowercase()
+            .contains("token")
     {
         fail(
             &mut failures,
             "token handling",
-            "install.json metadata carries token state",
+            "Windows onboarding metadata must not carry token state",
         );
     }
     for file in
@@ -907,17 +941,20 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
             );
         }
     }
-    if !access.contains("\"oauth_configuration\": { \"enabled\": options.managed_oauth }")
+    if !access.contains("configure_managed_oauth(&mut body, options.managed_oauth)?")
+        || !access.contains("oauth.insert(\"enabled\".to_string(), json!(enabled))")
         || !access.contains("managed_oauth: true")
         || !access.contains("public_hostname,")
         || !access.contains("path_cookie_attribute: false")
-        || !access.contains("remove_duplicate_legacy_applications")
-        || !access.contains("format!(\"{public_hostname}/r*\")")
+        || !access.contains("application.domain == domain")
+        || access.contains("legacy_domains")
+        || access.contains("remove_duplicate_legacy_applications")
+        || access.contains("{public_hostname}/r")
     {
         fail(
             &mut failures,
             "Cloudflare Access authority",
-            "one exact-host Access application with Managed OAuth must protect the shared root UI/MCP origin",
+            "one exact-host Access application with Managed OAuth must protect the shared root UI/MCP origin without compatibility applications",
         );
     }
     let edge_package = read(root, "edge/package.json")?;
@@ -977,9 +1014,10 @@ pub fn verify_edge_recovery_boundaries(root: &Path) -> Result<()> {
         "view: 'invocations'",
         "safeTunnel(",
         "safeTunnelClients",
-        "service-daemon start",
-        "sv status",
-        "systemctl status",
+        "recoveryCommands",
+        "windows: [",
+        "restart the Runner from Developer",
+        "remote-access diagnostics",
     ] {
         if !observability.contains(required) {
             failures.push(format!(
@@ -1010,7 +1048,6 @@ pub fn verify_edge_recovery_boundaries(root: &Path) -> Result<()> {
         "CLOUDFLARE_API_TOKEN",
         "\"persist\": true",
         "\"redact_query_string\": true",
-        "pub async fn update_edge_only",
     ] {
         if !setup_worker.contains(required) {
             failures.push(format!("Edge-only setup path is missing {required}"));
@@ -1069,48 +1106,13 @@ pub fn verify_release_entrypoints(root: &Path) -> Result<()> {
             }
         }
     }
-    let xtask = read(root, "xtask/src/main.rs")?;
-    let promote = xtask
-        .split("fn promote")
-        .nth(1)
-        .and_then(|body| body.split("fn verify_deployment").next())
-        .unwrap_or_default();
-    let verify = xtask
-        .split("fn verify_deployment")
-        .nth(1)
-        .unwrap_or_default();
-    if !promote.contains("\"--cd\"")
-        || !promote.contains("\"/root\"")
-        || !verify.contains("\"--cd\"")
-        || !verify.contains("\"/root\"")
-    {
-        failures.push(
-            "WSL promote/verify calls must both pin the target working directory to /root"
-                .to_string(),
-        );
-    }
-    if !verify.contains("\"bash\", \"-se\"")
-        || !verify.contains(".stdin(Stdio::piped())")
-        || verify.contains("\"bash\", \"-lc\", &command_text")
-    {
-        failures.push(
-            "WSL deployment verification must stream its script over stdin, not serialize a multiline script through Windows argv"
-                .to_string(),
-        );
-    }
-    if xtask.contains("$(sha256sum") {
-        failures.push(
-            "WSL promotion must verify the staged artifact with sha256sum -c, not nested shell substitution"
-                .to_string(),
-        );
-    }
     if !failures.is_empty() {
         bail!(
             "release entrypoint purification failed:\n  - {}",
             failures.join("\n  - ")
         );
     }
-    println!("release entrypoints ok authority=cargo-xtask");
+    println!("release entrypoints ok authority=windows-packaging");
     Ok(())
 }
 

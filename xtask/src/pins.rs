@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -11,63 +10,17 @@ pub struct Pins {
     pub version: String,
     pub mcp_revision: String,
     pub gitnexus_acceptance_release: String,
-    pub shrimp_release: String,
-    pub mcpls_release: String,
-    pub pyright_release: String,
-    pub chrome_devtools_mcp_release: String,
     pub chrome_devtools_mcp_commit: String,
-    pub octofs_release: String,
-    pub octofs_tag_commit: String,
-    pub mcp_shell_server_release: String,
-    pub mcp_shell_server_tag_commit: String,
-    pub node_pty_release: String,
     pub skills_cli_release: String,
     pub rust: String,
     pub node_build: String,
-    pub node_runtime_minimum: String,
     pub pnpm_build: String,
-    pub legacy_android_ndk_revision: String,
     pub windows_release_target: String,
     pub windows_conditional_targets: Vec<String>,
-    #[expect(
-        dead_code,
-        reason = "validated here and consumed by the Windows PowerShell release pipeline"
-    )]
-    pub windows_app_sdk: String,
-    #[expect(
-        dead_code,
-        reason = "validated here and consumed by the Windows PowerShell release pipeline"
-    )]
-    pub webview2_sdk: String,
-    #[expect(
-        dead_code,
-        reason = "validated here and consumed by the Windows PowerShell release pipeline"
-    )]
-    pub git_for_windows: String,
-    pub octofs_x64_windows_sha256: String,
-    pub octofs_arm64_windows_sha256: String,
-    pub mcp_shell_server_sha256: String,
-    #[expect(
-        dead_code,
-        reason = "validated here and consumed by the Windows PowerShell release pipeline"
-    )]
-    pub inno_setup: String,
-    #[expect(
-        dead_code,
-        reason = "validated here and consumed by the Windows PowerShell release pipeline"
-    )]
-    pub inno_setup_x64_sha256: String,
-    pub octofs_x64_linux_sha256: String,
-    pub octofs_arm64_linux_sha256: String,
-    pub chrome_for_testing: String,
-    pub chrome_for_testing_win64_sha256: String,
-    pub cloudflared_linux_release: String,
-    pub cloudflared_linux_tag_commit: String,
+    pub cloudflared_release: String,
+    pub cloudflared_tag_commit: String,
     pub cloudflared_go: String,
-    pub cloudflared_termux_release: String,
     pub runner_server_name: String,
-    pub runner_binary_name: String,
-    pub legacy_targets: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -190,47 +143,21 @@ pub fn load(root: &Path) -> Result<Pins> {
         version: required(&raw, "release.version")?,
         mcp_revision: required(&raw, "release.mcp_revision")?,
         gitnexus_acceptance_release: required(&raw, "upstream.gitnexus_acceptance_release")?,
-        shrimp_release: required(&raw, "upstream.shrimp_release")?,
-        mcpls_release: required(&raw, "upstream.mcpls_release")?,
-        pyright_release: required(&raw, "upstream.pyright_release")?,
-        chrome_devtools_mcp_release: required(&raw, "upstream.chrome_devtools_mcp_release")?,
         chrome_devtools_mcp_commit: required(&raw, "upstream.chrome_devtools_mcp_commit")?,
-        octofs_release: required(&raw, "upstream.octofs_release")?,
-        octofs_tag_commit: required(&raw, "upstream.octofs_tag_commit")?,
-        mcp_shell_server_release: required(&raw, "upstream.mcp_shell_server_release")?,
-        mcp_shell_server_tag_commit: required(&raw, "upstream.mcp_shell_server_tag_commit")?,
-        node_pty_release: required(&raw, "upstream.node_pty_release")?,
         skills_cli_release: required(&raw, "upstream.skills_cli_release")?,
         rust: required(&raw, "toolchain.rust")?,
         node_build: required(&raw, "toolchain.node_build")?,
-        node_runtime_minimum: required(&raw, "toolchain.node_runtime_minimum")?,
         pnpm_build: required(&raw, "toolchain.pnpm_build")?,
-        legacy_android_ndk_revision: required(&raw, "legacy.android_ndk_revision")?,
         windows_release_target: required(&raw, "windows.release_target")?,
         windows_conditional_targets: raw
             .arrays
             .get("windows.conditional_targets")
             .cloned()
             .unwrap_or_default(),
-        windows_app_sdk: required(&raw, "windows.windows_app_sdk")?,
-        webview2_sdk: required(&raw, "windows.webview2_sdk")?,
-        git_for_windows: required(&raw, "windows.git_for_windows")?,
-        octofs_x64_windows_sha256: required(&raw, "windows.octofs_x64_sha256")?,
-        octofs_arm64_windows_sha256: required(&raw, "windows.octofs_arm64_sha256")?,
-        mcp_shell_server_sha256: required(&raw, "windows.mcp_shell_server_sha256")?,
-        inno_setup: required(&raw, "windows.inno_setup")?,
-        inno_setup_x64_sha256: required(&raw, "windows.inno_setup_x64_sha256")?,
-        octofs_x64_linux_sha256: required(&raw, "linux.octofs_x64_sha256")?,
-        octofs_arm64_linux_sha256: required(&raw, "linux.octofs_arm64_sha256")?,
-        chrome_for_testing: required(&raw, "browser.chrome_for_testing")?,
-        chrome_for_testing_win64_sha256: required(&raw, "browser.chrome_for_testing_win64_sha256")?,
-        cloudflared_linux_release: required(&raw, "cloudflared.linux_release")?,
-        cloudflared_linux_tag_commit: required(&raw, "cloudflared.linux_tag_commit")?,
+        cloudflared_release: required(&raw, "cloudflared.release")?,
+        cloudflared_tag_commit: required(&raw, "cloudflared.tag_commit")?,
         cloudflared_go: required(&raw, "cloudflared.build_go")?,
-        cloudflared_termux_release: required(&raw, "cloudflared.termux_reviewed_release")?,
         runner_server_name: required(&raw, "runner.server_name")?,
-        runner_binary_name: required(&raw, "runner.binary_name")?,
-        legacy_targets: required_array(&raw, "legacy_targets.supported")?,
     })
 }
 
@@ -254,54 +181,4 @@ pub fn host_target() -> Result<String> {
     text.lines()
         .find_map(|line| line.strip_prefix("host: ").map(ToOwned::to_owned))
         .context("rustc -vV returned no host target")
-}
-
-pub fn find_ndk(revision: &str) -> Option<PathBuf> {
-    let mut roots = Vec::new();
-    for name in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] {
-        if let Some(value) = env::var_os(name) {
-            roots.push(PathBuf::from(value));
-        }
-    }
-    if let Some(home) = env::var_os("HOME") {
-        roots.push(PathBuf::from(home).join(".local/opt"));
-    }
-    roots.extend([PathBuf::from("/opt"), PathBuf::from("/usr/lib")]);
-
-    fn matches(path: &Path, revision: &str) -> bool {
-        if !path.join("toolchains/llvm/prebuilt").is_dir() {
-            return false;
-        }
-        let Ok(properties) = fs::read_to_string(path.join("source.properties")) else {
-            return false;
-        };
-        properties.lines().any(|line| {
-            line.strip_prefix("Pkg.Revision")
-                .and_then(|rest| rest.split_once('=').map(|(_, value)| value.trim()))
-                == Some(revision)
-        })
-    }
-
-    for root in roots {
-        if matches(&root, revision) {
-            return Some(root);
-        }
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
-        let mut candidates = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("android-ndk"))
-            })
-            .collect::<Vec<_>>();
-        candidates.sort();
-        candidates.reverse();
-        if let Some(path) = candidates.into_iter().find(|path| matches(path, revision)) {
-            return Some(path);
-        }
-    }
-    None
 }

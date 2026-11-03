@@ -201,11 +201,6 @@ impl Cloudflare {
             .await
     }
 
-    pub async fn delete<T: DeserializeOwned>(&self, path: &str, what: &str) -> Result<T> {
-        self.send(self.client.delete(format!("{API}{path}")), what)
-            .await
-    }
-
     pub async fn put_multipart<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -217,24 +212,6 @@ impl Cloudflare {
             what,
         )
         .await
-    }
-
-    /// Raw body of a GET, for the Worker main module comparison of LIFECYCLE.md §13.
-    pub async fn get_text(&self, path: &str, what: &str) -> Result<String> {
-        let response = self
-            .client
-            .get(format!("{API}{path}"))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .with_context(|| format!("{what}: Cloudflare API is unreachable"))?;
-        if !response.status().is_success() {
-            bail!("{what}: Cloudflare returned HTTP {}", response.status());
-        }
-        response
-            .text()
-            .await
-            .with_context(|| format!("{what}: response is not text"))
     }
 
     /// A multipart POST/PUT to a non-API host, used only by the assets upload session's

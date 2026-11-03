@@ -20,9 +20,8 @@ $Root=(Resolve-Path (Join-Path $PSScriptRoot "../..")).ProviderPath
 Set-Location -LiteralPath $Root
 $Dist=Join-Path $Root "dist/windows"
 $SourceSnapshotName=Split-Path -Leaf $Root
-$LegacyBuildRoot=Join-Path $env:LOCALAPPDATA "DeveloperBuild"
 if(-not $BuildRoot) {
-  $BuildRoot=if(Test-Path -LiteralPath "D:\") {"D:\DeveloperBuild"} else {$LegacyBuildRoot}
+  $BuildRoot=if(Test-Path -LiteralPath "D:\") {"D:\DeveloperBuild"} else {Join-Path $env:LOCALAPPDATA "DeveloperBuild"}
 }
 $BuildRoot=[IO.Path]::GetFullPath($BuildRoot)
 $Work=Join-Path $BuildRoot ("windows-release/"+$SourceSnapshotName)
@@ -112,25 +111,12 @@ function Run-NpmAudit([string]$Npm,[string]$Destination) {
     $windowsFailure=$_
   }
 
-  $wsl=Get-Command wsl.exe -ErrorAction SilentlyContinue
-  if($wsl) {
-    $linuxDestination=(& $wsl.Source --exec wslpath -u $Destination | Out-String).Trim()
-    if($LASTEXITCODE -eq 0 -and $linuxDestination) {
-      & $wsl.Source --exec /usr/bin/timeout 30s /usr/bin/npm audit --omit=dev --prefix $linuxDestination
-      if($LASTEXITCODE -eq 0) {
-        Write-NpmAuditReceipt $Destination
-        Write-Warning "Windows npm audit transport failed after retries; equivalent official npm audit passed through WSL."
-        return
-      }
-    }
-  }
-
   if(Test-FreshNpmAuditReceipt $Destination 120) {
     $receipt=Get-NpmAuditReceiptPath $Destination
-    Write-Warning "npm advisory service is unavailable; reusing a successful official npm audit receipt for identical lock SHA $($receipt.LockSha)."
+    Write-Warning "npm advisory service is unavailable; reusing a successful Windows npm audit receipt for identical lock SHA $($receipt.LockSha)."
     return
   }
-  throw "npm audit failed through Windows and WSL and no fresh identical-lock audit receipt exists"
+  throw "npm audit failed on Windows and no fresh identical-lock audit receipt exists: $windowsFailure"
 }
 function Install-NodeToolComponent(
   [string]$NodeRoot,
@@ -179,9 +165,7 @@ function Download([string]$Uri,[string]$Path,[string]$ExpectedSha) {
   }
   $cacheName=$uriHash+"-"+(Split-Path -Leaf $Path)
   $cache=Join-Path $cacheRoot $cacheName
-  # Keep existing verified caches usable when the owner moves future build work to D:.
-  # Verification remains mandatory on every use; no cache migration or system mutation.
-  foreach($candidate in @($Path,$cache,(Join-Path $LegacyBuildRoot ("download-cache/"+$cacheName)))) {
+  foreach($candidate in @($Path,$cache)) {
     if(Test-Path -LiteralPath $candidate) {
       if($ExpectedSha -and (Sha $candidate) -ne $ExpectedSha.ToLowerInvariant()) {
         throw "Cached SHA-256 mismatch for $candidate"
@@ -245,10 +229,6 @@ function Chrome-For-Testing([string]$Version,[string]$ExpectedSha,[string]$Desti
   $cache=Join-Path $BuildRoot "chrome-for-testing"
   New-Item -ItemType Directory -Force -Path $cache|Out-Null
   $archive=Join-Path $cache "chrome-win64-$Version.zip"
-  $legacyArchive=Join-Path $LegacyBuildRoot "chrome-for-testing/chrome-win64-$Version.zip"
-  if(-not(Test-Path $archive) -and (Test-Path $legacyArchive) -and ((Sha $legacyArchive) -eq $ExpectedSha.ToLowerInvariant())) {
-    Copy-Item -LiteralPath $legacyArchive -Destination $archive
-  }
   $valid=(Test-Path $archive) -and ((Sha $archive) -eq $ExpectedSha.ToLowerInvariant())
   if(-not $valid) {
     Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
@@ -541,10 +521,6 @@ function Sdk-Tool([string]$Name,[string]$Version) {
   $cache=Join-Path $BuildRoot "windows-sdk-buildtools/$Version"
   $package=Join-Path $cache "Microsoft.Windows.SDK.BuildTools.$Version.nupkg"
   $expanded=Join-Path $cache "package"
-  $legacyExpanded=Join-Path $LegacyBuildRoot "windows-sdk-buildtools/$Version/package"
-  if(-not(Test-Path $expanded) -and (Test-Path $legacyExpanded)) {
-    $expanded=$legacyExpanded
-  }
   if(-not(Test-Path $expanded)) {
     New-Item -ItemType Directory -Force -Path $cache|Out-Null
     Download "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/$Version/microsoft.windows.sdk.buildtools.$Version.nupkg" $package
@@ -663,7 +639,7 @@ $NodeVersion=$pins["toolchain.node_build"]
 $PnpmVersion=$pins["toolchain.pnpm_build"]
 $RustToolchainVersion=$pins["toolchain.rust"]
 $McplsVersion=$pins["upstream.mcpls_release"]
-$CloudflaredVersion=$pins["cloudflared.linux_release"]
+$CloudflaredVersion=$pins["cloudflared.release"]
 $WindowsAppSdkVersion=$pins["windows.windows_app_sdk"]
 $WebView2SdkVersion=$pins["windows.webview2_sdk"]
 $WindowsSdkBuildToolsVersion=$pins["windows.sdk_build_tools"]
@@ -809,7 +785,6 @@ foreach($row in $rows){
   Run $cargo @(
     "run","--quiet","-p","xtask","--bin","cloudflared-package","--",
     "--root",$Root,
-    "--goos","windows",
     "--goarch",$row.Cloudflared,
     "--output",$cloudflared
   )
