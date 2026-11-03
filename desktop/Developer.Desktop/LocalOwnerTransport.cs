@@ -165,6 +165,17 @@ public sealed class LocalOwnerTransport : IDisposable
                     : "Desktop transport can access only this Developer instance." });
         }
 
+        if (request.Method == "GET"
+            && requested.AbsolutePath == $"{prefix}/activity"
+            && request.Headers.Contains("Accept")
+            && request.Headers.GetHeader("Accept")
+                .Split(',')
+                .Any(media => media.Trim().StartsWith("text/event-stream", StringComparison.OrdinalIgnoreCase)))
+        {
+            DesktopDiagnostics.Transport("Activity SSE is owned by the trusted Desktop bridge");
+            return await EmptyResponseAsync(environment, HttpStatusCode.NoContent);
+        }
+
         var relative = requested.PathAndQuery.TrimStart('/');
         using var message = new HttpRequestMessage(new HttpMethod(request.Method), relative);
         foreach (var header in ForwardRequestHeaders)
@@ -278,6 +289,18 @@ public sealed class LocalOwnerTransport : IDisposable
         }
         stream.Seek(0);
         return stream;
+    }
+
+    private static async Task<CoreWebView2WebResourceResponse> EmptyResponseAsync(
+        CoreWebView2Environment environment,
+        HttpStatusCode status)
+    {
+        var content = await RandomAccessStreamAsync(Array.Empty<byte>());
+        return environment.CreateWebResourceResponse(
+            content,
+            (int)status,
+            status.ToString(),
+            "Cache-Control: no-store\r\n");
     }
 
     private static async Task<CoreWebView2WebResourceResponse> JsonResponseAsync(

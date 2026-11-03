@@ -42,15 +42,37 @@ interface DesktopResponse {
   error?: string | null;
 }
 
+export interface DesktopActivityEvent {
+  channel: 'activity';
+  subscription_id: string;
+  state: 'open' | 'snapshot' | 'reconnecting';
+  revision?: string;
+  data?: string;
+}
+
+interface DesktopEventEnvelope {
+  type: 'developer.desktop.event';
+  event: DesktopActivityEvent;
+}
+
+export interface DesktopActivityCallbacks {
+  onOpen(): void;
+  onSnapshot(data: string, revision: string): void;
+  onReconnecting(): void;
+  onError(error: Error): void;
+}
+
 interface PendingRequest {
   resolve(value: unknown): void;
   reject(reason: Error): void;
 }
 
 const pending = new Map<string, PendingRequest>();
+const activitySubscriptions = new Map<string, DesktopActivityCallbacks>();
 let listenerInstalled = false;
 
 function webView(): DesktopWebView | null {
+  if (typeof window === 'undefined') return null;
   const candidate = (window as unknown as {
     chrome?: { webview?: DesktopWebView };
   }).chrome?.webview;
@@ -65,10 +87,37 @@ function isDesktopResponse(value: unknown): value is DesktopResponse {
     && typeof candidate.ok === 'boolean';
 }
 
+function isDesktopEvent(value: unknown): value is DesktopEventEnvelope {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  if (candidate.type !== 'developer.desktop.event'
+    || candidate.event === null
+    || typeof candidate.event !== 'object'
+    || Array.isArray(candidate.event)) return false;
+  const event = candidate.event as Record<string, unknown>;
+  return event.channel === 'activity'
+    && typeof event.subscription_id === 'string'
+    && ['open', 'snapshot', 'reconnecting'].includes(String(event.state))
+    && (event.revision === undefined || typeof event.revision === 'string')
+    && (event.data === undefined || typeof event.data === 'string');
+}
+
 function ensureListener(): void {
   const bridge = webView();
   if (!bridge || listenerInstalled) return;
   bridge.addEventListener('message', (event) => {
+
+    if (isDesktopEvent(event.data)) {
+      const activityEvent = event.data.event;
+      const callbacks = activitySubscriptions.get(activityEvent.subscription_id);
+      if (!callbacks) return;
+      if (activityEvent.state === 'open') callbacks.onOpen();
+      else if (activityEvent.state === 'reconnecting') callbacks.onReconnecting();
+      else if (typeof activityEvent.data === 'string' && typeof activityEvent.revision === 'string') {
+        callbacks.onSnapshot(activityEvent.data, activityEvent.revision);
+      }
+      return;
+    }
     if (!isDesktopResponse(event.data)) return;
     const request = pending.get(event.data.id);
     if (!request) return;
@@ -110,6 +159,45 @@ async function request<T>(action: string, payload?: unknown): Promise<T> {
 
 export function desktopAvailable(): boolean {
   return webView() !== null;
+}
+
+export function observeDesktopActivity(
+  runner: string,
+  project: string,
+  session: string | null | undefined,
+  after: string,
+  callbacks: DesktopActivityCallbacks,
+): { close(): void } {
+  const bridge = webView();
+  if (!bridge) throw new Error('Desktop Activity streaming requires Developer Desktop.');
+  ensureListener();
+  const subscriptionId = crypto.randomUUID();
+  let closed = false;
+  activitySubscriptions.set(subscriptionId, callbacks);
+  void request<{ subscribed: boolean }>('activity.subscribe', {
+    subscription_id: subscriptionId,
+    runner,
+    project,
+    session: session ?? null,
+    after,
+  }).catch(cause => {
+    if (closed) return;
+    closed = true;
+    activitySubscriptions.delete(subscriptionId);
+    callbacks.onError(cause instanceof Error ? cause : new Error('Desktop Activity subscription failed.'));
+  });
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      activitySubscriptions.delete(subscriptionId);
+      void request<{ unsubscribed: boolean }>('activity.unsubscribe', {
+        subscription_id: subscriptionId,
+      }).catch(() => {
+        // Closing a local UI subscription is best-effort; Desktop lifecycle also cancels it.
+      });
+    },
+  };
 }
 
 export function readDesktopContext(): Promise<DesktopContext> {

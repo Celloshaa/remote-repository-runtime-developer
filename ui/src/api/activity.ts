@@ -1,4 +1,5 @@
 import { managedPath } from '../app/environment';
+import { desktopAvailable, observeDesktopActivity } from '../app/desktop';
 import type {
   ActivitySession,
   ActivitySpan,
@@ -468,10 +469,48 @@ export function observeActivity(
   after: string,
   callbacks: ActivityObserverCallbacks,
 ): ActivityObserver {
+
+  let lastRevision: string | null = after;
+  if (desktopAvailable()) {
+    let closedForData = false;
+    const observer = observeDesktopActivity(runner, project, session, after, {
+      onOpen: () => callbacks.onOpen(),
+      onReconnecting: () => {
+        if (!closedForData) callbacks.onReconnecting();
+      },
+      onSnapshot(data, revision) {
+        try {
+          const snapshot = parseActivityEvent(data, project, session, lastRevision);
+          if (!snapshot) return;
+          if (snapshot.revision !== revision) incompatible();
+          lastRevision = snapshot.revision;
+          callbacks.onSnapshot(snapshot);
+        } catch (cause) {
+          closedForData = true;
+          observer.close();
+          callbacks.onDataIncompatible(
+            cause instanceof ActivityRequestError
+              ? cause
+              : new ActivityRequestError(
+                  'data-incompatible',
+                  'Activity data is incompatible with this Developer build. The last valid observation is retained.',
+                ),
+          );
+        }
+      },
+      onError(error) {
+        closedForData = true;
+        callbacks.onDataIncompatible(new ActivityRequestError(
+          'data-incompatible',
+          `Desktop Activity bridge is incompatible with this Developer build: ${error.message}`,
+        ));
+      },
+    });
+    return observer;
+  }
   const source = new EventSource(path(runner, project, session, after), {
     withCredentials: true,
   });
-  let lastRevision: string | null = after;
   let closedForData = false;
 
   source.onopen = () => callbacks.onOpen();

@@ -13,6 +13,8 @@ import {
   checkpointFreshness,
   clientLabel,
   duration,
+  compactRelativeAge,
+  displayPath,
   newestFirst,
   overlapCounts,
   planProgress,
@@ -502,7 +504,8 @@ export function ActivityView(props: {
                   {sessionTitle(session, props.project || 'Work session')} ·{' '}
                   {session.context?.execution_label || 'execution target unknown'} ·{' '}
                   {endingLabel(session.ending)} ·{' '}
-                  {new Date(session.last_activity ?? session.started_at).toLocaleString()}
+                  {new Date(session.last_activity ?? session.started_at).toLocaleString()} ·{' '}
+                  {compactRelativeAge(session.last_activity ?? session.started_at, now())}
                 </option>
               )}
             </For>
@@ -561,7 +564,7 @@ export function ActivityView(props: {
         <div class="activity-semantic-meta">
           <span data-state={freshness().state}>{freshness().label}</span>
           <Show when={currentSession()?.last_activity}>
-            {value => <span>Last activity {new Date(value()).toLocaleString()}</span>}
+            {value => <span title={new Date(value()).toLocaleString()}>Last activity {compactRelativeAge(value(), now())}</span>}
           </Show>
         </div>
         <Show when={resumedFrom()}>
@@ -729,7 +732,7 @@ export function ActivityView(props: {
                       >
                         {new Date(span.started_at).toLocaleTimeString([], {
                           hour12: false,
-                        })}
+                        })} · {compactRelativeAge(span.started_at, now())}
                       </time>
                       <div class="activity-call">
                         <button
@@ -743,7 +746,7 @@ export function ActivityView(props: {
                         >
                           <strong>{callTitle(span)}</strong>
                         </button>
-                        <p class="activity-narrative">
+                        <p class="activity-narrative" dir="auto">
                           {span.summary}
                           <Show when={span.detail}> · {span.detail}</Show>
                         </p>
@@ -818,9 +821,9 @@ export function ActivityView(props: {
                     >
                       {new Date(item.created_at).toLocaleTimeString([], {
                         hour12: false,
-                      })}
+                      })} · {compactRelativeAge(item.created_at, now())}
                     </time>
-                    <p class="activity-checkpoint">{item.text}</p>
+                    <p class="activity-checkpoint" dir="auto">{item.text}</p>
                   </li>
                 )}
               </For>
@@ -955,7 +958,7 @@ export function ActivityView(props: {
               <dt>Session</dt>
               <dd class="rr-machine" dir="ltr">{props.session ?? 'None'}</dd>
               <dt>Repository path</dt>
-              <dd class="rr-machine" dir="ltr">{props.repository}</dd>
+              <dd class="rr-machine" dir="ltr">{displayPath(props.repository)}</dd>
               <Show when={currentSession()?.resumed_from}>
                 {previous => <>
                   <dt>Continues from session</dt>
@@ -1027,7 +1030,7 @@ export function ActivityView(props: {
           {span => (
             <div class="activity-details">
               <h3>{span().tool}</h3>
-              <p>{span().summary}</p>
+              <p dir="auto">{span().summary}</p>
               <dl>
                 <For
                   each={Object.entries({
@@ -1037,7 +1040,7 @@ export function ActivityView(props: {
                       ? new Date(span().ended_at!).toISOString()
                       : 'Not recorded',
                     Duration: duration(span(), now()),
-                    Repository: span().repository,
+                    Repository: displayPath(span().repository),
                     Runner: span().runner,
                     Session: span().session_id,
                     Span: span().span_id,
@@ -1059,7 +1062,7 @@ export function ActivityView(props: {
                 </For>
               </dl>
               <Show when={span().detail}>
-                <p>{span().detail}</p>
+                <p dir="auto">{span().detail}</p>
               </Show>
             </div>
           )}

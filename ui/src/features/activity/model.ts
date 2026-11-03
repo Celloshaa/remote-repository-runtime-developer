@@ -193,6 +193,28 @@ export function newestFirst(spans: ActivitySpan[]): ActivitySpan[] {
   return [...spans].sort((a, b) => b.started_at - a.started_at || b.sequence - a.sequence);
 }
 
+export function displayPath(value: string): string {
+  if (value.startsWith('\\\\?\\UNC\\')) return '\\\\' + value.slice(8);
+  if (value.startsWith('\\\\?\\')) return value.slice(4);
+  return value;
+}
+
+export function compactRelativeAge(timestamp: number, current = Date.now()): string {
+  const delta = current - timestamp;
+  const future = delta < 0;
+  const seconds = Math.floor(Math.abs(delta) / 1000);
+  if (seconds < 5) return 'now';
+  const amount = seconds < 60
+    ? seconds
+    : seconds < 60 * 60
+      ? Math.floor(seconds / 60)
+      : seconds < 60 * 60 * 24
+        ? Math.floor(seconds / (60 * 60))
+        : Math.floor(seconds / (60 * 60 * 24));
+  const unit = seconds < 60 ? 's' : seconds < 60 * 60 ? 'm' : seconds < 60 * 60 * 24 ? 'h' : 'd';
+  return future ? `in ${amount}${unit}` : `${amount}${unit} ago`;
+}
+
 export function callTitle(span: ActivitySpan): string {
   const tool = span.tool;
   const purpose =

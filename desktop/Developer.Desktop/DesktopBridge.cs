@@ -6,7 +6,7 @@ using Microsoft.Windows.AppNotifications.Builder;
 
 namespace Developer.Desktop;
 
-public sealed class DesktopBridge
+public sealed class DesktopBridge : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -18,6 +18,7 @@ public sealed class DesktopBridge
     private readonly AgentControlClient _agent;
     private readonly CloudflareOnboardingClient _onboarding;
     private readonly CredentialCenterClient _credentials;
+    private readonly ActivityStreamBridge _activity;
 
     public DesktopBridge(MainWindow window, DesktopConfiguration configuration)
     {
@@ -26,6 +27,7 @@ public sealed class DesktopBridge
         _agent = new AgentControlClient(configuration);
         _onboarding = new CloudflareOnboardingClient(configuration, _agent);
         _credentials = new CredentialCenterClient(configuration, _agent);
+        _activity = new ActivityStreamBridge(configuration);
     }
 
     public void Configure(CoreWebView2 webView)
@@ -52,7 +54,7 @@ public sealed class DesktopBridge
                 throw new InvalidOperationException("Malformed Developer Desktop bridge request.");
 
             var payload = root.TryGetProperty("payload", out var value) ? value.Clone() : (JsonElement?)null;
-            var result = await DispatchAsync(action, payload);
+            var result = await DispatchAsync(sender, action, payload);
             PostResponse(sender, id, true, result, null);
         }
         catch (Exception error)
@@ -62,7 +64,7 @@ public sealed class DesktopBridge
         }
     }
 
-    private async Task<object?> DispatchAsync(string action, JsonElement? payload)
+    private async Task<object?> DispatchAsync(CoreWebView2 sender, string action, JsonElement? payload)
     {
         switch (action)
         {
@@ -84,7 +86,8 @@ public sealed class DesktopBridge
                         "connection_health",
                         "notifications",
                         "tray",
-                        "theme"
+                        "theme",
+                        "activity_stream"
                     }
                 };
 
@@ -227,6 +230,18 @@ public sealed class DesktopBridge
                 }
                 return await _credentials.ReplaceAsync(replaceCredential, replacement);
 
+            case "activity.subscribe":
+                if (payload is null || payload.Value.ValueKind != JsonValueKind.Object)
+                    throw new InvalidOperationException("Activity subscription payload is required.");
+                _activity.Subscribe(payload.Value, activityEvent => PostEvent(sender, activityEvent));
+                return new { subscribed = true };
+
+            case "activity.unsubscribe":
+                if (payload is null || payload.Value.ValueKind != JsonValueKind.Object)
+                    throw new InvalidOperationException("Activity unsubscribe payload is required.");
+                _activity.Unsubscribe(payload.Value);
+                return new { unsubscribed = true };
+
             case "notification.show":
                 ShowNotification(payload);
                 return new { shown = true };
@@ -286,4 +301,26 @@ public sealed class DesktopBridge
         }, JsonOptions);
         webView.PostWebMessageAsJson(json);
     }
+
+    private void PostEvent(CoreWebView2 webView, object activityEvent)
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            type = "developer.desktop.event",
+            @event = activityEvent
+        }, JsonOptions);
+        _ = _window.DispatcherQueue.TryEnqueue(() =>
+        {
+            try
+            {
+                webView.PostWebMessageAsJson(json);
+            }
+            catch (Exception error)
+            {
+                DesktopDiagnostics.Recoverable("activity-web-message", error);
+            }
+        });
+    }
+
+    public void Dispose() => _activity.Dispose();
 }

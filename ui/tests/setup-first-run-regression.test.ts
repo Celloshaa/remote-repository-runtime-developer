@@ -111,3 +111,25 @@ test('Desktop transport owns one synthetic origin and installs interception befo
   assert.match(program, /AgentProcessHost\.EnsureStarted/);
   assert.match(program, /DesktopDiagnostics\.Recoverable\("agent-process-start"/);
 });
+
+test('Desktop Activity stream bypasses buffered WebResourceRequested and uses the trusted bridge', () => {
+  const transport = readFileSync('desktop/Developer.Desktop/LocalOwnerTransport.cs', 'utf8');
+  const activity = readFileSync('desktop/Developer.Desktop/ActivityStreamBridge.cs', 'utf8');
+  const bridge = readFileSync('desktop/Developer.Desktop/DesktopBridge.cs', 'utf8');
+
+  const guard = transport.indexOf('Activity SSE is owned by the trusted Desktop bridge');
+  const buffered = transport.indexOf('HttpCompletionOption.ResponseContentRead');
+  assert.ok(guard >= 0 && buffered > guard, 'Activity SSE must be rejected before the finite-response buffering path');
+  assert.match(transport, /HttpStatusCode\.NoContent/);
+
+  assert.match(activity, /HttpCompletionOption\.ResponseHeadersRead/);
+  assert.match(activity, /Last-Event-ID/);
+  assert.match(activity, /text\/event-stream/);
+  assert.match(activity, /state = "snapshot"/);
+  assert.doesNotMatch(activity, /PeriodicTimer|setInterval|activity[-_ ]snapshot[-_ ]store/i);
+
+  assert.match(bridge, /case "activity\.subscribe"/);
+  assert.match(bridge, /case "activity\.unsubscribe"/);
+  assert.match(bridge, /developer\.desktop\.event/);
+  assert.match(bridge, /DispatcherQueue\.TryEnqueue/);
+});

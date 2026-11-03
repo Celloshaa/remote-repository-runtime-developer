@@ -12,9 +12,22 @@ import {
 } from '../src/api/activity';
 import {
   checkpointFreshness,
+  compactRelativeAge,
+  displayPath,
   providerDiagnostics,
 } from '../src/features/activity/model';
 
+test('Activity display helpers normalize only presentation paths and compact age labels', () => {
+  const drive = String.raw`\\?\C:\Developer\Repo`;
+  const unc = String.raw`\\?\UNC\server\share\Repo`;
+  assert.equal(displayPath(drive), String.raw`C:\Developer\Repo`);
+  assert.equal(displayPath(unc), String.raw`\\server\share\Repo`);
+  assert.equal(drive, String.raw`\\?\C:\Developer\Repo`);
+  assert.equal(compactRelativeAge(100_000, 100_500), 'now');
+  assert.equal(compactRelativeAge(100_000, 112_000), '12s ago');
+  assert.equal(compactRelativeAge(100_000, 400_000), '5m ago');
+  assert.equal(compactRelativeAge(100_000, 7_300_000), '2h ago');
+});
 function snapshot(revision = 'rev-1') {
   return {
     contract_version: 1,
@@ -432,5 +445,92 @@ test('Activity observer relies on EventSource reconnect and resumes without dupl
       writable: true,
       value: previous,
     });
+  }
+});
+
+class FakeDesktopWebView {
+  readonly posted: unknown[] = [];
+  private readonly listeners: ((event: { data: unknown }) => void)[] = [];
+
+  postMessage(message: unknown): void {
+    this.posted.push(message);
+    const request = message as { id: string; action: string };
+    this.emit({
+      type: 'developer.desktop.response',
+      id: request.id,
+      ok: true,
+      result: request.action === 'activity.subscribe' ? { subscribed: true } : { unsubscribed: true },
+    });
+  }
+
+  addEventListener(_type: 'message', handler: (event: { data: unknown }) => void): void {
+    this.listeners.push(handler);
+  }
+
+  emit(data: unknown): void {
+    for (const listener of this.listeners) listener({ data });
+  }
+}
+
+test('Desktop Activity observer uses trusted push bridge and suppresses duplicate revisions', () => {
+  const previousWindow = (globalThis as Record<string, unknown>).window;
+  const bridge = new FakeDesktopWebView();
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: { chrome: { webview: bridge } },
+  });
+  try {
+    const states: string[] = [];
+    const applied: string[] = [];
+    const observer = observeActivity('runner', 'Alpha', 'session-1', 'rev-1', {
+      onOpen: () => states.push('live'),
+      onSnapshot: value => applied.push(value.revision),
+      onReconnecting: () => states.push('reconnecting'),
+      onDataIncompatible: () => states.push('data-incompatible'),
+    });
+
+    const subscribe = bridge.posted[0] as {
+      action: string;
+      payload: { subscription_id: string; after: string; runner: string; project: string };
+    };
+    assert.equal(subscribe.action, 'activity.subscribe');
+    assert.equal(subscribe.payload.after, 'rev-1');
+    assert.equal(subscribe.payload.runner, 'runner');
+    assert.equal(subscribe.payload.project, 'Alpha');
+
+    const emit = (state: string, revision?: string, data?: string) => bridge.emit({
+      type: 'developer.desktop.event',
+      event: {
+        channel: 'activity',
+        subscription_id: subscribe.payload.subscription_id,
+        state,
+        ...(revision ? { revision } : {}),
+        ...(data ? { data } : {}),
+      },
+    });
+    emit('open');
+    emit('snapshot', 'rev-1', JSON.stringify(snapshot('rev-1')));
+    emit('reconnecting');
+    emit('open');
+    emit('snapshot', 'rev-2', JSON.stringify(snapshot('rev-2')));
+
+    assert.deepEqual(states, ['live', 'reconnecting', 'live']);
+    assert.deepEqual(applied, ['rev-2']);
+
+    observer.close();
+    const unsubscribe = bridge.posted.at(-1) as { action: string; payload: { subscription_id: string } };
+    assert.equal(unsubscribe.action, 'activity.unsubscribe');
+    assert.equal(unsubscribe.payload.subscription_id, subscribe.payload.subscription_id);
+  } finally {
+    if (previousWindow === undefined) {
+      Reflect.deleteProperty(globalThis, 'window');
+    } else {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: previousWindow,
+      });
+    }
   }
 });

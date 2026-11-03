@@ -158,6 +158,7 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         AgentProcessHost.ShutdownOwned(_configuration);
+        _bridge.Dispose();
         _transport.Dispose();
     }
 
