@@ -3,9 +3,9 @@
 Date: 2026-11-03
 Project registration: `p3b-v7` on D7 Runner `mcp`
 Source authority checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
-Current source branch: `p7-oauth-profile`
-Current canonical source after this closure: `rebaseline/p7-oauth-profile` on branch `p7-oauth-profile`; P7 implementation stack is recorded below.
-Current phase boundary: P7 `27b5d9c7-bc98-4d5e-a522-cd8a3175833c` is **completed**; P8 `150f2cac-05ed-4d82-b913-95bc204753d6` is pending and was not started in this turn.
+Current source branch: `p8-thin-edge`
+Current canonical source after this closure: `rebaseline/p8-thin-edge` on branch `p8-thin-edge`; P8 implementation/verification stack is recorded below.
+Current phase boundary: P8 `150f2cac-05ed-4d82-b913-95bc204753d6` is **completed at source/package scope**; P9 is pending and was not started in this turn.
 This file is the **single repository-local execution handoff authority** for the remaining work. Shrimp is the task-state authority. Old handoff/start-prompt files are retired and must not be used as current authority.
 
 Completed work is intentionally excluded from the phases:
@@ -35,7 +35,7 @@ Current Shrimp state to revalidate:
 - `P3 — Single-Entry Startup & Fallback Elimination`: **completed**. The current source baseline for later phases is the Windows-only no-legacy descendant `rebaseline/windows-only-no-legacy` at `3c0ea5786e95e6394ee88a1b357e916fc1feaee7`.
 - `P4 — Workspace Authority & Durable Ephemeral Workspace`: **completed** in Shrimp and source acceptance. Implementation commit `af687fd9507bea1aedbe1814d148d83d2161853a` and canonical P4 closure evidence are recorded below.
 - `P5 — Activity Journal Durability & Recovery`: **completed** in Shrimp and source acceptance. Implementation commit `0475b8a05f761b651c1d4eb7170bd798855f7200` and final verification evidence are recorded below.
-- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is now **completed** in Shrimp and source acceptance; implementation commit `2d356a8e96e9b3855a2560e3216be1e9004cf4ad`, hygiene correction `80497930c912dc2c2a0b966cfbbff3acd9ff98d6`, and final verification evidence are recorded below. `P8` through `P10` remain pending in strict dependency order.
+- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is **completed** in Shrimp and source acceptance; implementation commit `2d356a8e96e9b3855a2560e3216be1e9004cf4ad`, hygiene correction `80497930c912dc2c2a0b966cfbbff3acd9ff98d6`, and final verification evidence are recorded below. `P8 — Thin Edge Routing + Multi-Origin / Multi-Runner Isolation` is now **completed at source/package scope** with implementation commit `75bda64b2d56a2aed1eded15394dae9e1a1bf74f`; P9/P10 remain pending in strict dependency order.
 - Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
 - `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
 
@@ -738,8 +738,52 @@ P8 codebase-wide impact gates — mandatory before deleting the old façade:
 - **Mixed-version zero-downtime matrix:** prove old Edge→new Runner, new preview Edge→old Runner, and new Edge→new Runner in addition to baseline. Obsolete body rewrite/static MCP code is removed only after this matrix is green.
 - **Deployed/source skew remains a P9 gate:** current production UI/assets are not identical to source authority; P9 must prove the staged Worker + UI + Runner are one coherent candidate before P10.
 
-### Phase 4 acceptance
+## P8 completion record — Thin Edge Routing + Multi-Origin / Multi-Runner Isolation
 
+P8 source/package implementation is complete. No live Worker/Runner/Tunnel/Desktop cutover was performed.
+
+Canonical implementation evidence:
+- implementation commit: `75bda64b2d56a2aed1eded15394dae9e1a1bf74f`
+- implementation tree: `0699db5d17049b0f6ca3218009a5d988810118a4`
+- parent P7 closure: `555562cb3f711312710c289f413c2ad282859f9c`
+- branch: `p8-thin-edge`
+- canonical closure ref created after this HANDOFF update: `refs/heads/rebaseline/p8-thin-edge`
+
+Implemented architecture:
+- `CONTRACT.json` is authoritative for public-vs-managed projections; public Runner-selecting tools require `runner` and generate `x-mcp-header: Runner`, while Runner-local/managed schemas keep `runner` optional for mixed-version compatibility.
+- `edge/src/control-mcp.ts` is the single official SDK-backed public Control MCP authority using `@modelcontextprotocol/server` / `@modelcontextprotocol/client` v2.4.0 and `StreamableHTTPClientTransport`.
+- obsolete hand-written `edge/src/mcp-static.ts` is deleted.
+- `edge/src/routing.ts` is a Thin Router: Runner-bound calls route only from standard `Mcp-Method` / `Mcp-Name` / `Mcp-Param-Runner` / `Mcp-Param-Lease` headers and forward request bytes without custom Runner JSON-RPC parsing/synthesis.
+- Runner accepts omitted `runner` for old-Edge compatibility; when present, `runner` must equal Runner self slug before native execution.
+- `tasks/get|update|cancel` route from Runner-prefixed `Mcp-Name = taskId`. Public non-empty `taskIds` subscriptions/listen are deliberately rejected with `-32602` because the pinned SDK has no provider-native taskIds routing contract; no silent notification loss is accepted.
+- MCP Events remain Control-MCP-owned semantics and preserve hashed Access principal/auth expiry while Runner remains event-state authority.
+- Activity request SHA/timing, response receipt, streaming classification by `Mcp-Method`, service credentials and downstream `Set-Cookie` stripping are preserved.
+- explicit `OWNER_ROUTE_MANIFEST` classifies Runner owner routes; public Edge parity now includes `/components` and `/onboarding`, and `/events` + `/activity/receipt` remain internal.
+- `diagnose_runner` now uses the official MCP Client/Streamable HTTP transport instead of hand-built discovery JSON.
+- façade-era tests and xtask architecture/model-comprehension/recovery gates were migrated to the new authority split rather than deleted/weakened.
+
+Fresh P8 verification evidence:
+- Edge executable suite job `6a8c53004aca4acc812bf8aeec4f9640`: **40/40 PASS**, including raw byte continuity, standard header routing, task routing, explicit task-subscription rejection, Events principal isolation, Activity receipt/streaming, owner Components/Onboarding parity, credentials/security and connection health.
+- Edge/UI TypeScript + Vite verification: **PASS**.
+- Runner clippy + focused compatibility tests: **PASS**; `native::tests::routed_runner_is_optional_but_must_match_self_when_present` proves absent/matching/foreign Runner behavior.
+- mixed-version matrix job `0ca7548b2d3f432cae7b0ed4548ae08f`: P7 baseline old Runner compiles; old Edge→new Runner absent-runner path **PASS**; new Edge→old Runner optional-runner schema **PASS**.
+- `cargo xtask model-eval`: **PASS**.
+- committed package build job `6dbd74ed02874fe1bf0a2435a71c16f7`: `cargo xtask edge-build` **PASS** with pinned Node `24.18.1` / pnpm `11.21.0`.
+- `git diff --check`: **PASS**; source worktree was clean after implementation commit.
+- `verify_engineering`: declared proof completeness **PASS** for package claim; it does not certify semantic truth or deployment/live state.
+
+Repo-wide inherited oracle note:
+- `cargo xtask check` with the pinned toolchain passes pins, contract, source gates, Edge recovery boundaries and release entrypoints, then reports only `managed execution is not the final per-job multi-handle design`.
+- direct P7 baseline comparison proves this is pre-existing: P7 already lacked `host_job::state_dir(repository, job_id)` and `host_job::statuses(repository)` while `Output`, `Stop` and `manage_operation` existed. P8 did not modify the managed-execution subsystem.
+- therefore this oracle remains inherited repository debt, not a P8 regression or a reason to expand P8 into P9/other architecture work.
+
+P8 phase boundary:
+- no live control-plane mutation/cutover occurred;
+- deployed/source skew remains a P9 gate exactly as previously recorded;
+- P9 is pending and must begin only in a new explicitly requested turn.
+
+
+### Phase 4 acceptance
 Auth matrix must prove:
 - app restart without interactive reconnect
 - access expiry + silent refresh
@@ -867,8 +911,8 @@ Legacy mapping is authoritative as listed in `Complete scope mapping` above. If 
 
 # Next-turn rule
 
-At the start of each turn: perform lightweight D7 health/status onboarding, read this HANDOFF plus the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop. P7 is closed. P8 is the next pending phase and must begin only in a new explicitly requested turn; it was not started during P7 closure.
+At the start of each turn: perform lightweight D7 health/status onboarding, read this HANDOFF plus the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop. P8 is closed at source/package scope. P9 is the next pending phase and must begin only in a new explicitly requested turn; no live cutover occurred in P8.
 
 ## Short new-chat starter
 
-`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن و فقط HANDOFF.md + Shrimp را authority بگیر. P7 بسته شده؛ source authority و ref نهایی را verify کن، فقط P8 را طبق HANDOFF اجرا و verify کن و قبل از P9 توقف کن.`
+`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن و فقط HANDOFF.md + Shrimp را authority بگیر. P8 بسته شده؛ source authority و ref نهایی را verify کن، فقط P9 را طبق HANDOFF اجرا و verify کن و قبل از P10 توقف کن.`
