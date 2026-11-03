@@ -4,8 +4,8 @@ Date: 2026-11-03
 Project registration: `p3b-v7` on D7 Runner `mcp`
 Source authority checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
 Current source branch: `p7-oauth-profile`
-Current HEAD: `599feed04f23ee6989cd09501be5f5b08ce6524a` (P6 canonical closure)
-Current active task: P7 `27b5d9c7-bc98-4d5e-a522-cd8a3175833c` — **in_progress**, verified WIP preserved; P8 is pending.
+Current canonical source after this closure: `rebaseline/p7-oauth-profile` on branch `p7-oauth-profile`; P7 implementation stack is recorded below.
+Current phase boundary: P7 `27b5d9c7-bc98-4d5e-a522-cd8a3175833c` is **completed**; P8 `150f2cac-05ed-4d82-b913-95bc204753d6` is pending and was not started in this turn.
 This file is the **single repository-local execution handoff authority** for the remaining work. Shrimp is the task-state authority. Old handoff/start-prompt files are retired and must not be used as current authority.
 
 Completed work is intentionally excluded from the phases:
@@ -35,7 +35,7 @@ Current Shrimp state to revalidate:
 - `P3 — Single-Entry Startup & Fallback Elimination`: **completed**. The current source baseline for later phases is the Windows-only no-legacy descendant `rebaseline/windows-only-no-legacy` at `3c0ea5786e95e6394ee88a1b357e916fc1feaee7`.
 - `P4 — Workspace Authority & Durable Ephemeral Workspace`: **completed** in Shrimp and source acceptance. Implementation commit `af687fd9507bea1aedbe1814d148d83d2161853a` and canonical P4 closure evidence are recorded below.
 - `P5 — Activity Journal Durability & Recovery`: **completed** in Shrimp and source acceptance. Implementation commit `0475b8a05f761b651c1d4eb7170bd798855f7200` and final verification evidence are recorded below.
-- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is **in_progress** on branch `p7-oauth-profile`; its verified WIP checkpoint is recorded below. `P8` through `P10` remain pending in strict dependency order.
+- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is now **completed** in Shrimp and source acceptance; implementation commit `2d356a8e96e9b3855a2560e3216be1e9004cf4ad`, hygiene correction `80497930c912dc2c2a0b966cfbbff3acd9ff98d6`, and final verification evidence are recorded below. `P8` through `P10` remain pending in strict dependency order.
 - Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
 - `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
 
@@ -560,41 +560,21 @@ Complete existing `ACT-I2`:
 - No installed Runner/Desktop/Tunnel/package was cut over or replaced. Shrimp task `0a35e28a-a11e-4527-89c5-9065ec41a7c2` is completed. P7 — ConnectionProfile & Silent OAuth Refresh is now **in_progress** and its exact WIP checkpoint follows.
 
 
-### P7 active checkpoint — ConnectionProfile & Silent OAuth Refresh
+### P7 completion record — ConnectionProfile & Silent OAuth Refresh
 
-This section supersedes the retired standalone P7 pause handoff. It is the exact continuation point for the next chat.
-
-**Source/task authority**
-- Source authority: `D:\Developer\Rebaseline\p3b-v7-no-legacy`.
-- Branch: `p7-oauth-profile`.
-- HEAD remains P6 closure `599feed04f23ee6989cd09501be5f5b08ce6524a`; no P7 implementation/closure commit or canonical P7 ref exists yet.
-- Shrimp task: `27b5d9c7-bc98-4d5e-a522-cd8a3175833c`, status **in_progress**.
-- P8 task `150f2cac-05ed-4d82-b913-95bc204753d6` is pending and depends on P7. Do not start P8 before P7 closure.
-
-**Verified P7 WIP currently in the working tree**
-- `setup/src/access.rs`: explicit Managed OAuth access-token lifetime 2160h (90d), grant session duration 8760h (365d), idempotent reconciliation preserving unrelated owner OAuth fields.
-- `desktop/Developer.Desktop/DesktopBridge.cs`: native ConnectionProfile list/authorize bridge only; no OAuth tokens/client secrets cross into WebView; explicit disposal.
-- `ui/src/app/desktop.ts`: non-secret ConnectionProfile metadata/list/authorize contract only.
-- `ui/tests/setup-first-run-regression.test.ts`: static regression for native secret authority, DPAPI/profile refresh/discovery/DCR/PKCE and 90d/365d policy.
-- Untracked source `desktop/Developer.Desktop/ConnectionProfileStore.cs`: exact identity = issuer + resource/public origin + OAuth client identity; DPAPI-protected credential envelope; durable client identity; per-profile single-flight refresh; refresh rotation/retention; exact-profile `invalid_grant` reauth; outage preserves credentials.
-- Untracked source `desktop/Developer.Desktop/ConnectionProfileAuthorizer.cs`: protected-resource and authorization-server discovery, issuer/resource binding, native loopback callback, PKCE S256, first-use DCR, persisted client reuse and native code exchange.
-- Untracked executable regression project `desktop/Developer.Desktop.ConnectionProfileTests/` covers exact identity, restart persistence, single-flight refresh, refresh retention, `invalid_grant` isolation, outage preservation, DPAPI, native authorization/client reuse, 90/365 policy and callback state.
-
-**Focused verification already green**
-- Authoritative focused job: `6ffb21b66f2b412a9903a24a07b33ce1`, exit 0.
-- Passed: Rust fmt; setup Clippy `-D warnings`; setup OAuth tests 3/3; ConnectionProfile executable regression suite; Desktop x64 Release build 0 warnings/0 errors; Edge TypeScript; UI TypeScript; production Vite build; setup-first-run regression 8/8; `git diff --check`.
-- Earlier transient job `03fd70775e184c799335e868a0df5a09` was an intermediate failure and is superseded by the green job above.
-
-**Read-only deployed evidence**
-- Public origin `https://mcp.7x0.ir`; issuer `https://arshamdadvand.cloudflareaccess.com`.
-- Managed OAuth is enabled; deployed access-token/session-duration fields were unset at probe time; DCR and loopback DCR were enabled.
-- No live Access/Worker/Runner/Desktop/Tunnel mutation occurred while collecting this evidence.
-
-**Exact continuation boundary**
-- Preserve all current P7 WIP; no reset/clean/stash/reconstruction.
-- Re-read current Git/Shrimp state before mutation.
-- If no new P7 correction is required, run only focused final review/verification, then create the P7 implementation/closure commit and canonical P7 ref, verify Shrimp P7, update this HANDOFF, ensure a clean source tree, and stop before P8.
-- Owner-route defects `/components` and `/onboarding`, deployed/source UI skew, and Thin Edge redesign are **P8/P9 scope**, not reasons to expand P7.
+- P7 implementation commit: `2d356a8e96e9b3855a2560e3216be1e9004cf4ad`.
+- P7 implementation tree: `cd3c83d47078c348194c364cd7028d97091ea55e`.
+- Parent is exactly the P6 closure `599feed04f23ee6989cd09501be5f5b08ce6524a`.
+- Repository-hygiene correction `80497930c912dc2c2a0b966cfbbff3acd9ff98d6` / tree `df9ecaf0695a257dd6a0bdd8e64fb565e52b9949` removes accidentally captured reproducible `ConnectionProfileTests` `bin/obj` outputs and adds explicit ignore rules; no P7 runtime logic changed in that correction.
+- `ConnectionProfile` identity is exact `(OAuth issuer, resource/public_origin, OAuth client identity)` with no global token slot. Per-profile metadata is durable and non-secret; access token, refresh token and optional client secret live only in a DPAPI-protected native credential envelope.
+- Native authorization performs protected-resource and authorization-server discovery, exact issuer/resource binding, loopback callback state validation, PKCE S256, first-use DCR, persisted client reuse and authorization-code exchange. OAuth secrets do not cross into WebView contracts.
+- Silent refresh is proactive/on-use near access expiry, single-flight per exact profile, preserves a prior refresh token when the provider does not rotate it, and keeps credentials intact across retryable provider/network outages. Refresh expiry or `invalid_grant` transitions only that exact profile to `reauthentication_required`.
+- Managed OAuth reconciliation keeps access-token lifetime `2160h` (90d) and grant/session duration `8760h` (365d), keeps DCR enabled and preserves unrelated owner-managed OAuth settings. No source change shortens the locked client-registration policy or revokes existing grants.
+- Fresh final verification: job `5be27d118065426d97f7eaeea0826e58` exit 0 with all 11 ConnectionProfile PASS markers; job `d4226940ed484f08be2390d69fb48e47` exit 0 with Rust fmt, setup Clippy `-D warnings`, and OAuth tests 3/3; job `36e138bf2915410e877c45f902b5ed0e` exit 0 with Edge/UI TypeScript, production Vite and setup-first-run 8/8; job `6be9fafe3a084e108696f3ddc8e71f4a` exit 0 with Desktop x64 Release build 0 warnings/0 errors plus `git diff --check`.
+- `verify_engineering` reported declared proof complete for the P7 source claim. GitNexus is missing for this isolated source clone, so no wrong-authority reindex was performed.
+- Read-only deployed evidence remains: public origin `https://mcp.7x0.ir`, issuer `https://arshamdadvand.cloudflareaccess.com`, Managed OAuth enabled, DCR/loopback DCR enabled; no live Access/Worker/Runner/Desktop/Tunnel/package mutation or cutover occurred during P7.
+- Shrimp task `27b5d9c7-bc98-4d5e-a522-cd8a3175833c` was verified **completed** with score 98. Canonical P7 closure ref is `rebaseline/p7-oauth-profile`.
+- P8 task `150f2cac-05ed-4d82-b913-95bc204753d6` remains pending. Thin Edge redesign, multi-origin/multi-Runner routing, `/components`, `/onboarding`, and deployed/source UI-skew work were not pulled into P7.
 
 ### Phase 3 acceptance
 
@@ -887,8 +867,8 @@ Legacy mapping is authoritative as listed in `Complete scope mapping` above. If 
 
 # Next-turn rule
 
-At the start of each turn: perform lightweight D7 health/status onboarding, read this HANDOFF plus the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop. For the next chat specifically, resume the preserved P7 WIP; do not start P8 until P7 is closed.
+At the start of each turn: perform lightweight D7 health/status onboarding, read this HANDOFF plus the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop. P7 is closed. P8 is the next pending phase and must begin only in a new explicitly requested turn; it was not started during P7 closure.
 
 ## Short new-chat starter
 
-`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن و فقط HANDOFF.md + Shrimp را authority بگیر. WIP فعلی P7 را در source authority بدون reset/clean ادامه بده، P7 را کامل و verify کن و قبل از P8 توقف کن.`
+`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن و فقط HANDOFF.md + Shrimp را authority بگیر. P7 بسته شده؛ source authority و ref نهایی را verify کن، فقط P8 را طبق HANDOFF اجرا و verify کن و قبل از P9 توقف کن.`
