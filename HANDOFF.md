@@ -32,7 +32,8 @@ Current Shrimp state to revalidate:
 - `P2 — Resolver Core & Resource Registry`: **completed**. Canonical ref `rebaseline/p2-resolver` and closure evidence are recorded below.
 - `P3 — Single-Entry Startup & Fallback Elimination`: **completed**. The current source baseline for later phases is the Windows-only no-legacy descendant `rebaseline/windows-only-no-legacy` at `3c0ea5786e95e6394ee88a1b357e916fc1feaee7`.
 - `P4 — Workspace Authority & Durable Ephemeral Workspace`: **completed** in Shrimp and source acceptance. Implementation commit `af687fd9507bea1aedbe1814d148d83d2161853a` and canonical P4 closure evidence are recorded below.
-- `P5 — Activity Journal Durability & Recovery`: **completed** in Shrimp and source acceptance. Implementation commit `0475b8a05f761b651c1d4eb7170bd798855f7200` and final verification evidence are recorded below. `P6 — Live Activity Transport & UI Acceptance` is next; P6 through P10 remain pending in strict dependency order.
+- `P5 — Activity Journal Durability & Recovery`: **completed** in Shrimp and source acceptance. Implementation commit `0475b8a05f761b651c1d4eb7170bd798855f7200` and final verification evidence are recorded below.
+- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is next; P7 through P10 remain pending in strict dependency order.
 - Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
 - `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
 
@@ -537,6 +538,22 @@ Complete existing `ACT-I2`:
 - display raw Win32 paths without `\\?\` prefix
 - never mutate canonical identity/path values for display convenience
 - UNC display normalization correct
+
+### P6 completion record — Live Activity Transport & UI Acceptance
+
+- P6 implementation commit: `bbc949f01d71c94321834b2fb3b7833a5c468aa8`.
+- P6 implementation tree: `3b6d74aaf1f6e62ba74a9c593279fef1bee73400`.
+- Parent is exactly the P5 closure `5e901333e88842d6a3b5a5d41aa292b31c42eade`.
+- Runner remains the sole Activity authority. The existing event-driven Runner SSE and Edge streaming path are preserved, with revision IDs and `Last-Event-ID` resume semantics; no polling or second Activity store was introduced.
+- Desktop now owns an explicit native Activity SSE subscriber in `ActivityStreamBridge`: it uses `ResponseHeadersRead`, retains only the latest revision for reconnect, forwards full snapshots, suppresses duplicate event IDs, and cancels subscriptions with Desktop lifecycle.
+- `LocalOwnerTransport` now intercepts accidental Activity EventSource requests before the finite `ResponseContentRead`/byte-array path and returns 204, so an infinite SSE response is never buffered through `WebResourceRequested`.
+- The existing trusted `DesktopBridge` carries typed `developer.desktop.event` Activity messages onto the WebView UI dispatcher. The shared UI observer selects this bridge only on Desktop and keeps native `EventSource` through Edge for the web surface; both use the same Activity snapshot parser and revision de-duplication.
+- ACT-I2 presentation is complete: human Activity narrative/checkpoint text uses automatic bidi direction, compact relative age is shown beside relevant timestamps, and extended Win32/UNC prefixes are normalized only for display. Canonical repository/workspace identity and filter values are not rewritten.
+- Final P6 engineering gate `9f8685aaa45f4630a4d09f05daef39db` exit 0: Rust formatting and all-targets Clippy with `-D warnings`, Edge/UI TypeScript, production Vite build, Desktop x64 build with 0 warnings/0 errors, 23/23 bundled UI/Desktop/Edge contract tests, Runner SSE identity/no-poll observation plus 4/4 Activity transport tests, and `git diff --check` all PASS.
+- Rendered candidate browser acceptance verified Persian Activity narrative and checkpoint prose compute RTL, English Activity narrative computes LTR, compact relative ages render beside timestamps, and an extended UNC source path is displayed as ordinary UNC. The temporary visual harness was removed after acceptance.
+- Side-by-side live acceptance job `beee4bace32e4c54bac354cb1e4c70ac` exit 0 used the compiled candidate Desktop subscriber against the currently running Runner without replacing installed binaries: baseline revision `93eaed102e09a956af5e4709cb09aca74457f1869c17cc474be6a9b1c07f2c34` was established, then a newer full Activity snapshot revision `98f5fc9c8b73f6f8eb546ec7f778a9460469a618ccae92946483ca439420c81b` arrived from subsequent real work without manual Refresh.
+- `verify_engineering` reported declared proof complete for the source claim. GitNexus `detect_changes` was attempted, but the registered `p3b-v7` graph belongs to a separate checkout and rejected the authoritative clean clone as a worktree; no wrong-authority reindex was performed.
+- No installed Runner/Desktop/Tunnel/package was cut over or replaced. Shrimp task `0a35e28a-a11e-4527-89c5-9065ec41a7c2` is completed. P7 — ConnectionProfile & Silent OAuth Refresh is next and remains pending.
 
 ### Phase 3 acceptance
 
