@@ -23,5 +23,7 @@ desktop/Developer.Desktop/bin/
 desktop/Developer.Desktop/obj/
 desktop/Developer.Desktop.BootstrapTests/bin/
 desktop/Developer.Desktop.BootstrapTests/obj/
+desktop/Developer.Desktop.ConnectionProfileTests/bin/
+desktop/Developer.Desktop.ConnectionProfileTests/obj/
 desktop/packaging/ComponentCatalogSigner/bin/
 desktop/packaging/ComponentCatalogSigner/obj/
