@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258
+// sha256: c8a70b3ef9d59153f37a38462cc46705999c7ff6ef02526d35a33343ce3d21b3
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258";
+export const CONTRACT_SHA256 = "c8a70b3ef9d59153f37a38462cc46705999c7ff6ef02526d35a33343ce3d21b3";
 export const RELEASE_VERSION = "7.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -24,6 +24,7 @@ export const HEADER_MCP_PROTOCOL_VERSION = "MCP-Protocol-Version";
 export const HEADER_MCP_METHOD = "Mcp-Method";
 export const HEADER_MCP_NAME = "Mcp-Name";
 export const HEADER_MCP_PARAM_LEASE = "Mcp-Param-Lease";
+export const HEADER_MCP_PARAM_RUNNER = "Mcp-Param-Runner";
 
 export const PUBLIC_TOOL_ORDER = ["manage_projects","manage_workspaces","open_repository","open_ephemeral_workspace","invoke","close_repository"] as const;
 export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
@@ -64,7 +65,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work, manage_workspaces for explicit Workspace lifecycle, open_repository for registered repository work, or open_ephemeral_workspace for durable non-Git work; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_workspaces for Workspace lifecycle; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -2026,11 +2027,13 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
-            "action"
+            "action",
+            "runner"
           ],
           "type": "object"
         },
@@ -2043,11 +2046,13 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
-            "action"
+            "action",
+            "runner"
           ],
           "type": "object"
         },
@@ -2060,11 +2065,13 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
-            "action"
+            "action",
+            "runner"
           ],
           "type": "object"
         },
@@ -2080,12 +2087,14 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
             "action",
-            "confirm"
+            "confirm",
+            "runner"
           ],
           "type": "object"
         },
@@ -2102,7 +2111,8 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             },
             "working_dirs": {
               "description": "Exactly one canonical repository root per registered Project, as defined by Developer Project architecture.",
@@ -2117,7 +2127,8 @@ export const EDGE_PUBLIC_TOOLS = [
           "required": [
             "action",
             "project",
-            "working_dirs"
+            "working_dirs",
+            "runner"
           ],
           "type": "object"
         },
@@ -2134,7 +2145,8 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             },
             "working_dirs": {
               "description": "Exactly one canonical repository root per registered Project, as defined by Developer Project architecture.",
@@ -2149,7 +2161,8 @@ export const EDGE_PUBLIC_TOOLS = [
           "required": [
             "action",
             "project",
-            "working_dirs"
+            "working_dirs",
+            "runner"
           ],
           "type": "object"
         },
@@ -2166,12 +2179,14 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
             "action",
-            "repository"
+            "repository",
+            "runner"
           ],
           "type": "object"
         },
@@ -2188,12 +2203,14 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
             "action",
-            "repository"
+            "repository",
+            "runner"
           ],
           "type": "object"
         },
@@ -2222,7 +2239,8 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             },
             "sha": {
               "pattern": "^[0-9a-f]{40}$",
@@ -2235,7 +2253,8 @@ export const EDGE_PUBLIC_TOOLS = [
             "github_repository",
             "repository",
             "git_ref",
-            "sha"
+            "sha",
+            "runner"
           ],
           "type": "object"
         },
@@ -2261,11 +2280,13 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
-            "action"
+            "action",
+            "runner"
           ],
           "type": "object"
         },
@@ -2286,12 +2307,14 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
             "action",
-            "github_repository"
+            "github_repository",
+            "runner"
           ],
           "type": "object"
         },
@@ -2308,12 +2331,14 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
             "action",
-            "project"
+            "project",
+            "runner"
           ],
           "type": "object"
         },
@@ -2330,12 +2355,14 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
             "action",
-            "project"
+            "project",
+            "runner"
           ],
           "type": "object"
         },
@@ -2352,12 +2379,14 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
             "action",
-            "project"
+            "project",
+            "runner"
           ],
           "type": "object"
         },
@@ -2384,12 +2413,14 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
             "action",
-            "project"
+            "project",
+            "runner"
           ],
           "type": "object"
         },
@@ -2410,11 +2441,13 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
-            "action"
+            "action",
+            "runner"
           ],
           "type": "object"
         }
@@ -2919,11 +2952,13 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             }
           },
           "required": [
-            "action"
+            "action",
+            "runner"
           ],
           "type": "object"
         },
@@ -2936,7 +2971,8 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             },
             "workspace": {
               "minLength": 1,
@@ -2945,7 +2981,8 @@ export const EDGE_PUBLIC_TOOLS = [
           },
           "required": [
             "action",
-            "workspace"
+            "workspace",
+            "runner"
           ],
           "type": "object"
         },
@@ -2962,7 +2999,8 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             },
             "workspace": {
               "minLength": 1,
@@ -2972,7 +3010,8 @@ export const EDGE_PUBLIC_TOOLS = [
           "required": [
             "action",
             "workspace",
-            "confirm_workspace"
+            "confirm_workspace",
+            "runner"
           ],
           "type": "object"
         },
@@ -2993,7 +3032,8 @@ export const EDGE_PUBLIC_TOOLS = [
             "runner": {
               "minLength": 1,
               "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-              "type": "string"
+              "type": "string",
+              "x-mcp-header": "Runner"
             },
             "workspace": {
               "minLength": 1,
@@ -3004,7 +3044,8 @@ export const EDGE_PUBLIC_TOOLS = [
             "action",
             "workspace",
             "project",
-            "confirm_workspace"
+            "confirm_workspace",
+            "runner"
           ],
           "type": "object"
         }
@@ -3095,11 +3136,13 @@ export const EDGE_PUBLIC_TOOLS = [
         "runner": {
           "minLength": 1,
           "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-          "type": "string"
+          "type": "string",
+          "x-mcp-header": "Runner"
         }
       },
       "required": [
-        "repository"
+        "repository",
+        "runner"
       ],
       "type": "object"
     },
@@ -3254,7 +3297,8 @@ export const EDGE_PUBLIC_TOOLS = [
         "runner": {
           "minLength": 1,
           "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-          "type": "string"
+          "type": "string",
+          "x-mcp-header": "Runner"
         },
         "title": {
           "type": "string"
@@ -3264,6 +3308,9 @@ export const EDGE_PUBLIC_TOOLS = [
           "type": "string"
         }
       },
+      "required": [
+        "runner"
+      ],
       "type": "object"
     },
     "name": "open_ephemeral_workspace",
@@ -3373,9 +3420,13 @@ export const EDGE_PUBLIC_TOOLS = [
         "runner": {
           "minLength": 1,
           "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-          "type": "string"
+          "type": "string",
+          "x-mcp-header": "Runner"
         }
       },
+      "required": [
+        "runner"
+      ],
       "type": "object"
     },
     "name": "get_logs",

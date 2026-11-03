@@ -348,32 +348,69 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
 pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
     let mut failures = Vec::new();
     let routing = strip_comments(&read(root, "edge/src/routing.ts")?);
-    if !routing.contains("method: DISCOVER_METHOD") || routing.contains("method: 'initialize'") {
+    let control_mcp = strip_comments(&read(root, "edge/src/control-mcp.ts")?);
+    if !control_mcp.contains("StreamableHTTPClientTransport")
+        || !control_mcp.contains("mode: { pin: MCP_REVISION }")
+        || control_mcp.contains("method: 'initialize'")
+    {
         fail(
             &mut failures,
             "Runner diagnosis protocol",
-            "diagnose_runner must use MCP server/discover, never legacy initialize",
+            "diagnose_runner must use the official MCP client/server-discover path, never a hand-built request or legacy initialize",
         );
     }
-    if root.join("edge/src/control.ts").exists() {
+    if root.join("edge/src/control.ts").exists() || root.join("edge/src/mcp-static.ts").exists() {
         fail(
             &mut failures,
-            "stateless Edge",
-            "edge/src/control.ts must not exist in the final architecture",
+            "Thin Edge authority",
+            "legacy Control DO and hand-written mcp-static façade must not exist in the final architecture",
         );
     }
     for required in [
-        "explicitRunnerRequest",
+        "HEADER_MCP_PARAM_RUNNER",
         "leaseSlug",
-        "runnerMappings",
-        "action === 'diagnose_runner'",
-        "handleEdgeGetLogs",
+        "routeControlMcp",
+        "PRE_LEASE_TOOLS",
+        "OWNER_ROUTE_MANIFEST",
     ] {
         if !routing.contains(required) {
             fail(
                 &mut failures,
-                "stateless Edge",
-                format!("edge routing is missing required final token {required}"),
+                "Thin Edge routing",
+                format!("edge routing is missing required Thin Edge token {required}"),
+            );
+        }
+    }
+    for forbidden in [
+        "explicitRunnerRequest",
+        "parseBody(",
+        "validateEnvelope(",
+        "structuredToolResponse(",
+        "toolErrorResponse(",
+    ] {
+        if routing.contains(forbidden) {
+            fail(
+                &mut failures,
+                "Thin Edge routing",
+                format!(
+                    "Runner-bound routing still contains façade/body-processing token {forbidden}"
+                ),
+            );
+        }
+    }
+    for required in [
+        "createMcpHandler",
+        "EDGE_PUBLIC_TOOLS",
+        "server.setRequestHandler('tools/list'",
+        "server.setRequestHandler('tools/call'",
+        "events/subscribe",
+        "events/unsubscribe",
+    ] {
+        if !control_mcp.contains(required) {
+            fail(
+                &mut failures,
+                "Control MCP authority",
+                format!("SDK-backed Control MCP is missing required token {required}"),
             );
         }
     }
@@ -386,7 +423,7 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         "gitnexus_profile",
         "ProductPanel",
         "manage_product",
-        "manage_work",
+        "'manage_work'",
         "ensure_ready",
         "resetRunner",
         "ensureRunnerReady",
@@ -546,16 +583,18 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
             "Colab may source-check the repository but releases require the Windows packaging pipeline",
         );
     }
-    if !routing.contains("action === 'diagnose_runner'")
-        || !routing.contains("failure_layer")
-        || !routing.contains("manage_projects")
+    let control_mcp = strip_comments(&read(root, "edge/src/control-mcp.ts")?);
+    if !control_mcp.contains("args.action === 'diagnose_runner'")
+        || !control_mcp.contains("failure_layer")
+        || !control_mcp.contains("recoveryCommands")
         || !routing.contains("PRE_LEASE_TOOLS")
         || !routing.contains("LEASE_TOOLS")
+        || !routing.contains("HEADER_MCP_PARAM_RUNNER")
     {
         fail(
             &mut failures,
             "out-of-band recovery",
-            "Edge must expose diagnose_runner, explicit pre-lease routing and lease-bound routing",
+            "Control MCP must expose diagnose_runner/recovery while Thin Router preserves explicit Runner and lease routing",
         );
     }
 
@@ -996,14 +1035,28 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
 pub fn verify_edge_recovery_boundaries(root: &Path) -> Result<()> {
     let mut failures = Vec::new();
     let routing = strip_comments(&read(root, "edge/src/routing.ts")?);
+    let control_mcp = strip_comments(&read(root, "edge/src/control-mcp.ts")?);
     for required in [
-        "action === 'diagnose_runner'",
-        "next_action",
-        "downstream.status >= 500",
-        "handleEdgeGetLogs(request, env, body, slug)",
+        "args.action === 'diagnose_runner'",
+        "failure_layer",
+        "recoveryCommands",
+        "recentLogs",
+        "StreamableHTTPClientTransport",
+    ] {
+        if !control_mcp.contains(required) {
+            failures.push(format!(
+                "Control MCP recovery/diagnostics is missing {required}"
+            ));
+        }
+    }
+    for required in [
+        "RunnerUnreachable",
+        "classification: 'transport_down'",
+        "routeControlMcp",
+        "HEADER_MCP_PARAM_RUNNER",
     ] {
         if !routing.contains(required) {
-            failures.push(format!("Edge recovery routing is missing {required}"));
+            failures.push(format!("Thin Edge recovery routing is missing {required}"));
         }
     }
     let observability = strip_comments(&read(root, "edge/src/observability.ts")?);
@@ -1134,11 +1187,20 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .pointer("/toolsList/order")
         .and_then(Value::as_array)
         .context("toolsList.order missing")?;
-    if runner_order.len() != 4 {
-        failures.push(format!(
-            "toolsList.order has {} tools, expected four Runner-local wire tools",
-            runner_order.len()
-        ));
+    let expected_runner = [
+        "manage_projects",
+        "manage_workspaces",
+        "open_repository",
+        "open_ephemeral_workspace",
+        "invoke",
+        "close_repository",
+    ];
+    if runner_order
+        .iter()
+        .map(Value::as_str)
+        .ne(expected_runner.iter().copied().map(Some))
+    {
+        failures.push("toolsList.order differs from the final Runner-local surface".into());
     }
     let edge_order = contract
         .pointer("/toolsList/edgeOrder")
@@ -1147,7 +1209,9 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let expected_edge = [
         "manage_runners",
         "manage_projects",
+        "manage_workspaces",
         "open_repository",
+        "open_ephemeral_workspace",
         "get_logs",
         "invoke",
         "close_repository",
@@ -1195,9 +1259,9 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let lease = read(root, "runner/src/lease.rs")?;
     for forbidden in [
         "manage_product",
-        "manage_work",
+        "\"manage_work\"",
         "crate::product",
-        "crate::work",
+        "crate::work::",
         "ProductModel",
         "WorkContext",
         "product_mutation",
@@ -1273,16 +1337,51 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
 
     let worker = read(root, "edge/src/worker.ts")?;
     let routing = read(root, "edge/src/routing.ts")?;
+    let control_mcp = read(root, "edge/src/control-mcp.ts")?;
     if root.join("edge/src/control.ts").exists()
+        || root.join("edge/src/mcp-static.ts").exists()
         || worker.contains("/r/_active")
         || worker.contains("/_config")
         || routing.contains("readActiveSlug")
         || routing.contains("set_active")
-        || !routing.contains("explicitRunnerRequest")
+        || routing.contains("explicitRunnerRequest")
+        || routing.contains("parseBody(")
+        || !routing.contains("HEADER_MCP_PARAM_RUNNER")
         || !routing.contains("leaseSlug")
+        || !control_mcp.contains("createMcpHandler")
     {
         failures.push(
-            "Edge must be stateless: explicit Runner before lease, lease-slug routing after open, and no Control/global selection".into(),
+            "Edge must be stateless and thin: standard Runner/Lease headers select Runner-bound forwarding, Control MCP is SDK-backed, and no global selection/body façade remains".into(),
+        );
+    }
+    for route in [
+        "'/usage': 'proxied'",
+        "'/onboarding': 'proxied'",
+        "'/projects': 'proxied'",
+        "'/execution': 'proxied'",
+        "'/network': 'proxied'",
+        "'/network/test': 'proxied'",
+        "'/learnings': 'proxied'",
+        "'/components': 'proxied'",
+        "'/capabilities': 'proxied'",
+        "'/credentials': 'proxied'",
+        "'/workers-ai': 'proxied'",
+        "'/activity': 'proxied'",
+        "'/events': 'internal'",
+        "'/activity/receipt': 'internal'",
+    ] {
+        if !routing.contains(route) {
+            failures.push(format!("owner-route parity manifest is missing {route}"));
+        }
+    }
+    if !worker.contains("/onboarding$")
+        || !worker.contains("routeOwnerOnboarding")
+        || !worker.contains("/components$")
+        || !worker.contains("routeOwnerComponents")
+    {
+        failures.push(
+            "owner-route parity requires authenticated Edge Components and Onboarding routes"
+                .into(),
         );
     }
     if !worker.contains("if (url.pathname === '/')")
@@ -1973,12 +2072,12 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
             "Runner structured success still serializes structuredContent into content",
         );
     }
-    let edge_mcp = read(root, "edge/src/mcp-static.ts")?;
-    if edge_mcp.contains("JSON.stringify(structuredContent)") {
+    let edge_control = read(root, "edge/src/control-mcp.ts")?;
+    if edge_control.contains("content: textContent(value)") {
         fail(
             &mut failures,
             "model-comprehension",
-            "Edge structured success still serializes structuredContent into content",
+            "Control MCP structured success must not duplicate structuredContent into text content",
         );
     }
 

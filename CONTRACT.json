@@ -3229,12 +3229,12 @@
   },
   "mcpRevision": "2026-07-28",
   "mcpTransport": {
-    "bodyProcessorValidation": "Any component that parses an MCP request body validates mirrored routing/tool headers against that body. Edge parses public pre-lease calls to consume explicit runner metadata and validates the canonical MCP envelope before forwarding. Runner validates forwarded managed MCP requests. HeaderMismatch => HTTP 400, JSON-RPC -32020.",
-    "edgeBodyParsing": "allowed only for MCP validation, explicit pre-lease runner extraction/removal, Edge-owned tool handling, and deterministic errors; never for hidden fallback/retry routing",
-    "edgeFailureBodyParsing": "Routing failures are deterministic. Lease-bound routing comes only from the validated lease slug; pre-lease routing comes only from the explicit validated runner argument. Body parsing never selects an alternative Runner or retries another path.",
+    "bodyProcessorValidation": "Runner and SDK-backed Control MCP validate request bodies they own against standard MCP semantics. The Thin Edge Router does not parse Runner-bound JSON-RPC bodies; it routes only from authenticated standard MCP headers. HeaderMismatch remains a protocol-authority error, not a routing fallback signal.",
+    "edgeBodyParsing": "Only SDK-backed Control MCP handlers may parse Edge-owned MCP methods. Thin Router never parses or rewrites Runner-bound JSON-RPC bodies.",
+    "edgeFailureBodyParsing": "Thin Router routing/transport failures are determined exclusively from authenticated route inventory and standard MCP headers; no Runner-bound body parsing, request-id recovery, alternate Runner lookup, or retry is permitted.",
     "getEventStream": false,
     "mcpSessionId": false,
-    "notifications": "No application notification mechanism is added. Core client-to-server notifications are not used on Streamable HTTP 2026-07-28; no subscriptions/listen capability is advertised.",
+    "notifications": "Public Control MCP does not advertise Tasks because the 2026-07-28 SDK has no provider-native taskIds subscriptions/listen contract. Direct tasks/get, tasks/update and tasks/cancel compatibility routing remains header-driven by Mcp-Name. No public task subscription is silently accepted; ordinary SDK subscriptions/listen remains Control-MCP-owned only for capabilities it actually advertises.",
     "originValidation": "Runner validates Origin when present; exact allowed values are installation public_origin and http://<installation listen>. No hostname/listener is reconstructed from zone/slug/build constants.",
     "postOnly": true,
     "requestMeta": {
@@ -3252,7 +3252,8 @@
       "MCP-Protocol-Version": "every POST",
       "Mcp-Method": "every POST",
       "Mcp-Name": "every tools/call",
-      "Mcp-Param-Lease": "invoke and close_repository, produced by x-mcp-header: Lease"
+      "Mcp-Param-Lease": "invoke and close_repository, produced by x-mcp-header: Lease",
+      "Mcp-Param-Runner": "public Runner-selecting tool calls, produced by the public projection x-mcp-header: Runner"
     },
     "responseMode": "MCP tool calls use the rmcp request/response transport. Developer adds no parallel WebSocket/session transport.",
     "resultMeta": "Every successful Edge- and Runner-produced response MUST stamp _meta[io.modelcontextprotocol/serverInfo] with name repository-runtime and version equal to constants.serverVersion. This product-level determinism requirement is display/debug metadata only.",
@@ -4485,7 +4486,8 @@
           }
         ]
       },
-      "routingRule": "Public Edge requires runner and removes it before forwarding. Internal managed Runner path derives runner from /r/<slug>. No global active Runner exists."
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. Internal managed Runner calls may omit runner. No global active Runner exists."
     },
     "manage_workspaces": {
       "annotations": {
@@ -4553,7 +4555,8 @@
         },
         "type": "object"
       },
-      "routingRule": "Public Edge requires runner and removes it before forwarding. Workspace mutations are Runner-local and never infer a Project or repository."
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. Workspace mutations are Runner-local and never infer a Project or repository."
     },
     "open_ephemeral_workspace": {
       "annotations": {
@@ -4587,7 +4590,8 @@
         "required": ["lease", "workspace", "workspace_kind", "root", "title", "instructions", "skills", "tools"],
         "type": "object"
       },
-      "routingRule": "Public Edge requires runner; returned lease is Runner-bound and later lease-bound calls route exactly like repository leases."
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; the unchanged body reaches that Runner. Returned leases remain Runner-bound and later lease-bound calls route from Mcp-Param-Lease."
     },
     "open_repository": {
       "annotations": {
@@ -4714,7 +4718,8 @@
         "skills": "Do not eagerly embed optional Skill bodies or summaries; enabled Skill discovery remains on-demand through discover_tools/load_skill.",
         "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
       },
-      "routingRule": "Public Edge requires runner; returned lease begins with that Runner slug and all later lease-bound tools route from the lease. Internal /r/<slug> calls derive the Runner from the path."
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the unchanged body to that Runner. Internal /r/<slug> calls may omit runner; when present Runner validates it equals self slug."
     },
     "get_logs": {
       "annotations": {
@@ -4776,7 +4781,8 @@
         ],
         "type": "object"
       },
-      "routingRule": "No lease is required. Public Edge requires runner; internal /r/<slug> uses the path slug; no active/global Runner state exists."
+      "publicRunnerHeader": true,
+      "routingRule": "No lease is required. Public Edge requires runner and mirrors it into Mcp-Param-Runner; internal /r/<slug> derives the selected Runner from the path. get_logs remains Control-MCP-owned and performs no Runner hop."
     },
     "invoke": {
       "annotations": {
@@ -5455,7 +5461,7 @@
     "handledBy": {
       "localMcp": "Runner",
       "managedRunnerMcp": "Runner",
-      "publicMcp": "Edge"
+      "publicMcp": "SDK-backed Control MCP for public discovery/catalog and Edge-native control methods; Thin Router forwards Runner-bound methods without becoming an MCP protocol authority"
     },
     "method": "server/discover",
     "result": {
@@ -5470,7 +5476,7 @@
         "tools": {},
         "events": {}
       },
-      "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work, manage_workspaces for explicit Workspace lifecycle, open_repository for registered repository work, or open_ephemeral_workspace for durable non-Git work; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+      "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_workspaces for Workspace lifecycle; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -5517,7 +5523,7 @@
     "handledBy": {
       "localMcp": "Runner",
       "managedRunnerMcp": "Runner",
-      "publicMcp": "Edge"
+      "publicMcp": "SDK-backed Control MCP publishes the generated unified catalog; Runner-bound calls are subsequently forwarded by Thin Router to Runner/rmcp"
     },
     "method": "tools/list",
     "openAiDeferredLoading": "This repository serves MCP and does not construct OpenAI Responses or Agents requests. Host integrations that use the Responses API SHOULD configure the MCP server with defer_loading=true and tool_search where supported; Agents API MCP integrations should rely on their supported automatic MCP discovery/deferred loading. Keep tool definitions/order stable for prompt-cache reuse. This requirement is host-owned and must not be implemented here as unused OpenAI client configuration.",

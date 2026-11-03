@@ -2,7 +2,7 @@
 // owner/Runner API namespace and is never the URL an owner or MCP client enters.
 
 import { isSlug, registeredRunners, runnerMappings } from './runners';
-import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerCapabilities, routeOwnerConnection, routeOwnerExecution, routeOwnerLearnings, routeOwnerNetwork, routeOwnerProjects, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials, routePublicMcp, type RoutingEnvironment } from './routing';
+import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerCapabilities, routeOwnerComponents, routeOwnerConnection, routeOwnerExecution, routeOwnerLearnings, routeOwnerNetwork, routeOwnerOnboarding, routeOwnerProjects, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials, routePublicMcp, type RoutingEnvironment } from './routing';
 import { verifyAccess, type AccessEnvironment } from './auth';
 
 export interface Environment extends AccessEnvironment, RoutingEnvironment {
@@ -93,14 +93,42 @@ export default {
       return routeOwnerCredentials(request,env,slug);
     }
 
-    const projects = /^\/r\/([^/]+)\/projects$/.exec(url.pathname);
-    if (projects) {
+    const onboarding = /^\/r\/([^/]+)\/onboarding$/.exec(url.pathname);
+    if (onboarding) {
       if (!['GET', 'PUT'].includes(request.method)) {
         return new Response(null, { status: 405, headers: { Allow: 'GET, PUT' } });
       }
       if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if ((request.method === 'PUT' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
+      const slug = onboarding[1];
+      if (!isSlug(slug)) return invalidSlug();
+      if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();
+      return routeOwnerOnboarding(request, env, slug);
+    }
+
+    const components = /^\/r\/([^/]+)\/components$/.exec(url.pathname);
+    if (components) {
+      if (!['GET', 'PUT'].includes(request.method)) {
+        return new Response(null, { status: 405, headers: { Allow: 'GET, PUT' } });
+      }
+      if (!await verifyAccess(request, env)) return forbidden();
+      const origin = request.headers.get('Origin');
+      if ((request.method === 'PUT' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
+      const slug = components[1];
+      if (!isSlug(slug)) return invalidSlug();
+      if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();
+      return routeOwnerComponents(request, env, slug);
+    }
+
+    const projects = /^\/r\/([^/]+)\/projects$/.exec(url.pathname);
+    if (projects) {
+      if (!['GET', 'PUT', 'POST'].includes(request.method)) {
+        return new Response(null, { status: 405, headers: { Allow: 'GET, PUT, POST' } });
+      }
+      if (!await verifyAccess(request, env)) return forbidden();
+      const origin = request.headers.get('Origin');
+      if ((request.method !== 'GET' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
       const slug = projects[1];
       if (!isSlug(slug)) return invalidSlug();
       if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();

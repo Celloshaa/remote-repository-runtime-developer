@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258
+// sha256: c8a70b3ef9d59153f37a38462cc46705999c7ff6ef02526d35a33343ce3d21b3
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258";
+    "c8a70b3ef9d59153f37a38462cc46705999c7ff6ef02526d35a33343ce3d21b3";
 pub const RELEASE_VERSION: &str = "7.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -68,6 +68,7 @@ pub const HEADER_MCP_PROTOCOL_VERSION: &str = "MCP-Protocol-Version";
 pub const HEADER_MCP_METHOD: &str = "Mcp-Method";
 pub const HEADER_MCP_NAME: &str = "Mcp-Name";
 pub const HEADER_MCP_PARAM_LEASE: &str = "Mcp-Param-Lease";
+pub const HEADER_MCP_PARAM_RUNNER: &str = "Mcp-Param-Runner";
 
 pub const PUBLIC_TOOL_ORDER: [&str; 6] = [
     "manage_projects",
@@ -138,7 +139,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work, manage_workspaces for explicit Workspace lifecycle, open_repository for registered repository work, or open_ephemeral_workspace for durable non-Git work; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_workspaces for Workspace lifecycle; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"

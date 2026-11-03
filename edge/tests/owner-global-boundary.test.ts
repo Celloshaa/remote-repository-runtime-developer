@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { routeOwnerLearnings, routeOwnerProjects } from '../src/routing';
+import { routeOwnerComponents, routeOwnerLearnings, routeOwnerOnboarding, routeOwnerProjects } from '../src/routing';
 import type { Environment } from '../src/worker';
 
 const env = {
@@ -122,6 +122,59 @@ test('owner Learning is Runner-global and forwards exact repository scopes witho
       'runner',
     )).status, 200);
     assert.equal(calls, 3);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('owner Components and Onboarding parity forwards through the same service-token boundary', async () => {
+  const original = globalThis.fetch;
+  const expected = [
+    ['https://runner.example.test/r/runner/components', 'GET', undefined],
+    ['https://runner.example.test/r/runner/components', 'PUT', '{"action":"repair"}'],
+    ['https://runner.example.test/r/runner/onboarding', 'GET', undefined],
+    ['https://runner.example.test/r/runner/onboarding', 'PUT', '{"action":"apply"}'],
+  ] as const;
+  let index = 0;
+  globalThis.fetch = async (input, options) => {
+    const [url, method, body] = expected[index++]!;
+    assert.equal(String(input), url);
+    assert.equal(options?.method, method);
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('CF-Access-Client-Id'), 'service-id');
+    assert.equal(headers.get('CF-Access-Client-Secret'), 'service-secret');
+    assert.equal(headers.get('Origin'), env.PUBLIC_ORIGIN);
+    if (body !== undefined) {
+      assert.equal(await new Response(options?.body).text(), body);
+    }
+    return new Response('{"ok":true}', {
+      headers: { 'Content-Type': 'application/json', 'Set-Cookie': 'provider=secret' },
+    });
+  };
+  try {
+    const cases = [
+      [routeOwnerComponents, 'components', 'GET', undefined],
+      [routeOwnerComponents, 'components', 'PUT', '{"action":"repair"}'],
+      [routeOwnerOnboarding, 'onboarding', 'GET', undefined],
+      [routeOwnerOnboarding, 'onboarding', 'PUT', '{"action":"apply"}'],
+    ] as const;
+    for (const [handler, suffix, method, body] of cases) {
+      const response = await handler(
+        new Request(`https://example.test/r/runner/${suffix}`, {
+          method,
+          headers: {
+            Origin: env.PUBLIC_ORIGIN,
+            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          },
+          ...(body === undefined ? {} : { body }),
+        }),
+        env,
+        'runner',
+      );
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('Set-Cookie'), null);
+    }
+    assert.equal(index, expected.length);
   } finally {
     globalThis.fetch = original;
   }

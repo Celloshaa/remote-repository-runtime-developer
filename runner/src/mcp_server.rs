@@ -928,7 +928,9 @@ mod tests {
             names,
             [
                 "manage_projects",
+                "manage_workspaces",
                 "open_repository",
+                "open_ephemeral_workspace",
                 "invoke",
                 "close_repository"
             ]

@@ -713,7 +713,79 @@ fn tool_error_schema(contract: &Value) -> Result<Value> {
     }))
 }
 
-fn tool_descriptors(contract: &Value, order_pointer: &str, order_name: &str) -> Result<Value> {
+fn project_public_runner_header(schema: &mut Value) -> Result<()> {
+    let Value::Object(object) = schema else {
+        return Ok(());
+    };
+
+    for keyword in ["oneOf", "anyOf", "allOf"] {
+        if let Some(Value::Array(branches)) = object.get_mut(keyword) {
+            for branch in branches {
+                project_public_runner_header(branch)?;
+            }
+        }
+    }
+    if let Some(items) = object.get_mut("items") {
+        project_public_runner_header(items)?;
+    }
+
+    let has_runner = object
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|properties| properties.contains_key("runner"));
+    if !has_runner {
+        return Ok(());
+    }
+
+    let properties = object
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .context("public Runner projection properties must be an object")?;
+    let runner = properties
+        .get_mut("runner")
+        .and_then(Value::as_object_mut)
+        .context("public Runner projection runner property must be an object")?;
+    runner.insert("x-mcp-header".into(), Value::String("Runner".into()));
+
+    let required = object
+        .entry("required")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .context("public Runner projection required must be an array")?;
+    if !required
+        .iter()
+        .any(|value| value.as_str() == Some("runner"))
+    {
+        required.push(Value::String("runner".into()));
+    }
+    Ok(())
+}
+
+fn descriptor_input_schema(
+    definition: &Map<String, Value>,
+    public_projection: bool,
+) -> Result<Value> {
+    let mut input = definition
+        .get("inputSchema")
+        .cloned()
+        .context("tool missing inputSchema")?;
+    if public_projection
+        && definition
+            .get("publicRunnerHeader")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        project_public_runner_header(&mut input)?;
+    }
+    Ok(input)
+}
+
+fn tool_descriptors(
+    contract: &Value,
+    order_pointer: &str,
+    order_name: &str,
+    public_projection: bool,
+) -> Result<Value> {
     let public_tools = object(path(contract, "/publicTools")?, "publicTools")?;
     let order = array(path(contract, order_pointer)?, order_name)?;
     let mut descriptors = Vec::new();
@@ -734,10 +806,7 @@ fn tool_descriptors(contract: &Value, order_pointer: &str, order_name: &str) -> 
         );
         descriptor.insert(
             "inputSchema".into(),
-            definition
-                .get("inputSchema")
-                .cloned()
-                .context("tool missing inputSchema")?,
+            descriptor_input_schema(definition, public_projection)?,
         );
         let mut annotations = object(
             definition
@@ -890,7 +959,8 @@ fn render_ts(
         serde_json::to_string_pretty(&tool_descriptors(
             contract,
             "/toolsList/order",
-            "toolsList.order"
+            "toolsList.order",
+            false,
         )?)?
     ));
     lines.push(format!(
@@ -898,7 +968,8 @@ fn render_ts(
         serde_json::to_string_pretty(&tool_descriptors(
             contract,
             "/toolsList/edgeOrder",
-            "toolsList.edgeOrder"
+            "toolsList.edgeOrder",
+            true,
         )?)?
     ));
     lines.push(String::new());
@@ -1117,7 +1188,8 @@ fn render_rust(
         rust_raw(&tool_descriptors(
             contract,
             "/toolsList/order",
-            "toolsList.order"
+            "toolsList.order",
+            false,
         )?)?
     ));
     lines.push(String::new());

@@ -62,6 +62,19 @@ fn execution_conflict(conflict: lease::ExecutionConflict, operation: &str) -> Ou
     }
 }
 
+fn routed_runner_mismatch(call: &ToolCall, runner_slug: Option<&str>) -> Option<Outcome> {
+    let expected = runner_slug?;
+    let Value::String(selected) = call.arguments.get("runner")? else {
+        return None;
+    };
+    (selected != expected).then(|| {
+        tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "runner routing identity does not match this Runner",
+        )
+    })
+}
+
 pub async fn dispatch_native(
     runner: &Runner,
     call: &ToolCall,
@@ -69,6 +82,9 @@ pub async fn dispatch_native(
     colab_offload_enabled: bool,
     cancellation: &CancellationToken,
 ) -> Result<Outcome> {
+    if let Some(mismatch) = routed_runner_mismatch(call, runner_slug) {
+        return Ok(mismatch);
+    }
     match call.name.as_str() {
         MANAGE_PROJECTS => manage_projects(runner, call, cancellation).await,
         MANAGE_WORKSPACES => manage_workspaces(runner, call).await,
@@ -1072,6 +1088,36 @@ mod tests {
         (repository, lease, running)
     }
 
+    #[test]
+    fn routed_runner_is_optional_but_must_match_self_when_present() {
+        let absent = ToolCall {
+            name: OPEN_REPOSITORY.into(),
+            arguments: JsonObject::new(),
+        };
+        assert!(routed_runner_mismatch(&absent, Some("runner-a")).is_none());
+
+        let mut matching_arguments = JsonObject::new();
+        matching_arguments.insert("runner".into(), Value::String("runner-a".into()));
+        let matching = ToolCall {
+            name: OPEN_REPOSITORY.into(),
+            arguments: matching_arguments,
+        };
+        assert!(routed_runner_mismatch(&matching, Some("runner-a")).is_none());
+
+        let mut foreign_arguments = JsonObject::new();
+        foreign_arguments.insert("runner".into(), Value::String("runner-b".into()));
+        let foreign = ToolCall {
+            name: OPEN_REPOSITORY.into(),
+            arguments: foreign_arguments,
+        };
+        let rejected = outcome_value(routed_runner_mismatch(&foreign, Some("runner-a")).unwrap());
+        assert_eq!(
+            rejected
+                .pointer("/structuredContent/code")
+                .and_then(Value::as_str),
+            Some("InvalidConfig")
+        );
+    }
     #[test]
     fn interactive_execution_wait_is_bounded() {
         assert_eq!(

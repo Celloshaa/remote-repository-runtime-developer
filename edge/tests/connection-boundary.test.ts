@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MCP_REVISION } from '../src/contract';
-import { routeMachineConnection, routeOwnerConnection, routePublicMcp } from '../src/routing';
-import { REQUEST_META_KEYS } from '../src/contract';
+import { MCP_REVISION, REQUEST_META_KEYS, SERVER_DISCOVER_RESULT } from '../src/contract';
+import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerConnection, routePublicMcp } from '../src/routing';
 import type { Environment } from '../src/worker';
 
 const env = {
@@ -14,6 +13,12 @@ const env = {
   CLOUDFLARE_API_TOKEN: 'observability-token',
   WORKER_SCRIPT: 'worker',
 } as Environment;
+
+async function modernDiscoverResponse(options?: RequestInit): Promise<Response> {
+  const raw = await new Response(options?.body).text();
+  const request = JSON.parse(raw) as { id?: unknown };
+  return Response.json({ jsonrpc: '2.0', id: request.id ?? null, result: SERVER_DISCOVER_RESULT });
+}
 
 test('owner connection projection combines provider, E2E auth and runtime-target evidence without secrets', async () => {
   const original = globalThis.fetch;
@@ -51,13 +56,7 @@ test('owner connection projection combines provider, E2E auth and runtime-target
       const headers = new Headers(options?.headers);
       assert.equal(headers.get('CF-Access-Client-Id'), 'service-id');
       assert.equal(headers.get('CF-Access-Client-Secret'), 'service-secret');
-      return Response.json({
-        jsonrpc: '2.0',
-        id: 'edge-diagnose-runner',
-        result: {
-          supportedVersions: [MCP_REVISION],
-        },
-      });
+      return modernDiscoverResponse(options);
     }
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -142,11 +141,7 @@ test('machine connection route requires the installed Cloudflare credential and 
       const headers = new Headers(options?.headers);
       assert.equal(headers.get('CF-Access-Client-Id'), 'service-id');
       assert.equal(headers.get('CF-Access-Client-Secret'), 'service-secret');
-      return Response.json({
-        jsonrpc: '2.0',
-        id: 'edge-diagnose-runner',
-        result: { supportedVersions: [MCP_REVISION] },
-      });
+      return modernDiscoverResponse(options);
     }
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -172,12 +167,12 @@ test('machine connection route requires the installed Cloudflare credential and 
 test('routine owner and Desktop health refreshes never call the Cloudflare control plane', async () => {
   const original = globalThis.fetch;
   const calls: string[] = [];
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, options) => {
     const url = String(input);
     calls.push(url);
     if (url.endsWith('/execution')) return Response.json({ projects: [] });
     if (url === 'https://runner.example.test/r/runner') {
-      return Response.json({ jsonrpc: '2.0', id: 'edge-diagnose-runner', result: { supportedVersions: [MCP_REVISION] } });
+      return modernDiscoverResponse(options);
     }
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -191,10 +186,9 @@ test('routine owner and Desktop health refreshes never call the Cloudflare contr
         : await routeOwnerConnection(request, env, 'runner');
       assert.equal((await response.json() as { state: string }).state, 'online');
     }
-    assert.deepEqual(calls, [
-      'https://runner.example.test/r/runner', 'https://runner.example.test/r/runner/execution',
-      'https://runner.example.test/r/runner', 'https://runner.example.test/r/runner/execution',
-    ]);
+    assert.equal(calls.filter(url => url === 'https://runner.example.test/r/runner').length, 2);
+    assert.equal(calls.filter(url => url.endsWith('/execution')).length, 2);
+    assert.equal(calls.some(url => url.startsWith('https://api.cloudflare.com/')), false);
   } finally {
     globalThis.fetch = original;
   }
@@ -231,7 +225,7 @@ test('N ordinary MCP calls make exactly N Runner forwards preserving raw body, e
   const calls: string[] = [];
   const payload = JSON.stringify({
     jsonrpc: '2.0', id: 'correlated-call', method: 'tools/call',
-    params: { name: 'call_session_tool', arguments: { session_ref: 'runner.fixture:session', tool: 'fixture', arguments: {} },
+    params: { name: 'invoke', arguments: { lease: 'runner.lease-token', tool: 'fixture', arguments: {} },
       _meta: { [REQUEST_META_KEYS[0]]: MCP_REVISION, [REQUEST_META_KEYS[1]]: {}, 'example.test/extension': { opaque: true } } },
   });
   const reply = '{"jsonrpc":"2.0","id":"correlated-call","result":{"_meta":{"extension":true}}}';
@@ -239,7 +233,7 @@ test('N ordinary MCP calls make exactly N Runner forwards preserving raw body, e
   globalThis.fetch = async (input, options) => {
     calls.push(String(input));
     assert.equal(String(input), 'https://runner.example.test/r/runner');
-    assert.equal(options?.body, payload);
+    assert.equal(await new Response(options?.body).text(), payload);
     const headers = new Headers(options?.headers);
     assert.equal(headers.get('traceparent'), traceparent);
     assert.equal(headers.get('tracestate'), 'vendor=opaque');
@@ -254,8 +248,8 @@ test('N ordinary MCP calls make exactly N Runner forwards preserving raw body, e
       const response = await routePublicMcp(new Request('https://example.test/', {
         method: 'POST', body: payload, headers: {
           'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
-          'MCP-Protocol-Version': MCP_REVISION, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'call_session_tool',
-          'Mcp-Param-Session-Ref': 'runner.fixture:session', 'Mcp-Param-Extension': 'opaque',
+          'MCP-Protocol-Version': MCP_REVISION, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'invoke',
+          'Mcp-Param-Lease': 'runner.lease-token', 'Mcp-Param-Extension': 'opaque',
           traceparent, tracestate: 'vendor=opaque', 'X-Request-Id': 'request-fixture', Authorization: 'Bearer owner-secret',
         },
       }), env);
@@ -274,8 +268,8 @@ test('Activity Edge evidence proves exact request and response byte continuity w
   const payload = JSON.stringify({
     jsonrpc: '2.0', id: 'activity-call', method: 'tools/call',
     params: {
-      name: 'call_session_tool',
-      arguments: { session_ref: 'runner.fixture:session', tool: 'fixture', arguments: {} },
+      name: 'invoke',
+      arguments: { lease: 'runner.lease-token', tool: 'fixture', arguments: {} },
       _meta: {
         [REQUEST_META_KEYS[0]]: MCP_REVISION,
         [REQUEST_META_KEYS[1]]: { tasks: {} },
@@ -298,7 +292,7 @@ test('Activity Edge evidence proves exact request and response byte continuity w
     const url = String(input);
     if (url === 'https://runner.example.test/r/runner') {
       forwards++;
-      assert.equal(options?.body, payload);
+      assert.equal(await new Response(options?.body).text(), payload);
       const headers = new Headers(options?.headers);
       const evidence = JSON.parse(headers.get('X-Developer-Activity-Edge') ?? '{}') as {
         received_at: number; forwarded_at: number; sha256: string; bytes: number;
@@ -341,8 +335,8 @@ test('Activity Edge evidence proves exact request and response byte continuity w
         Accept: 'application/json, text/event-stream',
         'MCP-Protocol-Version': MCP_REVISION,
         'Mcp-Method': 'tools/call',
-        'Mcp-Name': 'call_session_tool',
-        'Mcp-Param-Session-Ref': 'runner.fixture:session',
+        'Mcp-Name': 'invoke',
+        'Mcp-Param-Lease': 'runner.lease-token',
       },
     }), env);
     assert.equal(await response.text(), reply);
@@ -371,7 +365,7 @@ test('self-routing Task IDs forward tasks/get to the owning Runner', async () =>
   let forwards = 0;
   globalThis.fetch = async (input, options) => {
     assert.equal(String(input), 'https://runner.example.test/r/runner');
-    assert.equal(options?.body, payload);
+    assert.equal(await new Response(options?.body).text(), payload);
     forwards++;
     return Response.json({
       jsonrpc: '2.0',
@@ -396,6 +390,7 @@ test('self-routing Task IDs forward tasks/get to the owning Runner', async () =>
         Accept: 'application/json, text/event-stream',
         'MCP-Protocol-Version': MCP_REVISION,
         'Mcp-Method': 'tasks/get',
+        'Mcp-Name': 'runner:runner:job:job-1',
       },
     }), env);
     assert.equal(response.status, 200);
@@ -436,7 +431,12 @@ test('events/subscribe routes authenticated principal metadata to one Runner wit
     const principal = headers.get('X-Developer-Event-Principal');
     assert.match(principal ?? '', /^[0-9a-f]{64}$/);
     assert.notEqual(principal, 'owner-subject');
-    assert.equal(options?.body, payload);
+    const forwarded = JSON.parse(await new Response(options?.body).text()) as { method: string; params: Record<string, unknown> };
+    assert.equal(forwarded.method, 'events/subscribe');
+    const originalParams = (JSON.parse(payload) as { params: Record<string, unknown> }).params;
+    assert.equal(forwarded.params.name, originalParams.name);
+    assert.deepEqual(forwarded.params.arguments, originalParams.arguments);
+    assert.deepEqual(forwarded.params.delivery, originalParams.delivery);
     forwards++;
     return Response.json({
       jsonrpc: '2.0',
@@ -472,36 +472,63 @@ test('events/subscribe routes authenticated principal metadata to one Runner wit
   }
 });
 
-test('subscriptions/listen streams task notifications without Edge buffering or Activity receipt', async () => {
+test('public task subscriptions are explicitly rejected instead of silently losing task notifications', async () => {
   const original = globalThis.fetch;
-  const payload = JSON.stringify({
-    jsonrpc: '2.0',
-    id: 'task-listen',
-    method: 'subscriptions/listen',
-    params: {
-      notifications: {
-        taskIds: ['runner:runner:job:job-1'],
+  let forwards = 0;
+  globalThis.fetch = async () => {
+    forwards += 1;
+    throw new Error('task subscription must not reach Runner');
+  };
+  try {
+    const payload = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'task-listen',
+      method: 'subscriptions/listen',
+      params: {
+        notifications: {
+          taskIds: ['runner:runner:job:job-1'],
+        },
+        _meta: {
+          [REQUEST_META_KEYS[0]]: MCP_REVISION,
+          [REQUEST_META_KEYS[1]]: { tasks: {} },
+        },
       },
-      _meta: {
-        [REQUEST_META_KEYS[0]]: MCP_REVISION,
-        [REQUEST_META_KEYS[1]]: { tasks: {} },
+    });
+    const response = await routePublicMcp(new Request('https://example.test/', {
+      method: 'POST',
+      body: payload,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': MCP_REVISION,
+        'Mcp-Method': 'subscriptions/listen',
       },
-    },
-  });
+    }), env);
+    assert.equal(response.status, 200);
+    const value = await response.json() as { error?: { code?: number; message?: string } };
+    assert.equal(value.error?.code, -32602);
+    assert.match(value.error?.message ?? '', /task subscriptions are not supported/i);
+    assert.equal(forwards, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+
+test('managed Runner subscriptions stream without Edge buffering or Activity receipt', async () => {
+  const original = globalThis.fetch;
   const encoder = new TextEncoder();
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
   let forwards = 0;
   let receipts = 0;
-
   globalThis.fetch = async (input, options) => {
     const url = String(input);
     if (url.endsWith('/activity/receipt')) {
-      receipts++;
+      receipts += 1;
       return Response.json({ recorded: true });
     }
     assert.equal(url, 'https://runner.example.test/r/runner');
-    assert.equal(options?.body, payload);
-    forwards++;
+    forwards += 1;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         streamController = controller;
@@ -515,9 +542,14 @@ test('subscriptions/listen streams task notifications without Edge buffering or 
       },
     });
   };
-
   try {
-    const responsePromise = routePublicMcp(new Request('https://example.test/', {
+    const payload = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'managed-listen',
+      method: 'subscriptions/listen',
+      params: { notifications: { tools: true } },
+    });
+    const responsePromise = routeManagedRunnerMcp(new Request('https://example.test/r/runner', {
       method: 'POST',
       body: payload,
       headers: {
@@ -526,24 +558,20 @@ test('subscriptions/listen streams task notifications without Edge buffering or 
         'MCP-Protocol-Version': MCP_REVISION,
         'Mcp-Method': 'subscriptions/listen',
       },
-    }), env);
+    }), env, 'runner');
     const returnedBeforeClose = await Promise.race([
       responsePromise.then(() => true),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 75)),
     ]);
-    assert.equal(returnedBeforeClose, true, 'Edge must return the open SSE stream without buffering it');
-
+    assert.equal(returnedBeforeClose, true);
     const response = await responsePromise;
     assert.equal(response.headers.get('X-Developer-Activity-Context'), null);
     streamController?.enqueue(encoder.encode('event: message\ndata: terminal\n\n'));
     streamController?.close();
-    const text = await response.text();
-    assert.match(text, /first/);
-    assert.match(text, /terminal/);
+    assert.match(await response.text(), /terminal/);
     assert.equal(forwards, 1);
     assert.equal(receipts, 0);
   } finally {
     globalThis.fetch = original;
   }
 });
-

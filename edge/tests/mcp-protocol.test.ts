@@ -1,135 +1,200 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MCP_REVISION, REQUEST_META_KEYS } from '../src/contract';
+
+import {
+  EDGE_PUBLIC_TOOLS,
+  MCP_REVISION,
+  PUBLIC_TOOLS,
+  REQUEST_META_KEYS,
+} from '../src/contract';
 import { routePublicMcp, type RoutingEnvironment } from '../src/routing';
-import { decodedHeader, structuredToolResponse, validateEnvelope } from '../src/mcp-static';
 
-const env = {} as RoutingEnvironment;
-function body(method = 'tools/list', id: unknown = 7, argumentsValue?: unknown) {
-  return { jsonrpc: '2.0', id, method, params: {
-    ...(method === 'tools/call' ? { name: 'call_session_tool', arguments: argumentsValue } : {}),
-    _meta: { [REQUEST_META_KEYS[0]]: MCP_REVISION, [REQUEST_META_KEYS[1]]: {} },
-  } };
+const env = {
+  RUNNERS: JSON.stringify([
+    { slug: 'runner', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' },
+  ]),
+  RUNNER_ACCESS_CLIENT_ID: 'service-id',
+  RUNNER_ACCESS_CLIENT_SECRET: 'service-secret',
+} as RoutingEnvironment;
+
+function payload(method: string, id: string | number = 7, name?: string, args?: unknown): string {
+  return JSON.stringify({
+    jsonrpc: '2.0',
+    id,
+    method,
+    params: {
+      ...(name ? { name, arguments: args ?? {} } : {}),
+      _meta: {
+        [REQUEST_META_KEYS[0]]: MCP_REVISION,
+        [REQUEST_META_KEYS[1]]: {},
+      },
+    },
+  });
 }
-function request(payload: ReturnType<typeof body>, extra: Record<string, string> = {}) {
-  return new Request('https://example.test/', { method: 'POST', headers: {
-    'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
-    'MCP-Protocol-Version': MCP_REVISION, 'Mcp-Method': payload.method,
-    ...(payload.method === 'tools/call' ? { 'Mcp-Name': payload.params.name! } : {}), ...extra,
-  }, body: JSON.stringify(payload) });
+
+function request(
+  method: string,
+  body: string,
+  headers: Record<string, string> = {},
+): Request {
+  return new Request('https://example.test/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      'MCP-Protocol-Version': MCP_REVISION,
+      'Mcp-Method': method,
+      ...headers,
+    },
+    body,
+  });
 }
 
-test('Edge structured success does not duplicate structuredContent into text content', async () => {
-  const response = structuredToolResponse('structured', { nested: { value: 'sentinel' } });
-  const value = await response.json() as any;
-  assert.deepEqual(value.result.structuredContent, { nested: { value: 'sentinel' } });
-  assert.deepEqual(value.result.content, []);
-});
-
-test('Edge discovery emits mandatory cache hints', async () => {
-  const response = await routePublicMcp(request(body()), env);
-  const value = await response.json() as any;
-  assert.equal(response.status, 200);
-  assert.equal(value.id, 7);
-  assert.equal(value.result.resultType, 'complete');
-  assert.equal(value.result.ttlMs, 0);
-  assert.equal(value.result.cacheScope, 'private');
-});
-
-test('server/discover advertises MCP Events and events/list returns contract definitions', async () => {
-  const discovery = await routePublicMcp(request(body('server/discover', 'discover-events')), env);
-  const discovered = await discovery.json() as any;
-  assert.deepEqual(discovered.result.capabilities.events, {});
-
-  const listed = await routePublicMcp(request(body('events/list', 'events-list')), env);
-  const value = await listed.json() as any;
-  assert.equal(listed.status, 200);
-  assert.equal(value.id, 'events-list');
-  assert.deepEqual(
-    value.result.events.map((event: { name: string }) => event.name),
-    ['operation.completed', 'operation.failed', 'operation.input_required', 'watch.triggered'],
+test('contract exposes a public Runner-header projection without mutating Runner-local schemas', () => {
+  const publicOpen = PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
+  const edgeOpen = EDGE_PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
+  assert.deepEqual(publicOpen.inputSchema.required, ['repository']);
+  assert.deepEqual(edgeOpen.inputSchema.required, ['repository', 'runner']);
+  assert.equal(
+    (edgeOpen.inputSchema.properties.runner as { 'x-mcp-header'?: string })['x-mcp-header'],
+    'Runner',
   );
-  for (const event of value.result.events) {
-    assert.deepEqual(event.delivery, ['webhook']);
-    assert.equal(event.inputSchema.properties.runner.type, 'string');
-    assert.equal(event.inputSchema.properties.project.type, 'string');
-  }
+  assert.equal(
+    (publicOpen.inputSchema.properties.runner as { 'x-mcp-header'?: string })['x-mcp-header'],
+    undefined,
+  );
 });
 
-test('unsupported version names both requested and supported revisions', async () => {
-  const response = await routePublicMcp(request(body(), { 'MCP-Protocol-Version': '1900-01-01' }), env);
-  const value = await response.json() as any;
-  assert.equal(response.status, 400);
-  assert.equal(value.error.code, -32022);
-  assert.deepEqual(value.error.data, { supported: [MCP_REVISION], requested: '1900-01-01' });
-  assert.equal('id' in value, false);
-});
-
-test('malformed JSON and malformed request shapes have distinct standard errors', async () => {
-  for (const [text, code] of [['{', -32700], ['[]', -32600], ['null', -32600]] as const) {
-    const original = request(body());
-    const response = await routePublicMcp(new Request(original.url, {
-      method: 'POST', headers: original.headers, body: text,
+test('Thin Router forwards public pre-lease Runner calls byte-for-byte from Mcp-Param-Runner', async () => {
+  const original = globalThis.fetch;
+  const body = '{ "jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"open_repository","arguments":{"runner":"runner","repository":"repo"}} }';
+  let seen = false;
+  globalThis.fetch = async (input, options) => {
+    seen = true;
+    assert.equal(String(input), 'https://runner.example.test/r/runner');
+    assert.equal(await new Response(options?.body).text(), body);
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('Mcp-Param-Runner'), 'runner');
+    assert.equal(headers.get('CF-Access-Client-Id'), 'service-id');
+    assert.equal(headers.get('CF-Access-Client-Secret'), 'service-secret');
+    assert.equal(headers.get('Authorization'), null);
+    return new Response('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}', {
+      headers: { 'Content-Type': 'application/json', 'Set-Cookie': 'private=1' },
+    });
+  };
+  try {
+    const response = await routePublicMcp(request('tools/call', body, {
+      'Mcp-Name': 'open_repository',
+      'Mcp-Param-Runner': 'runner',
     }), env);
-    assert.equal((await response.json() as any).error.code, code);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Set-Cookie'), null);
+    assert.equal(await response.text(), '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}');
+    assert.ok(seen);
+  } finally {
+    globalThis.fetch = original;
   }
 });
 
-test('invalid request identifiers and parameter shapes never yield success', async () => {
-  for (const id of [null, {}, [], 1.5, undefined]) {
-    const payload = body('tools/list', id);
-    if (id === undefined) delete (payload as any).id;
-    const response = await routePublicMcp(request(payload), env);
-    assert.equal((await response.json() as any).error.code, -32600);
+test('Thin Router selects by headers without parsing malformed Runner-bound JSON', async () => {
+  const original = globalThis.fetch;
+  let seenBody = '';
+  globalThis.fetch = async (_input, options) => {
+    seenBody = await new Response(options?.body).text();
+    return new Response('runner-response', { status: 200 });
+  };
+  try {
+    const response = await routePublicMcp(request('tools/call', '{', {
+      'Mcp-Name': 'open_repository',
+      'Mcp-Param-Runner': 'runner',
+    }), env);
+    assert.equal(response.status, 200);
+    assert.equal(seenBody, '{');
+  } finally {
+    globalThis.fetch = original;
   }
-  const payload = body();
-  (payload as any).params = [];
-  assert.equal(validateEnvelope(payload, request(payload)), 'InvalidRequest');
 });
 
-test('metadata must be carried within params, not accepted from the top level', () => {
-  const payload = body();
-  (payload as any)._meta = payload.params._meta;
-  delete (payload.params as any)._meta;
-  assert.equal(validateEnvelope(payload, request(payload)), 'MissingRequiredClientCapability');
+test('missing public Runner header fails at routing layer without body interpretation', async () => {
+  const original = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => {
+    called = true;
+    throw new Error('must not forward');
+  };
+  try {
+    const response = await routePublicMcp(request('tools/call', '{', {
+      'Mcp-Name': 'open_repository',
+    }), env);
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: 'RunnerNotRegistered' });
+    assert.equal(called, false);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
-test('mirrored tool and lease headers support UTF-8 Base64 sentinel encoding', () => {
-  const payload = body('tools/call', 7, { session_ref: 'developer.lease', tool: 'shell', arguments: {} });
-  assert.equal(validateEnvelope(payload, request(payload, {
-    'Mcp-Name': '=?base64?Y2FsbF9zZXNzaW9uX3Rvb2w=?=',
-    'Mcp-Param-Session-Ref': '=?base64?ZGV2ZWxvcGVyLmxlYXNl?=',
-  })), null);
-  assert.equal(validateEnvelope(payload, request(payload, { 'Mcp-Param-Session-Ref': 'other.lease' })), 'HeaderMismatch');
-  assert.equal(decodedHeader('=?base64?!!?='), null);
-  assert.equal(decodedHeader('=?base64?/w==?='), null);
+test('lease-bound and task calls route only from standard mirrored headers', async () => {
+  const original = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    await routePublicMcp(request('tools/call', payload('tools/call', 2, 'invoke'), {
+      'Mcp-Name': 'invoke',
+      'Mcp-Param-Lease': 'runner.lease-token',
+    }), env);
+    await routePublicMcp(request('tasks/get', '{', {
+      'Mcp-Name': 'runner:runner:task-123',
+    }), env);
+    assert.deepEqual(urls, [
+      'https://runner.example.test/r/runner',
+      'https://runner.example.test/r/runner',
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
-test('unknown tool differs from unknown RPC method and preserves request ID', async () => {
-  const payload = body('tools/call', 'unknown', {});
-  payload.params.name = 'unknown_tool';
-  const unknownTool = await routePublicMcp(request(payload), env);
-  assert.equal((await unknownTool.json() as any).error.code, -32602);
-  const unknownMethod = await routePublicMcp(request(body('unknown/method', 'unknown')), env);
-  const value = await unknownMethod.json() as any;
-  assert.equal(unknownMethod.status, 404);
-  assert.equal(value.error.code, -32601);
-  assert.equal(value.id, 'unknown');
+test('SDK-backed Control MCP owns discovery and generated catalog', async () => {
+  const discovery = await routePublicMcp(
+    request('server/discover', payload('server/discover', 'discover')),
+    env,
+  );
+  assert.equal(discovery.status, 200);
+  const discovered = await discovery.json() as {
+    result?: { supportedVersions?: string[]; capabilities?: Record<string, unknown> };
+  };
+  assert.ok(discovered.result?.supportedVersions?.includes(MCP_REVISION));
+  assert.deepEqual(discovered.result?.capabilities?.tools, {});
+  assert.deepEqual(discovered.result?.capabilities?.events, {});
+  assert.equal(discovered.result?.capabilities?.tasks, undefined);
+
+  const listed = await routePublicMcp(
+    request('tools/list', payload('tools/list', 'list')),
+    env,
+  );
+  assert.equal(listed.status, 200);
+  const value = await listed.json() as { result?: { tools?: Array<{ name: string }> } };
+  assert.deepEqual(
+    value.result?.tools?.map(tool => tool.name),
+    EDGE_PUBLIC_TOOLS.map(tool => tool.name),
+  );
 });
 
-test('Edge-owned request failures validate leased headers before responding', async () => {
-  const payload = body('tools/call', 7, { session_ref: 'developer.lease', tool: 'shell', arguments: {} });
-  const response = await routePublicMcp(request(payload, { 'Mcp-Param-Session-Ref': 'malformed' }), env);
+test('unsupported protocol version is rejected by Thin Router before Control or Runner dispatch', async () => {
+  const response = await routePublicMcp(new Request('https://example.test/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      'MCP-Protocol-Version': '1900-01-01',
+      'Mcp-Method': 'server/discover',
+    },
+    body: '{',
+  }), env);
   assert.equal(response.status, 400);
-  assert.equal((await response.json() as any).error.code, -32020);
-});
-
-
-test('session references for an unregistered Runner fail without forwarding', async () => {
-  const payload = body('tools/call', 19, { session_ref: 'missing.runner-token:session-id', tool: 'shell', arguments: {} });
-  const response = await routePublicMcp(request(payload, { 'Mcp-Param-Session-Ref': 'missing.runner-token:session-id' }), { ...env, RUNNERS: '[]' });
-  const value = await response.json() as any;
-  assert.equal(value.result.isError, true);
-  assert.equal(value.result.structuredContent.code, 'SessionMismatch');
-  assert.equal(value.id, 19);
+  assert.deepEqual(await response.json(), { error: 'UnsupportedProtocolVersion' });
 });

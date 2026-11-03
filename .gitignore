@@ -4,6 +4,7 @@ dist/
 target/
 ui/dist/
 edge/dist/
+edge/.test/
 *.tsbuildinfo
 
 .gitnexus/

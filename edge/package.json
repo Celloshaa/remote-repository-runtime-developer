@@ -1,5 +1,9 @@
 {
-  "dependencies": {},
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
+  },
   "description": "Stateless Cloudflare Worker + Static Assets edge for Developer.",
   "devDependencies": {
     "@cloudflare/workers-types": "5.20260813.1",
