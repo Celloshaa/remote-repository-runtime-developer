@@ -1,6 +1,6 @@
 # HANDOFF — p3b-v7 turn-sized ten-phase execution plan
 
-Date: 2026-11-02
+Date: 2026-11-03
 Repository: `D:\Developer\Repositories\p3b-v7`
 D7 Runner: `mcp`
 
@@ -31,7 +31,8 @@ Current Shrimp state to revalidate:
 - `P1 — Finalize Source Rebaseline & Canonical Commit`: **completed**. Canonical ref `rebaseline/p1-canonical` is established; immutable source/closure commit and tree evidence are recorded below.
 - `P2 — Resolver Core & Resource Registry`: **completed**. Canonical ref `rebaseline/p2-resolver` and closure evidence are recorded below.
 - `P3 — Single-Entry Startup & Fallback Elimination`: **completed**. The current source baseline for later phases is the Windows-only no-legacy descendant `rebaseline/windows-only-no-legacy` at `3c0ea5786e95e6394ee88a1b357e916fc1feaee7`.
-- `P4 — Workspace Authority & Durable Ephemeral Workspace`: **completed** in Shrimp and source acceptance. Implementation commit `af687fd9507bea1aedbe1814d148d83d2161853a` is recorded below; the canonical P4 closure ref is established by this turn. `P5 — Activity Journal Durability & Recovery` is next; P5 through P10 remain pending in strict dependency order.
+- `P4 — Workspace Authority & Durable Ephemeral Workspace`: **completed** in Shrimp and source acceptance. Implementation commit `af687fd9507bea1aedbe1814d148d83d2161853a` and canonical P4 closure evidence are recorded below.
+- `P5 — Activity Journal Durability & Recovery`: **completed** in Shrimp and source acceptance. Implementation commit `0475b8a05f761b651c1d4eb7170bd798855f7200` and final verification evidence are recorded below. `P6 — Live Activity Transport & UI Acceptance` is next; P6 through P10 remain pending in strict dependency order.
 - Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
 - `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
 
@@ -498,6 +499,20 @@ Required regressions:
 - interrupted final record
 - valid multi-session history
 - interior corruption remains detectable
+
+### P5 completion record — Activity Journal Durability & Recovery
+
+- P5 implementation commit: `0475b8a05f761b651c1d4eb7170bd798855f7200`.
+- P5 implementation tree: `7e016172b376e3e92e4090d6fa5b9ec1d6ce6190`.
+- Parent is exactly the P4 closure `f44d9a269f70c68b861eb058220a3634999e509e`.
+- Activity JSONL newline framing is now the explicit commit boundary for recovery. Only a non-newline-terminated final extent is eligible for repair, and every earlier committed record must parse successfully before any mutation occurs.
+- Recovery preserves the exact incomplete tail in a deterministic private quarantine sibling keyed by committed byte offset plus SHA-256 digest, then truncates only that tail. A journal containing only an uncommitted initial extent is quarantined and removed explicitly so it cannot block valid history.
+- Newline-terminated malformed committed history is never silently repaired: replay and continuity still fail, source bytes remain unchanged, and no recovery quarantine is created for that committed corruption.
+- The shared recovery parser now covers normal replay, continuity material, operation-event replay, prior-host-session lookup, and snapshot journal inspection rather than leaving independent readers that could bypass recovery semantics.
+- Final P5 verification job `57b6272399294bd999e05e052fb7c144` exit 0: 7/7 recovery regressions PASS, including truncated final JSON, the historical 5,136-byte all-NUL trailing extent, a complete-but-unterminated interrupted final record, valid multi-session history with one damaged session, a wholly uncommitted abandoned session, interior committed corruption detection, and cross-workspace isolation. Existing continuity paging and terminal operation-event replay regressions PASS; 6/6 Workspace tests PASS; `cargo fmt --check`, Runner all-targets Clippy with `-D warnings`, and `git diff --check` PASS.
+- `verify_engineering` reported declared proof complete for the source claim. GitNexus `detect_changes` was attempted, but the registered `p3b-v7` graph points at a separate checkout and rejected the authoritative clean clone as a worktree; the wrong checkout was not reindexed or treated as source evidence.
+- No live Runner/Desktop/Tunnel/package/cutover changed, and no P6 SSE/UI implementation was started. Broad integrated acceptance remains reserved for P9/P10.
+- Shrimp task `fd0b7345-71b3-4e5a-bff2-f759a0cab486` is completed. P6 — Live Activity Transport & UI Acceptance is next and remains pending.
 
 ### 6. ACT-I1 — live Activity
 
