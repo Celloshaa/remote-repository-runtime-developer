@@ -38,16 +38,7 @@ Successful acceptance requires owner login and consent, a resource-bound PKCE to
 
 For ChatGPT's “Authentication succeeded, action discovery failed” error, check the saved **MCP server URL** first: use `https://mcp.dev.7x0.ir`, without `/authorize`, `/oauth/token`, or `/r`. `/authorize` is the browser authorization endpoint; `/r` is the owner UI. Neither is the public MCP tool endpoint. Successful OAuth can therefore coexist with a connection pointed at the wrong endpoint. Repeated `/.well-known/oauth-protected-resource/authorize` lookups followed by no MCP `POST /` are evidence to check that configuration, rather than evidence of a rejected tool schema. After correcting the saved server URL, refresh its tool catalog; if it still fails, inspect the actual MCP request/response before choosing a protocol or schema correction.
 
-The public Edge exposes exactly six tools, in order:
-
-1. `manage_runners`
-2. `manage_projects`
-3. `open_repository`
-4. `get_logs`
-5. `invoke`
-6. `close_repository`
-
-Managed/local Runner `tools/list` contains exactly `manage_projects`, `open_repository`, `invoke`, and `close_repository`.
+The public and managed/local MCP catalogs are generated from the current `CONTRACT.json`; do not rely on copied historical tool counts/order in documentation. Query the actual candidate's `tools/list` / `server/discover` and reconcile against generated contract artifacts. During the active P8 Thin Edge migration, the model-facing flow remains one public origin while Runner-bound protocol authority moves fully to Runner/`rmcp` and genuine Edge-owned capabilities remain under one Control MCP authority.
 
 When the public Edge returns `RunnerUnreachable`/HTTP-downstream failure, call `manage_runners` with `action="diagnose_runner"` for Cloudflare Tunnel/connectivity evidence and exact self-discovering recovery commands. Public/managed `get_logs` is Edge-owned and remains usable while the Runner/device is offline.
 

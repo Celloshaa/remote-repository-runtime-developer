@@ -133,3 +133,27 @@ test('Desktop Activity stream bypasses buffered WebResourceRequested and uses th
   assert.match(bridge, /developer\.desktop\.event/);
   assert.match(bridge, /DispatcherQueue\.TryEnqueue/);
 });
+
+test('ConnectionProfile OAuth secrets remain native and refresh is profile-scoped', () => {
+  const bridge = readFileSync('desktop/Developer.Desktop/DesktopBridge.cs', 'utf8');
+  const store = readFileSync('desktop/Developer.Desktop/ConnectionProfileStore.cs', 'utf8');
+  const authorizer = readFileSync('desktop/Developer.Desktop/ConnectionProfileAuthorizer.cs', 'utf8');
+  const desktopUi = readFileSync('ui/src/app/desktop.ts', 'utf8');
+  const access = readFileSync('setup/src/access.rs', 'utf8');
+
+  assert.match(bridge, /case "connectionProfiles\.list"/);
+  assert.match(bridge, /case "connectionProfiles\.authorize"/);
+  assert.doesNotMatch(bridge, /connectionProfiles\.(?:token|secret|credentials|save)/);
+  assert.match(store, /CryptProtectData/);
+  assert.match(store, /CryptUnprotectData/);
+  assert.match(store, /ConcurrentDictionary<string, SemaphoreSlim>/);
+  assert.match(store, /ConnectionProfileState\.ReauthenticationRequired/);
+  assert.match(authorizer, /code_challenge_method.*S256/s);
+  assert.match(authorizer, /\.well-known\/oauth-protected-resource/);
+  assert.match(authorizer, /\.well-known\/oauth-authorization-server/);
+  assert.match(authorizer, /registration_endpoint/);
+  assert.match(authorizer, /existingProfile\.ClientId/);
+  assert.doesNotMatch(desktopUi, /access[_A-Z]?token|refresh[_A-Z]?token|client[_A-Z]?secret/i);
+  assert.match(access, /OAUTH_ACCESS_TOKEN_LIFETIME: &str = "2160h"/);
+  assert.match(access, /OAUTH_GRANT_SESSION_DURATION: &str = "8760h"/);
+});

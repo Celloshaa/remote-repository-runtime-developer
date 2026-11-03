@@ -11,6 +11,23 @@ export interface DesktopContext {
   capabilities: string[];
 }
 
+export interface DesktopConnectionProfile {
+  profile: {
+    issuer: string;
+    resource: string;
+    clientId: string;
+    key: string;
+  };
+  state: 'ready' | 'reauthentication_required';
+  updatedAtUnixSeconds: number;
+  lastFailure?: string | null;
+}
+
+export interface DesktopConnectionProfiles {
+  kind: 'connection_profiles';
+  profiles: DesktopConnectionProfile[];
+}
+
 export interface DesktopNetworkMutation {
   mode: 'system' | 'direct' | 'manual';
   manual?: {
@@ -427,6 +444,20 @@ export interface DesktopCredentialStatus {
   kind: 'credentials';
   metadata: DesktopCredentialMetadata;
   credentials: Record<DesktopCredentialKind, { state: DesktopCredentialState }>;
+}
+
+export function readDesktopConnectionProfiles(): Promise<DesktopConnectionProfiles> {
+  return request<DesktopConnectionProfiles>('connectionProfiles.list');
+}
+
+export function authorizeDesktopConnectionProfile(
+  publicOrigin: string,
+  profileKey?: string,
+): Promise<DesktopConnectionProfile> {
+  return request<DesktopConnectionProfile>('connectionProfiles.authorize', {
+    public_origin: publicOrigin,
+    ...(profileKey ? { profile_key: profileKey } : {}),
+  });
 }
 
 export interface DesktopCredentialReveal {

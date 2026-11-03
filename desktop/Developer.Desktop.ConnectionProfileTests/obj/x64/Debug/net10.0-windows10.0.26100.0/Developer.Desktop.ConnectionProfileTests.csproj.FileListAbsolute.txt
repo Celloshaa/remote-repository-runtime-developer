@@ -1,0 +1,17 @@
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\bin\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.exe
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\bin\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.deps.json
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\bin\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.runtimeconfig.json
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\bin\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.dll
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\bin\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.pdb
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\bin\x64\Debug\net10.0-windows10.0.26100.0\Microsoft.Windows.SDK.NET.dll
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\bin\x64\Debug\net10.0-windows10.0.26100.0\WinRT.Runtime.dll
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.GeneratedMSBuildEditorConfig.editorconfig
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.AssemblyInfoInputs.cache
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.AssemblyInfo.cs
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.csproj.CoreCompileInputs.cache
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\Develope.9D0B731B.Up2Date
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.dll
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\refint\Developer.Desktop.ConnectionProfileTests.dll
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.pdb
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\Developer.Desktop.ConnectionProfileTests.genruntimeconfig.cache
+D:\Developer\Rebaseline\p3b-v7-no-legacy\desktop\Developer.Desktop.ConnectionProfileTests\obj\x64\Debug\net10.0-windows10.0.26100.0\ref\Developer.Desktop.ConnectionProfileTests.dll

@@ -19,6 +19,8 @@ public sealed class DesktopBridge : IDisposable
     private readonly CloudflareOnboardingClient _onboarding;
     private readonly CredentialCenterClient _credentials;
     private readonly ActivityStreamBridge _activity;
+    private readonly ConnectionProfileStore _connectionProfiles;
+    private readonly ConnectionProfileAuthorizer _connectionAuthorizer;
 
     public DesktopBridge(MainWindow window, DesktopConfiguration configuration)
     {
@@ -28,6 +30,8 @@ public sealed class DesktopBridge : IDisposable
         _onboarding = new CloudflareOnboardingClient(configuration, _agent);
         _credentials = new CredentialCenterClient(configuration, _agent);
         _activity = new ActivityStreamBridge(configuration);
+        _connectionProfiles = new ConnectionProfileStore(configuration);
+        _connectionAuthorizer = new ConnectionProfileAuthorizer(_connectionProfiles);
     }
 
     public void Configure(CoreWebView2 webView)
@@ -87,7 +91,8 @@ public sealed class DesktopBridge : IDisposable
                         "notifications",
                         "tray",
                         "theme",
-                        "activity_stream"
+                        "activity_stream",
+                        "connection_profiles"
                     }
                 };
 
@@ -230,6 +235,38 @@ public sealed class DesktopBridge : IDisposable
                 }
                 return await _credentials.ReplaceAsync(replaceCredential, replacement);
 
+            case "connectionProfiles.list":
+                return new
+                {
+                    kind = "connection_profiles",
+                    profiles = _connectionProfiles.List().Select(ConnectionProfileView).ToArray()
+                };
+
+            case "connectionProfiles.authorize":
+            {
+                if (payload is null
+                    || payload.Value.ValueKind != JsonValueKind.Object
+                    || !payload.Value.TryGetProperty("public_origin", out var publicOriginValue)
+                    || publicOriginValue.GetString() is not { } publicOrigin)
+                {
+                    throw new InvalidOperationException("ConnectionProfile public origin is required.");
+                }
+                var profileKey = payload.Value.TryGetProperty("profile_key", out var profileKeyValue)
+                    && profileKeyValue.ValueKind == JsonValueKind.String
+                    ? profileKeyValue.GetString()
+                    : null;
+                var authorized = await _connectionAuthorizer.AuthorizeAsync(
+                    new Uri(publicOrigin, UriKind.Absolute),
+                    profileKey,
+                    async uri =>
+                    {
+                        var launched = await Windows.System.Launcher.LaunchUriAsync(uri);
+                        if (!launched)
+                            throw new InvalidOperationException("Developer could not open the OAuth authorization browser.");
+                    });
+                return ConnectionProfileView(authorized);
+            }
+
             case "activity.subscribe":
                 if (payload is null || payload.Value.ValueKind != JsonValueKind.Object)
                     throw new InvalidOperationException("Activity subscription payload is required.");
@@ -264,6 +301,22 @@ public sealed class DesktopBridge : IDisposable
                 throw new InvalidOperationException("Developer Desktop bridge action is not allowed.");
         }
     }
+
+    private static object ConnectionProfileView(ConnectionProfileMetadata metadata) => new
+    {
+        profile = new
+        {
+            issuer = metadata.Profile.Issuer,
+            resource = metadata.Profile.Resource,
+            clientId = metadata.Profile.ClientId,
+            key = metadata.Profile.Key
+        },
+        state = metadata.State == ConnectionProfileState.Ready
+            ? "ready"
+            : "reauthentication_required",
+        updatedAtUnixSeconds = metadata.UpdatedAtUnixSeconds,
+        lastFailure = metadata.LastFailure
+    };
 
     private static void ShowNotification(JsonElement? payload)
     {
@@ -322,5 +375,10 @@ public sealed class DesktopBridge : IDisposable
         });
     }
 
-    public void Dispose() => _activity.Dispose();
+    public void Dispose()
+    {
+        _activity.Dispose();
+        _connectionAuthorizer.Dispose();
+        _connectionProfiles.Dispose();
+    }
 }

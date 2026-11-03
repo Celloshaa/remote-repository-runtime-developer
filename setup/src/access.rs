@@ -205,6 +205,9 @@ const CHATGPT_REDIRECT_URIS: [&str; 2] = [
     "https://chatgpt.com/connector/oauth/*",
 ];
 
+const OAUTH_ACCESS_TOKEN_LIFETIME: &str = "2160h";
+const OAUTH_GRANT_SESSION_DURATION: &str = "8760h";
+
 fn configure_managed_oauth(body: &mut Value, enabled: bool) -> Result<()> {
     let oauth = body
         .as_object_mut()
@@ -218,6 +221,24 @@ fn configure_managed_oauth(body: &mut Value, enabled: bool) -> Result<()> {
         .as_object_mut()
         .context("Access OAuth configuration must be an object")?;
     oauth.insert("enabled".to_string(), json!(enabled));
+
+    if enabled {
+        let grant = oauth.entry("grant").or_insert_with(|| json!({}));
+        if grant.is_null() {
+            *grant = json!({});
+        }
+        let grant = grant
+            .as_object_mut()
+            .context("Access OAuth grant configuration must be an object")?;
+        grant.insert(
+            "access_token_lifetime".to_string(),
+            json!(OAUTH_ACCESS_TOKEN_LIFETIME),
+        );
+        grant.insert(
+            "session_duration".to_string(),
+            json!(OAUTH_GRANT_SESSION_DURATION),
+        );
+    }
     if enabled {
         let registration = oauth
             .entry("dynamic_client_registration")
@@ -417,7 +438,7 @@ mod oauth_tests {
         let mut body = json!({
             "session_duration": "24h",
             "oauth_configuration": {
-                "grant": {"access_token_lifetime": "15m"},
+                "grant": {"access_token_lifetime": "15m", "owner_note": "preserve-me"},
                 "dynamic_client_registration": {
                     "enabled": false,
                     "allow_any_on_loopback": false,
@@ -432,7 +453,15 @@ mod oauth_tests {
         assert_eq!(body["session_duration"], "24h");
         assert_eq!(
             body["oauth_configuration"]["grant"]["access_token_lifetime"],
-            "15m"
+            OAUTH_ACCESS_TOKEN_LIFETIME
+        );
+        assert_eq!(
+            body["oauth_configuration"]["grant"]["session_duration"],
+            OAUTH_GRANT_SESSION_DURATION
+        );
+        assert_eq!(
+            body["oauth_configuration"]["grant"]["owner_note"],
+            "preserve-me"
         );
         let registration = &body["oauth_configuration"]["dynamic_client_registration"];
         assert_eq!(registration["enabled"], true);
@@ -455,6 +484,14 @@ mod oauth_tests {
         assert_eq!(
             public["oauth_configuration"]["dynamic_client_registration"]["allowed_uris"],
             json!(CHATGPT_REDIRECT_URIS)
+        );
+        assert_eq!(
+            public["oauth_configuration"]["grant"]["access_token_lifetime"],
+            OAUTH_ACCESS_TOKEN_LIFETIME
+        );
+        assert_eq!(
+            public["oauth_configuration"]["grant"]["session_duration"],
+            OAUTH_GRANT_SESSION_DURATION
         );
         let mut runner = json!({});
         configure_managed_oauth(&mut runner, false).unwrap();

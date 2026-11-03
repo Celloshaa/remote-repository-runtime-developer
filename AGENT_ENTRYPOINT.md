@@ -1,7 +1,7 @@
 # Agent Entry Point — Remote Repository Runtime
 
-Status: CURRENT DESIGN — release/installation approval is verification-gated
-Date: 2026-10-12
+Status: CURRENT DOCTRINE — active execution state lives in `HANDOFF.md` + Shrimp
+Date: 2026-11-03
 Canonical source: GitHub repository `Celloshaa/remote-repository-runtime-developer`
 Current release version: read `release.toml`; historical release labels are evidence only
 
@@ -9,15 +9,15 @@ Current release version: read `release.toml`; historical release labels are evid
 
 Before implementation, review, debugging, build, packaging, installation, deployment or architecture change, read:
 
-1. explicit owner-approved behavior in the current conversation/task;
-2. `CONTRACT.json` — wire schemas, tool order, errors and observable MCP semantics;
-3. `LIFECYCLE.md` — build/install/update/runtime ordering;
-4. `ARCHITECTURE.md` — boundaries, state ownership, topology and rationale;
-5. `ARCHITECTURE_GOVERNANCE.md` and `ARCHITECTURE_PURIFICATION_PROMPT.md` — change discipline;
-6. `VERIFICATION.md` and `EVIDENCE.md` — independent oracles and observed evidence;
-7. Shrimp Task Manager state, when a new owner-authorized implementation task exists, is the sole project task-planning authority. Canonical `main` intentionally persists no active plan or handoff; start a fresh Shrimp plan from the current owner request and current authorities when new work begins.
+1. explicit owner-approved behavior in the current task/conversation;
+2. `HANDOFF.md` — the single repository-local active execution/state handoff for the current phased work;
+3. live Shrimp — sole task-state authority for the active phase;
+4. `CONTRACT.json` — wire schemas, tool order, errors and observable MCP semantics;
+5. `LIFECYCLE.md`, `ARCHITECTURE.md`, and `ARCHITECTURE_GOVERNANCE.md` — durable lifecycle/architecture doctrine;
+6. `VERIFICATION.md` and `EVIDENCE.md` — gates and observed evidence;
+7. authoritative version-matched provider/platform documentation when an external contract matters.
 
-Tests, generated output, snapshots, comments, old manual plans and old handoffs are evidence only and never override the authorities above.
+`ARCHITECTURE_PURIFICATION_PROMPT.md` is a historical/specialized review prompt only and is not normal execution authority. Old handoffs, old start prompts, old manual plans, tests, generated output, snapshots and comments are evidence only and never override the authorities above. The active source checkout/path/branch is recorded in `HANDOFF.md`; do not infer source authority from an older WSL path or another dirty checkout.
 
 ## Runtime instruction surfaces
 
@@ -49,19 +49,15 @@ Ordinary foreground invokes use request-scoped cancellation. Repository transiti
 
 ## Product invariants
 
-- MCP revision is exactly `2026-07-28` for the current product surface; do not add a positive legacy runtime/protocol compatibility path.
-- Edge public-root catalog is exactly six tools in order: `manage_runners`, `manage_projects`, `open_repository`, `get_logs`, `invoke`, `close_repository`.
-- Managed/local Runner public catalog is exactly four tools in order: `manage_projects`, `open_repository`, `invoke`, `close_repository`.
-- Before a lease exists, public calls that need a Runner carry the explicit Runner slug. Edge validates/consumes that routing field. There is no `active_slug`, Control state, server-global selection, routing database or fallback Runner.
-- `manage_runners list` is read-only `RUNNERS` inventory; `diagnose_runner` is a read-only protocol/transport diagnosis.
-- After `open_repository`, `invoke` and `close_repository` route only from the Runner-bound lease. Reopening the same live canonical repository returns that live lease.
-- The Worker is stateless application routing plus the single `/r` owner UI. `/r/_runners` is read-only inventory; browser Runner selection is tab-local. `/r/<slug>` is managed MCP POST transport, not another UI.
-- Runner is rmcp-native. It owns direct tools `shell`, `write`, `edit`, `load_skill`, `manage_execution`, `manage_learning`, `verify_engineering`, `manage_credentials`, `manage_skills`, and `gitnexus_readiness`, and starts configured child MCP servers directly over stdio or Streamable HTTP. The owner Activity journal contains allowlisted invocation metadata, outside public MCP discovery; Shrimp and managed-job output retain their distinct authorities. There is no Goose runtime, provider loop, Agent, ExtensionManager, Workbench, replay executor or duplicate task/output store.
+- MCP revision and public/managed schemas are defined by the current `CONTRACT.json`; do not preserve stale catalog counts copied into historical docs.
+- There is no server-global active Runner or fallback Runner. Pre-lease selection is explicit and request-scoped; lease-bound work stays bound to the exact Runner that minted the lease.
+- Runner is the protocol authority for Runner-bound MCP through `rmcp`. P8 migrates the public Edge to a Thin Router plus one SDK-backed Control MCP authority for genuine Edge-owned capabilities; no duplicate hand-written Runner MCP server semantics may survive closure.
+- Owner REST/UI routes remain separate from public MCP and must have explicit Edge classification/parity where they cross the public Worker.
 - `runtime.json` is the project/server/skill configuration authority. Child tool filtering is opt-in and requires an explicit current reason; native child capability is otherwise preserved.
 - Shrimp is the sole persistent task-state authority for this Developer repository; the model plans. Shrimp-generated state is changed only through Shrimp tools.
 - Learning is reusable operational memory only and is not planning/policy injection.
 - Git is code/history authority; Shrimp is task/decision-state authority; managed job state/`host.log` is long-execution authority.
-- Child/native tool results pass through `invoke` without semantic rewriting. Developer-owned validation/control failures remain Developer-owned structured tool errors.
+- Child/native tool results pass through without semantic rewriting except where the current CONTRACT explicitly assigns Developer-owned validation/control errors.
 - Client disconnect/request cancellation must terminate request-owned process trees. Long managed jobs are deliberately request-independent and are stopped only through their explicit job lifecycle.
 
 ## Cloudflare/MCP cancellation invariant

@@ -1,10 +1,12 @@
 # HANDOFF — p3b-v7 turn-sized ten-phase execution plan
 
 Date: 2026-11-03
-Repository: `D:\Developer\Repositories\p3b-v7`
-D7 Runner: `mcp`
-
-This document merges the prior architecture handoff with the current handoff. It is the single execution authority for the remaining work.
+Project registration: `p3b-v7` on D7 Runner `mcp`
+Source authority checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
+Current source branch: `p7-oauth-profile`
+Current HEAD: `599feed04f23ee6989cd09501be5f5b08ce6524a` (P6 canonical closure)
+Current active task: P7 `27b5d9c7-bc98-4d5e-a522-cd8a3175833c` — **in_progress**, verified WIP preserved; P8 is pending.
+This file is the **single repository-local execution handoff authority** for the remaining work. Shrimp is the task-state authority. Old handoff/start-prompt files are retired and must not be used as current authority.
 
 Completed work is intentionally excluded from the phases:
 - `OPS-D7-STORAGE` is already completed.
@@ -33,7 +35,7 @@ Current Shrimp state to revalidate:
 - `P3 — Single-Entry Startup & Fallback Elimination`: **completed**. The current source baseline for later phases is the Windows-only no-legacy descendant `rebaseline/windows-only-no-legacy` at `3c0ea5786e95e6394ee88a1b357e916fc1feaee7`.
 - `P4 — Workspace Authority & Durable Ephemeral Workspace`: **completed** in Shrimp and source acceptance. Implementation commit `af687fd9507bea1aedbe1814d148d83d2161853a` and canonical P4 closure evidence are recorded below.
 - `P5 — Activity Journal Durability & Recovery`: **completed** in Shrimp and source acceptance. Implementation commit `0475b8a05f761b651c1d4eb7170bd798855f7200` and final verification evidence are recorded below.
-- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is next; P7 through P10 remain pending in strict dependency order.
+- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is **in_progress** on branch `p7-oauth-profile`; its verified WIP checkpoint is recorded below. `P8` through `P10` remain pending in strict dependency order.
 - Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
 - `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
 
@@ -94,12 +96,12 @@ The detailed five legacy phase sections below are retained as a scope registry s
    - Complete ACT-I1 Runner SSE → Edge → Desktop trusted bridge with revision resume/no polling/no duplicate authority, then ACT-I2 RTL/relative-age/display-path polish without mutating canonical identity.
 7. **P7 — ConnectionProfile & Silent OAuth Refresh**
    - Diagnose reconnect root cause; implement exact ConnectionProfile identity, secure credential authority, 90d/365d/≥365d policy, single-flight silent refresh, and per-profile reauthentication semantics.
-8. **P8 — Multi-Origin / Multi-Runner Isolation & Cloudflare Separation**
-   - Prove and implement concurrent origins/Runners, runner switching without login, outage/revoke isolation, preservation of prior grants, and strict separation of Cloudflare Access from MCP OAuth.
-9. **P9 — Relocation & Integrated Conformance**
-   - Run the relocation matrix and all architecture/workspace/activity/auth/no-hardcode regression matrices; build/stage and validate the side-by-side candidate and rollback readiness without touching live control-plane availability.
+8. **P8 — Thin Edge Routing + Multi-Origin / Multi-Runner Isolation**
+   - Implement the approved Thin Edge architecture while completing concurrent-origin/Runner isolation and Cloudflare separation: preserve one public origin and the existing model-facing tool flow, but remove hand-written/duplicated Runner MCP server semantics from Edge. Route Runner-bound MCP by standard `Mcp-Method` / `Mcp-Name` / `Mcp-Param-Runner` / `Mcp-Param-Lease` headers to Runner-owned `rmcp` Streamable HTTP; keep only auth/security, routing inventory, tunnel selection and observability in the router. Edge-native bootstrap/control behavior must have one SDK-backed MCP authority rather than custom JSON-RPC synthesis. Fix owner-route parity including inherited `/components` and source `/onboarding` gaps. No live cutover in P8.
+9. **P9 — Relocation, Thin-Edge Conformance & Integrated Acceptance**
+   - Run relocation plus complete architecture/workspace/activity/auth/thin-edge regression matrices; stage and exercise a side-by-side candidate/preview with a real MCP client; prove there is no duplicate hand-written Runner MCP protocol authority in Edge, owner-route parity is coherent, Components/Onboarding/Tools work, and rollback is ready without touching live control-plane availability.
 10. **P10 — Staged Migration & Atomic Live Cutover**
-    - Perform only the final minimal/atomic cutover after P9 is green; immediately verify Runner protocol, tunnel, D7 open_repository, Desktop/UI, Activity and remote auth continuity; rollback on critical failure and reconcile all Shrimp/legacy work.
+    - Perform only the final minimal/atomic cutover after P9 is green; switch the staged Thin Edge + candidate application stack, immediately verify Runner protocol, standard header routing, tunnel, D7 open_repository/invoke/close, Components/Onboarding/Tools, Desktop/UI, Activity and remote auth continuity; rollback on critical failure and reconcile all Shrimp/legacy work.
 
 ## Per-turn boundary
 - One phase maximum per turn; never start the next phase automatically.
@@ -259,6 +261,8 @@ Execute `MIG-P3B` preservation-first:
 - Workspace public API decision: retain `open_repository(repository)` for Repository Workspace and add a distinct `open_ephemeral_workspace` for durable no-repository work. Internally both converge on one Workspace abstraction. `open_repository` does not gain an optional repository parameter. This preserves explicit Git capability semantics and avoids a compatibility/fallback ambiguity.
 - Every Work Session has exactly one Workspace. Ephemeral Workspace is durable and independently owns Activity, Journal, Shrimp/Plan, executions/logs and resume state; there is no last-repository fallback, fake Project, implicit Git initialization or implicit promotion.
 - Remote/Auth identity is `ConnectionProfile = exact(OAuth issuer, resource/public_origin, OAuth client identity)`. There is no global token slot. Cloudflare Access and MCP OAuth remain separate lifecycles. Required policy remains access token 90 days, refresh token 365 days, client registration >=365 days, `revokeExistingGrants=false`, and silent refresh while the refresh authorization remains valid.
+
+- **Thin Edge architecture amendment (2026-11-03):** the public Cloudflare layer remains necessary for one-origin multi-Runner auth, security, routing, tunnel selection and observability, but it must not remain a second hand-written MCP server authority. Runner-bound MCP protocol semantics belong to Runner/`rmcp::StreamableHttpService`. Routing may inspect the standard MCP routing headers (`Mcp-Method`, `Mcp-Name`, and schema-derived `Mcp-Param-*`) but must not parse Runner-bound JSON-RPC bodies, synthesize Runner `tools/list` / `server/discover` / structured tool responses, or duplicate Runner protocol state. `runner` selection becomes an explicit schema-routed header (`x-mcp-header: Runner`); lease-bound calls retain `x-mcp-header: Lease`. Genuinely Edge-owned bootstrap/control tools such as Runner inventory/diagnostics remain in the same Worker deployment but behind a separate official `@modelcontextprotocol/server` v2 web-standard Control MCP handler, which is their sole MCP authority; the router itself remains protocol-transparent for Runner-bound requests. Public schemas come from one generated/shared contract, not the current custom `mcp-static.ts` façade. This amendment is implemented in P8, proven side-by-side in P9, and deployed only in P10.
 
 ### Legacy task reconciliation
 - `OPS-D7-STORAGE`: implemented/completed; do not reopen.
@@ -553,7 +557,44 @@ Complete existing `ACT-I2`:
 - Rendered candidate browser acceptance verified Persian Activity narrative and checkpoint prose compute RTL, English Activity narrative computes LTR, compact relative ages render beside timestamps, and an extended UNC source path is displayed as ordinary UNC. The temporary visual harness was removed after acceptance.
 - Side-by-side live acceptance job `beee4bace32e4c54bac354cb1e4c70ac` exit 0 used the compiled candidate Desktop subscriber against the currently running Runner without replacing installed binaries: baseline revision `93eaed102e09a956af5e4709cb09aca74457f1869c17cc474be6a9b1c07f2c34` was established, then a newer full Activity snapshot revision `98f5fc9c8b73f6f8eb546ec7f778a9460469a618ccae92946483ca439420c81b` arrived from subsequent real work without manual Refresh.
 - `verify_engineering` reported declared proof complete for the source claim. GitNexus `detect_changes` was attempted, but the registered `p3b-v7` graph belongs to a separate checkout and rejected the authoritative clean clone as a worktree; no wrong-authority reindex was performed.
-- No installed Runner/Desktop/Tunnel/package was cut over or replaced. Shrimp task `0a35e28a-a11e-4527-89c5-9065ec41a7c2` is completed. P7 — ConnectionProfile & Silent OAuth Refresh is next and remains pending.
+- No installed Runner/Desktop/Tunnel/package was cut over or replaced. Shrimp task `0a35e28a-a11e-4527-89c5-9065ec41a7c2` is completed. P7 — ConnectionProfile & Silent OAuth Refresh is now **in_progress** and its exact WIP checkpoint follows.
+
+
+### P7 active checkpoint — ConnectionProfile & Silent OAuth Refresh
+
+This section supersedes the retired standalone P7 pause handoff. It is the exact continuation point for the next chat.
+
+**Source/task authority**
+- Source authority: `D:\Developer\Rebaseline\p3b-v7-no-legacy`.
+- Branch: `p7-oauth-profile`.
+- HEAD remains P6 closure `599feed04f23ee6989cd09501be5f5b08ce6524a`; no P7 implementation/closure commit or canonical P7 ref exists yet.
+- Shrimp task: `27b5d9c7-bc98-4d5e-a522-cd8a3175833c`, status **in_progress**.
+- P8 task `150f2cac-05ed-4d82-b913-95bc204753d6` is pending and depends on P7. Do not start P8 before P7 closure.
+
+**Verified P7 WIP currently in the working tree**
+- `setup/src/access.rs`: explicit Managed OAuth access-token lifetime 2160h (90d), grant session duration 8760h (365d), idempotent reconciliation preserving unrelated owner OAuth fields.
+- `desktop/Developer.Desktop/DesktopBridge.cs`: native ConnectionProfile list/authorize bridge only; no OAuth tokens/client secrets cross into WebView; explicit disposal.
+- `ui/src/app/desktop.ts`: non-secret ConnectionProfile metadata/list/authorize contract only.
+- `ui/tests/setup-first-run-regression.test.ts`: static regression for native secret authority, DPAPI/profile refresh/discovery/DCR/PKCE and 90d/365d policy.
+- Untracked source `desktop/Developer.Desktop/ConnectionProfileStore.cs`: exact identity = issuer + resource/public origin + OAuth client identity; DPAPI-protected credential envelope; durable client identity; per-profile single-flight refresh; refresh rotation/retention; exact-profile `invalid_grant` reauth; outage preserves credentials.
+- Untracked source `desktop/Developer.Desktop/ConnectionProfileAuthorizer.cs`: protected-resource and authorization-server discovery, issuer/resource binding, native loopback callback, PKCE S256, first-use DCR, persisted client reuse and native code exchange.
+- Untracked executable regression project `desktop/Developer.Desktop.ConnectionProfileTests/` covers exact identity, restart persistence, single-flight refresh, refresh retention, `invalid_grant` isolation, outage preservation, DPAPI, native authorization/client reuse, 90/365 policy and callback state.
+
+**Focused verification already green**
+- Authoritative focused job: `6ffb21b66f2b412a9903a24a07b33ce1`, exit 0.
+- Passed: Rust fmt; setup Clippy `-D warnings`; setup OAuth tests 3/3; ConnectionProfile executable regression suite; Desktop x64 Release build 0 warnings/0 errors; Edge TypeScript; UI TypeScript; production Vite build; setup-first-run regression 8/8; `git diff --check`.
+- Earlier transient job `03fd70775e184c799335e868a0df5a09` was an intermediate failure and is superseded by the green job above.
+
+**Read-only deployed evidence**
+- Public origin `https://mcp.7x0.ir`; issuer `https://arshamdadvand.cloudflareaccess.com`.
+- Managed OAuth is enabled; deployed access-token/session-duration fields were unset at probe time; DCR and loopback DCR were enabled.
+- No live Access/Worker/Runner/Desktop/Tunnel mutation occurred while collecting this evidence.
+
+**Exact continuation boundary**
+- Preserve all current P7 WIP; no reset/clean/stash/reconstruction.
+- Re-read current Git/Shrimp state before mutation.
+- If no new P7 correction is required, run only focused final review/verification, then create the P7 implementation/closure commit and canonical P7 ref, verify Shrimp P7, update this HANDOFF, ensure a clean source tree, and stop before P8.
+- Owner-route defects `/components` and `/onboarding`, deployed/source UI skew, and Thin Edge redesign are **P8/P9 scope**, not reasons to expand P7.
 
 ### Phase 3 acceptance
 
@@ -665,6 +706,58 @@ MCP OAuth provider independently owns:
 
 Do not solve MCP reconnect merely by extending Cloudflare Access browser session.
 
+
+### 7. Thin Edge MCP routing authority
+
+P8 owns the architectural simplification; do not pull it into P7.
+
+Target responsibilities:
+- Runner remains the MCP protocol authority for Runner-bound work and serves it through `rmcp` Streamable HTTP.
+- Edge router may authenticate, enforce origin/security policy, resolve routing inventory, select tunnel/Runner and collect observability.
+- Edge router may inspect standard routing headers but does not parse Runner-bound JSON-RPC bodies.
+- Parameters used for routing must be represented in the public schema with `x-mcp-header`: at minimum `Runner` for pre-lease Runner selection and `Lease` for lease-bound calls.
+- Edge no longer hand-builds Runner-facing `tools/list`, `server/discover`, structured tool responses, transport JSON-RPC errors or duplicate Runner tool schemas.
+- Edge-native bootstrap/control capabilities use one official `@modelcontextprotocol/server` v2 web-standard Control MCP handler in the same Worker deployment and one generated/shared public contract. This is the actual MCP authority for those control tools, not a façade duplicating Runner semantics; do not introduce a separate control process/service unless P8 evidence proves the Worker SDK path insufficient.
+- Existing one-public-origin UX remains: the model still calls `manage_runners`, `open_repository(runner=...)`, then lease-bound tools; routing complexity does not leak into model prompts or require endpoint switching.
+- The inherited `/r/<runner>/components` 404 is fixed during the same owner-routing cleanup. GET/PUT must reach the selected Runner under the existing auth/origin rules.
+- Do not add another persistent routing database. Existing routing inventory remains the authority unless P8 evidence proves a concrete gap.
+- No live Worker/Runner/Tunnel/Desktop replacement or restart is permitted in P8.
+
+P8 implementation sequence:
+1. Add/verify `x-mcp-header: Runner` on Runner-selecting public tool inputs and prove client emission of `Mcp-Param-Runner`; preserve `Lease`.
+2. Separate the Edge router from Control MCP behavior.
+3. Replace custom protocol synthesis/parsing with SDK-backed control authority plus raw Runner forwarding.
+4. Remove obsolete duplicate MCP schema/response code only after focused parity tests are green.
+5. Fix/declaratively cover owner routing including Components.
+6. Run multi-origin/multi-Runner/OAuth isolation acceptance entirely side-by-side/preview.
+
+P8 acceptance adds:
+- one public origin and current model-facing D7 flow remain unchanged;
+- Runner selection and lease routing are standard-header-driven with no global active Runner;
+- Runner-bound MCP request/response bodies pass through Edge without custom JSON-RPC parsing/synthesis;
+- Runner/`rmcp` is the sole Runner-bound MCP protocol authority;
+- Control MCP owns only genuine Edge bootstrap/control capabilities through an SDK-backed implementation;
+- `/components` GET/PUT and Tools UI are healthy;
+- no live control-plane mutation occurred.
+
+
+P8 codebase-wide impact gates — mandatory before deleting the old façade:
+- **Contract-first migration:** change `CONTRACT.json` first and regenerate `runner/src/contract.rs`, `edge/src/contract.ts`, and `ui/src/types/contract.ts` only through `cargo xtask sync`. Public-root and managed-Runner projections must be explicit: public pre-lease tools require `runner` plus `x-mcp-header: Runner`; managed `/r/<slug>` inputs may keep `runner` optional.
+- **Runner routing assertion:** Runner must accept an absent `runner` for old-Edge compatibility, but when present it must equal Runner self slug before execution. This removes the current Edge body rewrite/delete dependency without allowing misrouting.
+- **Tasks are an explicit decision surface:** current public Edge discovery advertises tools/events but not Tasks while Runner implements Tasks and Edge contains task routing. P8 must either advertise and fully route Tasks or remove the non-advertised public path; no half-enabled state.
+- **Task routing:** `tasks/get|update|cancel` route from standard `Mcp-Name = taskId`, with Runner-prefixed task identity validated. `subscriptions/listen` taskIds are a separate blocker: current TypeScript SDK support for extension-owned `taskIds` is incomplete. Do not remove the existing route until P8 proves upstream support, deliberately selects a non-subscription/poll policy, or records one narrowly scoped extension adapter. No silent notification loss.
+- **MCP Events remain control-plane semantics:** move `events/list` and authenticated subscribe/unsubscribe behind the Control MCP/custom SDK request surface where supported, preserving hashed Access principal, auth expiry, webhook delivery and Runner event-state authority.
+- **Activity transport is preserved:** Thin Edge still carries request timing/SHA metadata, strips downstream `Set-Cookie`, records the Runner response receipt and streams long-lived subscription responses without buffering. Use `Mcp-Method` to classify subscription streams rather than generic body parsing where possible.
+- **Owner REST parity is classified and enforced:** maintain a manifest/gate classifying every Runner owner route as proxied, composed, internal or not-public. Current source is missing public Edge proxies for both `/components` and `/onboarding`; `/events` and `/activity/receipt` are intentional internal paths. A new Runner owner route may not ship without an explicit Edge classification/test.
+- **UI boundary:** internal UI MCP calls use `/r/<slug>` and must remain compatible; owner UI depends directly on Onboarding, Components, Projects, Capabilities, Activity, Execution, Network, Credentials, Learnings, Usage and Workers AI routes. Route cleanup must not merge these owner APIs into public MCP.
+- **Security boundary:** Access/JWKS verification happens before routing/forwarding; public client credentials/cookies never become Runner credentials. Edge forwards only Runner service credentials plus approved Origin/tracing/MCP routing headers and strips downstream cookies.
+- **Diagnostics/observability:** `manage_runners`, `get_logs`, tunnel health and Activity observability remain available. `diagnose_runner` must stop constructing hand-written MCP discovery bodies and use an official client/SDK protocol probe or another equally strong MCP-health check.
+- **Error authority:** Runner/`rmcp` owns Runner protocol validation/errors; Control MCP SDK owns Control protocol errors; Thin Router owns only routing/transport failures. Preserve an exact legacy error shape only when CONTRACT/product evidence requires it; do not keep generic JSON-RPC parsing solely to echo request IDs.
+- **Build/package impact:** official MCP SDK runtime dependency and lockfile, Cloudflare browser-target bundle, bundle size/compatibility, `xtask edge-build`, embedded Worker payload/digest, setup metadata/bindings and UI assets are all part of P8 verification.
+- **Existing tests migrate, not disappear:** façade-era `edge/tests/mcp-protocol.test.ts` assertions must be re-homed to Control MCP, Runner or router tests according to the new authority. Update xtask architecture/model-comprehension gates rather than weakening them.
+- **Mixed-version zero-downtime matrix:** prove old Edge→new Runner, new preview Edge→old Runner, and new Edge→new Runner in addition to baseline. Obsolete body rewrite/static MCP code is removed only after this matrix is green.
+- **Deployed/source skew remains a P9 gate:** current production UI/assets are not identical to source authority; P9 must prove the staged Worker + UI + Runner are one coherent candidate before P10.
+
 ### Phase 4 acceptance
 
 Auth matrix must prove:
@@ -723,6 +816,9 @@ Verify:
 - ACT-I2 UI behavior correct
 - auth/multi-host model correct
 
+- Thin Edge conformance correct: standard header routing, no duplicate hand-written Runner MCP semantics in Edge, one Control MCP authority for Edge-native tools, Runner/`rmcp` authoritative for Runner-bound MCP
+- Components/Tools owner routing correct, including `/components` GET/PUT
+
 ### 3. Full regression/acceptance matrices
 
 Run:
@@ -742,6 +838,9 @@ Before touching live installation:
 - verify artifacts/version/integrity
 - prevalidate rollback
 - verify startup and health in isolation where possible
+
+- exercise the candidate/preview with a real MCP client through bootstrap/control, `open_repository(runner=...)`, lease-bound `invoke` / `close_repository`, task/event paths and Components/Tools
+- statically verify Edge no longer hand-parses Runner JSON-RPC or carries a second manually maintained Runner public tool/schema authority
 
 ### 5. Minimal/atomic live cutover
 
@@ -778,8 +877,8 @@ Shrimp must contain these ten sequential top-level execution phases while retain
 5. **P5 — Activity Journal Durability & Recovery**
 6. **P6 — Live Activity Transport & UI Acceptance**
 7. **P7 — ConnectionProfile & Silent OAuth Refresh**
-8. **P8 — Multi-Origin / Multi-Runner Isolation & Cloudflare Separation**
-9. **P9 — Relocation & Integrated Conformance**
+8. **P8 — Thin Edge Routing + Multi-Origin / Multi-Runner Isolation**
+9. **P9 — Relocation, Thin-Edge Conformance & Integrated Acceptance**
 10. **P10 — Staged Migration & Atomic Live Cutover**
 
 Dependencies are strictly sequential P1 → P2 → P3 → P4 → P5 → P6 → P7 → P8 → P9 → P10 unless later verified evidence justifies an explicit dependency change.
@@ -788,4 +887,8 @@ Legacy mapping is authoritative as listed in `Complete scope mapping` above. If 
 
 # Next-turn rule
 
-At the start of each turn: perform lightweight D7 health/status onboarding, read the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop.
+At the start of each turn: perform lightweight D7 health/status onboarding, read this HANDOFF plus the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop. For the next chat specifically, resume the preserved P7 WIP; do not start P8 until P7 is closed.
+
+## Short new-chat starter
+
+`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن و فقط HANDOFF.md + Shrimp را authority بگیر. WIP فعلی P7 را در source authority بدون reset/clean ادامه بده، P7 را کامل و verify کن و قبل از P8 توقف کن.`

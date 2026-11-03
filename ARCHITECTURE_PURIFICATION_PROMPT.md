@@ -1,9 +1,9 @@
 # ARCHITECTURE_PURIFICATION_PROMPT.md
 
-> **HISTORICAL / SPECIALIZED REVIEW PROMPT — NOT THE CURRENT CODEX EXECUTION PROMPT.**
-> Do not use this file for the active SETUP1 implementation unless the owner explicitly asks for a new architecture-purification review.
-> Current execution authority is: `HANDOFF_CODEX_2026-10-27.md` + `VERIFICATION.md` section 23 + Codex Shrimp.
-> The current Shrimp plan is accepted/hardened implementation state; Codex must not replace it with the "proposal under review" behavior below during normal execution.
+> **HISTORICAL / SPECIALIZED REVIEW PROMPT — NOT CURRENT EXECUTION AUTHORITY.**
+> Use this file only when the owner explicitly asks for a new architecture-purification review.
+> Current execution authority is `HANDOFF.md` + live Shrimp, with `CONTRACT.json`/architecture/verification documents as durable supporting authorities.
+> Do not replace the active P7/P8 plan or current source state with the proposal-under-review workflow below during normal execution.
 
 Use this prompt together with:
 
