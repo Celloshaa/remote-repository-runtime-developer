@@ -196,7 +196,12 @@ async fn record_usage(
     let mut file = options.open(&temporary)?;
     file.write_all(&serde_json::to_vec_pretty(&usage)?)?;
     file.sync_all()?;
+    drop(file);
+    #[cfg(windows)]
+    crate::platform::replace_file(&temporary, &config.join(USAGE_FILE))?;
+    #[cfg(not(windows))]
     fs::rename(&temporary, config.join(USAGE_FILE))?;
+    #[cfg(unix)]
     fs::File::open(config)?.sync_all()?;
     Ok(())
 }
@@ -1093,7 +1098,7 @@ mod tests {
             let (client, calls, handle) = peer(replies);
             let request = json!({"queries":["find screenshot capability"]});
             let result = client.embed(&settings(true), &request, 1).await;
-            assert_eq!(result.is_ok(), backup);
+            assert_eq!(result.is_ok(), backup, "status={status} code={code}");
             handle.join().unwrap();
             let calls = calls.lock().unwrap();
             assert_eq!(calls.len(), if backup { 2 } else { 1 });

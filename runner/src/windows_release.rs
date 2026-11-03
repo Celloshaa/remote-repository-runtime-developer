@@ -374,7 +374,9 @@ pub(crate) fn native_stdio(
     let mut resolved = vec![entry.to_string_lossy().into_owned()];
     if server == "browser" {
         let browser = activation_resource(&activation, "chrome")?;
-        let profile = config_dir.join("browser").join("chrome-profile");
+        let profile = crate::resource_resolver::Resolver::new(config_dir)
+            .browser_profile()?
+            .path;
         std::fs::create_dir_all(&profile).with_context(|| {
             format!(
                 "cannot create Developer Browser profile {}",

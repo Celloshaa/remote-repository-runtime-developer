@@ -150,6 +150,14 @@ pub fn snapshot(config_dir: &Path, project: &str, selected: Option<&str>) -> Res
     )
 }
 
+fn incomplete_json(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<serde_json::Error>()
+            .is_some_and(serde_json::Error::is_eof)
+    })
+}
+
 fn existing_ancestor(path: &Path) -> Result<&Path> {
     let mut path = path;
     while !path.is_dir() {
@@ -178,9 +186,20 @@ pub async fn observe(
         } else {
             None
         };
-        let value = snapshot(config_dir, project, selected)?;
-        if value["revision"].as_str() != Some(after) {
-            return Ok(value);
+        match snapshot(config_dir, project, selected) {
+            Ok(value) => {
+                if value["revision"].as_str() != Some(after) {
+                    return Ok(value);
+                }
+            }
+            Err(error) if incomplete_json(&error) => {
+                // Direct provider writes may publish a directory change before the original
+                // descriptor is closed. Because watchers were registered before this read,
+                // an EOF/incomplete JSON error is transient: keep those watchers and wait for
+                // the next write/close-related directory event instead of exposing a
+                // half-written Shrimp document. Other parse/schema errors still fail closed.
+            }
+            Err(error) => return Err(error),
         }
         tokio::select! {
             _ = cancellation.cancelled() => bail!("Plan observation cancelled"),

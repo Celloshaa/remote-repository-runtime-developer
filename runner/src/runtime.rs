@@ -2324,7 +2324,7 @@ for line in sys.stdin:
             .unwrap();
         let managed_description = managed.description.as_deref().unwrap_or_default();
         assert!(managed_description.contains("broad validation/test"));
-        assert!(managed_description.contains("inspect the existing operation"));
+        assert!(managed_description.contains("keep observing the same exact job_id"));
         assert!(managed_description.contains("duplicate job"));
 
         let instructions = crate::core::server_instructions();

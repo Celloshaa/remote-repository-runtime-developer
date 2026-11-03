@@ -50,7 +50,7 @@ function request(
   });
 }
 
-test('contract exposes a public Runner-header projection without mutating Runner-local schemas', () => {
+test('contract exposes SDK-valid top-level public Runner-header projections without mutating Runner-local schemas', () => {
   const publicOpen = PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
   const edgeOpen = EDGE_PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
   assert.deepEqual(publicOpen.inputSchema.required, ['repository']);
@@ -63,6 +63,18 @@ test('contract exposes a public Runner-header projection without mutating Runner
     (publicOpen.inputSchema.properties.runner as { 'x-mcp-header'?: string })['x-mcp-header'],
     undefined,
   );
+
+  for (const name of ['manage_projects', 'manage_workspaces'] as const) {
+    const tool = EDGE_PUBLIC_TOOLS.find(candidate => candidate.name === name)!;
+    const schema = tool.inputSchema as {
+      properties?: { runner?: { 'x-mcp-header'?: string } };
+      required?: string[];
+      oneOf?: Array<{ properties?: { runner?: { 'x-mcp-header'?: string } } }>;
+    };
+    assert.equal(schema.properties?.runner?.['x-mcp-header'], 'Runner');
+    assert.ok(schema.required?.includes('runner'));
+    assert.ok(schema.oneOf?.every(branch => branch.properties?.runner?.['x-mcp-header'] === undefined));
+  }
 });
 
 test('Thin Router forwards public pre-lease Runner calls byte-for-byte from Mcp-Param-Runner', async () => {

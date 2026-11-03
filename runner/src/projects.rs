@@ -823,6 +823,8 @@ pub fn promote_ephemeral_workspace(
     project_name: &str,
 ) -> Result<RepositorySnapshot, ProjectFailure> {
     crate::workspace::validate_id(workspace_id)?;
+    let resolved_workspace = crate::workspace::ephemeral(config_dir, workspace_id)
+        .map_err(|error| invalid(error.to_string()))?;
     let mut config = RuntimeConfig::load(config_dir)?;
     if config.projects.contains_key(project_name) {
         return Err(invalid(format!("project {project_name:?} already exists")));
@@ -832,10 +834,10 @@ pub fn promote_ephemeral_workspace(
         .get(workspace_id)
         .cloned()
         .ok_or_else(|| invalid("ephemeral workspace is not registered"))?;
-    if ephemeral.archived {
-        return Err(invalid("archived ephemeral workspace cannot be promoted"));
-    }
-    let repository = one_repository(config_dir, std::slice::from_ref(&ephemeral.root))?;
+    let repository = one_repository(
+        config_dir,
+        &[resolved_workspace.root.to_string_lossy().into_owned()],
+    )?;
     ensure_unique_registration(&config, project_name, &repository)?;
 
     config.projects.insert(

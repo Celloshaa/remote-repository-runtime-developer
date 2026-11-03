@@ -63,7 +63,7 @@ public sealed record DesktopConfiguration(
             startup.RequireFile("core.runner"),
             startup.RequireFile("core.setup"),
             startup.RequireDirectory("desktop.static"),
-            startup.RequireStateDirectory("browser.profile"),
+            startup.RequireStateDirectory("desktop.webview-profile"),
             startup.RequireFile("desktop.webview2-bootstrapper"));
     }
 

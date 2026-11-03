@@ -21,13 +21,14 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
-const USAGE: &str = "usage: repository-setup <desktop-bootstrap --config-dir <dir> --install-root <dir>|desktop-onboarding --config-dir <dir>>";
+const USAGE: &str = "usage: repository-setup <desktop-bootstrap --config-dir <dir> --install-root <dir> [--jobs-root <dir>] [--temp-root <dir>] [--workspaces-root <dir>] [--browser-profile-root <dir>] [--webview-profile-root <dir>]|desktop-onboarding --config-dir <dir>>";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
     DesktopBootstrap {
         config_dir: PathBuf,
         install_root: PathBuf,
+        relocation: desktop_bootstrap::RelocationRoots,
     },
     DesktopOnboarding {
         config_dir: PathBuf,
@@ -50,12 +51,25 @@ where
                 bail!(USAGE);
             }
             let install_root = arguments.next().map(PathBuf::from).context(USAGE)?;
-            if arguments.next().is_some() {
-                bail!(USAGE);
+            let mut relocation = desktop_bootstrap::RelocationRoots::default();
+            while let Some(flag) = arguments.next() {
+                let value = arguments.next().map(PathBuf::from).context(USAGE)?;
+                let slot = match flag.as_str() {
+                    "--jobs-root" => &mut relocation.jobs,
+                    "--temp-root" => &mut relocation.temp,
+                    "--workspaces-root" => &mut relocation.workspaces,
+                    "--browser-profile-root" => &mut relocation.browser_profile,
+                    "--webview-profile-root" => &mut relocation.webview_profile,
+                    _ => bail!(USAGE),
+                };
+                if slot.replace(value).is_some() {
+                    bail!("duplicate relocation root option {flag}");
+                }
             }
             Ok(Action::DesktopBootstrap {
                 config_dir,
                 install_root,
+                relocation,
             })
         }
         "desktop-onboarding" => {
@@ -85,7 +99,8 @@ fn main() {
         Action::DesktopBootstrap {
             config_dir,
             install_root,
-        } => desktop_bootstrap::run(&config_dir, &install_root),
+            relocation,
+        } => desktop_bootstrap::run(&config_dir, &install_root, &relocation),
         Action::DesktopOnboarding { config_dir } => {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -120,6 +135,29 @@ mod tests {
             ])
             .unwrap(),
             Action::DesktopBootstrap { .. }
+        ));
+        assert!(matches!(
+            arguments_from([
+                "desktop-bootstrap".into(),
+                "--config-dir".into(),
+                "C:\\state".into(),
+                "--install-root".into(),
+                "C:\\Developer".into(),
+                "--jobs-root".into(),
+                "D:\\jobs".into(),
+                "--temp-root".into(),
+                "E:\\temp".into(),
+                "--browser-profile-root".into(),
+                "F:\\browser-profile".into(),
+                "--webview-profile-root".into(),
+                "G:\\webview-profile".into(),
+            ])
+            .unwrap(),
+            Action::DesktopBootstrap { relocation, .. }
+                if relocation.jobs == Some(PathBuf::from("D:\\jobs"))
+                    && relocation.temp == Some(PathBuf::from("E:\\temp"))
+                    && relocation.browser_profile == Some(PathBuf::from("F:\\browser-profile"))
+                    && relocation.webview_profile == Some(PathBuf::from("G:\\webview-profile"))
         ));
         assert!(matches!(
             arguments_from([

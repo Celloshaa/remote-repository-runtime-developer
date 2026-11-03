@@ -125,10 +125,10 @@ fn repository_text(repository: &Path) -> String {
     repository.to_string_lossy().into_owned()
 }
 
-fn host_root(config_dir: &Path) -> PathBuf {
-    crate::resource_resolver::Resolver::new(config_dir)
-        .jobs_state()
-        .path
+fn host_root(config_dir: &Path) -> Result<PathBuf> {
+    Ok(crate::resource_resolver::Resolver::new(config_dir)
+        .jobs_state()?
+        .path)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -206,7 +206,7 @@ fn repository_state_dir(config_dir: &Path, repository: &Path) -> Result<PathBuf>
         bail!("managed execution repository path is not canonical");
     }
     let digest = crate::workspace::state_key(config_dir, &canonical)?;
-    Ok(host_root(config_dir).join(digest))
+    Ok(host_root(config_dir)?.join(digest))
 }
 
 fn valid_job_id(job_id: &str) -> bool {
@@ -1324,6 +1324,7 @@ mod tests {
             first_state.starts_with(
                 crate::resource_resolver::Resolver::new(&config_dir)
                     .jobs_state()
+                    .unwrap()
                     .path
             )
         );
@@ -1331,6 +1332,7 @@ mod tests {
             second_state.starts_with(
                 crate::resource_resolver::Resolver::new(&config_dir)
                     .jobs_state()
+                    .unwrap()
                     .path
             )
         );

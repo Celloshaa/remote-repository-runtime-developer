@@ -713,40 +713,7 @@ fn tool_error_schema(contract: &Value) -> Result<Value> {
     }))
 }
 
-fn project_public_runner_header(schema: &mut Value) -> Result<()> {
-    let Value::Object(object) = schema else {
-        return Ok(());
-    };
-
-    for keyword in ["oneOf", "anyOf", "allOf"] {
-        if let Some(Value::Array(branches)) = object.get_mut(keyword) {
-            for branch in branches {
-                project_public_runner_header(branch)?;
-            }
-        }
-    }
-    if let Some(items) = object.get_mut("items") {
-        project_public_runner_header(items)?;
-    }
-
-    let has_runner = object
-        .get("properties")
-        .and_then(Value::as_object)
-        .is_some_and(|properties| properties.contains_key("runner"));
-    if !has_runner {
-        return Ok(());
-    }
-
-    let properties = object
-        .get_mut("properties")
-        .and_then(Value::as_object_mut)
-        .context("public Runner projection properties must be an object")?;
-    let runner = properties
-        .get_mut("runner")
-        .and_then(Value::as_object_mut)
-        .context("public Runner projection runner property must be an object")?;
-    runner.insert("x-mcp-header".into(), Value::String("Runner".into()));
-
+fn require_runner(object: &mut Map<String, Value>) -> Result<()> {
     let required = object
         .entry("required")
         .or_insert_with(|| Value::Array(Vec::new()))
@@ -758,6 +725,63 @@ fn project_public_runner_header(schema: &mut Value) -> Result<()> {
     {
         required.push(Value::String("runner".into()));
     }
+    Ok(())
+}
+
+fn direct_runner_schema(object: &Map<String, Value>) -> Option<Value> {
+    object
+        .get("properties")
+        .and_then(Value::as_object)
+        .and_then(|properties| properties.get("runner"))
+        .cloned()
+}
+
+fn project_public_runner_header(schema: &mut Value) -> Result<()> {
+    let Value::Object(object) = schema else {
+        bail!("public Runner projection root must be an object");
+    };
+
+    let mut runner_schema = direct_runner_schema(object);
+    if runner_schema.is_none() {
+        for keyword in ["oneOf", "anyOf", "allOf"] {
+            let Some(Value::Array(branches)) = object.get_mut(keyword) else {
+                continue;
+            };
+            for branch in branches {
+                let Value::Object(branch_object) = branch else {
+                    continue;
+                };
+                let Some(candidate) = direct_runner_schema(branch_object) else {
+                    continue;
+                };
+                if let Some(existing) = runner_schema.as_ref() {
+                    if existing != &candidate {
+                        bail!("public Runner projection branches disagree on runner schema");
+                    }
+                } else {
+                    runner_schema = Some(candidate);
+                }
+                require_runner(branch_object)?;
+            }
+        }
+    }
+
+    let mut runner_schema = runner_schema.context(
+        "publicRunnerHeader tool schema has no directly branch-reachable runner property",
+    )?;
+    let runner = runner_schema
+        .as_object_mut()
+        .context("public Runner projection runner property must be an object")?;
+    runner.remove("x-mcp-header");
+    runner.insert("x-mcp-header".into(), Value::String("Runner".into()));
+
+    let properties = object
+        .entry("properties")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .context("public Runner projection root properties must be an object")?;
+    properties.insert("runner".into(), runner_schema);
+    require_runner(object)?;
     Ok(())
 }
 

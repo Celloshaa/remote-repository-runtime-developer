@@ -17,6 +17,14 @@ const STARTUP_SCHEMA: u32 = 1;
 const STATE_VERSION: u32 = 2;
 const STARTUP_FILE: &str = "startup.json";
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RelocationRoots {
+    pub(crate) jobs: Option<PathBuf>,
+    pub(crate) temp: Option<PathBuf>,
+    pub(crate) workspaces: Option<PathBuf>,
+    pub(crate) browser_profile: Option<PathBuf>,
+    pub(crate) webview_profile: Option<PathBuf>,
+}
 #[derive(Debug, Deserialize)]
 struct Channel {
     slug: String,
@@ -152,9 +160,17 @@ fn read_or_create_install(config_dir: &Path, channel: &Channel) -> Result<()> {
     fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
 }
 
+fn state_root(configured: Option<&PathBuf>, default: PathBuf, label: &str) -> Result<PathBuf> {
+    match configured {
+        Some(path) => require_absolute(path, label),
+        None => Ok(default),
+    }
+}
+
 fn resource_map(
     config_dir: &Path,
     install_root: &Path,
+    relocation: &RelocationRoots,
 ) -> Result<BTreeMap<String, StartupResource>> {
     let release = crate::embedded::RELEASE;
     let mut resources = BTreeMap::new();
@@ -188,14 +204,58 @@ fn resource_map(
             directory_resource(install_root.join("skills").join(alias), Some(release))?,
         );
     }
-    resources.insert(
-        "browser.profile".to_string(),
-        state_directory_resource(config_dir.join("desktop").join("webview2"))?,
-    );
+    for (id, path) in [
+        (
+            "state.jobs",
+            state_root(
+                relocation.jobs.as_ref(),
+                config_dir.join("jobs"),
+                "Developer jobs root",
+            )?,
+        ),
+        (
+            "state.temp",
+            state_root(
+                relocation.temp.as_ref(),
+                config_dir.join("temp"),
+                "Developer temp root",
+            )?,
+        ),
+        (
+            "state.workspaces",
+            state_root(
+                relocation.workspaces.as_ref(),
+                config_dir.join("workspaces"),
+                "Developer workspaces root",
+            )?,
+        ),
+        (
+            "browser.profile",
+            state_root(
+                relocation.browser_profile.as_ref(),
+                config_dir.join("browser").join("chrome-profile"),
+                "Developer automation browser profile root",
+            )?,
+        ),
+        (
+            "desktop.webview-profile",
+            state_root(
+                relocation.webview_profile.as_ref(),
+                config_dir.join("desktop").join("webview2"),
+                "Developer WebView2 profile root",
+            )?,
+        ),
+    ] {
+        resources.insert(id.to_string(), state_directory_resource(path)?);
+    }
     Ok(resources)
 }
 
-pub(crate) fn run(config_dir: &Path, install_root: &Path) -> Result<()> {
+pub(crate) fn run(
+    config_dir: &Path,
+    install_root: &Path,
+    relocation: &RelocationRoots,
+) -> Result<()> {
     let config_dir = require_absolute(config_dir, "Developer config directory")?;
     let install_root = require_absolute(install_root, "Developer install root")?;
     if !install_root.is_dir() {
@@ -222,7 +282,7 @@ pub(crate) fn run(config_dir: &Path, install_root: &Path) -> Result<()> {
     let registry = StartupRegistry {
         schema: STARTUP_SCHEMA,
         release: crate::embedded::RELEASE.to_string(),
-        resources: resource_map(&config_dir, &install_root)?,
+        resources: resource_map(&config_dir, &install_root, relocation)?,
     };
     let path = config_dir.join(STARTUP_FILE);
     let mut text = serde_json::to_string_pretty(&registry)?;
@@ -269,7 +329,7 @@ mod tests {
     #[test]
     fn bootstrap_persists_absolute_resource_authority_and_instance_state() {
         let (install, config) = fixture();
-        run(&config, &install).unwrap();
+        run(&config, &install, &RelocationRoots::default()).unwrap();
 
         let startup: Value =
             serde_json::from_slice(&fs::read(config.join("startup.json")).unwrap()).unwrap();
@@ -284,6 +344,14 @@ mod tests {
         );
         assert_eq!(
             startup["resources"]["browser.profile"]["path"],
+            config
+                .join("browser")
+                .join("chrome-profile")
+                .to_string_lossy()
+                .as_ref()
+        );
+        assert_eq!(
+            startup["resources"]["desktop.webview-profile"]["path"],
             config
                 .join("desktop")
                 .join("webview2")
@@ -317,7 +385,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&config, &install).unwrap();
+        run(&config, &install, &RelocationRoots::default()).unwrap();
 
         let value: Value =
             serde_json::from_slice(&fs::read(config.join("install.json")).unwrap()).unwrap();
@@ -327,5 +395,45 @@ mod tests {
         assert_eq!(value["release"], crate::embedded::RELEASE);
 
         fs::remove_dir_all(install.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn bootstrap_records_independently_relocated_state_resources() {
+        let (install, config) = fixture();
+        let root = install.parent().unwrap();
+        let jobs = root.join("relocated-jobs");
+        let temp = root.join("relocated-temp");
+        let workspaces = root.join("relocated-workspaces");
+        let browser = root.join("relocated-browser-profile");
+        let webview = root.join("relocated-webview-profile");
+        run(
+            &config,
+            &install,
+            &RelocationRoots {
+                jobs: Some(jobs.clone()),
+                temp: Some(temp.clone()),
+                workspaces: Some(workspaces.clone()),
+                browser_profile: Some(browser.clone()),
+                webview_profile: Some(webview.clone()),
+            },
+        )
+        .unwrap();
+        let startup: Value =
+            serde_json::from_slice(&fs::read(config.join("startup.json")).unwrap()).unwrap();
+        for (id, expected) in [
+            ("state.jobs", jobs),
+            ("state.temp", temp),
+            ("state.workspaces", workspaces),
+            ("browser.profile", browser),
+            ("desktop.webview-profile", webview),
+        ] {
+            assert_eq!(
+                startup["resources"][id]["path"],
+                expected.to_string_lossy().as_ref()
+            );
+            assert_eq!(startup["resources"][id]["kind"], "state-directory");
+            assert!(expected.is_dir());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }

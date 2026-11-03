@@ -1698,8 +1698,10 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
             .push("invoke Contract no longer guarantees exact native/child result fidelity".into());
     }
 
-    if !host_job.contains("fn state_dir(repository: &Path, job_id: &str)")
-        || !host_job.contains("pub fn statuses(repository: &Path)")
+    if !host_job.contains("fn state_dir(config_dir: &Path, repository: &Path, job_id: &str)")
+        || !host_job.contains("pub fn statuses(config_dir: &Path, repository: &Path)")
+        || !host_job.contains("resource_resolver::Resolver::new(config_dir)")
+        || !host_job.contains(".jobs_state()?")
         || host_job.contains("AlreadyRunning")
         || native.contains("VecDeque")
         || native.contains("ManageExecutionInput::Wait")
@@ -2157,7 +2159,7 @@ pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
     {
         bail!("release-owned engineering resources are incomplete");
     }
-    let evidence = read(root, "EVIDENCE.md")?;
+    let evidence = read(root, "EVIDENCE.md")?.replace("\r\n", "\n");
     let mut found = false;
     for section in evidence.split("```engineering-evidence\n").skip(1) {
         found = true;

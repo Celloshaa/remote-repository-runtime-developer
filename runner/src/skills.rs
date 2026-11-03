@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 const ORIGIN: &str = ".developer-origin.json";
+const CURRENT: &str = ".developer-current.json";
 const SYSTEM: &[&str] = &["engineering-workflow"];
 const CORE: &[&str] = &[
     "engineering-workflow",
@@ -25,6 +26,60 @@ fn name(value: &str) -> Result<()> {
         bail!("invalid capability name");
     }
     Ok(())
+}
+
+fn managed_alias_package(config_dir: &Path, alias: &str) -> Result<Option<PathBuf>> {
+    let current = config_dir.join(SKILLS_DIR).join(alias);
+    let metadata = match fs::symlink_metadata(&current) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink() {
+        let package =
+            fs::canonicalize(&current).context("installed imported Skill alias is unavailable")?;
+        return Ok(package.join(ORIGIN).is_file().then_some(package));
+    }
+    if !metadata.is_dir() {
+        return Ok(None);
+    }
+    let pointer = current.join(CURRENT);
+    if !pointer.is_file() {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_slice(&fs::read(&pointer)?)
+        .context("Developer Skill activation pointer is invalid")?;
+    let digest = value
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        .context("Developer Skill activation pointer has an invalid package digest")?;
+    let package_parent = config_dir.join("skill-packages").join(alias);
+    let package = package_parent.join(digest);
+    let canonical =
+        fs::canonicalize(&package).context("Developer Skill activation package is unavailable")?;
+    let canonical_parent = fs::canonicalize(&package_parent)
+        .context("Developer Skill package authority is unavailable")?;
+    if !canonical.starts_with(&canonical_parent) || !canonical.join(ORIGIN).is_file() {
+        bail!(
+            "Developer Skill activation pointer does not resolve to an imported immutable package"
+        );
+    }
+    Ok(Some(canonical))
+}
+
+pub(crate) fn active_root(config_dir: &Path, alias: &str) -> Result<PathBuf> {
+    name(alias)?;
+    if let Some(package) = managed_alias_package(config_dir, alias)? {
+        return Ok(package);
+    }
+    fs::canonicalize(config_dir.join(SKILLS_DIR).join(alias))
+        .context("configured capability is unavailable")
 }
 fn required<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str> {
     args.get(key)
@@ -63,13 +118,7 @@ pub fn snapshot(config_dir: &Path, enabled: &[String]) -> Result<BTreeMap<String
     let snapshot: BTreeMap<String, PathBuf> = enabled
         .iter()
         .filter(|name| name.as_str() != "engineering-workflow")
-        .map(|name| {
-            Ok((
-                name.clone(),
-                fs::canonicalize(config_dir.join(SKILLS_DIR).join(name))
-                    .context("configured capability is unavailable")?,
-            ))
-        })
+        .map(|name| Ok((name.clone(), active_root(config_dir, name)?)))
         .collect::<Result<_>>()?;
     for root in snapshot.values() {
         dependencies(root, &snapshot)?;
@@ -156,7 +205,7 @@ fn closure(config_dir: &Path, aliases: &[String]) -> Result<Vec<String>> {
 pub(crate) fn lifecycle_class(
     config_dir: &Path,
     alias: &str,
-    package: Option<&PathBuf>,
+    _package: Option<&PathBuf>,
 ) -> &'static str {
     if SYSTEM.contains(&alias) {
         return "system";
@@ -164,10 +213,10 @@ pub(crate) fn lifecycle_class(
     if CORE.contains(&alias) {
         return "core";
     }
-    let current = config_dir.join(SKILLS_DIR).join(alias);
-    let developer_managed = fs::symlink_metadata(current)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
-        && package.is_some_and(|path| path.join(ORIGIN).is_file());
+    let developer_managed = managed_alias_package(config_dir, alias)
+        .ok()
+        .flatten()
+        .is_some_and(|path| path.join(ORIGIN).is_file());
     if developer_managed {
         "imported"
     } else {
@@ -397,11 +446,11 @@ fn snapshot_paths(config_dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
     if let Some(entries) = entries {
         for entry in entries {
             let path = entry?.path();
-            if path.join("SKILL.md").is_file() {
-                installed.insert(
-                    path.file_name().unwrap().to_string_lossy().into_owned(),
-                    fs::canonicalize(path)?,
-                );
+            let alias = path.file_name().unwrap().to_string_lossy().into_owned();
+            if let Some(package) = managed_alias_package(config_dir, &alias)? {
+                installed.insert(alias, package);
+            } else if path.join("SKILL.md").is_file() {
+                installed.insert(alias, fs::canonicalize(path)?);
             }
         }
     }
@@ -504,29 +553,20 @@ fn import_with_mode(
     let destination = config_dir.join("skill-packages").join(alias).join(&hash);
     let current = config_dir.join(SKILLS_DIR).join(alias);
     let current_metadata = fs::symlink_metadata(&current).ok();
-    if current_metadata
-        .as_ref()
-        .is_some_and(|metadata| !metadata.file_type().is_symlink())
-    {
+    let current_package = managed_alias_package(config_dir, alias)?;
+    if current_metadata.is_some() && current_package.is_none() {
         bail!("existing unmanaged capability is preserved; install under a new name");
     }
     match mode {
-        ImportMode::Install if current_metadata.is_some() => {
+        ImportMode::Install if current_package.is_some() => {
             bail!("skill is already installed; use update")
         }
-        ImportMode::Update if current_metadata.is_none() => {
+        ImportMode::Update if current_package.is_none() => {
             bail!("skill is not installed; use install")
         }
         _ => {}
     }
-    if current_metadata.is_some() {
-        let previous_package =
-            fs::canonicalize(&current).context("installed imported Skill alias is unavailable")?;
-        if !previous_package.join(ORIGIN).is_file() {
-            bail!(
-                "existing unmanaged capability is preserved; only Developer-imported skills can be updated"
-            );
-        }
+    if let Some(previous_package) = current_package.as_ref() {
         let previous: Value = serde_json::from_slice(&fs::read(previous_package.join(ORIGIN))?)?;
         if previous.get("source_url").and_then(Value::as_str) != Some(source_url) {
             bail!(
@@ -560,10 +600,28 @@ fn import_with_mode(
         fs::rename(link, current)?;
         Ok(origin)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        if current_metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.file_type().is_symlink())
+        {
+            fs::remove_file(&current)?;
+        }
+        fs::create_dir_all(&current)?;
+        let pointer = current.join(CURRENT);
+        let temporary = current.join(format!(".current-{}.tmp", uuid::Uuid::new_v4()));
+        fs::write(
+            &temporary,
+            serde_json::to_vec_pretty(&json!({"sha256": hash}))?,
+        )?;
+        crate::platform::replace_file(&temporary, &pointer)?;
+        Ok(origin)
+    }
+    #[cfg(all(not(unix), not(windows)))]
     {
         let _ = current;
-        bail!("capability imports require the supported WSL/Linux Runner filesystem")
+        bail!("capability imports are unsupported on this platform")
     }
 }
 
@@ -662,19 +720,14 @@ fn uninstall(config_dir: &Path, alias: &str) -> Result<Value> {
         bail!("release-owned core skills cannot be uninstalled");
     }
     let current = config_dir.join(SKILLS_DIR).join(alias);
-    let metadata = fs::symlink_metadata(&current).context("skill is not installed")?;
-    if !metadata.file_type().is_symlink() {
-        bail!(
-            "existing unmanaged capability is preserved; only Developer-imported skills can be uninstalled"
-        );
-    }
-    let installed = snapshot_paths(config_dir)?;
-    let package = installed.get(alias).context("skill is not installed")?;
+    let package = managed_alias_package(config_dir, alias)?
+        .context("existing unmanaged capability is preserved; only Developer-imported skills can be uninstalled")?;
     if !package.join(ORIGIN).is_file() {
         bail!(
             "existing unmanaged capability is preserved; only Developer-imported skills can be uninstalled"
         );
     }
+    let installed = snapshot_paths(config_dir)?;
 
     let config = RuntimeConfig::load(config_dir)?;
     let enabled = config
@@ -724,7 +777,13 @@ fn uninstall(config_dir: &Path, alias: &str) -> Result<Value> {
     }
     // Configuration + alias removal are now durably committed. Cleanup is
     // best-effort and must not turn a committed uninstall into a false failure.
-    let _ = fs::remove_file(&staged);
+    if let Ok(metadata) = fs::symlink_metadata(&staged) {
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            let _ = fs::remove_dir_all(&staged);
+        } else {
+            let _ = fs::remove_file(&staged);
+        }
+    }
     Ok(json!({
         "changed": true,
         "membership_effect": "Skill uninstalled from Runner membership for future leases; immutable package history is retained and existing leases are unchanged"
@@ -1334,10 +1393,13 @@ mod tests {
         assert!(old_package.exists());
         assert_eq!(
             old_package,
-            config_dir
-                .join("skill-packages")
-                .join("solo")
-                .join(solo_origin["sha256"].as_str().unwrap())
+            fs::canonicalize(
+                config_dir
+                    .join("skill-packages")
+                    .join("solo")
+                    .join(solo_origin["sha256"].as_str().unwrap())
+            )
+            .unwrap()
         );
         assert!(
             read(&old_lease["solo"], "SKILL.md")

@@ -2,6 +2,90 @@
 
 Status: V20.6.0 WINDOWS/WSL BROWSER-CAPABLE RELEASE COMPLETE AND VERIFIED. This file records observations only; `CONTRACT.json`, `LIFECYCLE.md`, `ARCHITECTURE.md`, and `ARCHITECTURE_GOVERNANCE.md` remain authoritative. The release source and artifact identities below are frozen facts; later evidence-only commits are not release-source authority.
 
+
+## P9 relocation and Thin-Edge integrated acceptance — 2026-11-03
+
+P9 is source/candidate acceptance only. It does not claim deployment, live cutover, or production readiness; those remain P10-owned.
+
+```engineering-evidence
+{
+  "decision": "P9 closes relocation and Thin-Edge integrated conformance by making Developer-managed state/profile roots explicit Resolver-backed startup resources and publishing SDK-valid top-level Runner routing metadata while keeping Runner/rmcp the sole Runner-bound MCP authority.",
+  "requirements": [
+    {
+      "kind": "EXPLICIT_PRODUCT_REQUIREMENT",
+      "statement": "P9 must prove relocation, side-by-side candidate interoperability, rollback readiness, and leave the live D7/Runner/Cloudflare control plane unchanged; final cutover belongs only to P10.",
+      "evidence": "HANDOFF.md Scope Registry E and authoritative Shrimp P9 e409253f-41c5-4a8c-997e-6e13ccfa9fc4."
+    },
+    {
+      "kind": "SECURITY_OR_CORRECTNESS_INVARIANT",
+      "statement": "Developer-managed physical roots are deployment facts, not architectural contracts; jobs/temp/workspaces/browser/WebView and Runner resources must resolve through explicit startup/component authority without OS TEMP/AppData fallback.",
+      "evidence": "HANDOFF.md architecture lock plus runner/src/resource_resolver.rs and setup/src/desktop_bootstrap.rs relocation implementation and focused tests."
+    },
+    {
+      "kind": "STANDARD_REQUIREMENT",
+      "statement": "The public MCP catalog and routing metadata must be consumable by the pinned official MCP SDK while Runner-bound JSON-RPC semantics remain owned by Runner/rmcp and the Edge Thin Router routes only from standard mirrored headers.",
+      "evidence": "Pinned @modelcontextprotocol/client/server 2.4.0; real-client P9 candidate exposed nested x-mcp-header rejection; edge protocol regression verifies top-level projection and raw forwarding."
+    }
+  ],
+  "provider_reconnaissance": "Pinned official MCP SDK client/server 2.4.0 was exercised through Client + StreamableHTTPClientTransport. Real candidate discovery showed the SDK excludes tools when x-mcp-header is nested under oneOf, while top-level properties.runner is accepted. Windows Runner/Setup/Desktop artifacts and current Octofs component executable were exercised only in an isolated candidate; Cloudflare Access/JWKS and Runner origin were synthetic/local and live provider state was not mutated.",
+  "alternatives": [
+    {
+      "approach": "Keep jobs/temp/workspaces/browser paths synthesized from config_dir and rely on tests only.",
+      "tradeoff": "Smaller change but violates the explicit no-physical-path and independent-relocation contracts and leaves browser automation bypassing Resolver.",
+      "evidence": "P9 audit found host_job/workspace/browser path synthesis and HANDOFF requires independent relocation/restart."
+    },
+    {
+      "approach": "Keep x-mcp-header inside each oneOf branch for manage_projects/manage_workspaces.",
+      "tradeoff": "Preserves the earlier generator shape but the pinned official SDK excludes those tools from the usable catalog.",
+      "evidence": "Side-by-side official-client candidate failed before open_repository with SDK catalog exclusion; generator fix plus 41/41 Edge regression resolved it."
+    },
+    {
+      "approach": "Project one top-level Runner header property, retain branch validation without nested header annotations, and use explicit Resolver-backed startup resources for relocatable state/profile roots.",
+      "tradeoff": "Requires contract/codegen and bootstrap/resolver changes but keeps one routing authority, supports old startup compatibility, and satisfies real-client relocation acceptance.",
+      "evidence": "xtask/src/contract_codegen.rs, setup/src/desktop_bootstrap.rs, runner/src/resource_resolver.rs, windows_release.rs, DesktopConfiguration.cs and candidate job c8aaec81c39945dbb44029f3c4301f5b."
+    }
+  ],
+  "quality_attributes": [
+    "correctness",
+    "interoperability",
+    "relocatability",
+    "security boundary preservation",
+    "operability",
+    "backward compatibility",
+    "maintainability"
+  ],
+  "selection": "Use explicit startup-registry state resources for jobs/temp/workspaces/automation-browser/WebView profiles, preserve legacy explicit-config-dir compatibility only for old startup registries, route Browser through Resolver, generate one SDK-valid top-level public Runner header projection, and prove the result in an isolated side-by-side candidate before P10.",
+  "disconfirming_evidence": "P9 candidate uses synthetic local Access/JWKS and a copied non-secret Octofs executable, so it does not establish production Cloudflare deployment or final cutover readiness. The official SDK does not itself synthesize Mcp-Param-* headers from x-mcp-header; the host-side acceptance adapter mirrors standard routing headers. Successful synthetic missing-task routing proves Edge ownership routing, not successful lookup of a nonexistent task.",
+  "constraints": [
+    {
+      "subject": "Final live cutover",
+      "value": "Forbidden in P9; P10 only",
+      "provenance": "EXPLICIT_PRODUCT_REQUIREMENT",
+      "evidence": "HANDOFF.md Scope Registry E/F and Shrimp dependency P9 -> P10",
+      "necessity": "Prevents candidate verification from mutating or risking the live control plane before integrated acceptance closes."
+    },
+    {
+      "subject": "Developer-managed physical state roots",
+      "value": "Resolved from explicit startup/component authority, with no OS TEMP/AppData runtime fallback",
+      "provenance": "SECURITY_OR_CORRECTNESS_INVARIANT",
+      "evidence": "HANDOFF architecture lock; startup registry and Resolver implementation/tests",
+      "necessity": "Independent relocation must not silently redirect durable state or profiles to unrelated implicit locations."
+    },
+    {
+      "subject": "Public Runner routing metadata",
+      "value": "x-mcp-header Runner appears only on a top-level public input property; branch schemas keep validation but no nested header annotation",
+      "provenance": "STANDARD_REQUIREMENT",
+      "evidence": "Pinned MCP SDK 2.4.0 real-client behavior and edge/tests/mcp-protocol.test.ts regression",
+      "necessity": "Keeps the public catalog consumable by the official client while preserving Thin Router header routing."
+    }
+  ],
+  "claim": "source",
+  "verification": {
+    "source": "Focused P9 gate 105b2db978b04907acbc86a3beba9d21 exits 0 with contract sync, relocation/Plan/Windows Skill regressions, warning-free Runner/Setup/xtask Clippy and diff hygiene. Full authoritative cargo xtask check job 8b2f58d5dbcc419bbc8fbe0d50847d13 exits 0: architecture oracles and 18 model-comprehension golden cases pass, followed by Runner 233/233, Setup 18/18 and xtask 7/7 tests. A preceding parallel run exposed one nondeterministic Retrieval failover fixture failure; the exact failover test then passed once plus 12/12 repetitions and the complete full-suite rerun passed, so no production failover classification change was made. Current bundled Edge regression in job 48ee77825fc546c2aadd5b899a423553 passes 41/41 and UI production build passes before that job stops only because xtask had cleaned the ignored temporary candidate harness. Durable side-by-side candidate job c8aaec81c39945dbb44029f3c4301f5b exits 0 with tools/open/invoke/close/events/task routing/Components/UI/restart-after-repository-relocation all passing. Live D7 diagnosis remained HTTP 200 and tunnel healthy; no live mutation occurred."
+  }
+}
+```
+
 ## V20.6.0 Browser capability release evidence — 2026-10-01
 
 - Exact release source commit: `5e65548beb949a68b124c645ee5e41d78379251b`; exact release source tree: `8e3adb5632bc35abbf973fda7263c7b9980cb4b6`; Contract SHA-256: `5ecde520ff4c17775cd0772d9fc390614d0aa842a79ccb88dea0e109fb667430`.

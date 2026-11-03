@@ -383,7 +383,7 @@ impl RuntimeConfig {
 
 pub fn skill_file(config_dir: &Path, name: &str) -> Result<PathBuf> {
     validate_name("skill", name)?;
-    Ok(config_dir.join(SKILLS_DIR).join(name).join("SKILL.md"))
+    Ok(crate::skills::active_root(config_dir, name)?.join("SKILL.md"))
 }
 
 pub fn skill_description(config_dir: &Path, name: &str) -> Result<String> {
@@ -400,7 +400,7 @@ pub fn read_skill_resource(config_dir: &Path, requested: &str) -> Result<String>
     let mut parts = requested.split('/');
     let skill = parts.next().unwrap_or_default();
     validate_name("skill", skill)?;
-    let mut path = config_dir.join(SKILLS_DIR).join(skill);
+    let mut path = crate::skills::active_root(config_dir, skill)?;
     let remainder = parts.collect::<Vec<_>>();
     if remainder.is_empty() {
         path.push("SKILL.md");

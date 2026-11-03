@@ -80,6 +80,27 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn relocatable_state(&self, logical_id: &str, relative: &str) -> Result<ResolvedResource> {
+        let startup_path = self.config_dir.join("startup.json");
+        if !startup_path.is_file() {
+            return Ok(self.instance_path(logical_id, relative));
+        }
+        let registry = self.startup_registry()?;
+        let Some(record) = registry.resources.get(logical_id) else {
+            // Explicit compatibility with pre-relocation startup registries. New bootstrap output
+            // always records relocatable state resources; no OS/AppData/TEMP fallback is consulted.
+            let mut resource = self.instance_path(logical_id, relative);
+            resource.authority = "legacy-explicit-config-dir".to_string();
+            return Ok(resource);
+        };
+        if record.management != "developer" || record.kind != "state-directory" {
+            bail!(
+                "Developer relocatable resource {logical_id} must be a developer state-directory"
+            );
+        }
+        self.startup(logical_id)
+    }
+
     pub(crate) fn instance_state(&self) -> ResolvedResource {
         ResolvedResource {
             logical_id: "state.instance".to_string(),
@@ -91,20 +112,20 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    pub(crate) fn jobs_state(&self) -> ResolvedResource {
-        self.instance_path("state.jobs", "jobs")
+    pub(crate) fn jobs_state(&self) -> Result<ResolvedResource> {
+        self.relocatable_state("state.jobs", "jobs")
     }
 
-    pub(crate) fn workspaces_state(&self) -> ResolvedResource {
-        self.instance_path("state.workspaces", "workspaces")
+    pub(crate) fn workspaces_state(&self) -> Result<ResolvedResource> {
+        self.relocatable_state("state.workspaces", "workspaces")
     }
 
-    pub(crate) fn temp_state(&self) -> ResolvedResource {
-        self.instance_path("state.temp", "temp")
+    pub(crate) fn temp_state(&self) -> Result<ResolvedResource> {
+        self.relocatable_state("state.temp", "temp")
     }
 
-    pub(crate) fn browser_profile(&self) -> ResolvedResource {
-        self.instance_path("browser.profile", "desktop/webview2")
+    pub(crate) fn browser_profile(&self) -> Result<ResolvedResource> {
+        self.relocatable_state("browser.profile", "browser/chrome-profile")
     }
 
     pub(crate) fn component(
@@ -304,16 +325,16 @@ mod tests {
     fn instance_resources_are_independent_and_metadata_is_explicit() {
         let config = Path::new("D:/state/instance");
         let resolver = Resolver::new(config);
-        let jobs = resolver.jobs_state();
-        let temp = resolver.temp_state();
-        let browser = resolver.browser_profile();
+        let jobs = resolver.jobs_state().unwrap();
+        let temp = resolver.temp_state().unwrap();
+        let browser = resolver.browser_profile().unwrap();
 
         assert_eq!(jobs.logical_id, "state.jobs");
         assert_eq!(jobs.path, config.join("jobs"));
         assert_eq!(jobs.management, ResourceManagement::DeveloperManaged);
         assert_eq!(jobs.authority, "instance-layout");
         assert_eq!(temp.path, config.join("temp"));
-        assert_eq!(browser.path, config.join("desktop/webview2"));
+        assert_eq!(browser.path, config.join("browser/chrome-profile"));
         assert_ne!(jobs.path, temp.path);
         assert_ne!(jobs.path, browser.path);
     }
@@ -323,11 +344,69 @@ mod tests {
         let first = Resolver::new(Path::new("D:/DeveloperV7/State/instance-a"));
         let second = Resolver::new(Path::new("E:/DeveloperV7/State/instance-b"));
 
-        assert_ne!(first.jobs_state().path, second.jobs_state().path);
-        assert_ne!(first.temp_state().path, second.temp_state().path);
-        assert_ne!(first.browser_profile().path, second.browser_profile().path);
+        assert_ne!(
+            first.jobs_state().unwrap().path,
+            second.jobs_state().unwrap().path
+        );
+        assert_ne!(
+            first.temp_state().unwrap().path,
+            second.temp_state().unwrap().path
+        );
+        assert_ne!(
+            first.browser_profile().unwrap().path,
+            second.browser_profile().unwrap().path
+        );
     }
 
+    #[test]
+    fn startup_registry_can_relocate_state_resources_independently() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-state-relocation-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let config = root.join("instance");
+        fs::create_dir_all(&config).unwrap();
+        let jobs = root.join("jobs-anywhere");
+        let temp = root.join("temp-anywhere");
+        let workspaces = root.join("workspaces-anywhere");
+        let browser = root.join("browser-profile-anywhere");
+        for path in [&jobs, &temp, &workspaces, &browser] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let state = |path: &Path| {
+            serde_json::json!({
+                "management": "developer",
+                "kind": "state-directory",
+                "path": path,
+            })
+        };
+        fs::write(
+            config.join("startup.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": 1,
+                "release": crate::contract::RELEASE_VERSION,
+                "resources": {
+                    "state.jobs": state(&jobs),
+                    "state.temp": state(&temp),
+                    "state.workspaces": state(&workspaces),
+                    "browser.profile": state(&browser),
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let resolver = Resolver::new(&config);
+        for (resolved, expected) in [
+            (resolver.jobs_state().unwrap(), jobs),
+            (resolver.temp_state().unwrap(), temp),
+            (resolver.workspaces_state().unwrap(), workspaces),
+            (resolver.browser_profile().unwrap(), browser),
+        ] {
+            assert_eq!(resolved.path, expected);
+            assert_eq!(resolved.authority, "startup-registry");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn system_program_is_an_explicit_exception_not_a_developer_path() {
         let git = Resolver::system_program("system.git", "git");
@@ -416,6 +495,81 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("not absolute"), "{error}");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn component_resources_and_browser_profile_can_use_independent_roots() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-component-relocation-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let config = root.join("instance");
+        let first_root = root.join("component-a-root");
+        let second_root = root.join("component-b-root");
+        let profile_root = root.join("browser-profile-root");
+        fs::create_dir_all(config.join("components").join("active")).unwrap();
+        fs::create_dir_all(&first_root).unwrap();
+        fs::create_dir_all(&second_root).unwrap();
+        fs::create_dir_all(&profile_root).unwrap();
+        let first = first_root.join("first.exe");
+        let second = second_root.join("browser.exe");
+        fs::write(&first, b"component-a").unwrap();
+        fs::write(&second, b"browser-component").unwrap();
+        for (id, key, path) in [
+            ("component-a", "binary", &first),
+            ("browser-runtime", "browser", &second),
+        ] {
+            fs::write(
+                config
+                    .join("components")
+                    .join("active")
+                    .join(format!("{id}.json")),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "id": id,
+                    "version": "1.0.0",
+                    "management": "developer",
+                    "catalog_version": "7.0.0",
+                    "artifact_sha256": null,
+                    "installed_at": 1,
+                    "resources": { (key): path.to_string_lossy() }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        fs::write(
+            config.join("startup.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": 1,
+                "release": crate::contract::RELEASE_VERSION,
+                "resources": {
+                    "browser.profile": {
+                        "management": "developer",
+                        "kind": "state-directory",
+                        "path": profile_root,
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let resolver = Resolver::new(&config);
+        let a = resolver
+            .component("component.a.binary", "component-a", None, "binary")
+            .unwrap();
+        let browser = resolver
+            .component("browser.binary", "browser-runtime", None, "browser")
+            .unwrap();
+        let profile = resolver.browser_profile().unwrap();
+        assert_eq!(a.path, first);
+        assert_eq!(browser.path, second);
+        assert_eq!(profile.path, profile_root);
+        assert_ne!(a.path.parent(), browser.path.parent());
+        assert_ne!(browser.path.parent(), Some(profile.path.as_path()));
+        assert_eq!(a.authority, "component-receipt:component-a");
+        assert_eq!(browser.authority, "component-receipt:browser-runtime");
+        assert_eq!(profile.authority, "startup-registry");
         fs::remove_dir_all(root).unwrap();
     }
 }

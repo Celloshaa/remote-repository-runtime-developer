@@ -112,6 +112,38 @@ pub(crate) fn repository(config_dir: &Path, project: &str, root: &Path) -> Resul
     })
 }
 
+fn managed_ephemeral_root(config_dir: &Path, id: &str) -> Result<PathBuf> {
+    validate_id(id)?;
+    Ok(crate::resource_resolver::Resolver::new(config_dir)
+        .workspaces_state()?
+        .path
+        .join(id)
+        .join("root"))
+}
+
+fn resolve_ephemeral_root(
+    config_dir: &Path,
+    id: &str,
+    entry: &EphemeralWorkspaceConfig,
+) -> Result<PathBuf> {
+    let managed = managed_ephemeral_root(config_dir, id)?;
+    let candidate = if managed.is_dir() {
+        managed
+    } else {
+        PathBuf::from(&entry.root)
+    };
+    let root = fs::canonicalize(&candidate).with_context(|| {
+        format!(
+            "ephemeral workspace root {} is unavailable",
+            candidate.display()
+        )
+    })?;
+    if !root.is_dir() {
+        bail!("ephemeral workspace root is not a directory");
+    }
+    Ok(root)
+}
+
 pub(crate) fn ephemeral(config_dir: &Path, id: &str) -> Result<Workspace> {
     let (workspace, archived) = ephemeral_any(config_dir, id)?;
     if archived {
@@ -122,20 +154,31 @@ pub(crate) fn ephemeral(config_dir: &Path, id: &str) -> Result<Workspace> {
 
 pub(crate) fn ephemeral_any(config_dir: &Path, id: &str) -> Result<(Workspace, bool)> {
     validate_id(id)?;
-    let config = RuntimeConfig::load(config_dir)?;
+    let mut config = RuntimeConfig::load(config_dir)?;
     let entry = config
         .ephemeral_workspaces
         .get(id)
+        .cloned()
         .context("ephemeral workspace is not registered")?;
-    Ok((ephemeral_from_entry(id, entry)?, entry.archived))
+    let workspace = ephemeral_from_entry(config_dir, id, &entry)?;
+    let resolved = workspace.root.to_string_lossy().into_owned();
+    if resolved != entry.root {
+        config
+            .ephemeral_workspaces
+            .get_mut(id)
+            .expect("workspace entry was loaded above")
+            .root = resolved;
+        config.save(config_dir)?;
+    }
+    Ok((workspace, entry.archived))
 }
 
-fn ephemeral_from_entry(id: &str, entry: &EphemeralWorkspaceConfig) -> Result<Workspace> {
-    let root = fs::canonicalize(&entry.root)
-        .with_context(|| format!("ephemeral workspace root {} is unavailable", entry.root))?;
-    if !root.is_dir() {
-        bail!("ephemeral workspace root is not a directory");
-    }
+fn ephemeral_from_entry(
+    config_dir: &Path,
+    id: &str,
+    entry: &EphemeralWorkspaceConfig,
+) -> Result<Workspace> {
+    let root = resolve_ephemeral_root(config_dir, id, entry)?;
     Ok(Workspace {
         id: id.to_string(),
         kind: WorkspaceKind::Ephemeral,
@@ -154,7 +197,7 @@ pub(crate) fn create_ephemeral(config_dir: &Path, title: Option<&str>) -> Result
     let id = uuid::Uuid::new_v4().to_string();
     validate_id(&id)?;
     let base = crate::resource_resolver::Resolver::new(config_dir)
-        .workspaces_state()
+        .workspaces_state()?
         .path;
     fs::create_dir_all(&base)?;
     let root = base.join(&id).join("root");
@@ -182,11 +225,11 @@ pub(crate) fn create_ephemeral(config_dir: &Path, title: Option<&str>) -> Result
         let _ = fs::remove_dir_all(base.join(&id));
         return Err(error);
     }
-    ephemeral_from_entry(&id, &entry)
+    ephemeral_from_entry(config_dir, &id, &entry)
 }
 
 pub(crate) fn list(config_dir: &Path) -> Result<Vec<serde_json::Value>> {
-    let config = RuntimeConfig::load_or_default(config_dir)?;
+    let mut config = RuntimeConfig::load_or_default(config_dir)?;
     let mut workspaces = Vec::new();
     for (project, entry) in &config.projects {
         let id = repository_workspace_id(project, entry)?;
@@ -198,15 +241,38 @@ pub(crate) fn list(config_dir: &Path) -> Result<Vec<serde_json::Value>> {
             "archived": false,
         }));
     }
-    for (id, entry) in &config.ephemeral_workspaces {
-        validate_id(id)?;
+    let ids = config
+        .ephemeral_workspaces
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut changed = false;
+    for id in ids {
+        let entry = config
+            .ephemeral_workspaces
+            .get(&id)
+            .cloned()
+            .expect("workspace id came from this map");
+        let root = resolve_ephemeral_root(config_dir, &id, &entry)?;
+        let resolved = root.to_string_lossy().into_owned();
+        if resolved != entry.root {
+            config
+                .ephemeral_workspaces
+                .get_mut(&id)
+                .expect("workspace entry was loaded above")
+                .root = resolved.clone();
+            changed = true;
+        }
         workspaces.push(serde_json::json!({
             "workspace": id,
             "kind": "ephemeral",
             "title": entry.title,
-            "root": entry.root,
+            "root": resolved,
             "archived": entry.archived,
         }));
+    }
+    if changed {
+        config.save(config_dir)?;
     }
     workspaces.sort_by(|left, right| {
         left["workspace"]
@@ -233,12 +299,14 @@ pub(crate) fn delete(config_dir: &Path, id: &str) -> Result<()> {
     let mut config = RuntimeConfig::load(config_dir)?;
     let entry = config
         .ephemeral_workspaces
-        .remove(id)
+        .get(id)
+        .cloned()
         .context("ephemeral workspace is not registered")?;
+    let root = resolve_ephemeral_root(config_dir, id, &entry)?;
+    config.ephemeral_workspaces.remove(id);
     config.save(config_dir)?;
 
     let key = sha256_hex(id.as_bytes());
-    let root = PathBuf::from(&entry.root);
     if let Some(parent) = root.parent() {
         if parent.file_name().and_then(|name| name.to_str()) == Some(id) {
             let _ = fs::remove_dir_all(parent);
@@ -247,12 +315,10 @@ pub(crate) fn delete(config_dir: &Path, id: &str) -> Result<()> {
         }
     }
     let _ = fs::remove_dir_all(config_dir.join("activity").join(&key));
-    let _ = fs::remove_dir_all(
-        crate::resource_resolver::Resolver::new(config_dir)
-            .jobs_state()
-            .path
-            .join(&key),
-    );
+    let jobs_root = crate::resource_resolver::Resolver::new(config_dir)
+        .jobs_state()?
+        .path;
+    let _ = fs::remove_dir_all(jobs_root.join(&key));
     Ok(())
 }
 
@@ -390,6 +456,68 @@ mod tests {
     }
 
     #[test]
+    fn ephemeral_workspace_resumes_after_managed_root_relocation() {
+        let root = fixture();
+        let config_dir = root.join("config");
+        RuntimeConfig::default().save(&config_dir).unwrap();
+        let original = create_ephemeral(&config_dir, Some("relocated")).unwrap();
+        fs::write(original.root.join("resume-marker.txt"), b"survives-move").unwrap();
+
+        let old_workspace_base = crate::resource_resolver::Resolver::new(&config_dir)
+            .workspaces_state()
+            .unwrap()
+            .path;
+        let relocated_base = root.join("relocated-workspaces-root");
+        fs::create_dir_all(&relocated_base).unwrap();
+        fs::rename(
+            old_workspace_base.join(&original.id),
+            relocated_base.join(&original.id),
+        )
+        .unwrap();
+
+        let startup = serde_json::json!({
+            "schema": 1,
+            "release": crate::contract::RELEASE_VERSION,
+            "resources": {
+                "state.workspaces": {
+                    "management": "developer",
+                    "kind": "state-directory",
+                    "path": relocated_base,
+                }
+            }
+        });
+        fs::write(
+            config_dir.join("startup.json"),
+            serde_json::to_vec_pretty(&startup).unwrap(),
+        )
+        .unwrap();
+
+        let resumed = ephemeral(&config_dir, &original.id).unwrap();
+        assert_eq!(
+            fs::read(resumed.root.join("resume-marker.txt")).unwrap(),
+            b"survives-move"
+        );
+        assert!(
+            resumed
+                .root
+                .starts_with(fs::canonicalize(&relocated_base).unwrap())
+        );
+        let persisted = RuntimeConfig::load(&config_dir).unwrap();
+        assert_eq!(
+            PathBuf::from(&persisted.ephemeral_workspaces[&original.id].root),
+            resumed.root
+        );
+        let listed = list(&config_dir).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .find(|item| item["workspace"] == original.id)
+                .and_then(|item| item["root"].as_str()),
+            Some(resumed.root.to_string_lossy().as_ref())
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn ephemeral_creation_never_falls_back_to_a_registered_repository() {
         let root = fixture();
         let config_dir = root.join("config");
@@ -416,6 +544,7 @@ mod tests {
         let workspaces_root = fs::canonicalize(
             crate::resource_resolver::Resolver::new(&config_dir)
                 .workspaces_state()
+                .unwrap()
                 .path,
         )
         .unwrap();
