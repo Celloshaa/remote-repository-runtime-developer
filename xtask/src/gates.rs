@@ -1478,6 +1478,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
 
     let desktop_project = read(root, "desktop/Developer.Desktop/Developer.Desktop.csproj")?;
     let desktop_config = read(root, "desktop/Developer.Desktop/DesktopConfiguration.cs")?;
+    let desktop_resolver = read(root, "desktop/Developer.Desktop/StartupResourceResolver.cs")?;
     let desktop_window = read(root, "desktop/Developer.Desktop/MainWindow.xaml.cs")?;
     let desktop_program = read(root, "desktop/Developer.Desktop/Program.cs")?;
     let desktop_transport = read(root, "desktop/Developer.Desktop/LocalOwnerTransport.cs")?;
@@ -1497,21 +1498,27 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !desktop_project.contains("<WindowsPackageType>None</WindowsPackageType>")
         || !desktop_project.contains("ui\\dist\\**\\*")
         || !desktop_project.contains("<Platforms>x64;ARM64</Platforms>")
+        || !desktop_project.contains("<AssemblyName>Developer</AssemblyName>")
     {
         failures.push(
-            "Phase 11 Desktop must pin the verified stable Windows App SDK/WebView2 releases, remain unpackaged until Phase 12, package shared UI content, and target x64/ARM64".into(),
+            "Desktop must pin the verified Windows App SDK/WebView2 releases, package shared UI content, target x64/ARM64, and expose Developer.exe as the sole public executable".into(),
         );
     }
 
-    if !desktop_config.contains("desktop\", \"webview2")
+    if !desktop_config.contains("StartupResourceResolver.Load")
+        || !desktop_config.contains("Package.Current.Id.Name")
         || !desktop_config.contains("TryValidateLoopbackListen")
-        || !desktop_config.contains("DEVELOPER_CONFIG_DIR")
+        || desktop_config.contains("DEVELOPER_CONFIG_DIR")
+        || desktop_config.contains("LocalApplicationData")
+        || desktop_config.contains("AppContext.BaseDirectory")
+        || !desktop_resolver.contains("SHA256.HashData")
+        || !desktop_resolver.contains("Path.IsPathFullyQualified")
         || !desktop_program.contains("FindOrRegisterForKey")
         || !desktop_program.contains("RedirectActivationToAsync")
         || !desktop_window.contains("SystemBackdrop = null")
         || !desktop_window.contains("main-window-standard-chrome")
         || !desktop_window.contains("FolderPicker")
-        || !desktop_window.contains("DesktopLifecycle.ShutdownOwnedAgent()")
+        || !desktop_window.contains("AgentProcessHost.ShutdownOwned(_configuration)")
         || !desktop_onboarding
             .contains("\"status\" or \"accounts\" or \"discover\" or \"preview\" or \"provision\"")
         || desktop_window.contains("ExtendsContentIntoTitleBar = true")
@@ -1520,7 +1527,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || desktop_window.contains("sender.Hide()")
     {
         failures.push(
-            "Phase 11 Desktop shell must use per-instance WebView2 state, loopback-only config, single-instance activation, explicit durable-work quit lifecycle without hide-to-tray, and native folder picking".into(),
+            "Desktop shell must resolve config/resources from explicit startup authority, validate integrity, preserve single-instance activation and native UI behavior, and keep Runner lifecycle owned by Developer.exe".into(),
         );
     }
 

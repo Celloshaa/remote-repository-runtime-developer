@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 704990794de850fcd5c755989f708962566d9231d20f1e4ce6b7023473dc1fbd
+// sha256: 39676825e41e9113e30def34bef3579202b3c2b5a277a3c7faadcde4be8d8255
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "704990794de850fcd5c755989f708962566d9231d20f1e4ce6b7023473dc1fbd";
+    "39676825e41e9113e30def34bef3579202b3c2b5a277a3c7faadcde4be8d8255";
 pub const RELEASE_VERSION: &str = "7.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";

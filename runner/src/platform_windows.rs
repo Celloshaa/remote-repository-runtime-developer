@@ -819,6 +819,18 @@ pub(crate) fn wsl_executable() -> Result<PathBuf> {
     Ok(path)
 }
 
+fn windows_powershell_command(script: &str, windows_directory: &str) -> StdCommand {
+    let escaped = windows_directory.replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop';\nSet-Location -LiteralPath '{escaped}';\n{script}"
+    );
+    let mut command = StdCommand::new("powershell.exe");
+    command
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+        .arg(script);
+    command
+}
+
 pub(crate) fn run_shell_helper(arguments: Vec<String>) -> Result<()> {
     use std::io::Read as _;
 
@@ -831,11 +843,7 @@ pub(crate) fn run_shell_helper(arguments: Vec<String>) -> Result<()> {
     }
     let status = match arguments.as_slice() {
         [mode, windows_directory] if mode == "--windows" => {
-            let escaped = windows_directory.replace('\'', "''");
-            let script = format!("Set-Location -LiteralPath '{escaped}';\n{script}");
-            StdCommand::new("powershell.exe")
-                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-                .arg(script)
+            windows_powershell_command(&script, windows_directory)
                 .status()
                 .context("cannot start Windows PowerShell")?
         }
@@ -1050,5 +1058,46 @@ mod tests {
             .unwrap()
             .unwrap();
         drop(launch);
+    }
+
+    #[test]
+    fn windows_shell_command_not_found_is_nonzero() {
+        let directory = unique_path("shell-command-not-found");
+        std::fs::create_dir(&directory).unwrap();
+        let output = windows_powershell_command(
+            "DefinitelyNotARealDeveloperCommand; Write-Output 'after'",
+            directory.to_string_lossy().as_ref(),
+        )
+        .output()
+        .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert_ne!(output.status.code(), Some(0), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("CommandNotFoundException"), "{stderr}");
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("after"),
+            "script continued after command-not-found"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn windows_shell_success_and_explicit_exit_code_are_preserved() {
+        let directory = unique_path("shell-exit-code");
+        std::fs::create_dir(&directory).unwrap();
+        let directory_text = directory.to_string_lossy();
+
+        let output = windows_powershell_command("Write-Output 'ok'", directory_text.as_ref())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("ok"));
+
+        let output = windows_powershell_command("exit 7", directory_text.as_ref())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(7), "{output:?}");
+
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

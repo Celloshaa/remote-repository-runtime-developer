@@ -3,9 +3,13 @@
 //! Physical paths are deployment facts. Callers ask for logical resources and receive
 //! management, path, version/integrity metadata and the authority that resolved them.
 
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -24,6 +28,35 @@ pub(crate) struct ResolvedResource {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub integrity_sha256: Option<String>,
     pub authority: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct StartupRegistry {
+    schema: u32,
+    release: String,
+    resources: BTreeMap<String, StartupResource>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct StartupResource {
+    management: String,
+    kind: String,
+    path: String,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let digest = Sha256::digest(bytes);
+    let mut text = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        write!(&mut text, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    Ok(text)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +148,127 @@ impl<'a> Resolver<'a> {
         })
     }
 
+    fn startup_registry(&self) -> Result<StartupRegistry> {
+        let path = self.config_dir.join("startup.json");
+        let registry: StartupRegistry = serde_json::from_slice(
+            &fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?,
+        )
+        .with_context(|| format!("{} is not valid startup authority", path.display()))?;
+        if registry.schema != 1 {
+            bail!("Developer startup authority schema is unsupported");
+        }
+        if registry.release != crate::contract::RELEASE_VERSION {
+            bail!(
+                "Developer startup authority release {} does not match Runner release {}",
+                registry.release,
+                crate::contract::RELEASE_VERSION
+            );
+        }
+        Ok(registry)
+    }
+
+    pub(crate) fn startup(&self, logical_id: &str) -> Result<ResolvedResource> {
+        let registry = self.startup_registry()?;
+        let record = registry
+            .resources
+            .get(logical_id)
+            .with_context(|| format!("Developer startup authority does not define {logical_id}"))?;
+        let management = match record.management.as_str() {
+            "developer" => ResourceManagement::DeveloperManaged,
+            "system" => ResourceManagement::SystemManaged,
+            _ => bail!("Developer startup resource {logical_id} has invalid management authority"),
+        };
+        let path = PathBuf::from(&record.path);
+        if !path.is_absolute() {
+            bail!("Developer startup resource {logical_id} path is not absolute");
+        }
+
+        match record.kind.as_str() {
+            "file" => {
+                if !path.is_file() {
+                    bail!("Developer startup resource {logical_id} is unavailable");
+                }
+                if management == ResourceManagement::DeveloperManaged {
+                    if record.version.as_deref() != Some(registry.release.as_str()) {
+                        bail!(
+                            "Developer startup resource {logical_id} is not compatible with release {}",
+                            registry.release
+                        );
+                    }
+                    let expected = record
+                        .sha256
+                        .as_deref()
+                        .filter(|value| {
+                            value.len() == 64
+                                && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                        .with_context(|| {
+                            format!(
+                                "Developer startup resource {logical_id} is missing SHA-256 integrity metadata"
+                            )
+                        })?;
+                    let actual = sha256_file(&path)?;
+                    if !actual.eq_ignore_ascii_case(expected) {
+                        bail!("Developer startup resource {logical_id} failed SHA-256 validation");
+                    }
+                }
+            }
+            "directory" => {
+                if !path.is_dir() {
+                    bail!("Developer startup resource {logical_id} directory is unavailable");
+                }
+                if management == ResourceManagement::DeveloperManaged
+                    && record.version.as_deref() != Some(registry.release.as_str())
+                {
+                    bail!(
+                        "Developer startup resource {logical_id} is not compatible with release {}",
+                        registry.release
+                    );
+                }
+            }
+            "state-directory" => {
+                if !path.is_dir() {
+                    bail!("Developer startup state resource {logical_id} is unavailable");
+                }
+            }
+            _ => bail!("Developer startup resource {logical_id} has invalid resource kind"),
+        }
+
+        Ok(ResolvedResource {
+            logical_id: logical_id.to_string(),
+            management,
+            path,
+            version: record.version.clone(),
+            integrity_sha256: record.sha256.clone(),
+            authority: "startup-registry".to_string(),
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn validate_runner_startup(&self) -> Result<()> {
+        let expected = self.startup("core.runner")?;
+        for logical_id in [
+            "core.channel",
+            "core.component-catalog",
+            "skill.architecture-governance",
+            "skill.rust-engineering",
+            "skill.chrome-devtools",
+        ] {
+            self.startup(logical_id)?;
+        }
+
+        let expected = fs::canonicalize(&expected.path)
+            .with_context(|| format!("cannot canonicalize {}", expected.path.display()))?;
+        let current =
+            std::env::current_exe().context("cannot resolve current Runner executable")?;
+        let current = fs::canonicalize(&current)
+            .with_context(|| format!("cannot canonicalize {}", current.display()))?;
+        if current != expected {
+            bail!("Runner executable does not match startup authority core.runner");
+        }
+        Ok(())
+    }
+
     pub(crate) fn system_program(logical_id: &str, command: &str) -> ResolvedResource {
         ResolvedResource {
             logical_id: logical_id.to_string(),
@@ -179,6 +333,87 @@ mod tests {
         assert!(git.version.is_none());
         assert!(git.integrity_sha256.is_none());
     }
+
+    #[test]
+    fn startup_registry_accepts_relocated_resource_and_rejects_tampering() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-startup-resolver-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config = root.join("state").join("instance");
+        let relocated = root.join("unrelated-drive-shape").join("core");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&relocated).unwrap();
+        let runner = relocated.join("runner-any-name.exe");
+        fs::write(&runner, b"verified-runner").unwrap();
+        let digest = sha256_file(&runner).unwrap();
+        let startup = serde_json::json!({
+            "schema": 1,
+            "release": crate::contract::RELEASE_VERSION,
+            "resources": {
+                "core.runner": {
+                    "management": "developer",
+                    "kind": "file",
+                    "path": runner,
+                    "version": crate::contract::RELEASE_VERSION,
+                    "sha256": digest
+                }
+            }
+        });
+        fs::write(
+            config.join("startup.json"),
+            serde_json::to_vec_pretty(&startup).unwrap(),
+        )
+        .unwrap();
+
+        let resolved = Resolver::new(&config).startup("core.runner").unwrap();
+        assert_eq!(resolved.path, relocated.join("runner-any-name.exe"));
+        assert_eq!(resolved.authority, "startup-registry");
+        assert_eq!(resolved.management, ResourceManagement::DeveloperManaged);
+
+        fs::write(relocated.join("runner-any-name.exe"), b"tampered").unwrap();
+        let error = Resolver::new(&config)
+            .startup("core.runner")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("SHA-256"), "{error}");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_registry_rejects_relative_physical_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-startup-relative-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("startup.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema": 1,
+                "release": crate::contract::RELEASE_VERSION,
+                "resources": {
+                    "core.runner": {
+                        "management": "developer",
+                        "kind": "file",
+                        "path": "relative/runner.exe",
+                        "version": crate::contract::RELEASE_VERSION,
+                        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let error = Resolver::new(&root)
+            .startup("core.runner")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not absolute"), "{error}");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -210,5 +445,50 @@ mod source_contract_tests {
                 "{name} must resolve component resources through resource_resolver"
             );
         }
+    }
+
+    #[test]
+    fn windows_startup_has_no_implicit_runtime_path_authority() {
+        let desktop = include_str!("../../desktop/Developer.Desktop/DesktopConfiguration.cs");
+        for forbidden in [
+            "DEVELOPER_CONFIG_DIR",
+            "LocalApplicationData",
+            "AppContext.BaseDirectory",
+            "ChannelConfiguration",
+        ] {
+            assert!(
+                !desktop.contains(forbidden),
+                "DesktopConfiguration must not contain runtime fallback {forbidden}"
+            );
+        }
+        assert!(desktop.contains("StartupResourceResolver.Load"));
+        assert!(desktop.contains("ConfigDirectory"));
+
+        let host = include_str!("../../desktop/Developer.Desktop/AgentProcessHost.cs");
+        assert!(!host.contains("AppContext.BaseDirectory"));
+        assert!(host.contains("configuration.RunnerExecutable"));
+        assert!(host.contains("JobObjectLimitKillOnJobClose"));
+
+        let lifecycle = include_str!("agent_lifecycle.rs");
+        let production = lifecycle.split("#[cfg(test)]").next().unwrap_or(lifecycle);
+        for forbidden in [
+            "LOCALAPPDATA",
+            "Developer.AgentStartup",
+            "windows-startup",
+            "__windows-agent-restart",
+            "CurrentVersion\\Run",
+            "RegSetValueExW",
+        ] {
+            assert!(
+                !production.contains(forbidden),
+                "Runner lifecycle must not contain startup fallback {forbidden}"
+            );
+        }
+        assert!(production.contains("Desktop will relaunch the verified core.runner"));
+
+        let components = include_str!("components.rs");
+        assert!(!components.contains("fn package_root()"));
+        let release = include_str!("windows_release.rs");
+        assert!(!release.contains("fn package_root()"));
     }
 }

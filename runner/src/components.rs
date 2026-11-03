@@ -19,11 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const COMPONENTS_DIR: &str = "components";
-#[cfg(windows)]
-const CATALOG_FILE: &str = "component-catalog.json";
 const CATALOG_CACHE_FILE: &str = "catalog.json";
-#[cfg(windows)]
-const CHANNEL_FILE: &str = "channel.json";
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const CATALOG_ALGORITHM: &str = "ecdsa-p256-sha256-p1363";
 
@@ -220,15 +216,6 @@ pub(crate) struct Activation {
 struct ChannelAuthority {
     component_catalog_public_key: String,
     component_catalog_uri: String,
-}
-
-#[cfg(windows)]
-fn package_root() -> Result<PathBuf> {
-    let executable = std::env::current_exe().context("cannot locate Developer Agent")?;
-    executable
-        .parent()
-        .map(Path::to_path_buf)
-        .context("Developer Agent executable has no package root")
 }
 
 fn components_root(config_dir: &Path) -> PathBuf {
@@ -625,9 +612,11 @@ fn validate_catalog(catalog: &Catalog) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn channel_authority() -> Result<(ChannelAuthority, Vec<u8>)> {
-    let root = package_root()?;
-    let channel: ChannelAuthority = read_json(&root.join(CHANNEL_FILE))?;
+fn channel_authority(config_dir: &Path) -> Result<(ChannelAuthority, Vec<u8>)> {
+    let channel_path = crate::resource_resolver::Resolver::new(config_dir)
+        .startup("core.channel")?
+        .path;
+    let channel: ChannelAuthority = read_json(&channel_path)?;
     let public_key = base64::engine::general_purpose::STANDARD
         .decode(&channel.component_catalog_public_key)
         .context("component catalog public key is not valid base64")?;
@@ -639,14 +628,15 @@ fn channel_authority() -> Result<(ChannelAuthority, Vec<u8>)> {
 
 #[cfg(windows)]
 fn load_catalog(config_dir: &Path) -> Result<Catalog> {
-    let root = package_root()?;
-    let (_, public_key) = channel_authority()?;
+    let (_, public_key) = channel_authority(config_dir)?;
     let cached = catalog_cache_path(config_dir);
     let bytes = if cached.is_file() {
         fs::read(&cached).with_context(|| format!("cannot read {}", cached.display()))?
     } else {
-        fs::read(root.join(CATALOG_FILE))
-            .context("signed baseline component catalog is missing from Developer core")?
+        let baseline = crate::resource_resolver::Resolver::new(config_dir)
+            .startup("core.component-catalog")?
+            .path;
+        fs::read(&baseline).with_context(|| format!("cannot read {}", baseline.display()))?
     };
     verify_catalog_bytes(&bytes, &public_key)
 }
@@ -658,7 +648,7 @@ fn load_catalog(_config_dir: &Path) -> Result<Catalog> {
 
 #[cfg(windows)]
 async fn refresh_catalog(config_dir: &Path) -> Result<bool> {
-    let (authority, public_key) = channel_authority()?;
+    let (authority, public_key) = channel_authority(config_dir)?;
     let url = validate_https_url(&authority.component_catalog_uri, "component catalog")?;
     let client = crate::network::client_builder(config_dir)?.build()?;
     let response = marketplace_response(config_dir, &client, url).await?;

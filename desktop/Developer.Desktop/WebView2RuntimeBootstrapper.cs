@@ -6,12 +6,10 @@ namespace Developer.Desktop;
 
 public static class WebView2RuntimeBootstrapper
 {
-    public static async Task EnsureAvailableAsync()
+    public static async Task EnsureAvailableAsync(string bootstrapper)
     {
         if (Available())
             return;
-
-        var bootstrapper = Path.Combine(AppContext.BaseDirectory, "MicrosoftEdgeWebview2Setup.exe");
         if (!File.Exists(bootstrapper))
             throw new InvalidOperationException(
                 "Microsoft Edge WebView2 Runtime is required. Reinstall Developer or install the WebView2 Evergreen Runtime.");

@@ -15,7 +15,6 @@ interface AgentStatus {
   release_version: string;
   lease_count: number;
   running_jobs: number;
-  startup_at_sign_in: boolean;
   service_mode: boolean;
   tunnel: {
     state: string;
@@ -43,7 +42,6 @@ function statusOf(value: unknown): AgentStatus {
     release_version: String(record.release_version ?? ''),
     lease_count: Number(record.lease_count ?? 0),
     running_jobs: Number(record.running_jobs ?? 0),
-    startup_at_sign_in: record.startup_at_sign_in === true,
     service_mode: record.service_mode === true,
     tunnel: {
       state: String(tunnelRecord.state ?? 'unknown'),

@@ -1,106 +1,112 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
+using Windows.ApplicationModel;
 
 namespace Developer.Desktop;
 
-public sealed record DesktopConfiguration(string ConfigDirectory, string Slug, string Listen)
+public sealed record DesktopConfiguration(
+    string ConfigDirectory,
+    string Slug,
+    string Listen,
+    string Release,
+    string RunnerExecutable,
+    string SetupHelperExecutable,
+    string StaticContentDirectory,
+    string WebViewProfileDirectory,
+    string WebViewBootstrapperExecutable)
 {
+    private const string BootstrapRegistryRoot = @"Software\OpenAI\Developer\Installations";
     private static readonly Regex SlugPattern = new("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", RegexOptions.CultureInvariant);
 
-    public string WebViewProfileDirectory => Path.Combine(ConfigDirectory, "desktop", "webview2");
-    public string StaticContentDirectory => Path.Combine(AppContext.BaseDirectory, "wwwroot");
     public Uri LocalRunnerOrigin => new($"http://{Listen}/", UriKind.Absolute);
 
     public static DesktopConfiguration Load(string[] args)
     {
-        var channel = ChannelConfiguration.Load();
-        var configDirectory = Path.GetFullPath(ResolveConfigDirectory(args, channel));
+        var configDirectory = ResolveConfigDirectory(args);
         var installPath = Path.Combine(configDirectory, "install.json");
         if (!File.Exists(installPath))
-        {
-            var defaultDirectory = Path.GetFullPath(channel.DefaultConfigDirectory);
-            if (!string.Equals(configDirectory, defaultDirectory, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Developer instance configuration is missing: {installPath}");
-            CreateLocalOnlyInstance(configDirectory, installPath, channel);
-        }
+            throw new InvalidOperationException($"Developer instance configuration is missing: {installPath}");
 
-        // Read through the text decoder rather than parsing raw bytes. Existing/owner-authored
-        // instance metadata may legitimately carry a UTF BOM (for example PowerShell 5.1
-        // Set-Content -Encoding UTF8). JsonDocument.Parse(ReadOnlyMemory<byte>) treats that BOM
-        // as JSON data and crashes Desktop before diagnostics/UI can start.
         using var document = JsonDocument.Parse(File.ReadAllText(installPath));
         var root = document.RootElement;
         var slug = root.GetProperty("slug").GetString() ?? "";
         var listen = root.GetProperty("listen").GetString() ?? "";
+        var installRelease = root.TryGetProperty("release", out var releaseValue)
+            ? releaseValue.GetString()
+            : null;
 
         if (!SlugPattern.IsMatch(slug))
             throw new InvalidOperationException("Developer instance slug is invalid.");
         if (!TryValidateLoopbackListen(listen))
             throw new InvalidOperationException("Developer Desktop requires a loopback-only Agent listener.");
 
-        return new DesktopConfiguration(Path.GetFullPath(configDirectory), slug, listen);
-    }
-
-    private static string ResolveConfigDirectory(string[] args, ChannelConfiguration channel)
-    {
-        for (var i = 0; i + 1 < args.Length; i++)
-            if (string.Equals(args[i], "--config-dir", StringComparison.Ordinal))
-                return args[i + 1];
-
-        var fromEnvironment = Environment.GetEnvironmentVariable("DEVELOPER_CONFIG_DIR");
-        if (!string.IsNullOrWhiteSpace(fromEnvironment))
-            return fromEnvironment;
-
-        var executable = Environment.ProcessPath;
-        if (!string.IsNullOrEmpty(executable))
+        var startup = StartupResourceResolver.Load(configDirectory);
+        if (string.IsNullOrWhiteSpace(installRelease)
+            || !string.Equals(installRelease, startup.Release, StringComparison.Ordinal))
         {
-            var bin = Path.GetDirectoryName(executable);
-            var root = bin is null ? null : Directory.GetParent(bin)?.FullName;
-            if (root is not null)
-            {
-                var adjacent = Path.Combine(root, "instance");
-                if (File.Exists(Path.Combine(adjacent, "install.json")))
-                    return adjacent;
-            }
+            throw new InvalidOperationException(
+                $"Developer instance release is not compatible with startup authority {startup.Release}.");
         }
 
-        return channel.DefaultConfigDirectory;
+        var desktopExecutable = startup.RequireFile("core.desktop");
+        var processPath = Environment.ProcessPath
+            ?? throw new InvalidOperationException("Developer cannot determine its executable identity.");
+        if (!SamePath(desktopExecutable, processPath))
+            throw new InvalidOperationException("Developer was not launched from the registered core.desktop resource.");
+
+        return new DesktopConfiguration(
+            configDirectory,
+            slug,
+            listen,
+            startup.Release,
+            startup.RequireFile("core.runner"),
+            startup.RequireFile("core.setup"),
+            startup.RequireDirectory("desktop.static"),
+            startup.RequireStateDirectory("browser.profile"),
+            startup.RequireFile("desktop.webview2-bootstrapper"));
     }
 
-    private static void CreateLocalOnlyInstance(
-        string configDirectory,
-        string installPath,
-        ChannelConfiguration channel)
+    private static string ResolveConfigDirectory(string[] args)
     {
-        Directory.CreateDirectory(configDirectory);
-        var listen = $"127.0.0.1:{ChooseLoopbackPort(channel.PreferredPort)}";
-        var json = JsonSerializer.Serialize(new
+        for (var i = 0; i < args.Length; i++)
         {
-            state_version = 2,
-            instance = channel.Slug,
-            slug = channel.Slug,
-            listen
-        }, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(installPath, json + Environment.NewLine);
-    }
+            if (!string.Equals(args[i], "--config-dir", StringComparison.Ordinal))
+                continue;
+            if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                throw new InvalidOperationException("--config-dir requires an absolute instance directory.");
+            return RequireAbsolute(args[i + 1], "Developer --config-dir");
+        }
 
-    private static int ChooseLoopbackPort(int preferred)
-    {
+        string packageName;
         try
         {
-            using var preferredListener = new TcpListener(IPAddress.Loopback, preferred);
-            preferredListener.Start();
-            return preferred;
+            packageName = Package.Current.Id.Name;
         }
-        catch (SocketException)
+        catch (Exception error)
         {
-            using var fallback = new TcpListener(IPAddress.Loopback, 0);
-            fallback.Start();
-            return ((IPEndPoint)fallback.LocalEndpoint).Port;
+            throw new InvalidOperationException(
+                "Developer has no explicit config directory and no registered package identity bootstrap.",
+                error);
         }
+
+        using var key = Registry.CurrentUser.OpenSubKey($@"{BootstrapRegistryRoot}\{packageName}", writable: false);
+        var configured = key?.GetValue("ConfigDirectory") as string;
+        if (string.IsNullOrWhiteSpace(configured))
+            throw new InvalidOperationException(
+                $"Developer bootstrap pointer is missing for package {packageName}. Re-run DeveloperSetup.");
+        return RequireAbsolute(configured, "Developer bootstrap ConfigDirectory");
     }
+
+    private static string RequireAbsolute(string value, string label)
+    {
+        if (!Path.IsPathFullyQualified(value))
+            throw new InvalidOperationException($"{label} must be an absolute path.");
+        return Path.GetFullPath(value);
+    }
+
+    private static bool SamePath(string left, string right) =>
+        string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
 
     private static bool TryValidateLoopbackListen(string listen)
     {

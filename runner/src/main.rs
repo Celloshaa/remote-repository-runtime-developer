@@ -81,15 +81,6 @@ where
 fn run() -> Result<()> {
     let mut raw = std::env::args();
     let _program = raw.next();
-    #[cfg(windows)]
-    if _program
-        .as_deref()
-        .and_then(|path| std::path::Path::new(path).file_stem())
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("Developer.AgentStartup"))
-    {
-        return agent_lifecycle::run_package_startup();
-    }
     let mut arguments = raw.collect::<Vec<_>>();
     #[cfg(windows)]
     if agent_lifecycle::is_cli(&arguments) {
@@ -148,6 +139,8 @@ fn run() -> Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("Rustls crypto provider is already installed"))?;
     let (command, config_dir) = arguments_from(arguments)?;
+    #[cfg(windows)]
+    crate::resource_resolver::Resolver::new(&config_dir).validate_runner_startup()?;
     let runtime = tokio::runtime::Runtime::new()?;
     match command.as_str() {
         SERVE => runtime.block_on(server::serve(config_dir)),

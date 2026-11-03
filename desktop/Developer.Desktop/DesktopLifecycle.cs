@@ -1,32 +1,29 @@
-using System;
 using System.Diagnostics;
-using System.IO;
 
 namespace Developer.Desktop;
 
 /// <summary>
-/// Owns the visible Desktop -> Agent lifecycle invariant.
-/// Closing the Desktop must not leave this package's Agent running invisibly.
+/// Owns the visible Developer -> internal Runner lifecycle invariant.
+/// Only the exact resolver-authorized core.runner process may be normalized or terminated.
 /// </summary>
 internal static class DesktopLifecycle
 {
-    public static void ShutdownOwnedAgent()
+    public static void ShutdownOwnedAgent(DesktopConfiguration configuration)
     {
-        string expectedExecutable = Path.GetFullPath(
-            Path.Combine(AppContext.BaseDirectory, "repository-runner.exe"));
+        var expectedExecutable = Path.GetFullPath(configuration.RunnerExecutable);
+        var processName = Path.GetFileNameWithoutExtension(expectedExecutable);
+        if (string.IsNullOrWhiteSpace(processName))
+            throw new InvalidOperationException("Developer core.runner has no process identity.");
 
-        foreach (Process process in Process.GetProcessesByName("repository-runner"))
+        foreach (var process in Process.GetProcessesByName(processName))
         {
             using (process)
             {
                 try
                 {
-                    string? executable = process.MainModule?.FileName;
+                    var executable = process.MainModule?.FileName;
                     if (string.IsNullOrWhiteSpace(executable))
-                    {
                         continue;
-                    }
-
                     if (!StringComparer.OrdinalIgnoreCase.Equals(
                             Path.GetFullPath(executable),
                             expectedExecutable))
@@ -34,8 +31,8 @@ internal static class DesktopLifecycle
                         continue;
                     }
 
-                    process.Kill();
-                    process.WaitForExit(3000);
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit();
                 }
                 catch (InvalidOperationException)
                 {

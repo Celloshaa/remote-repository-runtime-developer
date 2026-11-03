@@ -12,7 +12,7 @@ $external = [IO.Path]::GetFullPath($ExternalLocation)
 if (-not (Test-Path -LiteralPath $package -PathType Leaf)) {
   throw "Developer identity package is missing."
 }
-if (-not (Test-Path -LiteralPath (Join-Path $external "Developer.Desktop.exe") -PathType Leaf)) {
+if (-not (Test-Path -LiteralPath (Join-Path $external "Developer.exe") -PathType Leaf)) {
   throw "Developer install directory is incomplete."
 }
 

@@ -1,9 +1,9 @@
 //! Native Windows Agent lifecycle control.
 //!
 //! The Windows Agent remains the repository runtime owner. This module adds only the host
-//! lifecycle boundary around it: current-user startup, authenticated local IPC, an
-//! Agent-owned native cloudflared child, explicit Tunnel reconnect, Agent restart, and an
-//! optional Service Control Manager host. Repository leases and durable managed-execution
+//! lifecycle boundary around it: authenticated local IPC, an Agent-owned native cloudflared
+//! child, explicit Tunnel reconnect, Desktop-supervised restart, and an optional Service Control
+//! Manager host. Repository leases and durable managed-execution
 //! state remain owned by their existing modules.
 
 #[cfg(any(windows, test))]
@@ -99,7 +99,6 @@ struct AgentSnapshot {
     release_version: String,
     lease_count: usize,
     running_jobs: usize,
-    startup_at_sign_in: bool,
     service_mode: bool,
     tunnel: TunnelSnapshot,
 }
@@ -123,42 +122,6 @@ struct ControlResponse {
 }
 
 #[cfg(any(windows, test))]
-fn windows_quote_argument(value: &str) -> Result<String> {
-    if value.contains(['\r', '\n', '\0']) {
-        bail!("Windows startup argument contains an invalid control character");
-    }
-    let mut result = String::from("\"");
-    let mut backslashes = 0usize;
-    for character in value.chars() {
-        match character {
-            '\\' => backslashes += 1,
-            '"' => {
-                result.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
-                result.push('"');
-                backslashes = 0;
-            }
-            _ => {
-                result.extend(std::iter::repeat_n('\\', backslashes));
-                backslashes = 0;
-                result.push(character);
-            }
-        }
-    }
-    result.extend(std::iter::repeat_n('\\', backslashes * 2));
-    result.push('"');
-    Ok(result)
-}
-
-#[cfg(any(windows, test))]
-fn startup_command(executable: &Path, config_dir: &Path) -> Result<String> {
-    Ok(format!(
-        "{} serve --config-dir {}",
-        windows_quote_argument(&executable.to_string_lossy())?,
-        windows_quote_argument(&config_dir.to_string_lossy())?
-    ))
-}
-
-#[cfg(any(windows, test))]
 fn token_matches(expected: &str, actual: &str) -> bool {
     if expected.len() != actual.len() {
         return false;
@@ -179,7 +142,6 @@ mod windows {
     use std::fs;
     use std::io::{self, Read as _};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::process::CommandExt;
     use std::process::{Command as StdCommand, Stdio};
     use std::ptr;
     use std::sync::atomic::{AtomicPtr, Ordering};
@@ -188,11 +150,6 @@ mod windows {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
     use tokio_util::sync::CancellationToken;
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
-    use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
-        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
-    };
     use windows_sys::Win32::System::Services::{
         RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
         SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING,
@@ -200,196 +157,18 @@ mod windows {
         SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
         StartServiceCtrlDispatcherW,
     };
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     use crate::contract::RELEASE_VERSION;
     use crate::server::Runner;
 
-    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const STARTUP_PREFIX: &str = "Developer.Agent.";
     const PIPE_PREFIX: &str = r"\\.\pipe\OpenAI.Developer.Agent.";
     const WINDOWS_CONTROL: &str = "windows-control";
-    const WINDOWS_STARTUP: &str = "windows-startup";
     const WINDOWS_SERVICE: &str = "windows-service";
     const WINDOWS_NETWORK: &str = "windows-network";
-    const RESTART_HELPER: &str = "__windows-agent-restart";
     const CONFIG_DIR: &str = "--config-dir";
-    const WAIT_PID: &str = "--wait-pid";
-
-    struct RegistryKey(HKEY);
-
-    impl Drop for RegistryKey {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    RegCloseKey(self.0);
-                }
-            }
-        }
-    }
 
     fn wide(value: &OsStr) -> Vec<u16> {
         value.encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    fn registry_error(code: WIN32_ERROR, context: &'static str) -> anyhow::Error {
-        anyhow::anyhow!("{context}: Windows error {code}")
-    }
-
-    fn startup_value_name(slug: &str) -> String {
-        format!("{STARTUP_PREFIX}{slug}")
-    }
-
-    fn create_run_key(access: u32) -> Result<RegistryKey> {
-        let subkey = wide(OsStr::new(RUN_KEY));
-        let mut key = ptr::null_mut();
-        let code = unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                subkey.as_ptr(),
-                0,
-                ptr::null(),
-                REG_OPTION_NON_VOLATILE,
-                access,
-                ptr::null(),
-                &mut key,
-                ptr::null_mut(),
-            )
-        };
-        if code != ERROR_SUCCESS {
-            return Err(registry_error(
-                code,
-                "cannot create current-user startup registry key",
-            ));
-        }
-        Ok(RegistryKey(key))
-    }
-
-    fn open_run_key(access: u32) -> Result<Option<RegistryKey>> {
-        let subkey = wide(OsStr::new(RUN_KEY));
-        let mut key = ptr::null_mut();
-        let code =
-            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, access, &mut key) };
-        if code == ERROR_FILE_NOT_FOUND {
-            return Ok(None);
-        }
-        if code != ERROR_SUCCESS {
-            return Err(registry_error(
-                code,
-                "cannot open current-user startup registry key",
-            ));
-        }
-        Ok(Some(RegistryKey(key)))
-    }
-
-    fn read_startup_value(value_name: &str) -> Result<Option<String>> {
-        let subkey = wide(OsStr::new(RUN_KEY));
-        let name = wide(OsStr::new(value_name));
-        let mut bytes = 0u32;
-        let code = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                subkey.as_ptr(),
-                name.as_ptr(),
-                RRF_RT_REG_SZ,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &mut bytes,
-            )
-        };
-        if code == ERROR_FILE_NOT_FOUND {
-            return Ok(None);
-        }
-        if code != ERROR_SUCCESS {
-            return Err(registry_error(code, "cannot inspect current-user startup"));
-        }
-        if bytes < 2 {
-            return Ok(Some(String::new()));
-        }
-        let mut data = vec![0u8; bytes as usize];
-        let code = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                subkey.as_ptr(),
-                name.as_ptr(),
-                RRF_RT_REG_SZ,
-                ptr::null_mut(),
-                data.as_mut_ptr().cast(),
-                &mut bytes,
-            )
-        };
-        if code != ERROR_SUCCESS {
-            return Err(registry_error(code, "cannot read current-user startup"));
-        }
-        data.truncate(bytes as usize);
-        let units = data
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .take_while(|unit| *unit != 0)
-            .collect::<Vec<_>>();
-        String::from_utf16(&units)
-            .map(Some)
-            .context("current-user startup command is not valid UTF-16")
-    }
-
-    fn expected_startup(config_dir: &Path) -> Result<(String, String)> {
-        let install = crate::observability::install(config_dir)?;
-        if !crate::lease::is_slug(&install.slug) {
-            bail!("install.json contains an invalid Runner slug");
-        }
-        let executable = std::env::current_exe().context("cannot locate Developer Agent")?;
-        let command = startup_command(&executable, config_dir)?;
-        // Microsoft documents the Run value command line as limited to 260 characters.
-        if command.encode_utf16().count() > 260 {
-            bail!("Developer Agent startup command exceeds the Windows Run-key command limit");
-        }
-        Ok((startup_value_name(&install.slug), command))
-    }
-
-    fn startup_registered(config_dir: &Path) -> Result<bool> {
-        let (name, expected) = expected_startup(config_dir)?;
-        Ok(read_startup_value(&name)?.as_deref() == Some(expected.as_str()))
-    }
-
-    fn install_startup(config_dir: &Path) -> Result<()> {
-        let (name, command) = expected_startup(config_dir)?;
-        let key = create_run_key(KEY_SET_VALUE)?;
-        let name = wide(OsStr::new(&name));
-        let value = wide(OsStr::new(&command));
-        let bytes = (value.len() * std::mem::size_of::<u16>()) as u32;
-        let code = unsafe {
-            RegSetValueExW(
-                key.0,
-                name.as_ptr(),
-                0,
-                REG_SZ,
-                value.as_ptr().cast(),
-                bytes,
-            )
-        };
-        if code != ERROR_SUCCESS {
-            return Err(registry_error(
-                code,
-                "cannot register Developer Agent at sign-in",
-            ));
-        }
-        Ok(())
-    }
-
-    fn remove_startup(config_dir: &Path) -> Result<()> {
-        let install = crate::observability::install(config_dir)?;
-        let name = wide(OsStr::new(&startup_value_name(&install.slug)));
-        let Some(key) = open_run_key(KEY_SET_VALUE)? else {
-            return Ok(());
-        };
-        let code = unsafe { RegDeleteValueW(key.0, name.as_ptr()) };
-        if code != ERROR_SUCCESS && code != ERROR_FILE_NOT_FOUND {
-            return Err(registry_error(
-                code,
-                "cannot remove Developer Agent startup",
-            ));
-        }
-        Ok(())
     }
 
     fn control_token_path(config_dir: &Path) -> PathBuf {
@@ -792,7 +571,6 @@ mod windows {
             release_version: RELEASE_VERSION.into(),
             lease_count: runner.leases.len(),
             running_jobs,
-            startup_at_sign_in: startup_registered(&runner.config_dir).unwrap_or(false),
             service_mode,
             tunnel,
         }
@@ -894,7 +672,7 @@ mod windows {
         let body = read_frame(&mut stream).await?;
         let request: ControlRequest =
             serde_json::from_slice(&body).context("invalid Developer Agent control request")?;
-        let mut restart_after_response = false;
+        let mut shutdown_after_response = false;
 
         let response = if !token_matches(&expected_token, &request.token) {
             ControlResponse {
@@ -946,24 +724,15 @@ mod windows {
                     status: Some(snapshot(&runner, &tunnel, service_mode)),
                     ..Default::default()
                 },
-                ControlAction::RestartAgent => match spawn_restart_helper(&runner.config_dir) {
-                    Ok(()) => {
-                        restart_after_response = true;
-                        ControlResponse {
-                            ok: true,
-                            action: request.action.name().into(),
-                            message: "Agent restart requested. Live repository leases will close; durable managed jobs keep running on their captured targets.".into(),
-                            status: Some(snapshot(&runner, &tunnel, service_mode)),
-                            ..Default::default()
-                        }
-                    }
-                    Err(error) => ControlResponse {
-                        ok: false,
+                ControlAction::RestartAgent => {
+                    shutdown_after_response = true;
+                    ControlResponse {
+                        ok: true,
                         action: request.action.name().into(),
-                        message: format!("Agent restart could not be prepared: {error:#}"),
+                        message: "Agent stop acknowledged. Developer Desktop will relaunch the verified core.runner resource; durable managed jobs keep running on their captured targets.".into(),
                         status: Some(snapshot(&runner, &tunnel, service_mode)),
                         ..Default::default()
-                    },
+                    }
                 },
                 ControlAction::NetworkStatus => match crate::network::snapshot(&runner.config_dir) {
                     Ok(network) => ControlResponse {
@@ -1090,57 +859,12 @@ mod windows {
 
         let encoded = serde_json::to_vec(&response)?;
         let write_result = write_frame(&mut stream, &encoded).await;
-        if restart_after_response {
-            // The replacement helper is already waiting for this PID. Even if the requesting
-            // Desktop disconnects before reading the acknowledgement, complete the requested
-            // restart instead of leaving that helper orphaned behind a still-running Agent.
+        if shutdown_after_response {
+            // Desktop owns restart. Runner only acknowledges and exits after the response has
+            // been written; it never launches a replacement copy of itself.
             shutdown.cancel();
         }
         write_result
-    }
-
-    fn spawn_restart_helper(config_dir: &Path) -> Result<()> {
-        let executable = std::env::current_exe().context("cannot locate Developer Agent")?;
-        let mut command = StdCommand::new(executable);
-        command
-            .arg(RESTART_HELPER)
-            .arg(CONFIG_DIR)
-            .arg(config_dir)
-            .arg(WAIT_PID)
-            .arg(std::process::id().to_string())
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        command
-            .spawn()
-            .context("cannot start Developer Agent restart helper")?;
-        Ok(())
-    }
-
-    fn run_restart_helper(arguments: &[String]) -> Result<()> {
-        if arguments.len() != 4 || arguments[0] != CONFIG_DIR || arguments[2] != WAIT_PID {
-            bail!("invalid Developer Agent restart-helper arguments");
-        }
-        let config_dir = PathBuf::from(&arguments[1]);
-        let pid = arguments[3]
-            .parse::<u32>()
-            .context("restart-helper PID is invalid")?;
-        crate::platform::wait_process_exit(pid)?;
-        let executable = std::env::current_exe().context("cannot locate Developer Agent")?;
-        let mut command = StdCommand::new(executable);
-        command
-            .arg("serve")
-            .arg(CONFIG_DIR)
-            .arg(config_dir)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        command
-            .spawn()
-            .context("cannot start replacement Developer Agent")?;
-        Ok(())
     }
 
     async fn control_request(
@@ -1227,91 +951,6 @@ mod windows {
         Ok(())
     }
 
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct PackageChannel {
-        state_root: String,
-        #[serde(default)]
-        slug: Option<String>,
-        #[serde(default)]
-        preferred_port: Option<u16>,
-        #[serde(default)]
-        display_name: Option<String>,
-    }
-
-    fn valid_state_root(value: &str) -> bool {
-        !value.is_empty()
-            && value.len() <= 80
-            && value != "."
-            && value != ".."
-            && value.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'-' | b'_' | b'.')
-            })
-            && !value.contains(['/', '\\'])
-    }
-
-    pub(crate) fn run_package_startup() -> Result<()> {
-        let executable = std::env::current_exe()
-            .context("cannot locate packaged Developer Agent startup executable")?;
-        let package_root = executable
-            .parent()
-            .context("packaged Developer Agent startup executable has no parent directory")?;
-        let channel_path = package_root.join("channel.json");
-        let channel: PackageChannel = serde_json::from_slice(
-            &fs::read(&channel_path)
-                .with_context(|| format!("cannot read {}", channel_path.display()))?,
-        )
-        .with_context(|| format!("{} is invalid", channel_path.display()))?;
-        if !valid_state_root(&channel.state_root) {
-            bail!("packaged Developer release channel state root is invalid");
-        }
-        if channel
-            .slug
-            .as_deref()
-            .is_some_and(|slug| !crate::lease::is_slug(slug))
-        {
-            bail!("packaged Developer release channel slug is invalid");
-        }
-        if channel.preferred_port == Some(0) {
-            bail!("packaged Developer release channel listener port is invalid");
-        }
-        if channel
-            .display_name
-            .as_deref()
-            .is_some_and(|name| name.trim().is_empty() || name.len() > 80)
-        {
-            bail!("packaged Developer release channel display name is invalid");
-        }
-
-        let local_app_data = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .context("LOCALAPPDATA is not available for packaged Developer Agent startup")?;
-        let config_dir = local_app_data.join(channel.state_root).join("instance");
-        if !config_dir.join("install.json").is_file() {
-            // The Desktop owns first-run local instance creation. Startup before first launch is
-            // therefore a valid no-op rather than a failed installation.
-            return Ok(());
-        }
-
-        let runner = package_root.join("repository-runner.exe");
-        if !runner.is_file() {
-            bail!("packaged Developer Agent runtime is missing repository-runner.exe");
-        }
-        let mut command = StdCommand::new(runner);
-        command
-            .arg("serve")
-            .arg(CONFIG_DIR)
-            .arg(config_dir)
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        command
-            .spawn()
-            .context("cannot start packaged Developer Agent")?;
-        Ok(())
-    }
-
     fn parse_config_action<'a>(
         arguments: &'a [String],
         usage: &'static str,
@@ -1326,11 +965,7 @@ mod windows {
         arguments.first().is_some_and(|command| {
             matches!(
                 command.as_str(),
-                WINDOWS_CONTROL
-                    | WINDOWS_STARTUP
-                    | WINDOWS_SERVICE
-                    | WINDOWS_NETWORK
-                    | RESTART_HELPER
+                WINDOWS_CONTROL | WINDOWS_SERVICE | WINDOWS_NETWORK
             )
         })
     }
@@ -1352,34 +987,6 @@ mod windows {
                 )?;
                 run_network_cli(config_dir, action)
             }
-            WINDOWS_STARTUP => {
-                let (config_dir, action) = parse_config_action(
-                    &arguments,
-                    "usage: repository-runner windows-startup --config-dir <dir> <install|remove|status>",
-                )?;
-                match action {
-                    "install" => {
-                        install_startup(&config_dir)?;
-                        println!("registered");
-                    }
-                    "remove" => {
-                        remove_startup(&config_dir)?;
-                        println!("removed");
-                    }
-                    "status" => {
-                        println!(
-                            "{}",
-                            if startup_registered(&config_dir)? {
-                                "registered"
-                            } else {
-                                "not-registered"
-                            }
-                        );
-                    }
-                    _ => bail!("windows-startup action must be install, remove, or status"),
-                }
-                Ok(())
-            }
             WINDOWS_SERVICE => {
                 if arguments.len() != 2 || arguments[0] != CONFIG_DIR {
                     bail!("usage: repository-runner windows-service --config-dir <dir>");
@@ -1389,7 +996,6 @@ mod windows {
                     .map_err(|_| anyhow::anyhow!("Rustls crypto provider is already installed"))?;
                 run_service(PathBuf::from(&arguments[1]))
             }
-            RESTART_HELPER => run_restart_helper(&arguments),
             _ => unreachable!("is_cli filtered Windows lifecycle command"),
         }
     }
@@ -1522,7 +1128,7 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub(crate) use windows::{Host, apply_owner_credentials, is_cli, run_cli, run_package_startup};
+pub(crate) use windows::{Host, apply_owner_credentials, is_cli, run_cli};
 
 #[cfg(test)]
 mod tests {
@@ -1554,29 +1160,5 @@ mod tests {
         assert!(token_matches("abc123", "abc123"));
         assert!(!token_matches("abc123", "abc124"));
         assert!(!token_matches("abc123", "abc1234"));
-    }
-
-    #[test]
-    fn startup_command_quotes_windows_paths_without_shell_expansion() {
-        let command = startup_command(
-            Path::new(r"C:\Program Files\Developer\Developer.Agent.exe"),
-            Path::new(r"C:\Users\A User\AppData\Local\Developer\instances\main"),
-        )
-        .unwrap();
-        assert_eq!(
-            command,
-            r#""C:\Program Files\Developer\Developer.Agent.exe" serve --config-dir "C:\Users\A User\AppData\Local\Developer\instances\main""#
-        );
-        assert!(!command.contains("powershell"));
-        assert!(!command.contains("cmd.exe"));
-    }
-
-    #[test]
-    fn windows_argument_quoting_preserves_backslashes_and_quotes() {
-        assert_eq!(
-            windows_quote_argument("C:\\path with space\\").unwrap(),
-            "\"C:\\path with space\\\\\""
-        );
-        assert_eq!(windows_quote_argument(r#"a"b"#).unwrap(), r#""a\"b""#);
     }
 }

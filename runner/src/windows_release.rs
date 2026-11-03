@@ -23,14 +23,6 @@ pub(crate) fn logical_command(server: &str, activation: &str) -> String {
     format!("{RELEASE_PREFIX}{server}:{activation}")
 }
 
-fn package_root() -> Result<PathBuf> {
-    let executable = std::env::current_exe().context("cannot locate Developer Agent")?;
-    executable
-        .parent()
-        .map(Path::to_path_buf)
-        .context("Developer Agent executable has no package root")
-}
-
 fn release_server(value: serde_json::Value) -> Result<ServerConfig> {
     serde_json::from_value(value).context("packaged Developer release server definition is invalid")
 }
@@ -63,12 +55,6 @@ fn merge_unique(values: &mut Vec<String>, required: &str) {
     if !values.iter().any(|value| value == required) {
         values.push(required.to_string());
     }
-}
-
-fn packaged_runtime_present(package_root: &Path) -> bool {
-    package_root.join("channel.json").is_file()
-        && package_root.join("component-catalog.json").is_file()
-        && package_root.join("repository-runner.exe").is_file()
 }
 
 fn current_resource(config_dir: &Path, component: &str, key: &str) -> Option<PathBuf> {
@@ -232,10 +218,10 @@ fn release_owned(server: &ServerConfig) -> bool {
 }
 
 pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
-    let package_root = package_root()?;
-    if !packaged_runtime_present(&package_root) {
-        return Ok(());
-    }
+    let resolver = crate::resource_resolver::Resolver::new(config_dir);
+    resolver.startup("core.runner")?;
+    resolver.startup("core.channel")?;
+    resolver.startup("core.component-catalog")?;
 
     let mut config = match RuntimeConfig::load_or_default(config_dir) {
         Ok(config) => config,
@@ -505,14 +491,17 @@ pub(crate) fn parse_logical_command(command: &str) -> Option<(&str, &str)> {
     Some((server, activation))
 }
 
-pub(crate) fn packaged_skill_path(alias: &str) -> Option<PathBuf> {
+pub(crate) fn packaged_skill_path(config_dir: &Path, alias: &str) -> Option<PathBuf> {
     if !matches!(
         alias,
         "architecture-governance" | "rust-engineering" | "chrome-devtools"
     ) {
         return None;
     }
-    let path = package_root().ok()?.join("skills").join(alias);
+    let path = crate::resource_resolver::Resolver::new(config_dir)
+        .startup(&format!("skill.{alias}"))
+        .ok()?
+        .path;
     path.join("SKILL.md").is_file().then_some(path)
 }
 #[cfg(test)]

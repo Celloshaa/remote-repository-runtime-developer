@@ -40,7 +40,7 @@ fn skill_available(config_dir: &Path, name: &str) -> bool {
     }
     #[cfg(windows)]
     {
-        if crate::windows_release::packaged_skill_path(name).is_some() {
+        if crate::windows_release::packaged_skill_path(config_dir, name).is_some() {
             return true;
         }
     }

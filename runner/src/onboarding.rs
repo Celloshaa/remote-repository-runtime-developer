@@ -120,11 +120,24 @@ fn now_millis() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-fn current_install_path() -> Option<String> {
-    std::env::current_exe().ok().and_then(|path| {
-        path.parent()
+fn current_install_path(config_dir: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::resource_resolver::Resolver::new(config_dir)
+            .startup("core.runner")
+            .ok()?
+            .path
+            .parent()
             .map(|parent| parent.to_string_lossy().into_owned())
-    })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = config_dir;
+        std::env::current_exe().ok().and_then(|path| {
+            path.parent()
+                .map(|parent| parent.to_string_lossy().into_owned())
+        })
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -164,7 +177,7 @@ fn initial_state(config_dir: &Path) -> OnboardingState {
         step: "network".into(),
         completed_steps: BTreeSet::new(),
         updated_at: now_millis(),
-        install_path: current_install_path(),
+        install_path: current_install_path(config_dir),
         requirements: requirements(config_dir),
     }
 }
@@ -248,7 +261,7 @@ pub(crate) fn read(config_dir: &Path) -> Result<OnboardingState> {
                     step: "ready".into(),
                     completed_steps: STEPS.iter().map(|step| (*step).to_owned()).collect(),
                     updated_at: now_millis(),
-                    install_path: current_install_path(),
+                    install_path: current_install_path(config_dir),
                     requirements: requirements(config_dir),
                 }
             }
@@ -260,7 +273,7 @@ pub(crate) fn read(config_dir: &Path) -> Result<OnboardingState> {
     if !valid_step(&state.step) {
         state.step = "network".into();
     }
-    state.install_path = current_install_path();
+    state.install_path = current_install_path(config_dir);
     validate(&state)?;
     Ok(reconcile(state, config_dir))
 }

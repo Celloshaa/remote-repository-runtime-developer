@@ -410,7 +410,7 @@ fn snapshot_paths(config_dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
         if *alias == "engineering-workflow" {
             continue;
         }
-        if let Some(path) = crate::windows_release::packaged_skill_path(alias) {
+        if let Some(path) = crate::windows_release::packaged_skill_path(config_dir, alias) {
             installed.insert((*alias).to_string(), fs::canonicalize(path)?);
         }
     }

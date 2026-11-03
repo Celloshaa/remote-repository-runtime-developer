@@ -101,7 +101,11 @@ public sealed class DesktopBridge
                 return await _agent.SendAsync("reconnect_tunnel");
 
             case "agent.restart":
-                return await _agent.SendAsync("restart_agent");
+            {
+                var response = await _agent.SendAsync("restart_agent");
+                await AgentProcessHost.RestartOwnedAsync(_configuration);
+                return response;
+            }
 
             case "network.apply":
                 if (payload is null || payload.Value.ValueKind != JsonValueKind.Object)

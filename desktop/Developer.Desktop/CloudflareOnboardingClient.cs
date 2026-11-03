@@ -86,7 +86,7 @@ public sealed class CloudflareOnboardingClient
 
     private async Task<JsonElement> RunHelperAsync(JsonElement request, CancellationToken cancellationToken)
     {
-        var helper = Path.Combine(AppContext.BaseDirectory, "repository-setup.exe");
+        var helper = _configuration.SetupHelperExecutable;
         if (!File.Exists(helper))
             throw new InvalidOperationException("Developer Cloudflare onboarding helper is not installed.");
 

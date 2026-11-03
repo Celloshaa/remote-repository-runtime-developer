@@ -54,7 +54,8 @@ public sealed partial class MainWindow : Window
 
             if (!_webViewInitialized)
             {
-                await WebView2RuntimeBootstrapper.EnsureAvailableAsync();
+                await WebView2RuntimeBootstrapper.EnsureAvailableAsync(
+                    _configuration.WebViewBootstrapperExecutable);
                 var environment = await CoreWebView2Environment.CreateWithOptionsAsync(
                     null,
                     _configuration.WebViewProfileDirectory,
@@ -156,7 +157,7 @@ public sealed partial class MainWindow : Window
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
-        DesktopLifecycle.ShutdownOwnedAgent();
+        AgentProcessHost.ShutdownOwned(_configuration);
         _transport.Dispose();
     }
 

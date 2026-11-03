@@ -26,7 +26,7 @@ CloseApplications=yes
 RestartApplications=no
 SignedUninstaller=yes
 SignTool=developer
-UninstallDisplayIcon={app}\Developer.Desktop.exe
+UninstallDisplayIcon={app}\Developer.exe
 SetupLogging=no
 
 [Tasks]
@@ -36,14 +36,18 @@ Name: "startup"; Description: "Start Developer when I sign in"; GroupDescription
 [Files]
 Source: "__STAGE__\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+
+[Registry]
+Root: HKCU; Subkey: "Software\OpenAI\Developer\Installations\__PACKAGE_NAME__"; ValueType: string; ValueName: "ConfigDirectory"; ValueData: "{localappdata}\__STATE_ROOT__\instance"; Flags: createvalueifdoesntexist uninsdeletevalue uninsdeletekeyifempty
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\Developer.Desktop.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\Developer.Desktop.exe"; WorkingDir: "{app}"; Tasks: desktopicon
-Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\Developer.Desktop.exe"; WorkingDir: "{app}"; Tasks: startup
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\Developer.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\Developer.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\Developer.exe"; WorkingDir: "{app}"; Tasks: startup
 
 [Run]
+Filename: "{app}\repository-setup.exe"; Parameters: "desktop-bootstrap --config-dir ""{reg:HKCU\Software\OpenAI\Developer\Installations\__PACKAGE_NAME__,ConfigDirectory|{localappdata}\__STATE_ROOT__\instance}"" --install-root ""{app}"""; StatusMsg: "Preparing Developer runtime authority…"; Flags: runhidden waituntilterminated runasoriginaluser
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Identity\Register-DeveloperIdentity.ps1"" -PackagePath ""{app}\Identity\Developer.Identity.msix"" -ExternalLocation ""{app}"""; StatusMsg: "Registering Developer package identity…"; Flags: runhidden waituntilterminated runasoriginaluser
-Filename: "{app}\Developer.Desktop.exe"; Description: "Launch Developer"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{app}\Developer.exe"; Description: "Launch Developer"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Identity\Unregister-DeveloperIdentity.ps1"" -PackageName ""__PACKAGE_NAME__"""; Flags: runhidden waituntilterminated; RunOnceId: "DeveloperSparseIdentity"

@@ -142,7 +142,7 @@ pub async fn browser(
         let managed = windows_browser_managed(
             config_dir,
             server,
-            crate::windows_release::packaged_skill_path("chrome-devtools").is_some(),
+            crate::windows_release::packaged_skill_path(config_dir, "chrome-devtools").is_some(),
         );
         json!({
             "configured": true,

@@ -31,7 +31,7 @@
   <Applications>
     <Application
       Id="Developer"
-      Executable="Developer.Desktop.exe"
+      Executable="Developer.exe"
       uap10:RuntimeBehavior="win32App"
       uap10:TrustLevel="mediumIL">
       <uap:VisualElements
@@ -52,7 +52,7 @@
         <com:Extension Category="windows.comServer">
           <com:ComServer>
             <com:ExeServer
-              Executable="Developer.Desktop.exe"
+              Executable="Developer.exe"
               Arguments="----AppNotificationActivated:"
               DisplayName="__DISPLAY_NAME__ app notification activator">
               <com:Class

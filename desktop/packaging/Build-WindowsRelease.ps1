@@ -995,7 +995,7 @@ foreach($row in $rows){
 
   # Sign release-owned executables before packaging. Third-party payload signatures remain intact.
   foreach($owned in @(
-    "Developer.Desktop.exe",
+    "Developer.exe",
     "repository-runner.exe",
     "repository-setup.exe"
   )){
@@ -1013,7 +1013,7 @@ foreach($row in $rows){
   }
 
   foreach($required in @(
-    "Developer.Desktop.exe",
+    "Developer.exe",
     "repository-runner.exe",
     "repository-setup.exe",
     "MicrosoftEdgeWebview2Setup.exe",
@@ -1047,11 +1047,17 @@ if(-not $setupStage -or -not $identityPackage){
 }
 
 $setupTemplate=Get-Content -Raw (Join-Path $Root "desktop/packaging/DeveloperSetup.iss.in")
+$setupChannel=Get-Content -Raw (Join-Path $setupStage "channel.json") | ConvertFrom-Json
+$stateRoot=[string]$setupChannel.state_root
+if([string]::IsNullOrWhiteSpace($stateRoot) -or $stateRoot -match '[\\/]'){
+  throw "Windows release channel state_root is invalid for installer provisioning"
+}
 $appId=switch($Channel){"Preview"{"Developer.Preview"};"V7"{"Developer.V7"};default{"Developer"}}
 $setupTemplate=$setupTemplate.Replace("__VERSION__",$Version)
 $setupTemplate=$setupTemplate.Replace("__FILE_VERSION__",$MsixVersion)
 $setupTemplate=$setupTemplate.Replace("__APP_ID__",$appId)
 $setupTemplate=$setupTemplate.Replace("__PACKAGE_NAME__",$packageName)
+$setupTemplate=$setupTemplate.Replace("__STATE_ROOT__",$stateRoot)
 $setupTemplate=$setupTemplate.Replace("__SETUP_DISPLAY_NAME__",$setupDisplayName)
 $setupTemplate=$setupTemplate.Replace("__INSTALL_DIR_NAME__",$installDirName)
 $setupTemplate=$setupTemplate.Replace("__PUBLISHER_DISPLAY_NAME__",$PublisherDisplayName.Replace('"','""'))

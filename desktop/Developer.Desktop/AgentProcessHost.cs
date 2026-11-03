@@ -16,29 +16,68 @@ public static class AgentProcessHost
     private const int JobObjectExtendedLimitInformationClass = 9;
     private static readonly object Gate = new();
     private static SafeFileHandle? _agentJob;
+    private static Process? _agentProcess;
 
     public static void EnsureStarted(DesktopConfiguration configuration)
     {
-        var runner = Path.Combine(AppContext.BaseDirectory, "repository-runner.exe");
-        if (!File.Exists(runner))
+        if (!File.Exists(configuration.RunnerExecutable))
             throw new InvalidOperationException("Developer Agent is not installed.");
 
         lock (Gate)
         {
-            // Normalize upgrades from the legacy detached-Agent architecture before creating
-            // the Desktop-owned process. ShutdownOwnedAgent is package-path scoped and the
-            // Desktop itself is single-instance per Runner slug.
-            DesktopLifecycle.ShutdownOwnedAgent();
-            _agentJob ??= CreateDesktopOwnedJob();
-            StartOwned(_agentJob, runner, "serve", "--config-dir", configuration.ConfigDirectory);
+            // Normalize any pre-P3 detached Agent only when its executable exactly matches the
+            // resolver-authorized core.runner resource. No filename or package-root inference.
+            DesktopLifecycle.ShutdownOwnedAgent(configuration);
+            _agentProcess?.Dispose();
+            _agentProcess = null;
+            _agentJob?.Dispose();
+            _agentJob = CreateDesktopOwnedJob();
+            _agentProcess = StartOwned(
+                _agentJob,
+                configuration.RunnerExecutable,
+                "serve",
+                "--config-dir",
+                configuration.ConfigDirectory);
         }
 
-        // DeveloperSetup.exe may create one visible Desktop startup shortcut when the owner
-        // selects that installer task. Never register a second Agent-only startup path; visible
-        // Desktop ownership remains the only process-lifecycle authority.
+        // Sign-in startup, when selected, launches Developer.exe. The Agent has no independent
+        // sign-in or self-restart authority.
     }
 
-    private static void StartOwned(
+    public static async Task RestartOwnedAsync(DesktopConfiguration configuration)
+    {
+        Process? current;
+        lock (Gate)
+            current = _agentProcess;
+
+        if (current is not null)
+        {
+            try
+            {
+                await current.WaitForExitAsync();
+            }
+            catch (InvalidOperationException)
+            {
+                // The process exited between the control acknowledgement and observation.
+            }
+        }
+
+        EnsureStarted(configuration);
+    }
+
+    public static void ShutdownOwned(DesktopConfiguration configuration)
+    {
+        lock (Gate)
+        {
+            DesktopLifecycle.ShutdownOwnedAgent(configuration);
+            _agentProcess?.Dispose();
+            _agentProcess = null;
+            _agentJob?.Dispose();
+            _agentJob = null;
+        }
+    }
+
+    private static Process StartOwned(
         SafeFileHandle job,
         string executable,
         params string[] arguments)
@@ -53,7 +92,7 @@ public static class AgentProcessHost
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
 
-        using var process = Process.Start(start)
+        var process = Process.Start(start)
             ?? throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
 
         if (!AssignProcessToJobObject(job, process.Handle))
@@ -68,8 +107,11 @@ public static class AgentProcessHost
                 // Preserve the assignment failure as the startup authority.
             }
 
+            process.Dispose();
             throw new Win32Exception(error, "Could not attach Developer Agent to Desktop lifecycle.");
         }
+
+        return process;
     }
 
     private static SafeFileHandle CreateDesktopOwnedJob()

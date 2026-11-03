@@ -5,6 +5,7 @@
 
 mod access;
 mod cloudflare;
+mod desktop_bootstrap;
 mod embedded;
 mod install;
 mod onboarding;
@@ -21,7 +22,7 @@ use crate::cloudflare::Cloudflare;
 use crate::install::Paths;
 use anyhow::{Context, Result, bail};
 
-const USAGE: &str = "usage: repository-setup [desktop-onboarding --config-dir <dir>|update --instance <instance> [--allow-release-rebase]|edge-update --instance <instance>]";
+const USAGE: &str = "usage: repository-setup [desktop-bootstrap --config-dir <dir> --install-root <dir>|desktop-onboarding --config-dir <dir>|update --instance <instance> [--allow-release-rebase]|edge-update --instance <instance>]";
 
 enum Action {
     Operate {
@@ -35,6 +36,10 @@ enum Action {
     },
     EdgeUpdate {
         instance: String,
+    },
+    DesktopBootstrap {
+        config_dir: std::path::PathBuf,
+        install_root: std::path::PathBuf,
     },
     DesktopOnboarding {
         config_dir: std::path::PathBuf,
@@ -53,6 +58,29 @@ where
     let Some(command) = arguments.next() else {
         return Ok(Action::Install);
     };
+    if command == "desktop-bootstrap" {
+        if arguments.next().as_deref() != Some("--config-dir") {
+            bail!(USAGE);
+        }
+        let config_dir = arguments
+            .next()
+            .map(std::path::PathBuf::from)
+            .context(USAGE)?;
+        if arguments.next().as_deref() != Some("--install-root") {
+            bail!(USAGE);
+        }
+        let install_root = arguments
+            .next()
+            .map(std::path::PathBuf::from)
+            .context(USAGE)?;
+        if arguments.next().is_some() {
+            bail!(USAGE);
+        }
+        return Ok(Action::DesktopBootstrap {
+            config_dir,
+            install_root,
+        });
+    }
     if command == "desktop-onboarding" {
         if arguments.next().as_deref() != Some("--config-dir") {
             bail!(USAGE);
@@ -156,6 +184,10 @@ fn main() {
             allow_release_rebase,
         } => runtime.block_on(update(instance, allow_release_rebase)),
         Action::EdgeUpdate { instance } => runtime.block_on(edge_update(instance)),
+        Action::DesktopBootstrap {
+            config_dir,
+            install_root,
+        } => desktop_bootstrap::run(&config_dir, &install_root),
         Action::DesktopOnboarding { config_dir } => runtime.block_on(onboarding::run(&config_dir)),
         Action::InternalVerifyLocal { listen, slug } => {
             runtime.block_on(verify::probe_local_runtime(&listen, &slug))
