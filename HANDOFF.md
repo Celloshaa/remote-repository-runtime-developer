@@ -3,9 +3,9 @@
 Date: 2026-11-03
 Project registration: `p3b-v7` on D7 Runner `mcp`
 Source authority checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
-Current source branch: `p8-thin-edge`
-Current canonical source after this closure: `rebaseline/p8-thin-edge` on branch `p8-thin-edge`; P8 implementation/verification stack is recorded below.
-Current phase boundary: P8 `150f2cac-05ed-4d82-b913-95bc204753d6` is **completed at source/package scope**; P9 is pending and was not started in this turn.
+Current source branch: `p9-integrated-acceptance`
+Current canonical source after this closure: `rebaseline/p9-integrated-acceptance` on branch `p9-integrated-acceptance`; P9 implementation/verification stack is recorded below.
+Current phase boundary: P9 `e409253f-41c5-4a8c-997e-6e13ccfa9fc4` is **completed at source/candidate/package scope**; P10 is pending and was not started in this turn.
 This file is the **single repository-local execution handoff authority** for the remaining work. Shrimp is the task-state authority. Old handoff/start-prompt files are retired and must not be used as current authority.
 
 Completed work is intentionally excluded from the phases:
@@ -35,7 +35,7 @@ Current Shrimp state to revalidate:
 - `P3 — Single-Entry Startup & Fallback Elimination`: **completed**. The current source baseline for later phases is the Windows-only no-legacy descendant `rebaseline/windows-only-no-legacy` at `3c0ea5786e95e6394ee88a1b357e916fc1feaee7`.
 - `P4 — Workspace Authority & Durable Ephemeral Workspace`: **completed** in Shrimp and source acceptance. Implementation commit `af687fd9507bea1aedbe1814d148d83d2161853a` and canonical P4 closure evidence are recorded below.
 - `P5 — Activity Journal Durability & Recovery`: **completed** in Shrimp and source acceptance. Implementation commit `0475b8a05f761b651c1d4eb7170bd798855f7200` and final verification evidence are recorded below.
-- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is **completed** in Shrimp and source acceptance; implementation commit `2d356a8e96e9b3855a2560e3216be1e9004cf4ad`, hygiene correction `80497930c912dc2c2a0b966cfbbff3acd9ff98d6`, and final verification evidence are recorded below. `P8 — Thin Edge Routing + Multi-Origin / Multi-Runner Isolation` is now **completed at source/package scope** with implementation commit `75bda64b2d56a2aed1eded15394dae9e1a1bf74f`; P9/P10 remain pending in strict dependency order.
+- `P6 — Live Activity Transport & UI Acceptance`: **completed** in Shrimp and source acceptance. Implementation commit `bbc949f01d71c94321834b2fb3b7833a5c468aa8` and final live/rendered acceptance evidence are recorded below. `P7 — ConnectionProfile & Silent OAuth Refresh` is **completed** in Shrimp and source acceptance; implementation commit `2d356a8e96e9b3855a2560e3216be1e9004cf4ad`, hygiene correction `80497930c912dc2c2a0b966cfbbff3acd9ff98d6`, and final verification evidence are recorded below. `P8 — Thin Edge Routing + Multi-Origin / Multi-Runner Isolation` is **completed at source/package scope** with implementation commit `75bda64b2d56a2aed1eded15394dae9e1a1bf74f`. `P9 — Relocation, Thin-Edge Conformance & Integrated Acceptance` is now **completed at source/candidate/package scope** with implementation commit `7ec0935467ba15ca8505c1254bc7cd77da00d975`, packaging-EOL hygiene commit `21b65c29e696f6e171660054f258971d302d0874`, and stable generated-contract hash commit `f1e2cb75737e6fe02f3ca17ecd3b58bd6dcf2864`; P10 alone remains pending.
 - Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
 - `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
 
@@ -782,6 +782,46 @@ P8 phase boundary:
 - deployed/source skew remains a P9 gate exactly as previously recorded;
 - P9 is pending and must begin only in a new explicitly requested turn.
 
+## P9 completion record — Relocation, Thin-Edge Conformance & Integrated Acceptance
+
+P9 source/candidate/package acceptance is complete. No live Worker/Runner/Tunnel/Desktop cutover was performed.
+
+Canonical implementation evidence:
+- implementation commit: `7ec0935467ba15ca8505c1254bc7cd77da00d975`
+- implementation tree: `9db4a8af9593eeb1297b20a9e6fffc896213c70a`
+- packaging EOL hygiene commit: `21b65c29e696f6e171660054f258971d302d0874`
+- hygiene tree: `4d256365e1ff894d7738d52037250a82b9f2f128`
+- stable generated-contract hash commit: `f1e2cb75737e6fe02f3ca17ecd3b58bd6dcf2864`
+- stable-hash tree: `799a73234abb57b41da107b870730964d9ef5d6d`
+- parent P8 closure: `cabcf7f8f07271564c41bfa1216bf156a32cec25`
+- branch: `p9-integrated-acceptance`
+- canonical closure ref created after this HANDOFF update: `refs/heads/rebaseline/p9-integrated-acceptance`
+
+Implemented and reconciled architecture:
+- relocation authority now covers `state.jobs`, `state.temp`, `state.workspaces`, ephemeral roots, Runner/internal runtime and independently relocatable component resources through explicit startup/Resolver authority rather than hidden physical-path assumptions;
+- automation Chrome profile and Desktop WebView2 profile are separate authorities: `browser.profile` is Resolver-owned automation state and `desktop.webview-profile` is the native WebView2 state root;
+- public Runner routing metadata is projected as one SDK-valid top-level `runner` property with `x-mcp-header: Runner`; Runner-local/managed schemas retain compatibility and Thin Edge continues raw standard-header routing without Runner JSON-RPC interpretation;
+- Windows imported Skill aliases preserve immutable package identity through the platform-compatible managed pointer path while Unix keeps symlink behavior;
+- Plan direct-provider observation handles incomplete JSON only as a watcher-registered transient and remains event-driven/fail-closed for other malformed state;
+- canonical contract bytes and all three generated mirrors are explicitly LF on Windows; generated contract SHA-256 is stable at `0002875b8515a67f5e4cc81dcf3ca2f7c02778f4c749532f463ec9ec6a0f4b1a`.
+
+Fresh P9 verification evidence:
+- focused gate job `105b2db978b04907acbc86a3beba9d21`: **PASS**, including contract sync, Plan direct-write race, Windows Skill alias/uninstall behavior, Runner/Setup/xtask Clippy with `-D warnings` and diff hygiene;
+- authoritative full gate job `8b2f58d5dbcc419bbc8fbe0d50847d13`: **PASS** with pins/contract/source/recovery/release-entrypoint/architecture oracles, model comprehension **18/18**, Runner **233/233**, Setup **18/18**, xtask **7/7**;
+- an earlier parallel full run exposed one transient Retrieval failover fixture failure; the exact test then passed once plus **12/12** repetitions in job `633e400d08a14d55b8015c2f5dd8abe8`, and the complete full-suite rerun passed, so no unsupported production failover change was made;
+- Edge/UI job `48ee77825fc546c2aadd5b899a423553`: UI production build **PASS** and bundled Edge suite **41/41 PASS**; the job stopped only after those passes because `xtask` had cleaned the ignored temporary candidate harness;
+- durable side-by-side candidate job `c8aaec81c39945dbb44029f3c4301f5b`: **PASS** using official MCP Client/StreamableHTTP transport with isolated synthetic Access/JWKS and a separate loopback Runner. It exercised public tools discovery, `manage_runners`, `manage_projects`, `open_repository(runner=...)`, lease-bound `invoke`/`close_repository`, task routing, `events/list`, Components GET/PUT, owner UI and restart after repository relocation;
+- Desktop x64 Release job `25ab9e731b1843f1a3fa3b9e99f519c0`: **PASS**;
+- post-evidence model/diff job `1302eeed4b1244fbbc70151616aa1a2b`: **PASS**;
+- `verify_engineering`: declared proof completeness **PASS** at source scope; this does not certify semantic truth or live deployment;
+- fresh-Windows-worktree package job `b1eca7a686aa499fbe8f3ba6d7b4d891`: **PASS** from exact commit `f1e2cb75737e6fe02f3ca17ecd3b58bd6dcf2864`, proving clean-checkout contract reproducibility and `cargo xtask edge-build`. Worker SHA-256: `550ccc2319f792b734e08f600dd11887418c5d987a0bfb66c4fa4436396f2ac8`; setup helper SHA-256: `34a26fd16176001f56e2bbd9df0e328d167bd2599367e72013744eed218ad0bc`.
+
+P9 safety/boundary:
+- no live Cloudflare Worker/Tunnel/Runner/Desktop mutation or cutover occurred;
+- source/candidate/package acceptance does not claim production deployment;
+- unrelated root file `backup.ab` is user work from another task, remains untracked and was never staged/modified by P9; preserve it;
+- P10 is the only remaining phase and the only phase allowed to perform final staged migration/atomic live cutover.
+
 
 ### Phase 4 acceptance
 Auth matrix must prove:
@@ -911,8 +951,8 @@ Legacy mapping is authoritative as listed in `Complete scope mapping` above. If 
 
 # Next-turn rule
 
-At the start of each turn: perform lightweight D7 health/status onboarding, read this HANDOFF plus the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop. P8 is closed at source/package scope. P9 is the next pending phase and must begin only in a new explicitly requested turn; no live cutover occurred in P8.
+At the start of each turn: perform lightweight D7 health/status onboarding, read this HANDOFF plus the active Shrimp task and durable jobs, verify Git/source authority, execute only that phase's explicit next action, verify it, update Shrimp/HANDOFF, and stop. P9 is closed at source/candidate/package scope. P10 is the only pending phase and must begin only in a new explicitly requested turn; no live cutover occurred in P9.
 
 ## Short new-chat starter
 
-`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن و فقط HANDOFF.md + Shrimp را authority بگیر. P8 بسته شده؛ source authority و ref نهایی را verify کن، فقط P9 را طبق HANDOFF اجرا و verify کن و قبل از P10 توقف کن.`
+`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن و فقط HANDOFF.md + Shrimp را authority بگیر. P9 بسته شده؛ source authority و ref نهایی را verify کن، فقط P10 را طبق HANDOFF اجرا و verify کن.`
