@@ -29,7 +29,9 @@ Before the first planning turn and before each execution phase:
 
 Current Shrimp state to revalidate:
 - `P1 — Finalize Source Rebaseline & Canonical Commit`: **completed**. Canonical ref `rebaseline/p1-canonical` is established; immutable source/closure commit and tree evidence are recorded below.
-- `P2 — Resolver Core & Resource Registry`: **completed** in source/acceptance; canonical closure ref is established in this turn. `P3 — Single-Entry Startup & Fallback Elimination` is next; `P3` through `P10` are otherwise pending in strict dependency order.
+- `P2 — Resolver Core & Resource Registry`: **completed**. Canonical ref `rebaseline/p2-resolver` and closure evidence are recorded below.
+- `P3 — Single-Entry Startup & Fallback Elimination`: **completed**. The current source baseline for later phases is the Windows-only no-legacy descendant `rebaseline/windows-only-no-legacy` at `3c0ea5786e95e6394ee88a1b357e916fc1feaee7`.
+- `P4 — Workspace Authority & Durable Ephemeral Workspace`: **completed** in Shrimp and source acceptance. Implementation commit `af687fd9507bea1aedbe1814d148d83d2161853a` is recorded below; the canonical P4 closure ref is established by this turn. `P5 — Activity Journal Durability & Recovery` is next; P5 through P10 remain pending in strict dependency order.
 - Legacy `ARCH-W0` is absorbed by the completed architecture lock; `MIG-P3B` completes with P1; `ACT-I1`/`ACT-I2` map to P6; permanent Activity recovery maps to P5.
 - `OPS-D7-STORAGE` remains completed; old `ACT-I0` remains rejected/superseded.
 
@@ -459,6 +461,24 @@ Promotion:
 - leaves original authoritative state intact on failure/cancel
 - enables repository-only capabilities only after successful transition
 - no hidden duplicate writable roots
+
+### P4 completion record — Workspace Authority & Durable Ephemeral Workspace
+
+- P4 implementation commit: `af687fd9507bea1aedbe1814d148d83d2161853a`.
+- P4 implementation tree: `65059513bdfd575200101a3914f1130945c99c98`.
+- Parent is exactly the Windows-only no-legacy baseline `3c0ea5786e95e6394ee88a1b357e916fc1feaee7`; ancestry check returned exit 0.
+- Workspace is now the semantic runtime/state boundary. Repository Workspace identity is stable independently of raw physical path, and durable Ephemeral Workspaces have independent registered roots without fake Projects, last-repository fallback, or automatic Git initialization.
+- Public API preserves explicit `open_repository(repository)` and adds distinct `open_ephemeral_workspace` plus `manage_workspaces` for list/archive/delete/explicit promotion. Contract generation is authoritative; Runner/Edge/UI generated schemas are synchronized.
+- Lease/runtime authority is workspace-bound. Activity/journal roots, continuity cursors, managed execution/log state, provider working directory, and ephemeral Shrimp `DATA_DIR` scope resolve from Workspace identity rather than raw-path hashing.
+- Repository-only capabilities are gated for Ephemeral Workspace: GitNexus readiness, Project skill mutation, and Project learning are absent from the ephemeral catalog. File/execution providers continue to operate against the ephemeral workspace root.
+- Promotion is explicit and confirmation-gated, requires an already-existing exact Git worktree, refuses live lease/running-job state, performs no implicit `git init`, atomically transfers the same `workspace_id` into Project registration, and leaves the original ephemeral registration intact when validation/save fails.
+- Focused P4 acceptance job `0827e1da32cf4c11bd3f5051cc707370` exit 0: 6/6 Workspace tests plus ephemeral capability/Shrimp scoping, failure-safe promotion/state preservation, job/log isolation, and workspace-bound continuity paging all PASS.
+- Activity transport regression job `b916b0f42a9e4eaa94667f54cbdaef2c` exit 0: 4/4 focused transport tests PASS with Workspace-registered Activity authority.
+- Final engineering gate job `0538453a05bd475bbe01c8593ac23cd0` exit 0: `cargo fmt --check`, Runner all-targets Clippy with `-D warnings`, `cargo xtask sync`, Edge TypeScript, UI TypeScript, and `git diff --check` all PASS. Contract sync is stable at SHA-256 `72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258`, 224 generated types, 6 Runner public tools.
+- Active-source negative scan found no raw repository-path identity fallback in Activity/jobs/continuity. The only production `git init` is the pre-existing explicit `manage_projects initialize_repository` action; P4 promotion itself contains no initialization path.
+- GitNexus structural evidence for the clean P4 clone was not current/usable: the registered project points at the intentionally dirty legacy primary and the older P3 graph had degraded FTS, so P4 used direct source/LSP-style evidence and focused tests rather than reindexing the wrong authority.
+- No live Runner/Desktop/Tunnel/package/cutover was changed. Broad P9/P10 integrated acceptance was intentionally not pulled forward; the inherited no-legacy full-gate managed-execution architecture oracle recorded above remains separate from P4.
+- Shrimp task `80d6295a-ee24-40f0-81f3-2988e41c7d3a` is completed. P5 permanent Activity journal recovery is next and was not started in this turn.
 
 ### 5. Permanent Activity journal recovery fix
 
