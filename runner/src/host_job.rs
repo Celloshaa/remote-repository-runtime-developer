@@ -205,7 +205,7 @@ fn repository_state_dir(config_dir: &Path, repository: &Path) -> Result<PathBuf>
     if canonical != repository {
         bail!("managed execution repository path is not canonical");
     }
-    let digest = sha256_hex(repository_text(&canonical).as_bytes());
+    let digest = crate::workspace::state_key(config_dir, &canonical)?;
     Ok(host_root(config_dir).join(digest))
 }
 
@@ -638,7 +638,30 @@ impl Drop for TestRunningJob {
 }
 
 #[cfg(test)]
+fn ensure_test_workspace_registration(config_dir: &Path, repository: &Path) -> Result<()> {
+    if crate::workspace::id_for_root(config_dir, repository).is_ok() {
+        return Ok(());
+    }
+    let repository = fs::canonicalize(repository)?;
+    let mut config = crate::core::runtime_config::RuntimeConfig::load_or_default(config_dir)?;
+    config.projects.insert(
+        format!("host-job-test-{}", uuid::Uuid::new_v4().simple()),
+        crate::core::runtime_config::ProjectConfig {
+            repository: repository.to_string_lossy().into_owned(),
+            workspace_id: None,
+            visible: true,
+            instructions: String::new(),
+            skills: Vec::new(),
+            disabled_skills: Vec::new(),
+            execution_target: None,
+        },
+    );
+    config.save(config_dir)
+}
+
+#[cfg(test)]
 pub(crate) fn test_running_job(config_dir: &Path, repository: &Path) -> Result<TestRunningJob> {
+    ensure_test_workspace_registration(config_dir, repository)?;
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let directory = state_dir(config_dir, repository, &nonce)?;
     let _lock = lock(&directory)?;
@@ -1280,13 +1303,57 @@ mod tests {
     }
 
     #[test]
-    fn state_directory_is_repository_and_job_keyed_and_stale_record_fails_closed() {
+    fn ephemeral_workspace_job_state_is_isolated_by_workspace_identity() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-workspace-job-isolation-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        crate::core::runtime_config::RuntimeConfig::default()
+            .save(&config_dir)
+            .unwrap();
+
+        let first = crate::workspace::create_ephemeral(&config_dir, Some("X")).unwrap();
+        let second = crate::workspace::create_ephemeral(&config_dir, Some("Y")).unwrap();
+        let first_state = state_dir(&config_dir, &first.root, "same-job").unwrap();
+        let second_state = state_dir(&config_dir, &second.root, "same-job").unwrap();
+
+        assert_ne!(first_state, second_state);
+        assert!(
+            first_state.starts_with(
+                crate::resource_resolver::Resolver::new(&config_dir)
+                    .jobs_state()
+                    .path
+            )
+        );
+        assert!(
+            second_state.starts_with(
+                crate::resource_resolver::Resolver::new(&config_dir)
+                    .jobs_state()
+                    .path
+            )
+        );
+
+        fs::create_dir_all(&first_state).unwrap();
+        fs::create_dir_all(&second_state).unwrap();
+        fs::write(first_state.join(LOG_FILE), b"first").unwrap();
+        fs::write(second_state.join(LOG_FILE), b"second").unwrap();
+        assert_eq!(fs::read(first_state.join(LOG_FILE)).unwrap(), b"first");
+        assert_eq!(fs::read(second_state.join(LOG_FILE)).unwrap(), b"second");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn state_directory_is_workspace_and_job_keyed_and_stale_record_fails_closed() {
         let repository = std::env::temp_dir().join(format!(
             "repository-runtime-host-job-test-{}",
             uuid::Uuid::new_v4()
         ));
         fs::create_dir(&repository).unwrap();
         let repository = fs::canonicalize(repository).unwrap();
+        ensure_test_workspace_registration(&repository, &repository).unwrap();
         let job_id = "definitely-not-a-live-process";
         let directory = state_dir(&repository, &repository, job_id).unwrap();
         let _lock = lock(&directory).unwrap();

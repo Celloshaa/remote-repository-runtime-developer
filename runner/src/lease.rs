@@ -108,7 +108,12 @@ impl Drop for RepositoryTransitionPermit {
 /// live opaque lease token. Reopening the same live repository resumes this exact entry.
 pub struct Lease {
     token: String,
+    pub workspace: crate::workspace::Workspace,
+    /// Compatibility projection for repository-root consumers. For ephemeral work this is the
+    /// durable workspace root, not a Git repository assertion.
     pub canonical_repository: PathBuf,
+    /// Repository-only compatibility projection. Ephemeral workspaces keep this empty and are
+    /// never registered as fake Projects.
     pub project_name: String,
     pub project_source_identity: String,
     pub project_instructions: String,
@@ -131,14 +136,16 @@ impl Lease {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         token: String,
-        canonical_repository: PathBuf,
-        project_name: String,
-        project_source_identity: String,
-        project_instructions: String,
+        workspace: crate::workspace::Workspace,
         runtime: CoreRuntime,
     ) -> Self {
+        let canonical_repository = workspace.root.clone();
+        let project_name = workspace.project.clone().unwrap_or_default();
+        let project_source_identity = workspace.source_identity.clone().unwrap_or_default();
+        let project_instructions = workspace.instructions.clone();
         Self {
             token,
+            workspace,
             canonical_repository,
             project_name,
             project_source_identity,
@@ -218,7 +225,7 @@ impl LeaseMap {
         let mut entries = self.entries();
         if entries
             .values()
-            .any(|entry| entry.canonical_repository == lease.canonical_repository)
+            .any(|entry| entry.workspace.id == lease.workspace.id)
         {
             return Err(InsertRefusal::RepositoryInUse);
         }
@@ -236,6 +243,19 @@ impl LeaseMap {
             .values()
             .find(|entry| entry.canonical_repository == path)
             .cloned()
+    }
+
+    pub fn get_by_workspace(&self, workspace_id: &str) -> Option<Arc<Lease>> {
+        self.entries()
+            .values()
+            .find(|entry| entry.workspace.id == workspace_id)
+            .cloned()
+    }
+
+    pub fn holds_workspace(&self, workspace_id: &str) -> bool {
+        self.entries()
+            .values()
+            .any(|entry| entry.workspace.id == workspace_id)
     }
 
     pub fn contains_lease(&self, lease: &Arc<Lease>) -> bool {

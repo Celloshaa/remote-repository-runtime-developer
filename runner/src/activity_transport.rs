@@ -143,7 +143,7 @@ fn redact(value: &mut Value) -> bool {
 }
 fn blob_directory(config: &Path, repository: &Path, session: &str) -> Result<PathBuf> {
     // Reuse the journal UUID validator; no caller-controlled paths are accepted.
-    let root = super::root(config, repository);
+    let root = super::root(config, repository)?;
     super::file(&root, session)?;
     Ok(root.join(format!("{session}.payloads")))
 }
@@ -252,7 +252,7 @@ pub(crate) fn payload(
     {
         bail!("Invalid Activity payload identity");
     }
-    super::read(&super::file(&super::root(config, repository), session)?)?;
+    super::read(&super::file(&super::root(config, repository)?, session)?)?;
     let directory = blob_directory(config, repository, session)?;
     super::private_directory(&directory)?;
     let path = directory.join(format!("{digest}.json"));
@@ -338,7 +338,7 @@ impl Capture {
     fn append(&self, target: &Target, boundary: Boundary) -> Result<()> {
         super::append(
             &super::file(
-                &super::root(&target.config, &target.repository),
+                &super::root(&target.config, &target.repository)?,
                 &target.session.id,
             )?,
             &Record::Transport { boundary },
@@ -591,7 +591,7 @@ pub(crate) fn receipt(config: &Path, repository: &Path, receipt: Receipt) -> Res
     let session = get("session")?;
     let correlation = get("correlation")?;
     Uuid::parse_str(&correlation)?;
-    let path = super::file(&super::root(config, repository), &session)?;
+    let path = super::file(&super::root(config, repository)?, &session)?;
     let (_, _, _, _, _, boundaries, _) = super::read(&path)?;
     let request_id: Value = serde_json::from_str(&get("request_id")?)?;
     let serialized = boundaries
@@ -644,8 +644,25 @@ mod tests_additional {
         fs::create_dir_all(&config).unwrap();
         let repository = config.join("repository");
         fs::create_dir_all(&repository).unwrap();
+        let mut runtime = crate::core::runtime_config::RuntimeConfig::default();
+        runtime.projects.insert(
+            "activity-test".into(),
+            crate::core::runtime_config::ProjectConfig {
+                repository: fs::canonicalize(&repository)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                workspace_id: None,
+                visible: true,
+                instructions: String::new(),
+                skills: Vec::new(),
+                disabled_skills: Vec::new(),
+                execution_target: None,
+            },
+        );
+        runtime.save(&config).unwrap();
         super::super::private_directory(&config.join("activity")).unwrap();
-        let directory = super::super::root(&config, &repository);
+        let directory = super::super::root(&config, &repository).unwrap();
         super::super::private_directory(&directory).unwrap();
         let session = Arc::new(Session::titled("Transport fixture".to_owned()));
         super::super::append(
@@ -791,8 +808,11 @@ mod tests_additional {
         let sha256 = super::super::hash(response);
         let correlation = Uuid::new_v4().to_string();
         let request_id = json!(9);
-        let path =
-            super::super::file(&super::super::root(&config, &repository), &session.id).unwrap();
+        let path = super::super::file(
+            &super::super::root(&config, &repository).unwrap(),
+            &session.id,
+        )
+        .unwrap();
         super::super::append(
             &path,
             &Record::Transport {
@@ -872,9 +892,27 @@ mod tests_obs1 {
         let config =
             std::env::temp_dir().join(format!("developer-activity-transport-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&config).unwrap();
-        let repository = PathBuf::from("/fixture/repository");
+        let repository = config.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let mut runtime = crate::core::runtime_config::RuntimeConfig::default();
+        runtime.projects.insert(
+            "activity-test".into(),
+            crate::core::runtime_config::ProjectConfig {
+                repository: std::fs::canonicalize(&repository)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                workspace_id: None,
+                visible: true,
+                instructions: String::new(),
+                skills: Vec::new(),
+                disabled_skills: Vec::new(),
+                execution_target: None,
+            },
+        );
+        runtime.save(&config).unwrap();
         super::super::private_directory(&config.join("activity")).unwrap();
-        let directory = super::super::root(&config, &repository);
+        let directory = super::super::root(&config, &repository).unwrap();
         super::super::private_directory(&directory).unwrap();
         let session = Arc::new(Session::new());
         let path = super::super::file(&directory, &session.id).unwrap();
@@ -1036,7 +1074,7 @@ mod tests_obs1 {
         let correlation = Uuid::new_v4().to_string();
         let request_id = json!("receipt");
         let path = super::super::file(
-            &super::super::root(&config, &repository),
+            &super::super::root(&config, &repository).unwrap(),
             &target.session.id,
         )
         .unwrap();

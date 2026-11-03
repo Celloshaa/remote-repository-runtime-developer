@@ -82,7 +82,9 @@ struct CapabilityIndex {
 pub struct Runtime {
     repository: PathBuf,
     config_dir: PathBuf,
-    project: String,
+    project: Option<String>,
+    workspace_id: String,
+    workspace_kind: crate::workspace::WorkspaceKind,
     skills: BTreeMap<String, PathBuf>,
     skill_descriptions: BTreeMap<String, String>,
     skill_identities: BTreeMap<String, Value>,
@@ -95,25 +97,39 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub async fn build(config_dir: &Path, repository: &Path, project: &str) -> Result<Self> {
-        let canonical_repository = std::fs::canonicalize(repository)
-            .with_context(|| format!("repository {} is unavailable", repository.display()))?;
+    pub async fn build(config_dir: &Path, workspace: &crate::workspace::Workspace) -> Result<Self> {
+        let canonical_repository = std::fs::canonicalize(&workspace.root)
+            .with_context(|| format!("workspace {} is unavailable", workspace.root.display()))?;
+        if canonical_repository != workspace.root {
+            bail!("workspace root must already be canonical");
+        }
         let config = RuntimeConfig::load(config_dir)?;
-        let project_config = config
-            .projects
-            .get(project)
-            .context("project is unavailable")?;
         let execution = crate::execution_target::resolve(
             config_dir,
             &canonical_repository,
-            project_config.execution_target.as_ref(),
+            workspace.execution_target.as_ref(),
         )
         .await?;
-        let configured_servers = config.servers.clone();
-        let gitnexus = crate::readiness::project_has_gitnexus(&config, project)
-            .then(|| config.servers.get("gitnexus").cloned())
-            .flatten();
-        let project_skills = &project_config.skills;
+        let mut configured_servers = config.servers.clone();
+        if workspace.kind == crate::workspace::WorkspaceKind::Ephemeral {
+            configured_servers.remove("gitnexus");
+            if let Some(shrimp) = configured_servers.get("shrimp") {
+                let data_dir = shrimp
+                    .env
+                    .get("DATA_DIR")
+                    .context("Ephemeral Workspace requires Shrimp DATA_DIR to be explicit")?;
+                if Path::new(data_dir).is_absolute() {
+                    bail!(
+                        "Ephemeral Workspace requires a relative Shrimp DATA_DIR so Plan state is workspace-scoped"
+                    );
+                }
+            }
+        }
+        let gitnexus = workspace
+            .project()
+            .filter(|project| crate::readiness::project_has_gitnexus(&config, project))
+            .and_then(|_| config.servers.get("gitnexus").cloned());
+        let project_skills = &workspace.skills;
         let skill_descriptions = project_skills
             .iter()
             .map(|name| {
@@ -143,6 +159,14 @@ impl Runtime {
             })
             .collect();
         let mut catalog = runner_owned_catalog()?;
+        if workspace.kind == crate::workspace::WorkspaceKind::Ephemeral {
+            catalog.retain(|tool| {
+                !matches!(
+                    tool.name.as_ref(),
+                    "gitnexus_readiness" | "manage_skills" | "manage_learning"
+                )
+            });
+        }
         let routes = BTreeMap::new();
 
         catalog.sort_by(|left, right| left.name.cmp(&right.name));
@@ -150,7 +174,9 @@ impl Runtime {
         Ok(Self {
             repository: canonical_repository,
             config_dir: config_dir.to_path_buf(),
-            project: project.to_string(),
+            project: workspace.project.clone(),
+            workspace_id: workspace.id.clone(),
+            workspace_kind: workspace.kind,
             skills,
             skill_descriptions,
             skill_identities,
@@ -260,6 +286,11 @@ impl Runtime {
             if tool == "manage_skills"
                 && arguments.get("action").and_then(Value::as_str) == Some("preflight")
             {
+                let Some(project) = self.project.as_deref() else {
+                    return Ok(CallToolResult::structured_error(json!({
+                        "message":"manage_skills is repository-Project-only; this ephemeral workspace has no Project"
+                    })));
+                };
                 if arguments.len() != 1 {
                     return Ok(CallToolResult::structured_error(
                         json!({"message":"preflight accepts only action"}),
@@ -275,7 +306,7 @@ impl Runtime {
                 return match crate::readiness::preflight(
                     &self.config_dir,
                     &self.repository,
-                    &self.project,
+                    project,
                     gitnexus,
                     cancellation,
                 )
@@ -289,8 +320,12 @@ impl Runtime {
             }
             let result = if tool == "manage_credentials" {
                 crate::vault::manage(&self.config_dir, arguments)
+            } else if let Some(project) = self.project.as_deref() {
+                crate::skills::manage(&self.config_dir, project, arguments)
             } else {
-                crate::skills::manage(&self.config_dir, &self.project, arguments)
+                return Ok(CallToolResult::structured_error(json!({
+                    "message": "manage_skills is repository-Project-only; this ephemeral workspace has no Project"
+                })));
             };
             return Ok(match result {
                 Ok(value) => CallToolResult::structured(value),
@@ -2324,6 +2359,63 @@ for line in sys.stdin:
         );
     }
 
+    #[tokio::test]
+    async fn ephemeral_runtime_gates_repository_only_capabilities_and_scopes_shrimp() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-ephemeral-runtime-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+
+        let mut config = RuntimeConfig::default();
+        config.servers.insert(
+            "shrimp".into(),
+            serde_json::from_value(json!({
+                "command":"fixture-shrimp",
+                "env":{"DATA_DIR":".shrimp"}
+            }))
+            .unwrap(),
+        );
+        config.servers.insert(
+            "gitnexus".into(),
+            serde_json::from_value(json!({"command":"fixture-gitnexus"})).unwrap(),
+        );
+        config.save(&config_dir).unwrap();
+
+        let workspace = crate::workspace::create_ephemeral(&config_dir, Some("isolated")).unwrap();
+        let runtime = Runtime::build(&config_dir, &workspace).await.unwrap();
+
+        assert_eq!(runtime.repository, workspace.root);
+        assert!(runtime.project.is_none());
+        assert_eq!(runtime.workspace_id, workspace.id);
+        assert_eq!(
+            runtime.workspace_kind,
+            crate::workspace::WorkspaceKind::Ephemeral
+        );
+        assert!(!runtime.providers.contains_key("gitnexus"));
+        assert_eq!(
+            runtime.providers["shrimp"]
+                .config
+                .env
+                .get("DATA_DIR")
+                .map(String::as_str),
+            Some(".shrimp")
+        );
+        let names = runtime
+            .catalog
+            .iter()
+            .map(|tool| tool.name.as_ref())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"manage_execution"));
+        assert!(!names.contains(&"gitnexus_readiness"));
+        assert!(!names.contains(&"manage_skills"));
+        assert!(!names.contains(&"manage_learning"));
+
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn semantic_provider_cards_are_compact_and_schema_free() {
         fn provider(enabled: bool) -> Provider {
@@ -2346,7 +2438,9 @@ for line in sys.stdin:
         let runtime = Runtime {
             repository: PathBuf::from("/tmp"),
             config_dir: PathBuf::from("/tmp"),
-            project: "test".into(),
+            project: Some("test".into()),
+            workspace_id: "repository-test".into(),
+            workspace_kind: crate::workspace::WorkspaceKind::Repository,
             skills: BTreeMap::new(),
             skill_descriptions: BTreeMap::new(),
             skill_identities: BTreeMap::new(),
@@ -2442,7 +2536,9 @@ for line in sys.stdin:
         let runtime = Runtime {
             repository: PathBuf::from("/tmp"),
             config_dir: config_dir.clone(),
-            project: "test".into(),
+            project: Some("test".into()),
+            workspace_id: "repository-test".into(),
+            workspace_kind: crate::workspace::WorkspaceKind::Repository,
             skills: BTreeMap::new(),
             skill_descriptions,
             skill_identities: BTreeMap::new(),
@@ -2617,7 +2713,9 @@ for line in sys.stdin:
         let runtime = Runtime {
             repository: repository.clone(),
             config_dir: repository.clone(),
-            project: "test".into(),
+            project: Some("test".into()),
+            workspace_id: "repository-test".into(),
+            workspace_kind: crate::workspace::WorkspaceKind::Repository,
             skills: BTreeMap::new(),
             skill_descriptions: BTreeMap::new(),
             skill_identities: BTreeMap::new(),
@@ -2692,7 +2790,9 @@ for line in sys.stdin:
         let runtime = Runtime {
             repository: repository.clone(),
             config_dir: repository.clone(),
-            project: "test".into(),
+            project: Some("test".into()),
+            workspace_id: "repository-test".into(),
+            workspace_kind: crate::workspace::WorkspaceKind::Repository,
             skills: BTreeMap::new(),
             skill_descriptions: BTreeMap::new(),
             skill_identities: BTreeMap::new(),
@@ -2793,7 +2893,9 @@ for line in sys.stdin:
         let runtime = Runtime {
             repository: repository.clone(),
             config_dir: repository.clone(),
-            project: "test".into(),
+            project: Some("test".into()),
+            workspace_id: "repository-test".into(),
+            workspace_kind: crate::workspace::WorkspaceKind::Repository,
             skills: BTreeMap::new(),
             skill_descriptions: BTreeMap::new(),
             skill_identities: BTreeMap::new(),

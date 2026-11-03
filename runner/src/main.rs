@@ -41,6 +41,7 @@ mod usage;
 mod vault;
 #[cfg(windows)]
 mod windows_release;
+mod workspace;
 
 use std::io::Read as _;
 use std::path::PathBuf;

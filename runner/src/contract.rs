@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: c91544c5f608bbff854db1039f2f7a26aa336ab55a4a56cbd06ce877a7fa34db
+// sha256: 72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "c91544c5f608bbff854db1039f2f7a26aa336ab55a4a56cbd06ce877a7fa34db";
+    "72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258";
 pub const RELEASE_VERSION: &str = "7.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -69,9 +69,11 @@ pub const HEADER_MCP_METHOD: &str = "Mcp-Method";
 pub const HEADER_MCP_NAME: &str = "Mcp-Name";
 pub const HEADER_MCP_PARAM_LEASE: &str = "Mcp-Param-Lease";
 
-pub const PUBLIC_TOOL_ORDER: [&str; 4] = [
+pub const PUBLIC_TOOL_ORDER: [&str; 6] = [
     "manage_projects",
+    "manage_workspaces",
     "open_repository",
+    "open_ephemeral_workspace",
     "invoke",
     "close_repository",
 ];
@@ -136,7 +138,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before open_repository; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work, manage_workspaces for explicit Workspace lifecycle, open_repository for registered repository work, or open_ephemeral_workspace for durable non-Git work; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -1292,6 +1294,184 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "List or explicitly archive, delete, or promote durable Workspaces on one Runner. Ephemeral Workspace lifecycle is independent from Project registration. Promotion never initializes Git and requires confirm_workspace to exactly match the selected workspace.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "archive"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "delete"
+            },
+            "confirm_workspace": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace",
+            "confirm_workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "promote"
+            },
+            "confirm_workspace": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace",
+            "project",
+            "confirm_workspace"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_workspaces",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspaces": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
@@ -1387,12 +1567,129 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "type": "object"
               },
               "type": "array"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspace_kind": {
+              "const": "repository"
             }
           },
           "required": [
             "lease",
             "repository",
             "project",
+            "workspace",
+            "workspace_kind",
+            "instructions",
+            "skills",
+            "tools"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Create a durable non-Git Ephemeral Workspace or resume one by explicit workspace identity, then return a Runner-bound lease. Omitting workspace creates a new isolated durable root. No Project, last-repository fallback, Git initialization, or implicit promotion occurs.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "runner": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspace": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "open_ephemeral_workspace",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instructions": {
+              "type": "string"
+            },
+            "lease": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            },
+            "skills": {
+              "type": "array"
+            },
+            "title": {
+              "type": "string"
+            },
+            "tools": {
+              "type": "array"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspace_kind": {
+              "const": "ephemeral"
+            }
+          },
+          "required": [
+            "lease",
+            "workspace",
+            "workspace_kind",
+            "root",
+            "title",
             "instructions",
             "skills",
             "tools"
@@ -2594,6 +2891,222 @@ impl ManageRunnersOutput {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageWorkspacesInputListAction {
+    #[default]
+    #[serde(rename = "list")]
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageWorkspacesInputList {
+    pub action: ManageWorkspacesInputListAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageWorkspacesInputList {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageWorkspacesInputArchiveAction {
+    #[default]
+    #[serde(rename = "archive")]
+    Archive,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageWorkspacesInputArchive {
+    pub action: ManageWorkspacesInputArchiveAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    pub workspace: String,
+}
+
+impl ManageWorkspacesInputArchive {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if self.workspace.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "workspace"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageWorkspacesInputDeleteAction {
+    #[default]
+    #[serde(rename = "delete")]
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageWorkspacesInputDelete {
+    pub action: ManageWorkspacesInputDeleteAction,
+    pub confirm_workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    pub workspace: String,
+}
+
+impl ManageWorkspacesInputDelete {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.confirm_workspace.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "confirm_workspace"
+            ));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if self.workspace.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "workspace"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageWorkspacesInputPromoteAction {
+    #[default]
+    #[serde(rename = "promote")]
+    Promote,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageWorkspacesInputPromote {
+    pub action: ManageWorkspacesInputPromoteAction,
+    pub confirm_workspace: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    pub workspace: String,
+}
+
+impl ManageWorkspacesInputPromote {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.confirm_workspace.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "confirm_workspace"
+            ));
+        }
+        if self.project.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "project"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if self.workspace.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "workspace"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManageWorkspacesInput {
+    List(ManageWorkspacesInputList),
+    Archive(ManageWorkspacesInputArchive),
+    Delete(ManageWorkspacesInputDelete),
+    Promote(ManageWorkspacesInputPromote),
+}
+
+impl ManageWorkspacesInput {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ManageWorkspacesInput::List(inner) => inner.validate(),
+            ManageWorkspacesInput::Archive(inner) => inner.validate(),
+            ManageWorkspacesInput::Delete(inner) => inner.validate(),
+            ManageWorkspacesInput::Promote(inner) => inner.validate(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageWorkspacesOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<JsonObject>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenEphemeralWorkspaceInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+impl OpenEphemeralWorkspaceInput {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if let Some(value0) = self.workspace.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "workspace"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OpenEphemeralWorkspaceOutputWorkspaceKind {
+    #[default]
+    #[serde(rename = "ephemeral")]
+    Ephemeral,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenEphemeralWorkspaceOutput {
+    pub instructions: String,
+    pub lease: String,
+    pub root: String,
+    pub skills: Vec<JsonObject>,
+    pub title: String,
+    pub tools: Vec<JsonObject>,
+    pub workspace: String,
+    pub workspace_kind: OpenEphemeralWorkspaceOutputWorkspaceKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryInput {
@@ -2643,6 +3156,13 @@ pub struct OpenRepositoryOutputToolsItem {
     pub title: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OpenRepositoryOutputWorkspaceKind {
+    #[default]
+    #[serde(rename = "repository")]
+    Repository,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryOutput {
@@ -2652,6 +3172,8 @@ pub struct OpenRepositoryOutput {
     pub repository: String,
     pub skills: Vec<OpenRepositoryOutputSkillsItem>,
     pub tools: Vec<OpenRepositoryOutputToolsItem>,
+    pub workspace: String,
+    pub workspace_kind: OpenRepositoryOutputWorkspaceKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

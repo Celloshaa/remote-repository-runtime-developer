@@ -37,6 +37,7 @@ impl From<anyhow::Error> for ProjectFailure {
     }
 }
 
+#[derive(Debug)]
 pub struct RepositorySnapshot {
     pub canonical_repository: PathBuf,
     pub project_name: String,
@@ -736,6 +737,7 @@ pub fn manage(
                 ProjectConfig {
                     disabled_skills: Vec::new(),
                     repository: repository.to_string_lossy().into_owned(),
+                    workspace_id: None,
                     visible: true,
                     instructions: String::new(),
                     skills: default_skills,
@@ -813,6 +815,50 @@ pub fn manage(
             Ok(mutation())
         }
     }
+}
+
+pub fn promote_ephemeral_workspace(
+    config_dir: &Path,
+    workspace_id: &str,
+    project_name: &str,
+) -> Result<RepositorySnapshot, ProjectFailure> {
+    crate::workspace::validate_id(workspace_id)?;
+    let mut config = RuntimeConfig::load(config_dir)?;
+    if config.projects.contains_key(project_name) {
+        return Err(invalid(format!("project {project_name:?} already exists")));
+    }
+    let ephemeral = config
+        .ephemeral_workspaces
+        .get(workspace_id)
+        .cloned()
+        .ok_or_else(|| invalid("ephemeral workspace is not registered"))?;
+    if ephemeral.archived {
+        return Err(invalid("archived ephemeral workspace cannot be promoted"));
+    }
+    let repository = one_repository(config_dir, std::slice::from_ref(&ephemeral.root))?;
+    ensure_unique_registration(&config, project_name, &repository)?;
+
+    config.projects.insert(
+        project_name.to_string(),
+        ProjectConfig {
+            repository: repository.to_string_lossy().into_owned(),
+            workspace_id: Some(workspace_id.to_string()),
+            visible: true,
+            instructions: ephemeral.instructions,
+            skills: ephemeral.skills,
+            disabled_skills: Vec::new(),
+            execution_target: ephemeral.execution_target,
+        },
+    );
+    config.ephemeral_workspaces.remove(workspace_id);
+    config.save(config_dir)?;
+
+    Ok(RepositorySnapshot {
+        canonical_repository: repository,
+        project_name: project_name.to_string(),
+        project_source_identity: project_name.to_string(),
+        instructions: config.projects[project_name].instructions.clone(),
+    })
 }
 
 pub fn resolve_repository(
@@ -1627,6 +1673,7 @@ fn ensure_materialized_project(
                 ProjectConfig {
                     disabled_skills: Vec::new(),
                     repository: repository.to_string_lossy().into_owned(),
+                    workspace_id: None,
                     visible: true,
                     instructions: String::new(),
                     skills: default_skills,
@@ -2122,6 +2169,61 @@ mod tests {
             !canonical_github_remote("owner/sample")
                 .unwrap()
                 .contains(sentinel)
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ephemeral_promotion_requires_existing_git_and_preserves_workspace_identity() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-workspace-promotion-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        RuntimeConfig::default().save(&config_dir).unwrap();
+
+        let ephemeral =
+            crate::workspace::create_ephemeral(&config_dir, Some("promotion fixture")).unwrap();
+        let workspace_id = ephemeral.id.clone();
+        let state_key_before = crate::workspace::state_key(&config_dir, &ephemeral.root).unwrap();
+
+        let failure = promote_ephemeral_workspace(&config_dir, &workspace_id, "promoted-project")
+            .unwrap_err();
+        assert!(matches!(
+            failure,
+            ProjectFailure::InvalidConfig(_) | ProjectFailure::RepositoryNotFound
+        ));
+        let after_failure = RuntimeConfig::load(&config_dir).unwrap();
+        assert!(
+            after_failure
+                .ephemeral_workspaces
+                .contains_key(&workspace_id)
+        );
+        assert!(!after_failure.projects.contains_key("promoted-project"));
+
+        git_run(
+            &ephemeral.root,
+            &["init", "--quiet"],
+            "promotion fixture Git initialization",
+        )
+        .unwrap();
+        let snapshot =
+            promote_ephemeral_workspace(&config_dir, &workspace_id, "promoted-project").unwrap();
+        assert_eq!(snapshot.project_name, "promoted-project");
+        assert_eq!(snapshot.canonical_repository, ephemeral.root);
+
+        let promoted = RuntimeConfig::load(&config_dir).unwrap();
+        assert!(!promoted.ephemeral_workspaces.contains_key(&workspace_id));
+        assert_eq!(
+            promoted.projects["promoted-project"]
+                .workspace_id
+                .as_deref(),
+            Some(workspace_id.as_str())
+        );
+        assert_eq!(
+            crate::workspace::state_key(&config_dir, &snapshot.canonical_repository).unwrap(),
+            state_key_before
         );
 
         std::fs::remove_dir_all(root).unwrap();

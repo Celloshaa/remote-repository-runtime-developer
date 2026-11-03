@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: c91544c5f608bbff854db1039f2f7a26aa336ab55a4a56cbd06ce877a7fa34db
+// sha256: 72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "c91544c5f608bbff854db1039f2f7a26aa336ab55a4a56cbd06ce877a7fa34db";
+export const CONTRACT_SHA256 = "72e69f2f3607c1ea5cbe887812b62735230ee768150d5603acc413584daa0258";
 export const RELEASE_VERSION = "7.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -25,9 +25,9 @@ export const HEADER_MCP_METHOD = "Mcp-Method";
 export const HEADER_MCP_NAME = "Mcp-Name";
 export const HEADER_MCP_PARAM_LEASE = "Mcp-Param-Lease";
 
-export const PUBLIC_TOOL_ORDER = ["manage_projects","open_repository","invoke","close_repository"] as const;
+export const PUBLIC_TOOL_ORDER = ["manage_projects","manage_workspaces","open_repository","open_ephemeral_workspace","invoke","close_repository"] as const;
 export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
-export const EDGE_PUBLIC_TOOL_ORDER = ["manage_runners","manage_projects","open_repository","get_logs","invoke","close_repository"] as const;
+export const EDGE_PUBLIC_TOOL_ORDER = ["manage_runners","manage_projects","manage_workspaces","open_repository","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
 export type EdgePublicToolName = (typeof EDGE_PUBLIC_TOOL_ORDER)[number];
 export const TRANSPORT_ERRORS = {
   "HeaderMismatch": {
@@ -64,7 +64,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before open_repository; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work, manage_workspaces for explicit Workspace lifecycle, open_repository for registered repository work, or open_ephemeral_workspace for durable non-Git work; echo the returned lease exactly on invoke and close_repository. Use shell only for short bounded commands; long/build/test/package/install work MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -1220,6 +1220,184 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "List or explicitly archive, delete, or promote durable Workspaces on one Runner. Ephemeral Workspace lifecycle is independent from Project registration. Promotion never initializes Git and requires confirm_workspace to exactly match the selected workspace.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "archive"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "delete"
+            },
+            "confirm_workspace": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace",
+            "confirm_workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "promote"
+            },
+            "confirm_workspace": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace",
+            "project",
+            "confirm_workspace"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_workspaces",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspaces": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
@@ -1315,12 +1493,129 @@ export const PUBLIC_TOOLS = [
                 "type": "object"
               },
               "type": "array"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspace_kind": {
+              "const": "repository"
             }
           },
           "required": [
             "lease",
             "repository",
             "project",
+            "workspace",
+            "workspace_kind",
+            "instructions",
+            "skills",
+            "tools"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Create a durable non-Git Ephemeral Workspace or resume one by explicit workspace identity, then return a Runner-bound lease. Omitting workspace creates a new isolated durable root. No Project, last-repository fallback, Git initialization, or implicit promotion occurs.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "runner": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspace": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "open_ephemeral_workspace",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instructions": {
+              "type": "string"
+            },
+            "lease": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            },
+            "skills": {
+              "type": "array"
+            },
+            "title": {
+              "type": "string"
+            },
+            "tools": {
+              "type": "array"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspace_kind": {
+              "const": "ephemeral"
+            }
+          },
+          "required": [
+            "lease",
+            "workspace",
+            "workspace_kind",
+            "root",
+            "title",
             "instructions",
             "skills",
             "tools"
@@ -2612,6 +2907,184 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "List or explicitly archive, delete, or promote durable Workspaces on one Runner. Ephemeral Workspace lifecycle is independent from Project registration. Promotion never initializes Git and requires confirm_workspace to exactly match the selected workspace.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "archive"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "delete"
+            },
+            "confirm_workspace": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace",
+            "confirm_workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "promote"
+            },
+            "confirm_workspace": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "workspace",
+            "project",
+            "confirm_workspace"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_workspaces",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspaces": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
@@ -2707,12 +3180,129 @@ export const EDGE_PUBLIC_TOOLS = [
                 "type": "object"
               },
               "type": "array"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspace_kind": {
+              "const": "repository"
             }
           },
           "required": [
             "lease",
             "repository",
             "project",
+            "workspace",
+            "workspace_kind",
+            "instructions",
+            "skills",
+            "tools"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Create a durable non-Git Ephemeral Workspace or resume one by explicit workspace identity, then return a Runner-bound lease. Omitting workspace creates a new isolated durable root. No Project, last-repository fallback, Git initialization, or implicit promotion occurs.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "runner": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "workspace": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "open_ephemeral_workspace",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "instructions": {
+              "type": "string"
+            },
+            "lease": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            },
+            "skills": {
+              "type": "array"
+            },
+            "title": {
+              "type": "string"
+            },
+            "tools": {
+              "type": "array"
+            },
+            "workspace": {
+              "type": "string"
+            },
+            "workspace_kind": {
+              "const": "ephemeral"
+            }
+          },
+          "required": [
+            "lease",
+            "workspace",
+            "workspace_kind",
+            "root",
+            "title",
             "instructions",
             "skills",
             "tools"
@@ -3355,6 +3945,73 @@ export type ManageRunnersOutput =
   | ManageRunnersOutputVariant1
   | ManageRunnersOutputRunnerDiagnosis;
 
+export type ManageWorkspacesInputListAction = "list";
+
+export interface ManageWorkspacesInputList {
+  "action": ManageWorkspacesInputListAction;
+  "runner"?: string;
+}
+
+export type ManageWorkspacesInputArchiveAction = "archive";
+
+export interface ManageWorkspacesInputArchive {
+  "action": ManageWorkspacesInputArchiveAction;
+  "runner"?: string;
+  "workspace": string;
+}
+
+export type ManageWorkspacesInputDeleteAction = "delete";
+
+export interface ManageWorkspacesInputDelete {
+  "action": ManageWorkspacesInputDeleteAction;
+  "confirm_workspace": string;
+  "runner"?: string;
+  "workspace": string;
+}
+
+export type ManageWorkspacesInputPromoteAction = "promote";
+
+export interface ManageWorkspacesInputPromote {
+  "action": ManageWorkspacesInputPromoteAction;
+  "confirm_workspace": string;
+  "project": string;
+  "runner"?: string;
+  "workspace": string;
+}
+
+export type ManageWorkspacesInput =
+  | ManageWorkspacesInputList
+  | ManageWorkspacesInputArchive
+  | ManageWorkspacesInputDelete
+  | ManageWorkspacesInputPromote;
+
+export interface ManageWorkspacesOutput {
+  "kind"?: string;
+  "project"?: string;
+  "repository"?: string;
+  "workspace"?: string;
+  "workspaces"?: Array<JsonObject>;
+}
+
+export interface OpenEphemeralWorkspaceInput {
+  "runner"?: string;
+  "title"?: string;
+  "workspace"?: string;
+}
+
+export type OpenEphemeralWorkspaceOutputWorkspaceKind = "ephemeral";
+
+export interface OpenEphemeralWorkspaceOutput {
+  "instructions": string;
+  "lease": string;
+  "root": string;
+  "skills": Array<JsonObject>;
+  "title": string;
+  "tools": Array<JsonObject>;
+  "workspace": string;
+  "workspace_kind": OpenEphemeralWorkspaceOutputWorkspaceKind;
+}
+
 export interface OpenRepositoryInput {
   "repository": string;
   "runner"?: string;
@@ -3376,6 +4033,8 @@ export interface OpenRepositoryOutputToolsItem {
   "title"?: string;
 }
 
+export type OpenRepositoryOutputWorkspaceKind = "repository";
+
 export interface OpenRepositoryOutput {
   "instructions": string;
   "lease": string;
@@ -3383,6 +4042,8 @@ export interface OpenRepositoryOutput {
   "repository": string;
   "skills": Array<OpenRepositoryOutputSkillsItem>;
   "tools": Array<OpenRepositoryOutputToolsItem>;
+  "workspace": string;
+  "workspace_kind": OpenRepositoryOutputWorkspaceKind;
 }
 
 export type ManageExecutionInputRunAction = "run";

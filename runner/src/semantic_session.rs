@@ -222,6 +222,7 @@ fn compact_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         continuity["current_task"] = source["current_task"].clone();
     }
     if let Some(cursor) = crate::activity::continuity_cursor(
+        &runner.config_dir,
         &lease.canonical_repository,
         continuity["bootstrap_revision"]
             .as_str()

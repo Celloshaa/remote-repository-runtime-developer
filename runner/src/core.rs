@@ -39,8 +39,9 @@ pub(crate) async fn component_fixture_runtime(
     repository: &Path,
     project: &str,
 ) -> anyhow::Result<CoreRuntime> {
+    let workspace = crate::workspace::repository(config, project, repository)?;
     Ok(CoreRuntime {
-        runtime: runtime::Runtime::build(config, repository, project).await?,
+        runtime: runtime::Runtime::build(config, &workspace).await?,
     })
 }
 
@@ -182,6 +183,21 @@ pub async fn set_github_credential(config_dir: &Path, token: &str) -> Result<(),
         .map_err(map_project_failure)
 }
 
+pub fn promote_ephemeral_workspace(
+    config_dir: &Path,
+    workspace_id: &str,
+    project_name: &str,
+) -> Result<RepositorySnapshot, CoreFailure> {
+    let snapshot = projects::promote_ephemeral_workspace(config_dir, workspace_id, project_name)
+        .map_err(map_project_failure)?;
+    Ok(RepositorySnapshot {
+        canonical_repository: snapshot.canonical_repository,
+        project_name: snapshot.project_name,
+        project_source_identity: snapshot.project_source_identity,
+        instructions: snapshot.instructions,
+    })
+}
+
 pub fn resolve_repository(
     config_dir: &Path,
     repository: &str,
@@ -198,10 +214,9 @@ pub fn resolve_repository(
 
 pub async fn build_runtime(
     config_dir: &Path,
-    repository: &Path,
-    project: &str,
+    workspace: &crate::workspace::Workspace,
 ) -> Result<CoreBuild, CoreFailure> {
-    let runtime = runtime::Runtime::build(config_dir, repository, project)
+    let runtime = runtime::Runtime::build(config_dir, workspace)
         .await
         .map_err(CoreFailure::Internal)?;
     runtime

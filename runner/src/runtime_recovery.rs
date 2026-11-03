@@ -366,6 +366,7 @@ pub fn reset_minimal(config_dir: &Path) -> Result<Value> {
         servers: BTreeMap::new(),
         default_skills: Vec::new(),
         projects,
+        ephemeral_workspaces: BTreeMap::new(),
     };
     config.validate()?;
     config.save(config_dir)?;

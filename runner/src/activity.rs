@@ -75,10 +75,9 @@ fn hash(value: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
-fn root(config: &Path, repository: &Path) -> PathBuf {
-    config
-        .join("activity")
-        .join(hash(repository.as_os_str().as_encoded_bytes()))
+fn root(config: &Path, repository: &Path) -> Result<PathBuf> {
+    let key = crate::workspace::state_key(config, repository)?;
+    Ok(config.join("activity").join(key))
 }
 fn file(root: &Path, session: &str) -> Result<PathBuf> {
     let id = Uuid::parse_str(session).context("Invalid Activity session")?;
@@ -339,7 +338,7 @@ pub(crate) fn safe_checkpoint(text: &str) -> Option<String> {
 pub(crate) fn end(config: &Path, lease: &Lease, outcome: Option<&str>) {
     let session = current_session(lease);
     let result = (|| {
-        let directory = root(config, &lease.canonical_repository);
+        let directory = root(config, &lease.canonical_repository)?;
         private_directory(&config.join("activity"))?;
         private_directory(&directory)?;
         append(
@@ -363,7 +362,7 @@ pub(crate) fn end(config: &Path, lease: &Lease, outcome: Option<&str>) {
 }
 
 pub(crate) fn begin_session(config: &Path, lease: &Lease, session: &Session) -> Result<()> {
-    let directory = root(config, &lease.canonical_repository);
+    let directory = root(config, &lease.canonical_repository)?;
     private_directory(&config.join("activity"))?;
     private_directory(&directory)?;
     append(
@@ -605,8 +604,8 @@ pub(crate) fn start(
         }
         p
     });
-    let directory = root(config, &lease.canonical_repository);
     let result = (|| {
+        let directory = root(config, &lease.canonical_repository)?;
         private_directory(&config.join("activity"))?;
         private_directory(&directory)?;
         let path = file(&directory, &session.id)?;
@@ -686,7 +685,7 @@ pub(crate) fn record_checkpoint(
             "activity_sequence": state.sequence,
         })),
     };
-    let directory = root(config, &lease.canonical_repository);
+    let directory = root(config, &lease.canonical_repository)?;
     let result = (|| {
         private_directory(&config.join("activity"))?;
         private_directory(&directory)?;
@@ -847,7 +846,7 @@ pub(crate) fn start_operation(
         result: None,
     };
     append(
-        &file(&root(config, &lease.canonical_repository), &session.id)?,
+        &file(&root(config, &lease.canonical_repository)?, &session.id)?,
         &Record::Operation {
             event_id: None,
             event_sequence: None,
@@ -899,7 +898,7 @@ pub(crate) fn finish_operation(
         (None, None)
     };
     append(
-        &file(&root(config, &lease.canonical_repository), &session.id)?,
+        &file(&root(config, &lease.canonical_repository)?, &session.id)?,
         &Record::Operation {
             event_id,
             event_sequence,
@@ -917,7 +916,7 @@ pub(crate) fn operation(
     operation_ref: &str,
 ) -> Result<Option<Operation>> {
     let (session, _) = operation_identity(operation_ref)?;
-    let path = file(&root(config, repository), &session)?;
+    let path = file(&root(config, repository)?, &session)?;
     if !path.is_file() {
         return Ok(None);
     }
@@ -955,7 +954,7 @@ pub(crate) fn mark_operation_unknown(
     operation.status = Status::Unknown;
     operation.updated_at = now();
     append(
-        &file(&root(config, repository), &operation.session_id)?,
+        &file(&root(config, repository)?, &operation.session_id)?,
         &Record::Operation {
             event_id: None,
             event_sequence: None,
@@ -1026,7 +1025,7 @@ pub(crate) fn operation_events(
     operation_ref: Option<&str>,
 ) -> Result<Vec<ActivityEvent>> {
     let after = cursor.map(decode_event_cursor).transpose()?;
-    let directory = root(config, repository);
+    let directory = root(config, repository)?;
     if !directory.exists() {
         return Ok(Vec::new());
     }
@@ -1125,7 +1124,7 @@ struct ContinuityBound {
 #[derive(Clone, Serialize, Deserialize)]
 struct ContinuityCursor {
     version: u8,
-    repository: String,
+    workspace: String,
     bootstrap_revision: String,
     bounds: Vec<ContinuityBound>,
     total: usize,
@@ -1169,7 +1168,7 @@ fn continuity_journals(
     config: &Path,
     repository: &Path,
 ) -> Result<Vec<(String, u64, Vec<Span>, Vec<Checkpoint>, Vec<Operation>)>> {
-    let directory = root(config, repository);
+    let directory = root(config, repository)?;
     if !directory.exists() {
         return Ok(Vec::new());
     }
@@ -1207,7 +1206,7 @@ pub(crate) fn prior_host_session(
     repository: &Path,
     host_session_hash: &str,
 ) -> Result<bool> {
-    let directory = root(config, repository);
+    let directory = root(config, repository)?;
     if !directory.exists() {
         return Ok(false);
     }
@@ -1460,6 +1459,7 @@ fn decode_cursor(value: &str) -> Result<ContinuityCursor> {
 }
 
 pub(crate) fn continuity_cursor(
+    config: &Path,
     repository: &Path,
     bootstrap_revision: &str,
     material: &ContinuityMaterial,
@@ -1470,7 +1470,7 @@ pub(crate) fn continuity_cursor(
     }
     encode_cursor(&ContinuityCursor {
         version: 1,
-        repository: hash(repository.as_os_str().as_encoded_bytes()),
+        workspace: crate::workspace::id_for_root(config, repository)?,
         bootstrap_revision: bootstrap_revision.to_owned(),
         bounds: material.bounds.clone(),
         total: material.checkpoint_total,
@@ -1489,8 +1489,8 @@ pub(crate) fn continuity_page(
         bail!("continuity page limit must be between 1 and 20");
     }
     let mut cursor = decode_cursor(cursor)?;
-    if cursor.repository != hash(repository.as_os_str().as_encoded_bytes()) {
-        bail!("continuity cursor belongs to another repository");
+    if cursor.workspace != crate::workspace::id_for_root(config, repository)? {
+        bail!("continuity cursor belongs to another workspace");
     }
 
     let bounds = cursor
@@ -1677,7 +1677,7 @@ pub(crate) fn snapshot(
     let live = leases.get_by_repository(repository);
     let _guard = live.as_ref().map(|lease| lease.activity.state());
     let mut degraded = _guard.as_ref().is_some_and(|s| s.degraded);
-    let directory = root(config, repository);
+    let directory = root(config, repository)?;
     let mut sessions = Vec::new();
     if directory.exists() {
         private_directory(&config.join("activity"))?;
@@ -1888,7 +1888,7 @@ pub(crate) async fn observe(
     cancellation: &CancellationToken,
 ) -> Result<Value> {
     loop {
-        let directory = root(config, repository);
+        let directory = root(config, repository)?;
         let mut ancestor = directory.as_path();
         while !ancestor.is_dir() {
             ancestor = ancestor.parent().context("Missing Activity ancestor")?;
@@ -1966,7 +1966,7 @@ pub(crate) fn delete(
         bail!("A running Activity session cannot be deleted");
     }
     // The current live session retains its identity; a later invocation can start a new journal.
-    let path = file(&root(config, repository), session)?;
+    let path = file(&root(config, repository)?, session)?;
     read(&path)?;
     transport::delete_payloads(config, repository, session)?;
     fs::remove_file(path)?;
@@ -1985,6 +1985,26 @@ mod tests {
         #[cfg(unix)]
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         path
+    }
+
+    fn register_repository(config_dir: &Path, repository: &Path) {
+        fs::create_dir_all(repository).unwrap();
+        let repository = fs::canonicalize(repository).unwrap();
+        let mut config =
+            crate::core::runtime_config::RuntimeConfig::load_or_default(config_dir).unwrap();
+        config.projects.insert(
+            format!("activity-test-{}", Uuid::new_v4().simple()),
+            crate::core::runtime_config::ProjectConfig {
+                repository: repository.to_string_lossy().into_owned(),
+                workspace_id: None,
+                visible: true,
+                instructions: String::new(),
+                skills: Vec::new(),
+                disabled_skills: Vec::new(),
+                execution_target: None,
+            },
+        );
+        config.save(config_dir).unwrap();
     }
     fn span(session: &Session, tool: &str, sequence: u64) -> Span {
         Span {
@@ -2029,9 +2049,9 @@ mod tests {
     fn terminal_operation_events_replay_from_activity_cursor_without_duplicates() {
         let config = fixture();
         let repository = config.join("repository");
-        fs::create_dir(&repository).unwrap();
+        register_repository(&config, &repository);
         private_directory(&config.join("activity")).unwrap();
-        let directory = root(&config, &repository);
+        let directory = root(&config, &repository).unwrap();
         private_directory(&directory).unwrap();
 
         let session = Session::new();
@@ -2127,9 +2147,9 @@ mod tests {
     fn bootstrap_suppression_requires_a_known_host_session_hash() {
         let config = fixture();
         let repository = config.join("repository");
-        fs::create_dir(&repository).unwrap();
+        register_repository(&config, &repository);
         private_directory(&config.join("activity")).unwrap();
-        let directory = root(&config, &repository);
+        let directory = root(&config, &repository).unwrap();
         private_directory(&directory).unwrap();
 
         let session = Session::new();
@@ -2156,9 +2176,9 @@ mod tests {
     fn revision_pinned_continuity_pages_ignore_new_appends_without_gaps_or_duplicates() {
         let config = fixture();
         let repository = config.join("repository");
-        fs::create_dir(&repository).unwrap();
+        register_repository(&config, &repository);
         private_directory(&config.join("activity")).unwrap();
-        let directory = root(&config, &repository);
+        let directory = root(&config, &repository).unwrap();
         private_directory(&directory).unwrap();
 
         let session = Session::new();
@@ -2202,7 +2222,7 @@ mod tests {
             }],
         };
         let revision = "a".repeat(64);
-        let cursor = continuity_cursor(&repository, &revision, &material, 0)
+        let cursor = continuity_cursor(&config, &repository, &revision, &material, 0)
             .unwrap()
             .unwrap();
         let first = continuity_page(&config, &repository, &cursor, 2).unwrap();
@@ -2385,10 +2405,12 @@ mod tests {
     #[test]
     fn history_scope_unknown_export_delete_and_fail_open() {
         let config = fixture();
-        let repository = Path::new("/fixture/repo");
-        let other = Path::new("/other/repo");
+        let repository = config.join("repository");
+        let other = config.join("other-repository");
+        register_repository(&config, &repository);
+        register_repository(&config, &other);
         private_directory(&config.join("activity")).unwrap();
-        let directory = root(&config, repository);
+        let directory = root(&config, &repository).unwrap();
         private_directory(&directory).unwrap();
         let session = Arc::new(Session::new());
         let path = file(&directory, &session.id).unwrap();
@@ -2409,18 +2431,18 @@ mod tests {
         )
         .unwrap();
         let leases = LeaseMap::default();
-        let data = snapshot(&config, repository, &leases, None).unwrap();
+        let data = snapshot(&config, &repository, &leases, None).unwrap();
         assert_eq!(data["spans"][0]["status"], "unknown");
         assert!(data["spans"][0]["ended_at"].is_null());
         assert_eq!(data["live"], false);
         assert_eq!(
-            snapshot(&config, other, &leases, None).unwrap()["spans"]
+            snapshot(&config, &other, &leases, None).unwrap()["spans"]
                 .as_array()
                 .unwrap()
                 .len(),
             0
         );
-        assert!(snapshot(&config, other, &leases, Some(&session.id)).is_err());
+        assert!(snapshot(&config, &other, &leases, Some(&session.id)).is_err());
         // Failure while recording a terminal result changes only observation health.
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
@@ -2434,7 +2456,7 @@ mod tests {
         .finish(Status::Success);
         assert!(session.state().degraded);
         assert_eq!(session.state().running, 0);
-        assert!(delete(&config, repository, &leases, "../../outside").is_err());
+        assert!(delete(&config, &repository, &leases, "../../outside").is_err());
         fs::remove_dir_all(config).unwrap();
     }
     #[tokio::test]
@@ -2476,16 +2498,17 @@ mod tests {
     #[tokio::test]
     async fn directory_observation_replays_without_polling() {
         let config = fixture();
-        let repository = Path::new("/fixture/repo");
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
         private_directory(&config.join("activity")).unwrap();
-        let directory = root(&config, repository);
+        let directory = root(&config, &repository).unwrap();
         private_directory(&directory).unwrap();
         let leases = LeaseMap::default();
-        let before = snapshot(&config, repository, &leases, None).unwrap();
+        let before = snapshot(&config, &repository, &leases, None).unwrap();
         let cancel = CancellationToken::new();
         let observed = observe(
             &config,
-            repository,
+            &repository,
             &leases,
             None,
             before["revision"].as_str(),
@@ -2517,10 +2540,10 @@ mod tests {
         assert!(
             observe(
                 &config,
-                repository,
+                &repository,
                 &leases,
                 None,
-                snapshot(&config, repository, &leases, None).unwrap()["revision"].as_str(),
+                snapshot(&config, &repository, &leases, None).unwrap()["revision"].as_str(),
                 &cancel
             )
             .await
@@ -2532,9 +2555,9 @@ mod tests {
     fn running_child_operation_without_active_future_becomes_unknown_not_replayed() {
         let config = fixture();
         let repository = config.join("repository");
-        fs::create_dir(&repository).unwrap();
+        register_repository(&config, &repository);
         private_directory(&config.join("activity")).unwrap();
-        let directory = root(&config, &repository);
+        let directory = root(&config, &repository).unwrap();
         private_directory(&directory).unwrap();
 
         let session = Session::new();

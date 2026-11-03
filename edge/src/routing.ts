@@ -59,7 +59,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
-const PRE_LEASE_TOOLS: readonly PublicToolName[] = ['manage_projects', 'open_repository'];
+const PRE_LEASE_TOOLS: readonly PublicToolName[] = ['manage_projects', 'manage_workspaces', 'open_repository', 'open_ephemeral_workspace'];
 const LEASE_TOOLS: readonly PublicToolName[] = ['invoke', 'close_repository'];
 const TASK_METHODS = ['tasks/get', 'tasks/update', 'tasks/cancel'] as const;
 const TASK_SUBSCRIPTION_METHOD = 'subscriptions/listen';

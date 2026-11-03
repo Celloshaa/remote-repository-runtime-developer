@@ -890,6 +890,7 @@ mod tests {
             crate::core::runtime_config::ProjectConfig {
                 execution_target: None,
                 repository: root.to_string_lossy().into_owned(),
+                workspace_id: None,
                 visible: true,
                 instructions: String::new(),
                 skills: vec![],
@@ -948,6 +949,7 @@ mod tests {
                 crate::core::runtime_config::ProjectConfig {
                     execution_target: None,
                     repository: format!("/owner/{name}"),
+                    workspace_id: None,
                     visible: true,
                     instructions: "owner instructions".into(),
                     skills: vec!["unknown-owner-skill".into()],
@@ -1081,6 +1083,7 @@ mod tests {
             crate::core::runtime_config::ProjectConfig {
                 execution_target: None,
                 repository: "/owner/existing".into(),
+                workspace_id: None,
                 visible: true,
                 instructions: String::new(),
                 skills: vec![],
@@ -1134,6 +1137,7 @@ mod tests {
                 execution_target: None,
                 disabled_skills: Vec::new(),
                 repository: root.to_string_lossy().into_owned(),
+                workspace_id: None,
                 visible: true,
                 instructions: String::new(),
                 skills: vec![],
@@ -1296,6 +1300,7 @@ mod tests {
             crate::core::runtime_config::ProjectConfig {
                 execution_target: None,
                 repository: "/repo".into(),
+                workspace_id: None,
                 visible: true,
                 instructions: String::new(),
                 skills: vec!["solo".into(), "parent".into(), "child".into()],
@@ -1307,6 +1312,7 @@ mod tests {
             crate::core::runtime_config::ProjectConfig {
                 execution_target: None,
                 repository: "/disabled".into(),
+                workspace_id: None,
                 visible: true,
                 instructions: String::new(),
                 skills: vec![],

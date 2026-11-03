@@ -95,6 +95,10 @@ impl<'a> Resolver<'a> {
         self.instance_path("state.jobs", "jobs")
     }
 
+    pub(crate) fn workspaces_state(&self) -> ResolvedResource {
+        self.instance_path("state.workspaces", "workspaces")
+    }
+
     pub(crate) fn temp_state(&self) -> ResolvedResource {
         self.instance_path("state.temp", "temp")
     }

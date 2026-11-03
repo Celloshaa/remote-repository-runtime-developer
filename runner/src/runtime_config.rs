@@ -35,6 +35,8 @@ pub struct RuntimeConfig {
     pub default_skills: Vec<String>,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ephemeral_workspaces: BTreeMap<String, EphemeralWorkspaceConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +91,8 @@ fn default_project_visible() -> bool {
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     pub repository: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     #[serde(default = "default_project_visible")]
     pub visible: bool,
     #[serde(default)]
@@ -97,6 +101,22 @@ pub struct ProjectConfig {
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_target: Option<ExecutionTargetConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EphemeralWorkspaceConfig {
+    pub root: String,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_target: Option<ExecutionTargetConfig>,
 }
@@ -319,6 +339,11 @@ impl RuntimeConfig {
             if project.repository.trim().is_empty() {
                 bail!("project {name:?} has an empty repository");
             }
+            if let Some(workspace_id) = &project.workspace_id {
+                crate::workspace::validate_id(workspace_id).with_context(|| {
+                    format!("project {name:?} has an invalid workspace identity")
+                })?;
+            }
             if let Some(target) = &project.execution_target {
                 target
                     .validate()
@@ -332,6 +357,24 @@ impl RuntimeConfig {
                 if project.skills.contains(skill) {
                     bail!("project {name:?} both enables and opts out of skill {skill:?}");
                 }
+            }
+        }
+        for (id, workspace) in &self.ephemeral_workspaces {
+            crate::workspace::validate_id(id)
+                .with_context(|| format!("ephemeral workspace {id:?} has an invalid identity"))?;
+            if workspace.root.trim().is_empty() {
+                bail!("ephemeral workspace {id:?} has an empty root");
+            }
+            if workspace.title.chars().any(char::is_control) {
+                bail!("ephemeral workspace {id:?} has an invalid title");
+            }
+            if let Some(target) = &workspace.execution_target {
+                target.validate().with_context(|| {
+                    format!("ephemeral workspace {id:?} has an invalid execution target")
+                })?;
+            }
+            for skill in &workspace.skills {
+                validate_name("skill", skill)?;
             }
         }
         Ok(())

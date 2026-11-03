@@ -11,7 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contract::{
     CloseRepositoryInput, CloseRepositoryOutput, InvokeInput, JsonObject, LiteralTrue,
-    ManageExecutionInput, ManageProjectsInput, OpenRepositoryInput, OpenRepositoryOutput,
+    ManageExecutionInput, ManageProjectsInput, ManageWorkspacesInput, OpenEphemeralWorkspaceInput,
+    OpenRepositoryInput, OpenRepositoryOutput, OpenRepositoryOutputWorkspaceKind,
     ToolErrorContentCode,
 };
 use crate::lease::{self, InsertRefusal, Lease};
@@ -20,7 +21,9 @@ use crate::server::Runner;
 use crate::{core, core::CoreFailure};
 
 const MANAGE_PROJECTS: &str = "manage_projects";
+const MANAGE_WORKSPACES: &str = "manage_workspaces";
 const OPEN_REPOSITORY: &str = "open_repository";
+const OPEN_EPHEMERAL_WORKSPACE: &str = "open_ephemeral_workspace";
 
 pub enum Outcome {
     Tool(JsonObject),
@@ -68,7 +71,11 @@ pub async fn dispatch_native(
 ) -> Result<Outcome> {
     match call.name.as_str() {
         MANAGE_PROJECTS => manage_projects(runner, call, cancellation).await,
+        MANAGE_WORKSPACES => manage_workspaces(runner, call).await,
         OPEN_REPOSITORY => open_repository(runner, call, runner_slug, cancellation).await,
+        OPEN_EPHEMERAL_WORKSPACE => {
+            open_ephemeral_workspace(runner, call, runner_slug, cancellation).await
+        }
         INVOKE => invoke(runner, call, colab_offload_enabled, cancellation).await,
         CLOSE_REPOSITORY => close_repository(runner, call).await,
         _ => Ok(tool_error(
@@ -126,6 +133,232 @@ async fn manage_projects(
     }
 }
 
+fn workspace_busy(runner: &Runner, workspace: &crate::workspace::Workspace) -> Result<bool> {
+    if runner.leases.holds_workspace(&workspace.id) {
+        return Ok(true);
+    }
+    crate::host_job::has_running(&runner.config_dir, &workspace.root)
+}
+
+async fn manage_workspaces(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let input: ManageWorkspacesInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    let _transition = runner.project_transition.write().await;
+    match input {
+        ManageWorkspacesInput::List(_) => match crate::workspace::list(&runner.config_dir) {
+            Ok(workspaces) => structured(json!({"kind":"workspace_list","workspaces":workspaces})),
+            Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        },
+        ManageWorkspacesInput::Archive(input) => {
+            let workspace = input.workspace;
+            let target = match crate::workspace::ephemeral_any(&runner.config_dir, &workspace) {
+                Ok((workspace, _)) => workspace,
+                Err(error) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        &error.to_string(),
+                    ));
+                }
+            };
+            match workspace_busy(runner, &target) {
+                Ok(true) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::ExecutionInProgress,
+                        "workspace has a live lease or managed execution",
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+            match crate::workspace::archive(&runner.config_dir, &workspace) {
+                Ok(()) => structured(json!({"kind":"workspace_archived","workspace":workspace})),
+                Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+        ManageWorkspacesInput::Delete(input) => {
+            let workspace = input.workspace;
+            let confirm_workspace = input.confirm_workspace;
+            if confirm_workspace != workspace {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "delete requires confirm_workspace to exactly match workspace",
+                ));
+            }
+            let target = match crate::workspace::ephemeral_any(&runner.config_dir, &workspace) {
+                Ok((workspace, _)) => workspace,
+                Err(error) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        &error.to_string(),
+                    ));
+                }
+            };
+            match workspace_busy(runner, &target) {
+                Ok(true) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::ExecutionInProgress,
+                        "workspace has a live lease or managed execution",
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+            match crate::workspace::delete(&runner.config_dir, &workspace) {
+                Ok(()) => structured(json!({"kind":"workspace_deleted","workspace":workspace})),
+                Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+        ManageWorkspacesInput::Promote(input) => {
+            let workspace = input.workspace;
+            let project = input.project;
+            let confirm_workspace = input.confirm_workspace;
+            if confirm_workspace != workspace {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "promotion requires confirm_workspace to exactly match workspace",
+                ));
+            }
+            let target = match crate::workspace::ephemeral_any(&runner.config_dir, &workspace) {
+                Ok((workspace, archived)) if !archived => workspace,
+                Ok(_) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        "archived workspace cannot be promoted",
+                    ));
+                }
+                Err(error) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        &error.to_string(),
+                    ));
+                }
+            };
+            match workspace_busy(runner, &target) {
+                Ok(true) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::ExecutionInProgress,
+                        "workspace has a live lease or managed execution",
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+            match core::promote_ephemeral_workspace(&runner.config_dir, &workspace, &project) {
+                Ok(snapshot) => structured(json!({
+                    "kind":"workspace_promoted",
+                    "workspace":workspace,
+                    "project":snapshot.project_name,
+                    "repository":snapshot.canonical_repository,
+                })),
+                Err(failure) => core_failure(failure),
+            }
+        }
+    }
+}
+
+async fn open_ephemeral_workspace(
+    runner: &Runner,
+    call: &ToolCall,
+    runner_slug: Option<&str>,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: OpenEphemeralWorkspaceInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    if let Some(slug) = runner_slug
+        && !lease::is_slug(slug)
+    {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "Runner self slug does not satisfy the frozen slug grammar",
+        ));
+    }
+
+    let _transition = runner.project_transition.write().await;
+    let workspace = match input.workspace.as_deref() {
+        Some(id) => match crate::workspace::ephemeral(&runner.config_dir, id) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    &error.to_string(),
+                ));
+            }
+        },
+        None => {
+            match crate::workspace::create_ephemeral(&runner.config_dir, input.title.as_deref()) {
+                Ok(workspace) => workspace,
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+    };
+
+    if let Some(existing) = runner.leases.get_by_workspace(&workspace.id) {
+        return open_ephemeral_workspace_output(existing);
+    }
+
+    let build = core::build_runtime(&runner.config_dir, &workspace);
+    let built = tokio::select! {
+        _ = cancellation.cancelled() => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InternalError,
+                "open_ephemeral_workspace was cancelled by the client",
+            ));
+        }
+        result = build => match result {
+            Ok(built) => built,
+            Err(failure) => return core_failure(failure),
+        }
+    };
+    let token = lease::mint(runner_slug);
+    let entry = Arc::new(Lease::new(token, workspace, built.runtime));
+    if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
+    {
+        entry.runtime.close().await;
+        if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
+            return open_ephemeral_workspace_output(existing);
+        }
+        return Ok(tool_error(
+            ToolErrorContentCode::RepositoryInUse,
+            "workspace lease changed concurrently during open_ephemeral_workspace",
+        ));
+    }
+    open_ephemeral_workspace_output(entry)
+}
+
+fn open_ephemeral_workspace_output(lease: Arc<Lease>) -> Result<Outcome> {
+    let tools = match lease.runtime.catalog_output() {
+        Ok(tools) => tools,
+        Err(failure) => return core_failure(failure),
+    };
+    let instructions = format!(
+        "{}\n\n{}.\n\nWorkspace: durable ephemeral {}. Lease capabilities: {}.",
+        crate::engineering::bootstrap_instructions(&lease.project_instructions),
+        lease.runtime.execution_instruction(),
+        lease.workspace.id,
+        lease.runtime.capability_summary()
+    );
+    structured(json!({
+        "lease": lease.token(),
+        "workspace": lease.workspace.id,
+        "workspace_kind": "ephemeral",
+        "root": lease.workspace.root.to_string_lossy(),
+        "title": lease.workspace.display_title(),
+        "instructions": instructions,
+        "skills": [],
+        "tools": tools,
+    }))
+}
+
 async fn open_repository(
     runner: &Runner,
     call: &ToolCall,
@@ -150,18 +383,24 @@ async fn open_repository(
         Ok(snapshot) => snapshot,
         Err(failure) => return core_failure(failure),
     };
-    if let Some(existing) = runner
-        .leases
-        .get_by_repository(&snapshot.canonical_repository)
-    {
+    let workspace = match crate::workspace::repository(
+        &runner.config_dir,
+        &snapshot.project_name,
+        &snapshot.canonical_repository,
+    ) {
+        Ok(workspace) => workspace,
+        Err(error) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &error.to_string(),
+            ));
+        }
+    };
+    if let Some(existing) = runner.leases.get_by_workspace(&workspace.id) {
         return open_repository_output(existing);
     }
 
-    let build = core::build_runtime(
-        &runner.config_dir,
-        &snapshot.canonical_repository,
-        &snapshot.project_name,
-    );
+    let build = core::build_runtime(&runner.config_dir, &workspace);
     let built = tokio::select! {
         _ = cancellation.cancelled() => {
             return Ok(tool_error(
@@ -175,18 +414,11 @@ async fn open_repository(
         }
     };
     let token = lease::mint(runner_slug);
-    let entry = Arc::new(Lease::new(
-        token,
-        snapshot.canonical_repository,
-        snapshot.project_name,
-        snapshot.project_source_identity,
-        snapshot.instructions,
-        built.runtime,
-    ));
+    let entry = Arc::new(Lease::new(token, workspace, built.runtime));
     if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
     {
         entry.runtime.close().await;
-        if let Some(existing) = runner.leases.get_by_repository(&entry.canonical_repository) {
+        if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
             return open_repository_output(existing);
         }
         return Ok(tool_error(
@@ -214,6 +446,8 @@ fn open_repository_output(lease: Arc<Lease>) -> Result<Outcome> {
         lease: lease.token(),
         repository: lease.canonical_repository.to_string_lossy().into_owned(),
         project: lease.project_name.clone(),
+        workspace: lease.workspace.id.clone(),
+        workspace_kind: OpenRepositoryOutputWorkspaceKind::Repository,
         instructions,
         skills: Vec::new(),
         tools,
@@ -671,6 +905,12 @@ async fn execute(
     cancellation: &CancellationToken,
 ) -> Result<Outcome> {
     if input.tool == crate::learning::TOOL_NAME {
+        if !lease.workspace.is_repository() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "manage_learning is repository-Project-only; promote the Workspace explicitly before using Project learning",
+            ));
+        }
         if input.arguments.get("action").and_then(Value::as_str) == Some("search") {
             return match crate::learning::hybrid_search(
                 config_dir,
@@ -813,7 +1053,6 @@ mod tests {
             "projects": {
                 "test": {
                     "repository": repository.to_string_lossy(),
-                    "servers": [],
                     "skills": []
                 }
             }
@@ -827,14 +1066,8 @@ mod tests {
             .await
             .unwrap();
         let repository = std::fs::canonicalize(repository).unwrap();
-        let lease = Lease::new(
-            "execution-wait-test".into(),
-            repository.clone(),
-            "test".into(),
-            "test".into(),
-            String::new(),
-            runtime,
-        );
+        let workspace = crate::workspace::repository(&repository, "test", &repository).unwrap();
+        let lease = Lease::new("execution-wait-test".into(), workspace, runtime);
         let running = crate::host_job::test_running_job(&repository, &repository).unwrap();
         (repository, lease, running)
     }

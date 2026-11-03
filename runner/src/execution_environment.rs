@@ -953,6 +953,7 @@ mod tests {
             "project".into(),
             ProjectConfig {
                 repository: repository.to_string_lossy().into_owned(),
+                workspace_id: None,
                 visible: true,
                 instructions: String::new(),
                 skills: Vec::new(),
