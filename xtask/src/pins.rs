@@ -26,7 +26,9 @@ pub struct Pins {
     pub node_build: String,
     pub node_runtime_minimum: String,
     pub pnpm_build: String,
-    pub android_ndk_revision: String,
+    pub legacy_android_ndk_revision: String,
+    pub windows_release_target: String,
+    pub windows_conditional_targets: Vec<String>,
     #[expect(
         dead_code,
         reason = "validated here and consumed by the Windows PowerShell release pipeline"
@@ -65,8 +67,7 @@ pub struct Pins {
     pub cloudflared_termux_release: String,
     pub runner_server_name: String,
     pub runner_binary_name: String,
-    pub targets: Vec<String>,
-    pub conditional_targets: Vec<String>,
+    pub legacy_targets: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -204,7 +205,13 @@ pub fn load(root: &Path) -> Result<Pins> {
         node_build: required(&raw, "toolchain.node_build")?,
         node_runtime_minimum: required(&raw, "toolchain.node_runtime_minimum")?,
         pnpm_build: required(&raw, "toolchain.pnpm_build")?,
-        android_ndk_revision: required(&raw, "toolchain.android_ndk_revision")?,
+        legacy_android_ndk_revision: required(&raw, "legacy.android_ndk_revision")?,
+        windows_release_target: required(&raw, "windows.release_target")?,
+        windows_conditional_targets: raw
+            .arrays
+            .get("windows.conditional_targets")
+            .cloned()
+            .unwrap_or_default(),
         windows_app_sdk: required(&raw, "windows.windows_app_sdk")?,
         webview2_sdk: required(&raw, "windows.webview2_sdk")?,
         git_for_windows: required(&raw, "windows.git_for_windows")?,
@@ -223,12 +230,7 @@ pub fn load(root: &Path) -> Result<Pins> {
         cloudflared_termux_release: required(&raw, "cloudflared.termux_reviewed_release")?,
         runner_server_name: required(&raw, "runner.server_name")?,
         runner_binary_name: required(&raw, "runner.binary_name")?,
-        targets: required_array(&raw, "targets.supported")?,
-        conditional_targets: raw
-            .arrays
-            .get("targets.conditional")
-            .cloned()
-            .unwrap_or_default(),
+        legacy_targets: required_array(&raw, "legacy_targets.supported")?,
     })
 }
 

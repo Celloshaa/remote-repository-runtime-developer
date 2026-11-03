@@ -97,22 +97,19 @@ The owner UI at `/r` enters repository workspaces with repository titles, Overvi
 
 ## Development and release
 
-The only top-level product workflow is Rust `xtask`:
+Current product acceptance and installable release output are Windows-only. The source/static/unit gate remains Rust `xtask`; signed installable packaging is owned by `desktop/packaging/Build-WindowsRelease.ps1` and currently ships the x64-compatible Windows payload.
 
 ```text
 cargo xtask version <X.Y.Z>
 cargo xtask sync
 cargo xtask check
-cargo xtask build
-cargo xtask edge-build
+cargo xtask edge-build   # internal helper used by the Windows packaging pipeline
 cargo xtask test
-cargo xtask package
-cargo xtask verify-release
-cargo xtask promote --artifact <file> --instance <instance> [--wsl <distro>]
-cargo xtask verify-deployment --instance <instance> [--wsl <distro>]
 ```
 
-`pnpm` and repository Node scripts are leaf implementation tools used by `xtask`; they are not alternate product release orchestrators. Installable packaging requires one clean committed source snapshot and release metadata records source commit/tree, contract SHA-256 and universal artifact SHA-256.
+The older `cargo xtask build/package/verify-release/promote/verify-deployment` commands are retained only as legacy Linux/Termux compatibility tooling and do not define current Windows release acceptance. Colab is a source-check utility only and must not produce release artifacts.
+
+`pnpm` and repository Node scripts are leaf implementation tools used by `xtask` and the Windows packaging script; they are not alternate product release orchestrators. Windows packaging requires one clean committed source snapshot and records exact source/artifact provenance.
 
 Authority order:
 

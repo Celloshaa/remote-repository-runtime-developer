@@ -57,15 +57,15 @@ fn help() -> Result<()> {
            engineering-review EVIDENCE.json    validate declared decision proof without storing state\n\
            model-eval                          run MCP model-comprehension golden selection gate\n\
            check                               run source/static/unit gates\n\
-           build [--target TARGET]              build UI/Worker plus all or one supported Runner/setup target\n\
-           edge-build [--target TARGET]        clean-source build of UI/Worker + Edge updater for host or one supported target; never builds Runner\n\
+           edge-build [--target TARGET]        internal Windows release helper; never builds Runner\n\
            test                                run repository verification gates\n\
-           package [--target TARGET]            clean-snapshot build + universal or one target-scoped artifact\n\
-           verify-release [--target TARGET]     verify universal or target-scoped package/provenance/parity\n\
+           build [--target TARGET]             LEGACY Linux/Termux package builder; not current Windows release authority\n\
+           package [--target TARGET]           LEGACY Linux/Termux artifact packager; not current Windows release authority\n\
+           verify-release [--target TARGET]    LEGACY Linux/Termux artifact verifier\n\
            promote --artifact P --instance I [--wsl DISTRO] [--allow-release-rebase]\n\
-                                               update an existing instance from exact bytes\n\
+                                               LEGACY cross-platform promotion path\n\
            verify-deployment --instance I [--wsl DISTRO]\n\
-                                               verify installed release/contract/service state"
+                                               LEGACY cross-platform deployment verifier"
     );
     Ok(())
 }
@@ -254,7 +254,10 @@ fn parse_optional_release_target<'a>(
         _ => bail!("usage: cargo xtask <build|package|verify-release> [--target TARGET]"),
     };
     if let Some(target) = target
-        && !pins.targets.iter().any(|candidate| candidate == target)
+        && !pins
+            .legacy_targets
+            .iter()
+            .any(|candidate| candidate == target)
     {
         bail!("release target {target:?} is not supported");
     }
@@ -279,9 +282,9 @@ fn edge_build(args: &[String]) -> Result<()> {
         _ => bail!("usage: cargo xtask edge-build [--target TARGET]"),
     };
     if let Some(target) = target {
-        let supported = pins.targets.iter().any(|candidate| candidate == target);
+        let supported = target == pins.windows_release_target;
         let approved_helper = pins
-            .conditional_targets
+            .windows_conditional_targets
             .iter()
             .any(|candidate| candidate == target)
             && (target.ends_with("-pc-windows-msvc") || target.ends_with("-pc-windows-gnu"));

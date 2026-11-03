@@ -278,8 +278,12 @@ fn cross_env(root: &Path, pins: &Pins, target: &str) -> Result<Vec<(String, Stri
         return Ok(Vec::new());
     }
     if target.ends_with("-linux-android") || target.ends_with("-linux-androideabi") {
-        let ndk = pins::find_ndk(&pins.android_ndk_revision)
-            .with_context(|| format!("Android NDK {} is unavailable", pins.android_ndk_revision))?;
+        let ndk = pins::find_ndk(&pins.legacy_android_ndk_revision).with_context(|| {
+            format!(
+                "Android NDK {} is unavailable",
+                pins.legacy_android_ndk_revision
+            )
+        })?;
         let prebuilt = ndk.join("toolchains/llvm/prebuilt");
         let platform = fs::read_dir(&prebuilt)?
             .flatten()
@@ -640,7 +644,7 @@ fn checkpoint_provenance(
             "rust": pins.rust,
             "node": pins.node_build,
             "pnpm": pins.pnpm_build,
-            "android_ndk": pins.android_ndk_revision,
+            "android_ndk": pins.legacy_android_ndk_revision,
         },
     }))
 }
@@ -651,7 +655,7 @@ fn runner_checkpoint_input(root: &Path, pins: &Pins, target: &str) -> Result<Str
             "stage=runner\nrust={}\ntarget={}\nandroid_ndk={}\ncargo_lock={}\n",
             pins.rust,
             target,
-            pins.android_ndk_revision,
+            pins.legacy_android_ndk_revision,
             sha256_file(&root.join("Cargo.lock"))?,
         )
         .as_bytes(),
@@ -659,11 +663,15 @@ fn runner_checkpoint_input(root: &Path, pins: &Pins, target: &str) -> Result<Str
 }
 
 pub fn build(root: &Path, pins: &Pins) -> Result<()> {
-    build_selected(root, pins, &pins.targets)
+    build_selected(root, pins, &pins.legacy_targets)
 }
 
 pub fn build_target(root: &Path, pins: &Pins, target: &str) -> Result<()> {
-    if !pins.targets.iter().any(|candidate| candidate == target) {
+    if !pins
+        .legacy_targets
+        .iter()
+        .any(|candidate| candidate == target)
+    {
         bail!("unsupported release target {target}");
     }
     build_selected(root, pins, &[target.to_string()])
@@ -1444,7 +1452,7 @@ pub fn package(root: &Path, pins: &Pins) -> Result<()> {
     let dependencies_digest = sha256_bytes(&dependencies);
     let compatibility_date = edge_compatibility_date(root)?;
     let mut targets = serde_json::Map::new();
-    for target in &pins.targets {
+    for target in &pins.legacy_targets {
         let file_name = format!("repository-setup-{}-{}", pins.version, platform(target)?);
         let destination = root.join("dist/setup").join(target).join(&file_name);
         if !destination.is_file() {
@@ -1475,7 +1483,7 @@ pub fn package(root: &Path, pins: &Pins) -> Result<()> {
         bail!("release metadata must contain exactly the two supported targets");
     }
     let mut payloads = BTreeMap::new();
-    for target in &pins.targets {
+    for target in &pins.legacy_targets {
         let entry = targets.get(target).context("target metadata missing")?;
         payloads.insert(
             target.clone(),
@@ -1488,7 +1496,7 @@ pub fn package(root: &Path, pins: &Pins) -> Result<()> {
     }
     let placeholder = universal_header(pins, &payloads)?;
     let mut offset = placeholder.len() as u64;
-    for target in &pins.targets {
+    for target in &pins.legacy_targets {
         let payload = payloads.get_mut(target).context("payload missing")?;
         payload["offset"] = Value::from(offset);
         offset += payload
@@ -1506,7 +1514,7 @@ pub fn package(root: &Path, pins: &Pins) -> Result<()> {
     let distribution = release_dir.join(&distribution_name);
     let mut out = File::create(&distribution)?;
     out.write_all(&header)?;
-    for target in &pins.targets {
+    for target in &pins.legacy_targets {
         let entry = targets.get(target).context("target metadata missing")?;
         let file = root.join("dist/setup").join(target).join(
             entry
@@ -1695,7 +1703,7 @@ pub fn verify_release(root: &Path, pins: &Pins) -> Result<Value> {
     {
         bail!("release metadata does not contain exactly the two supported targets");
     }
-    for target in &pins.targets {
+    for target in &pins.legacy_targets {
         let entry = targets
             .get(target)
             .context("supported target absent from metadata")?;
@@ -1753,7 +1761,7 @@ pub fn verify_release(root: &Path, pins: &Pins) -> Result<Value> {
         bail!("universal distribution has an extra/missing payload");
     }
     let mut expected_offset = None;
-    for target in &pins.targets {
+    for target in &pins.legacy_targets {
         let setup = targets.get(target).unwrap();
         let payload = payloads
             .get(target)
@@ -1793,7 +1801,7 @@ pub fn verify_release(root: &Path, pins: &Pins) -> Result<Value> {
         bail!("universal distribution has trailing/missing payload bytes");
     }
     let first_offset = payloads
-        .get(&pins.targets[0])
+        .get(&pins.legacy_targets[0])
         .and_then(|value| value.get("offset"))
         .and_then(Value::as_u64)
         .context("first payload offset missing")?;

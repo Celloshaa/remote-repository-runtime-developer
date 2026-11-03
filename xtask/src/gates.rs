@@ -97,10 +97,6 @@ fn fail(failures: &mut Vec<String>, gate: &str, detail: impl Into<String>) {
     failures.push(format!("{gate}: {}", detail.into()));
 }
 
-fn executable_exists(program: &Path) -> bool {
-    program.is_file()
-}
-
 pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
     let mut failures = Vec::new();
     let chrome_skill_commit = read(root, "skills/chrome-devtools/UPSTREAM_COMMIT")?
@@ -146,24 +142,25 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
             ),
         );
     }
-    for target in &pins.targets {
-        if !targets.contains(target) {
-            fail(
-                &mut failures,
-                "pins",
-                format!(
-                    "rust-toolchain targets must include supported release target {target:?}; found {targets:?}"
-                ),
-            );
-        }
+    if !targets.contains(&pins.windows_release_target) {
+        fail(
+            &mut failures,
+            "pins",
+            format!(
+                "rust-toolchain targets must include current Windows release target {:?}; found {targets:?}",
+                pins.windows_release_target
+            ),
+        );
     }
     for target in &targets {
-        if !pins.targets.contains(target) && !pins.conditional_targets.contains(target) {
+        if target != &pins.windows_release_target
+            && !pins.windows_conditional_targets.contains(target)
+        {
             fail(
                 &mut failures,
                 "pins",
                 format!(
-                    "rust-toolchain target {target:?} is neither release-supported nor conditional"
+                    "rust-toolchain target {target:?} is neither the current Windows release target nor a Windows conditional target"
                 ),
             );
         }
@@ -176,36 +173,25 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
             format!("rustc expected {}, found {rustc}", pins.rust),
         );
     }
-    if pins.targets != ["x86_64-unknown-linux-gnu", "armv7-linux-androideabi"] {
+    if pins.windows_release_target != "x86_64-pc-windows-msvc" {
         fail(
             &mut failures,
             "targets",
             format!(
-                "supported release targets are not the owner-required two targets: {:?}",
-                pins.targets
+                "current Windows release target must match the x64 shipping package, found {:?}",
+                pins.windows_release_target
             ),
         );
     }
-    if pins
-        .conditional_targets
-        .iter()
-        .any(|target| pins.targets.contains(target))
-    {
+    if pins.windows_conditional_targets.iter().any(|target| {
+        target == &pins.windows_release_target
+            || target.contains("android")
+            || target.contains("linux")
+    }) {
         fail(
             &mut failures,
             "targets",
-            "conditional target duplicates a supported release target",
-        );
-    }
-    if pins
-        .targets
-        .iter()
-        .any(|target| target == "armv7-unknown-linux-gnueabihf")
-    {
-        fail(
-            &mut failures,
-            "targets",
-            "plain Linux ARMv7 must not be a release target",
+            "Windows conditional targets must stay distinct from the release target and must not reintroduce Android/Linux release authority",
         );
     }
     if !root.join("Cargo.lock").is_file() || !root.join("pnpm-lock.yaml").is_file() {
@@ -325,61 +311,6 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
             "constants.cacheTtlMs disagrees with toolsList.ttlMs",
         );
     }
-    if pins
-        .targets
-        .iter()
-        .any(|target| target.ends_with("-linux-android") || target.ends_with("-linux-androideabi"))
-    {
-        let Some(ndk) = pins::find_ndk(&pins.android_ndk_revision) else {
-            fail(
-                &mut failures,
-                "pins",
-                format!("Android NDK {} is unavailable", pins.android_ndk_revision),
-            );
-            if !failures.is_empty() {
-                bail!(
-                    "pin/lock verification failed:\n  - {}",
-                    failures.join("\n  - ")
-                );
-            }
-            unreachable!();
-        };
-        let prebuilt = ndk.join("toolchains/llvm/prebuilt");
-        let platform = fs::read_dir(&prebuilt)?
-            .flatten()
-            .map(|entry| entry.path())
-            .min();
-        let Some(platform) = platform else {
-            fail(
-                &mut failures,
-                "pins",
-                "Android NDK has no prebuilt toolchain",
-            );
-            bail!(
-                "pin/lock verification failed:\n  - {}",
-                failures.join("\n  - ")
-            );
-        };
-        for target in &pins.targets {
-            if !target.ends_with("-linux-android") && !target.ends_with("-linux-androideabi") {
-                continue;
-            }
-            let compiler = if target == "armv7-linux-androideabi" {
-                "armv7a-linux-androideabi24-clang".to_string()
-            } else {
-                let machine = target.split('-').next().unwrap_or_default();
-                format!("{machine}-linux-android24-clang")
-            };
-            let cc = platform.join("bin").join(compiler);
-            if !executable_exists(&cc) {
-                fail(
-                    &mut failures,
-                    "pins",
-                    format!("Android compiler missing: {}", cc.display()),
-                );
-            }
-        }
-    }
     if !failures.is_empty() {
         bail!(
             "pin/lock verification failed:\n  - {}",
@@ -387,8 +318,13 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
         );
     }
     println!(
-        "pins ok release={} mcp={} node={} pnpm={} rust={} targets=2",
-        pins.version, pins.mcp_revision, pins.node_build, pins.pnpm_build, pins.rust
+        "pins ok release={} mcp={} node={} pnpm={} rust={} windows_target={}",
+        pins.version,
+        pins.mcp_revision,
+        pins.node_build,
+        pins.pnpm_build,
+        pins.rust,
+        pins.windows_release_target
     );
     Ok(())
 }
@@ -561,8 +497,7 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         "release[\"toolchain\"][\"rust\"]",
         "release[\"toolchain\"][\"node_build\"]",
         "release[\"toolchain\"][\"pnpm_build\"]",
-        "release[\"toolchain\"][\"android_ndk_revision\"]",
-        "release[\"targets\"][\"supported\"]",
+        "release[\"windows\"][\"release_target\"]",
         "[rustup, \"target\", \"add\"",
         "corepack\", \"enable\", \"pnpm\"",
     ] {
@@ -587,23 +522,17 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
     }
     let release = tagged_notebook_source("repository-runtime.release").unwrap_or_default();
     let check = release.find("cargo\", \"xtask\", \"check\"");
-    let build = release.find("cargo\", \"xtask\", \"build\"");
-    let package = release.find("cargo\", \"xtask\", \"package\"");
-    let verify = release.find("cargo\", \"xtask\", \"verify-release\"");
     if check.is_none()
-        || build.is_none()
-        || package.is_none()
-        || verify.is_none()
-        || check >= build
-        || build >= package
-        || package >= verify
+        || release.contains("cargo\", \"xtask\", \"build\"")
+        || release.contains("cargo\", \"xtask\", \"package\"")
+        || release.contains("cargo\", \"xtask\", \"verify-release\"")
         || release.contains("cargo\", \"xtask\", \"promote\"")
-        || !release.contains("files.download")
+        || !release.contains("Build-WindowsRelease.ps1")
     {
         fail(
             &mut failures,
-            "Colab release sequence",
-            "notebook must run check -> build -> package -> verify-release and expose verified files for normal Colab download without phone promotion/build semantics",
+            "Colab release boundary",
+            "Colab may source-check the repository but must not build/package a release; current releases require the Windows packaging pipeline",
         );
     }
     if !routing.contains("action === 'diagnose_runner'")
@@ -1013,20 +942,17 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         );
     }
 
-    if pins.targets.len() != 2 {
-        fail(
-            &mut failures,
-            "targets",
-            "release must have exactly two supported targets",
-        );
-    }
     if !failures.is_empty() {
         bail!(
             "source boundary verification failed:\n  - {}",
             failures.join("\n  - ")
         );
     }
-    println!("source gates ok files={} targets=2", ui_files.len());
+    println!(
+        "source gates ok files={} windows_target={}",
+        ui_files.len(),
+        pins.windows_release_target
+    );
     Ok(())
 }
 
