@@ -5,7 +5,7 @@ Project: `p3b-v7`
 Runner transport: `mcp`
 Source checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
 Current branch: `d8-side-by-side-release`
-Current HEAD: `a62d9e04e8b88482e2b284c5ad723342f80fc3d3`
+Current implementation HEAD: `97b5fc0df2046053eda7a88b7e86670125107fa3`
 Shrimp is the task-state authority. This file is the repository-local handoff authority.
 
 ## Mandatory execution rule
@@ -20,10 +20,10 @@ The user explicitly requires:
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
-Current Shrimp counts after replan:
-- completed: 34
-- pending: 32
-- in_progress: 0
+Current Shrimp counts during D8-02:
+- completed: 35
+- pending: 30
+- in_progress: 1
 - blocked: 0
 
 The new sequence is strictly dependency chained from `D8-01` through `F23`. Do not recreate old unfinished umbrella tasks.
@@ -114,44 +114,39 @@ Pinned patched cloudflared cache for D8 was seeded read-only from the live D7 co
 - D8 cache root uses `D:\DeveloperBuildD8\cloudflared`
 No live D7 file was modified.
 
-## Current exact blocker — next task D8-01
+## Current state — D8-02 in progress; x64 build acquisition blocker
 
-Do NOT resume old packaging jobs as successful work; all relevant attempts are complete/failed/cancelled.
+D8-01 is complete. D8-02 was executed for inspection and verification but did not pass acceptance.
 
-The latest packaging attempt advanced through:
-- shared UI/Vite build PASS
-- Desktop publish PASS
-- Runner optimized release PASS
-- Setup optimized release PASS
-- edge-build PASS
-- source verification at exact commit `a62d9e0...`
-- contract SHA-256 remained:
-  `0002875b8515a67f5e4cc81dcf3ca2f7c02778f4c749532f463ec9ec6a0f4b1a`
-- Worker SHA-256:
-  `550ccc2319f792b734e08f600dd11887418c5d987a0bfb66c4fa4436396f2ac8`
+Existing x64 build evidence:
+- durable job ID: `f68c6da06b4e4dbabd2cfa34e4cb90a5`
+- source commit: `97b5fc0df2046053eda7a88b7e86670125107fa3`
+- the previous rustup blocker is fixed; rust-analyzer materialization succeeded
+- shared UI, Desktop publish, Runner build, edge-build and setup build advanced successfully
+- build then failed while acquiring pinned Chrome for Testing `156.0.8078.47`: the Google storage request returned HTTP 403 after retries
+- `dist/windows` contains zero files
+- `DeveloperSetup-D8.exe`, final receipt and signed final artifact do not exist yet
+- generated staging manifest correctly uses package name `Developer.D8`
+- D8 identity authority remains `DeveloperD8` / `d8` / `58724`
+- the installed D7 browser runtime was inspected read-only and reports the same pinned Chrome product version; D7 was not modified
+- `backup.ab` remains untouched
 
-The latest packaging failure is a release-tooling invocation bug after cloudflared/component acquisition:
-
-```
-error: invalid value 'C:\Users\arsha\.cargo\bin\rustup.exe' for '[+toolchain]'
-...
-Build-WindowsRelease.ps1 : You cannot call a method on a null-valued expression.
-```
+D8-02 verification intentionally failed because a signed final x64 artifact does not yet exist. Do not start D8-03.
 
 This is the only next action:
-`D8-01 — Fix release-tooling blocker and start D8 x64 package`
+`D8-02 — Verify signed D8 x64 artifact isolation`
 Shrimp ID:
-`ee0e2d2a-6067-49d2-a0c5-9432cf74b47b`
+`398398f9-7149-49f6-8935-0578c9360899`
 
-For D8-01:
-1. inspect only the exact rustup/toolchain invocation around the failure;
-2. patch minimally;
-3. run focused release-preparation/parser verification;
-4. commit the fix;
-5. start exactly one signed x64 D8 build from a clean committed snapshot;
-6. if it exceeds the 25-minute turn, record the durable job ID and STOP.
+For the next D8-02 turn:
+1. inspect/fix only the Chrome for Testing acquisition/cache path using D8-owned build state and strict version/checksum validation;
+2. do not mutate D7; its browser component may be used only as read-only evidence unless a separately validated D8-owned reuse/copy path is implemented;
+3. run focused release-preparation verification and commit only the minimal fix;
+4. start exactly one replacement signed x64 D8 build from a clean committed snapshot;
+5. if that build exceeds the turn, record its durable job ID and STOP;
+6. only after a final artifact exists, verify signature, hashes, receipt, `Developer.D8`, `DeveloperD8`, `d8`, `58724`, and `DeveloperSetup-D8.exe`.
 
-Do not install D8, provision remote resources, edit UI features, or start D8-02 in that same turn.
+Do not install D8, provision remote resources, edit unrelated features, or start D8-03.
 
 ## New Shrimp execution sequence
 
