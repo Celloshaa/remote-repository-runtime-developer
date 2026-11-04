@@ -1,4 +1,4 @@
-# HANDOFF — D8 side-by-side continuation with phase-complete task boundaries
+# HANDOFF — D8 side-by-side continuation with five phase-complete rounds
 
 Date: 2026-11-04
 Project: `p3b-v7`
@@ -20,13 +20,13 @@ The user explicitly requires:
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
-Current Shrimp counts after D8-02:
+Current Shrimp counts after five-phase replan:
 - completed: 36
-- pending: 30
+- pending: 5
 - in_progress: 0
 - blocked: 0
 
-The new sequence is strictly dependency chained from `D8-01` through `F23`. Do not recreate old unfinished umbrella tasks.
+The remaining current-machine plan is exactly five dependency-chained phases `R1` through `R5`. The former 28 non-ARM pending tasks were absorbed into these phases with their requirements preserved. ARM64-only D8-03/D8-04 were removed from the current execution chain and are deferred future architecture work, not a current release gate.
 
 ## Live safety baseline: D7 must remain untouched
 
@@ -114,7 +114,7 @@ Pinned patched cloudflared cache for D8 was seeded read-only from the live D7 co
 - D8 cache root uses `D:\DeveloperBuildD8\cloudflared`
 No live D7 file was modified.
 
-## Current state — D8-02 complete; next task D8-03
+## Current state — x64 release verified; five rounds remain
 
 D8-02 is completed and verified in Shrimp.
 
@@ -126,78 +126,75 @@ Verified x64 release evidence:
 - identity package: `Developer.Identity-7.0.0-V8-x64.msix`
 - identity SHA-256: `801ee4e5603ef88dbbb724c2c3ef0b864dfb5860a55471eea5660dd5bfaf7c7d`
 - both final artifacts have valid Authenticode signatures from `CN=Developer Preview` with RFC3161 timestamps
-- release receipt `Developer-7.0.0-V8-release.json` matches both artifact hashes and records `package_name=Developer.D8`, channel V8, x64, and the exact source commit
-- final package `channel.json` records `state_root=DeveloperD8`, `slug=d8`, `preferred_port=58724`, `display_name=Developer D8`
-- final MSIX manifest records `Identity Name=Developer.D8`, publisher `CN=Developer Preview`, architecture x64, and display name `Developer D8`
-- final receipt/channel contain no `Developer.V7`, `DeveloperV7`, D7 slug, or port 57724
-- Chrome for Testing acquisition was made deterministic by seeding the D8-owned build cache from a preserved archive whose SHA-256 exactly matched the pinned official release hash
-- terminal assembly was made deterministic by using a D8-owned copy of the preserved terminal bundle whose SHA-256 exactly matched the pinned release hash
-- GitNexus/tooling audit blockers were fixed without bypass by pinning patched dependency overrides; focused npm audit reports zero vulnerabilities
+- receipt/package/channel identities are isolated to `Developer.D8` / `DeveloperD8` / `d8` / `58724`
+- final receipt/channel contain no `Developer.V7`, `DeveloperV7`, D7 slug, or port `57724`
 - focused release-preparation verification passes
 - D7 was not mutated and `backup.ab` remains untracked and untouched
 
-Do not rebuild x64 and do not repeat D8-02.
+Do not repeat D8-02. Do not build ARM64 in the current plan.
 
-This is the only next action when the user asks to continue:
-`D8-03 — Start isolated ARM64 D8 package build`
-Shrimp ID:
-`23c6ea06-71ff-4dd8-8446-c94fe22e2698`
+## Remaining five Shrimp phases
 
-For D8-03, continue the full phase through its own acceptance boundary according to the current execution rule. Do not install D8 or provision remote resources unless a later task explicitly authorizes it.
+### R1 — Deploy isolated D8 x64 locally and online
+Shrimp ID: `ccf7b916-d756-4383-9471-0d0fd2a25263`
+Absorbs former D8-05..D8-09: side-by-side x64 install, local bootstrap/Runner/restart, collision-free remote naming, D8-only remote provisioning, and isolated public MCP smoke while D7 stays live. Reuse the already verified x64 artifact; no rebuild.
 
-## New Shrimp execution sequence
+### R2 — Complete onboarding, credentials, and capability authority
+Shrimp ID: `c7cf829c-5be5-4142-bab2-d048080d9821`
+Absorbs former F01..F07: GitHub catalog/multi-select clone-reuse-register, Browse-first Git + explicit Initialize Git, one Credential Center with secure GitHub + ordered two-profile Cloudflare migration, Octofs four-tool authority, PTY-only terminal, unified Browser lifecycle, and complete D7-baseline MCP parity plus Octofs/PT​​Y.
 
-### D8 release-isolation lane
-1. D8-01 fix release blocker + start x64 package
-2. D8-02 verify signed x64 isolation
-3. D8-03 start ARM64 package
-4. D8-04 verify ARM64 artifact/manifest
-5. D8-05 install D8 locally side-by-side
-6. D8-06 local bootstrap/Runner smoke
-7. D8-07 validate isolated D8 remote names, no mutation
-8. D8-08 provision only D8 remote resources
-9. D8-09 public D8 MCP smoke
+### R3 — Finish commercial UI, Settings, observability, and Setup
+Shrimp ID: `f0aa6130-a856-4dfd-938f-f877abd30cc2`
+Absorbs former F08..F15: commercial density/card hierarchy, task-oriented Settings, responsive four-size Desktop acceptance, persistent health, explicit proxy diagnosis, Usage/provider observability, unified install/repository/Windows-WSL-distro/components Setup, and safe ordered two-profile Cloudflare discovery/reuse/create.
 
-### Preserved feature/remediation lane
-10. F01 GitHub catalog auto-load + multi-select clone/reuse/register
-11. F02 Browse-first local Git + explicit Initialize Git
-12. F03 one canonical credential-management UI
-13. F04 secure GitHub + two ordered Cloudflare profile migration
-14. F05 Octofs required/core + remove model-visible Developer write/edit
-15. F06 PTY-only terminal + unified Browser component lifecycle
-16. F07 full MCP provider/tool parity against D7 baseline
-17. F08 commercial density/card hierarchy
-18. F09 task-oriented Settings IA/progressive disclosure
-19. F10 responsive installed Desktop at maximized/1024x650/800x600/narrow
-20. F11 persistent global health status
-21. F12 proxy-specific UI/model diagnostics
-22. F13 first-class Usage/provider observability
-23. F14 unified Setup workspace/execution/components flow
-24. F15 two-profile Cloudflare discovery/reuse/create acceptance
-25. F16 fresh-machine/no-development-SDK install acceptance
-26. F17 reboot/resume onboarding acceptance on isolated D8 target
-27. F18 D8 update-in-place lifecycle
-28. F19 D8 uninstall/preservation lifecycle
-29. F20 final installed D8 black-box UI acceptance
-30. F21 final D8 Online UI/MCP capability acceptance
-31. F22 final signed commercial D8 release gate
-32. F23 publish final D8 handoff; D7 remains independent fallback
+### R4 — Prove D8 install, reboot, update, and uninstall lifecycle
+Shrimp ID: `915ef66c-1d3c-4117-aca5-0aaee3d8400c`
+Absorbs former F16..F19: fresh-machine/no-SDK install, reboot/resume onboarding, D8-only update-in-place with state/credential/project continuity, and uninstall/preservation semantics with no D7 impact.
 
-## Scope-preservation mapping from old unfinished tasks
+### R5 — Final D8 black-box, online, signed release, and handoff
+Shrimp ID: `0a59dfaf-db7a-4a50-a85f-c40ab90559d4`
+Absorbs former F20..F23: real installed signed D8 WebView black-box acceptance, isolated Online UI/public MCP capability acceptance, final commercial signed x64 gate, and exact artifact/endpoint/identity/reconnect/rollback handoff while D7 remains fallback.
 
-No unfinished requirement was intentionally dropped.
+## 25-minute execution and verification policy
 
-- old `SETUP1-P1` -> F01 + F02
-- old `SETUP1-P2` -> F03 + F04
-- old `SETUP1-P3` -> F05 + F06 + F07
-- old `SETUP1-P4` -> F08 + F09 + F10
-- old `SETUP1-P5` -> F11 + F12
-- old `SETUP1-P6` -> F13
-- old `SETUP1-P7` -> F20 + F21 + F23
-- old `SETUP1` umbrella -> D8-01..D8-09 + F14..F21
-- old `Phase 12` umbrella -> F14..F22
-- old `T6` -> F22
-- failed P10-style live cutover is superseded by D8 side-by-side release isolation; D7 is not an in-place cutover target.
+Each R-phase is intentionally composed from work that shares the same code/runtime boundary and is designed to complete in one <=25-minute round under the observed historical task size. Do not split a phase merely because an ordinary intermediate blocker or retry appears; resolve it inside the phase when safely possible. An external/environmental blocker that cannot be resolved inside the boundary must be recorded precisely rather than faking acceptance.
+
+Verification is evidence-first but non-redundant:
+- during implementation, run only the narrowest meaningful checks for the changed boundary;
+- do not build/package/install after every individual edit;
+- R1 reuses the already signed x64 artifact and performs one local gate plus one final local/remote coexistence gate;
+- R2 runs one consolidated source/integration/provider-inventory gate after the authority/onboarding changes are coherent;
+- R3 runs one shared UI build/update and one installed WebView/Setup acceptance pass after all UI/Settings/observability/Setup changes are coherent;
+- R4 builds/signs at most one new x64 candidate if R2/R3 changed release source, then reuses the same before/after evidence across install/reboot/update/uninstall; no per-step rebuilds;
+- R5 reuses prior focused evidence and the latest signed candidate wherever source is unchanged; rebuild/sign x64 only if post-candidate fixes changed release source, then run the final black-box/online/release gate once.
+
+Broad whole-product builds/tests are milestone gates, not per-change rituals. This reduces duplicate work without lowering acceptance quality.
+
+## Scope-preservation mapping
+
+No current-machine feature, fix, lifecycle check, or acceptance criterion from the former pending plan was dropped.
+
+- old `D8-05..D8-09` -> R1
+- old `F01..F07` -> R2
+- old `F08..F15` -> R3
+- old `F16..F19` -> R4
+- old `F20..F23` -> R5
+- old `SETUP1-P1` -> R2
+- old `SETUP1-P2` -> R2
+- old `SETUP1-P3` -> R2
+- old `SETUP1-P4` -> R3
+- old `SETUP1-P5` -> R3
+- old `SETUP1-P6` -> R3
+- old `SETUP1-P7` -> R5
+- old `SETUP1` umbrella -> R1 + R3 + R4 + R5
+- old `Phase 12` umbrella -> R3 + R4 + R5
+- old `T6` -> R5
+- failed P10-style live cutover remains superseded by D8 side-by-side isolation; D7 is never an in-place cutover target.
+
+ARM64 exception approved by the user for this machine:
+- former `D8-03` ARM64 build and `D8-04` ARM64 verification are deferred, not required now;
+- the former final x64+ARM64 criterion is narrowed for this current-machine release to signed x64 only;
+- if ARM64 is needed later, create a separate future ARM64 build+verification lane without changing or weakening the accepted x64/D8 isolation contract.
 
 Important preserved acceptance details:
 - GitHub accessible catalog, filter/multi-select, clone/reuse/register, no duplicate clones
@@ -221,7 +218,7 @@ Important preserved acceptance details:
 - update/uninstall lifecycle
 - final installed WebView black-box acceptance
 - final public D8 UI/MCP/capability acceptance
-- signed x64 and ARM64 commercial release
+- signed x64 commercial release for the current machine
 - D7 remains healthy and untouched throughout.
 
 ## Per-turn onboarding
@@ -231,11 +228,12 @@ At the start of every new turn:
 2. Open `p3b-v7`.
 3. Read this HANDOFF and live Shrimp.
 4. Check current Git branch/HEAD/status and durable job list.
-5. Execute only the first pending Shrimp task whose dependencies are satisfied.
-6. Focused verification only.
-7. Update Shrimp/HANDOFF if state materially changes.
-8. STOP. Never begin the next task in the same turn.
+5. Execute only the first pending R-phase whose dependency is satisfied.
+6. Continue that phase through its complete acceptance boundary; do not begin the next R-phase in the same turn.
+7. Use focused checks while changing code and only the milestone gate declared for that R-phase; do not repeat equivalent builds/tests.
+8. Update Shrimp/HANDOFF when state materially changes.
+9. Never touch/stage/delete `backup.ab`; never mutate D7 except read-only health comparison.
 
 ## Short starter
 
-`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط اولین task pending با dependencyهای کامل را حداکثر در یک نوبت 25 دقیقه‌ای اجرا/verify کن و بعد stop؛ D7 و backup.ab را دست نزن.`
+`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط اولین فاز pending از R1..R5 را با dependency کامل اجرا کن و تا acceptance کامل همان فاز ادامه بده؛ هدف <=25 دقیقه، build/test تکراری نکن و broad gate فقط در milestone همان فاز؛ D7 و backup.ab را دست نزن.`

@@ -1602,670 +1602,84 @@
       "completedAt": "2026-11-04T15:59:19.209Z"
     },
     {
-      "id": "23c6ea06-71ff-4dd8-8446-c94fe22e2698",
-      "name": "D8-03 — Start isolated ARM64 D8 package build",
-      "description": "Start only the ARM64 signed D8 package using verified caches/toolchains.",
+      "id": "ccf7b916-d756-4383-9471-0d0fd2a25263",
+      "name": "R1 — Deploy isolated D8 x64 locally and online",
+      "description": "Current-machine deployment phase. Absorb former D8-05..D8-09: install the verified signed x64 D8 side-by-side while D7 stays live; verify local bootstrap/Runner d8:58724 and one restart; derive/collision-check D8 public/Runner/Worker/Tunnel names; provision only D8 resources; smoke the isolated public MCP endpoint. No ARM64 and no D7 cutover.",
       "status": "pending",
       "dependencies": [
         {
           "taskId": "398398f9-7149-49f6-8935-0578c9360899"
         }
       ],
-      "createdAt": "2026-11-04T14:51:20.473Z",
-      "updatedAt": "2026-11-04T14:51:20.473Z",
-      "relatedFiles": [
-        {
-          "path": "desktop/packaging/Build-WindowsRelease.ps1",
-          "type": "REFERENCE",
-          "description": "ARM64 release entrypoint"
-        }
-      ],
-      "implementationGuide": "Use exact D8 source commit and signing authority. Start one durable build and stop by 25 min with job ID if needed.",
-      "verificationCriteria": "Exactly one ARM64 build completes or has a resumable job ID; D7 untouched.",
-      "analysisResult": "Keep all completed history. Replace only unfinished work with strictly sequential <=25-minute tasks. One task per turn; never auto-continue. Long builds/jobs may be started but must checkpoint by 25 minutes with durable job ID. Preserve every unfinished requirement from Phase12, SETUP1, SETUP1-P1..P7, T6 plus D8 side-by-side safety. D7 is immutable baseline: do not overwrite Developer.V7, DeveloperV7, mcp/57724, D7 Worker/Tunnel/origins, or backup.ab."
+      "createdAt": "2026-11-04T16:15:42.933Z",
+      "updatedAt": "2026-11-04T16:16:18.343Z",
+      "implementationGuide": "Target <=25 minutes. Reuse the verified x64 artifact; do not rebuild. Take one lightweight non-secret D7 baseline before and after. Perform one local gate, then derive names before mutation, provision only collision-free D8 resources, then one public open/discover/safe-call/close smoke. Do not repeat equivalent health checks.",
+      "verificationCriteria": "D8 x64 installs/launches/restarts independently as Developer.D8/DeveloperD8/d8/58724; D8 remote names/resources are distinct and healthy; public D8 MCP works; D7 package/process/state/port/origins/resources remain healthy and unchanged.",
+      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab."
     },
     {
-      "id": "ac7ed62a-4481-4b2d-9c63-dbfbe2c6eae5",
-      "name": "D8-04 — Verify ARM64 D8 artifact and manifest",
-      "description": "Resume/inspect only the ARM64 job and verify artifact identity/signature/receipt.",
+      "id": "c7cf829c-5be5-4142-bab2-d048080d9821",
+      "name": "R2 — Complete onboarding, credentials, and capability authority",
+      "description": "Absorb former F01..F07: GitHub catalog auto-load/filter/multi-select clone-reuse-register; Browse-first Git plus explicit Initialize Git; one Credential Center with secure GitHub + ordered two-profile Cloudflare migration; Octofs required four-tool file authority; PTY-only terminal with Developer shell/host_job sole noninteractive authority; unified host-native Browser lifecycle; full D7-baseline MCP parity plus Octofs+PTY.",
       "status": "pending",
       "dependencies": [
         {
-          "taskId": "23c6ea06-71ff-4dd8-8446-c94fe22e2698"
+          "taskId": "ccf7b916-d756-4383-9471-0d0fd2a25263"
         }
       ],
-      "createdAt": "2026-11-04T14:51:20.473Z",
-      "updatedAt": "2026-11-04T14:51:20.473Z",
-      "relatedFiles": [
-        {
-          "path": "desktop/packaging/channel.v8.json",
-          "type": "REFERENCE",
-          "description": "D8 channel"
-        }
-      ],
-      "implementationGuide": "No unrelated code changes. Compare x64/ARM64 release metadata and D8 isolation.",
-      "verificationCriteria": "ARM64 signed artifact passes D8 isolation checks.",
-      "analysisResult": "Keep all completed history. Replace only unfinished work with strictly sequential <=25-minute tasks. One task per turn; never auto-continue. Long builds/jobs may be started but must checkpoint by 25 minutes with durable job ID. Preserve every unfinished requirement from Phase12, SETUP1, SETUP1-P1..P7, T6 plus D8 side-by-side safety. D7 is immutable baseline: do not overwrite Developer.V7, DeveloperV7, mcp/57724, D7 Worker/Tunnel/origins, or backup.ab."
+      "createdAt": "2026-11-04T16:15:42.933Z",
+      "updatedAt": "2026-11-04T16:15:42.933Z",
+      "implementationGuide": "Patch only gaps in the existing shared authorities. Use narrow checks during edits; no per-change build/package. At phase end run one consolidated source/integration/provider inventory gate and representative safe provider calls. Compare credentials only by non-secret metadata/fingerprint.",
+      "verificationCriteria": "Catalog and local-Git flows work without duplicate clones or silent non-Git registration; exactly one credential authority remains and GitHub/two Cloudflare profiles preserve order without plaintext exposure; Octofs exposes only view/text_editor/batch_edit/extract_lines and Developer write/edit is absent; terminal is PTY-only; Browser lifecycle is unified; D8 retains chrome-devtools/GitNexus/LSP/Shrimp and adds healthy Octofs+PTY.",
+      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab."
     },
     {
-      "id": "10860395-9777-424d-8d53-29413346fc11",
-      "name": "D8-05 — Install D8 locally side-by-side",
-      "description": "Install D8 x64 into separate D8 root/package/state while D7 remains running.",
+      "id": "f0aa6130-a856-4dfd-938f-f877abd30cc2",
+      "name": "R3 — Finish commercial UI, Settings, observability, and Setup",
+      "description": "Absorb former F08..F15: shared Desktop/Online commercial density/card hierarchy; task-oriented Settings; responsive maximized/1024x650/800x600/narrow layouts; persistent global health; explicit proxy/network diagnostics; Usage/provider observability; unified install/repository/Windows-WSL-distro/components Setup with resume; ordered two-profile Cloudflare discovery/reuse/create.",
       "status": "pending",
       "dependencies": [
         {
-          "taskId": "ac7ed62a-4481-4b2d-9c63-dbfbe2c6eae5"
+          "taskId": "c7cf829c-5be5-4142-bab2-d048080d9821"
         }
       ],
-      "createdAt": "2026-11-04T14:51:20.473Z",
-      "updatedAt": "2026-11-04T14:51:20.473Z",
-      "relatedFiles": [
-        {
-          "path": "desktop/packaging/DeveloperSetup.iss.in",
-          "type": "REFERENCE",
-          "description": "Side-by-side installer"
-        }
-      ],
-      "implementationGuide": "Snapshot D7 non-secret health, install D8 only, validate Developer.D8 and DeveloperD8. Never stop D7.",
-      "verificationCriteria": "D8 installs and launches without altering D7 package/process/state/port.",
-      "analysisResult": "Keep all completed history. Replace only unfinished work with strictly sequential <=25-minute tasks. One task per turn; never auto-continue. Long builds/jobs may be started but must checkpoint by 25 minutes with durable job ID. Preserve every unfinished requirement from Phase12, SETUP1, SETUP1-P1..P7, T6 plus D8 side-by-side safety. D7 is immutable baseline: do not overwrite Developer.V7, DeveloperV7, mcp/57724, D7 Worker/Tunnel/origins, or backup.ab."
+      "createdAt": "2026-11-04T16:15:42.933Z",
+      "updatedAt": "2026-11-04T16:15:42.933Z",
+      "implementationGuide": "Use the single shared ui/ and existing health/network/usage/setup/credential/component authorities. Focused source/UI checks during changes only. Do not rebuild after each edit. At the coherent phase boundary run one shared UI build/update and one installed WebView/Setup acceptance pass covering all responsive classes and setup/Cloudflare flows.",
+      "verificationCriteria": "No Desktop/Online fork or feature loss; Settings is compact and each capability reachable once; all four window classes have no clipping/overlap/collision; health states and layer details are persistent; proxy failures are specifically diagnosed; Usage/quota/provider status is obvious without secrets; Setup preserves install/repo roots, Windows/optional WSL+distro/effective target/resume and recommended defaults; two Cloudflare profiles discover before mutation and only safe reuse or explicit creation occurs.",
+      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab."
     },
     {
-      "id": "affe05db-c781-47e1-a814-abfa27756b0f",
-      "name": "D8-06 — Verify D8 local bootstrap and Runner smoke",
-      "description": "Verify only D8 desktop bootstrap pointer, Runner d8/58724, local UI health and one restart.",
+      "id": "915ef66c-1d3c-4117-aca5-0aaee3d8400c",
+      "name": "R4 — Prove D8 install, reboot, update, and uninstall lifecycle",
+      "description": "Absorb former F16..F19: fresh-machine/no-development-SDK install, reboot/resume onboarding, D8-only update-in-place preserving state/credentials/projects, and uninstall/preservation semantics with zero D7 impact.",
       "status": "pending",
       "dependencies": [
         {
-          "taskId": "10860395-9777-424d-8d53-29413346fc11"
+          "taskId": "f0aa6130-a856-4dfd-938f-f877abd30cc2"
         }
       ],
-      "createdAt": "2026-11-04T14:51:20.473Z",
-      "updatedAt": "2026-11-04T14:51:20.473Z",
-      "relatedFiles": [
-        {
-          "path": "desktop/Developer.Desktop/DesktopConfiguration.cs",
-          "type": "REFERENCE",
-          "description": "Bootstrap pointer"
-        }
-      ],
-      "implementationGuide": "No remote mutation. Record exact local health and D7 coexistence.",
-      "verificationCriteria": "D8 survives restart locally and D7 remains healthy concurrently.",
-      "analysisResult": "Keep all completed history. Replace only unfinished work with strictly sequential <=25-minute tasks. One task per turn; never auto-continue. Long builds/jobs may be started but must checkpoint by 25 minutes with durable job ID. Preserve every unfinished requirement from Phase12, SETUP1, SETUP1-P1..P7, T6 plus D8 side-by-side safety. D7 is immutable baseline: do not overwrite Developer.V7, DeveloperV7, mcp/57724, D7 Worker/Tunnel/origins, or backup.ab."
+      "createdAt": "2026-11-04T16:15:42.933Z",
+      "updatedAt": "2026-11-04T16:15:42.933Z",
+      "implementationGuide": "Target <=25 minutes. Build/sign at most one new x64 candidate if R2/R3 changed release source; otherwise reuse the current candidate. Reuse one set of non-secret before/after snapshots across install/reboot/update/uninstall. Use a truly clean Windows target for fresh-machine acceptance when available; never fake acceptance. Reinstall D8 once at end only if R5 needs it.",
+      "verificationCriteria": "Clean target installs/launches signed D8 without dev SDK/toolchain or records a precise environmental blocker; onboarding resumes exactly after reboot; update preserves D8 state/credentials/projects with no D7 mutation; uninstall cleans D8 according to defined state-preservation semantics while D7 remains healthy; D8 ends in a known good installed state when required for R5.",
+      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab."
     },
     {
-      "id": "0c8849ed-775d-4ffe-8336-8659b7bb298a",
-      "name": "D8-07 — Validate isolated D8 remote names",
-      "description": "Derive and collision-check D8 public origin, runner origin, Worker and Tunnel names. No Cloudflare mutation.",
+      "id": "0a59dfaf-db7a-4a50-a85f-c40ab90559d4",
+      "name": "R5 — Final D8 black-box, online, signed release, and handoff",
+      "description": "Absorb former F20..F23 for current x64 release: final real installed signed WebView black-box acceptance; final isolated Online UI/public MCP acceptance against D7 read-only baseline; final commercial signed x64 release gate; exact artifact/endpoint/identity/reconnect/rollback handoff. ARM64 is deferred future work, not a current release gate.",
       "status": "pending",
       "dependencies": [
         {
-          "taskId": "affe05db-c781-47e1-a814-abfa27756b0f"
+          "taskId": "915ef66c-1d3c-4117-aca5-0aaee3d8400c"
         }
       ],
-      "createdAt": "2026-11-04T14:51:20.473Z",
-      "updatedAt": "2026-11-04T14:51:20.473Z",
-      "relatedFiles": [
-        {
-          "path": "setup/src/onboarding.rs",
-          "type": "REFERENCE",
-          "description": "Remote naming defaults"
-        }
-      ],
-      "implementationGuide": "Compare every name with D7 and fail on collision.",
-      "verificationCriteria": "Collision-free D8 remote plan recorded; no remote resource changed.",
-      "analysisResult": "Keep all completed history. Replace only unfinished work with strictly sequential <=25-minute tasks. One task per turn; never auto-continue. Long builds/jobs may be started but must checkpoint by 25 minutes with durable job ID. Preserve every unfinished requirement from Phase12, SETUP1, SETUP1-P1..P7, T6 plus D8 side-by-side safety. D7 is immutable baseline: do not overwrite Developer.V7, DeveloperV7, mcp/57724, D7 Worker/Tunnel/origins, or backup.ab."
-    },
-    {
-      "id": "6a9656b5-074f-4bc7-b9bb-184c3bebacea",
-      "name": "D8-08 — Provision D8 remote resources side-by-side",
-      "description": "Provision only validated D8 Worker/Tunnel/origins; never modify D7 resources.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "0c8849ed-775d-4ffe-8336-8659b7bb298a"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:20.473Z",
-      "updatedAt": "2026-11-04T14:51:20.473Z",
-      "relatedFiles": [
-        {
-          "path": "setup/src/onboarding.rs",
-          "type": "REFERENCE",
-          "description": "Remote provisioning authority"
-        }
-      ],
-      "implementationGuide": "Verify D7 before/after; stop on any collision or shared-resource mutation.",
-      "verificationCriteria": "D8 remote resources are distinct/healthy and D7 remains unchanged/healthy.",
-      "analysisResult": "Keep all completed history. Replace only unfinished work with strictly sequential <=25-minute tasks. One task per turn; never auto-continue. Long builds/jobs may be started but must checkpoint by 25 minutes with durable job ID. Preserve every unfinished requirement from Phase12, SETUP1, SETUP1-P1..P7, T6 plus D8 side-by-side safety. D7 is immutable baseline: do not overwrite Developer.V7, DeveloperV7, mcp/57724, D7 Worker/Tunnel/origins, or backup.ab."
-    },
-    {
-      "id": "c71cddbf-247c-46d6-bc4f-07d499e2109e",
-      "name": "D8-09 — Smoke-test isolated D8 public MCP endpoint",
-      "description": "Acquire one D8-only lease/session and exercise discovery plus one safe tool call; no D7 retarget/cutover.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "6a9656b5-074f-4bc7-b9bb-184c3bebacea"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:44.726Z",
-      "updatedAt": "2026-11-04T14:51:44.726Z",
-      "relatedFiles": [
-        {
-          "path": "edge/",
-          "type": "REFERENCE",
-          "description": "D8 endpoint routing"
-        }
-      ],
-      "implementationGuide": "Verify D8 endpoint, Runner d8, open/invoke/close. Stop after focused smoke.",
-      "verificationCriteria": "D8 public MCP works independently while D7 endpoint remains healthy."
-    },
-    {
-      "id": "905eee13-f748-480d-9584-63ed4b7743b0",
-      "name": "F01 — Close GitHub catalog auto-load and multi-select onboarding",
-      "description": "Preserve SETUP1-P1 catalog scope: token validation auto-loads accessible metadata catalog; filter/multi-select; clone/reuse registers projects.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "c71cddbf-247c-46d6-bc4f-07d499e2109e"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:44.726Z",
-      "updatedAt": "2026-11-04T14:51:44.726Z",
-      "relatedFiles": [
-        {
-          "path": "ui/",
-          "type": "TO_MODIFY",
-          "description": "GitHub onboarding/catalog UI"
-        }
-      ],
-      "implementationGuide": "Reuse existing implementation/evidence; make only missing focused fix. No credential-authority redesign yet.",
-      "verificationCriteria": "Installed D8 shows auto-loaded catalog and multi-select clone/reuse/registration without duplicate directories."
-    },
-    {
-      "id": "7ba822f6-a82c-4c9b-a83a-59e9b8e95523",
-      "name": "F02 — Close Browse-first local Git and explicit Initialize Git flow",
-      "description": "Preserve SETUP1-P1 local registration scope: folder browse, derive name, exact Git root, reject non-Git, explicit Initialize Git + register action.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "905eee13-f748-480d-9584-63ed4b7743b0"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:44.726Z",
-      "updatedAt": "2026-11-04T14:51:44.726Z",
-      "relatedFiles": [
-        {
-          "path": "ui/",
-          "type": "TO_MODIFY",
-          "description": "Local repository browse/initialize flow"
-        }
-      ],
-      "implementationGuide": "Verify installed D8 black-box; patch only missing behavior.",
-      "verificationCriteria": "Git folders register from canonical root without manual Name; non-Git never silently registers and explicit init path works."
-    },
-    {
-      "id": "19fdf69a-29b9-4dec-b2ac-4386006877b4",
-      "name": "F03 — Consolidate one canonical credential-management surface",
-      "description": "Preserve P2 UI scope: remove duplicate GitHub/Cloudflare token entry authorities while keeping contextual onboarding entry.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "7ba822f6-a82c-4c9b-a83a-59e9b8e95523"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:44.726Z",
-      "updatedAt": "2026-11-04T14:51:44.726Z",
-      "relatedFiles": [
-        {
-          "path": "ui/src/features/machine/CredentialCenterPanel.tsx",
-          "type": "TO_MODIFY",
-          "description": "Canonical credential UI"
-        }
-      ],
-      "implementationGuide": "Make Credential Center the single management authority; contextual panels link/status only.",
-      "verificationCriteria": "Installed D8 has one credential management location and no duplicate Settings token forms."
-    },
-    {
-      "id": "48af6431-b3ab-4ddf-a9b0-e5a355972111",
-      "name": "F04 — Migrate GitHub and ordered Cloudflare credentials securely",
-      "description": "Preserve P2 migration scope: existing GitHub credential plus both Cloudflare profiles/tokens and ordering migrate without plaintext exposure.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "19fdf69a-29b9-4dec-b2ac-4386006877b4"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:44.726Z",
-      "updatedAt": "2026-11-04T14:51:44.726Z",
-      "relatedFiles": [
-        {
-          "path": "runner/src/remote_access.rs",
-          "type": "TO_MODIFY",
-          "description": "Secure ordered profile migration"
-        }
-      ],
-      "implementationGuide": "Inventory metadata/fingerprint only; use Vault/DPAPI authorities; preserve profile order.",
-      "verificationCriteria": "GitHub credential and two Cloudflare profiles appear in same order with matching non-secret metadata; no secret leakage."
-    },
-    {
-      "id": "ff9bc9c2-a8a1-4d10-a44c-c6d010c15e74",
-      "name": "F05 — Make Octofs required and remove model-visible native write/edit",
-      "description": "Preserve P3 file authority scope: Octofs required/core and healthy before leases; expose only view/text_editor/batch_edit/extract_lines; remove Developer write/edit tools.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "48af6431-b3ab-4ddf-a9b0-e5a355972111"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:44.726Z",
-      "updatedAt": "2026-11-04T14:51:44.726Z",
-      "relatedFiles": [
-        {
-          "path": "runner/src/runtime.rs",
-          "type": "TO_MODIFY",
-          "description": "Capability routing"
-        }
-      ],
-      "implementationGuide": "Patch runtime/config/catalog/tests only for file authority.",
-      "verificationCriteria": "Octofs required/healthy; approved four tools present; Developer write/edit absent."
-    },
-    {
-      "id": "1fce86ad-8eba-4404-ba1e-03f7ff55f463",
-      "name": "F06 — Enforce PTY-only terminal and unified Browser component lifecycle",
-      "description": "Preserve P3 execution/browser scope: terminal exposes only four PTY tools; Browser/chrome-devtools uses Components/Capabilities lifecycle, host-native.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "ff9bc9c2-a8a1-4d10-a44c-c6d010c15e74"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:44.726Z",
-      "updatedAt": "2026-11-04T14:51:44.726Z",
-      "relatedFiles": [
-        {
-          "path": "ui/src/features/machine/ComponentsPanel.tsx",
-          "type": "TO_MODIFY",
-          "description": "Browser lifecycle"
-        }
-      ],
-      "implementationGuide": "Do not add second command authority; keep Developer shell/host_job canonical.",
-      "verificationCriteria": "PTY allowlist exact; shell_execute/background/process tools absent; Browser lifecycle unified and chrome-devtools remains callable."
-    },
-    {
-      "id": "f15a579a-ddba-4cd1-84fc-a6300dee27af",
-      "name": "F07 — Verify full MCP provider/tool parity on D8",
-      "description": "Preserve P3/P7 no-regression scope: chrome-devtools, gitnexus, lsp, shrimp plus Octofs and terminal must all be healthy.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "1fce86ad-8eba-4404-ba1e-03f7ff55f463"
-        }
-      ],
-      "createdAt": "2026-11-04T14:51:44.726Z",
-      "updatedAt": "2026-11-04T14:51:44.726Z",
-      "relatedFiles": [
-        {
-          "path": "runner/",
-          "type": "REFERENCE",
-          "description": "Provider inventory/health"
-        }
-      ],
-      "implementationGuide": "Capture production D7 baseline then D8 inventory; one representative safe call per provider family.",
-      "verificationCriteria": "No baseline provider/tool regression; Octofs and PTY additions present and healthy."
-    },
-    {
-      "id": "c7e0c312-ca52-4dd9-ae68-aafc071d2115",
-      "name": "F08 — Normalize commercial density and card hierarchy",
-      "description": "Preserve P4 visual scope: reduce oversized typography/controls, excessive nesting and weak hierarchy without forking Desktop/Online UI.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "f15a579a-ddba-4cd1-84fc-a6300dee27af"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:04.198Z",
-      "updatedAt": "2026-11-04T14:52:04.198Z",
-      "relatedFiles": [
-        {
-          "path": "ui/src/design/commercial.css",
-          "type": "TO_MODIFY",
-          "description": "Shared commercial density tokens"
-        }
-      ],
-      "implementationGuide": "Change shared density/spacing/control/card tokens only; focused visual fixture or installed render proof.",
-      "verificationCriteria": "Typography, controls and card depth are compact/coherent with no feature removal."
-    },
-    {
-      "id": "7d686481-8645-4ad0-82e1-d91e69519098",
-      "name": "F09 — Rebuild Settings IA with progressive disclosure",
-      "description": "Preserve P4 Settings scope: task-oriented compact hierarchy, advanced details behind disclosure, no duplicate credential forms or Browser special-case.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "c7e0c312-ca52-4dd9-ae68-aafc071d2115"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:04.198Z",
-      "updatedAt": "2026-11-04T14:52:04.198Z",
-      "relatedFiles": [
-        {
-          "path": "ui/src/pages/ManagePage.tsx",
-          "type": "TO_MODIFY",
-          "description": "Settings information architecture"
-        }
-      ],
-      "implementationGuide": "Refactor shared Settings composition only; reuse F03 credential authority and F06 component lifecycle.",
-      "verificationCriteria": "Settings hierarchy is compact/task-oriented and all existing capabilities remain reachable once."
-    },
-    {
-      "id": "50b7682d-62af-4277-97d2-5c345c16d188",
-      "name": "F10 — Verify/fix responsive Desktop layouts",
-      "description": "Preserve P4 responsive scope at maximized, 1024x650, 800x600 and narrow widths.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "7d686481-8645-4ad0-82e1-d91e69519098"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:04.198Z",
-      "updatedAt": "2026-11-04T14:52:04.198Z",
-      "relatedFiles": [
-        {
-          "path": "ui/src/design/commercial.css",
-          "type": "TO_MODIFY",
-          "description": "Responsive layout rules"
-        }
-      ],
-      "implementationGuide": "Run real installed D8 WebView visual checks; patch only overlap/clipping/collision issues.",
-      "verificationCriteria": "All four window classes have no overlap, clipped actions or horizontal collision; Desktop/Online still share ui/."
-    },
-    {
-      "id": "13067376-25f1-40f9-9d6a-99458a1d5347",
-      "name": "F11 — Add persistent global health status bar",
-      "description": "Preserve P5 health scope: always-visible Online/Local only/Degraded/Offline/Needs attention plus healthy-layer count and click-through details.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "50b7682d-62af-4277-97d2-5c345c16d188"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:04.198Z",
-      "updatedAt": "2026-11-04T14:52:04.198Z",
-      "relatedFiles": [
-        {
-          "path": "ui/src/components/Navigation.tsx",
-          "type": "TO_MODIFY",
-          "description": "Persistent health item"
-        }
-      ],
-      "implementationGuide": "Reuse normalized health authority; separate connection health from optional setup completeness.",
-      "verificationCriteria": "Health is visible on major pages; click-through explains Agent/Runner/network/proxy/Tunnel/Edge/MCP/runtime/setup layers."
-    },
-    {
-      "id": "358f7267-e205-44f7-bc8f-d3e45ee04456",
-      "name": "F12 — Surface proxy failures in UI and model diagnostics",
-      "description": "Preserve P5 proxy scope: manual/system proxy failures must become specific structured network/proxy health, not generic fetch errors.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "13067376-25f1-40f9-9d6a-99458a1d5347"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:04.198Z",
-      "updatedAt": "2026-11-04T14:52:04.198Z",
-      "relatedFiles": [
-        {
-          "path": "ui/src/features/machine/NetworkProxyPanel.tsx",
-          "type": "TO_MODIFY",
-          "description": "Proxy failure presentation"
-        }
-      ],
-      "implementationGuide": "Reuse Network & Proxy and connection-health authorities; add structured session/tool context without secrets.",
-      "verificationCriteria": "Broken proxy yields Degraded/Needs attention with explicit proxy layer; model-visible diagnostics identify proxy/network cause; Local-only remains healthy."
-    },
-    {
-      "id": "406982d4-e6e7-4c94-b90e-132dc2752f70",
-      "name": "F13 — Restore first-class Usage and provider observability",
-      "description": "Preserve P6 scope: Usage reachable from Home/Settings with AI request/token metrics, provider quota/window and credential/provider status.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "358f7267-e205-44f7-bc8f-d3e45ee04456"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:04.198Z",
-      "updatedAt": "2026-11-04T14:52:04.198Z",
-      "relatedFiles": [
-        {
-          "path": "ui/src/features/machine/UsagePanel.tsx",
-          "type": "TO_MODIFY",
-          "description": "Usage summary/detail UX"
-        }
-      ],
-      "implementationGuide": "Reuse existing UsagePanel/API; no new telemetry store; distinguish AI tokens from auth credentials.",
-      "verificationCriteria": "Usage/quota/status is obvious within 1–2 interactions; secrets never shown; no duplicate telemetry authority."
-    },
-    {
-      "id": "42983990-9426-42c0-8b4a-40bced0c1310",
-      "name": "F14 — Verify unified Setup workspace/execution/components flow",
-      "description": "Preserve SETUP1/Phase12 setup scope: selected install folder, repository root, Windows/WSL+distro choice, optional WSL guidance/resume, recommended components selected by default.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "406982d4-e6e7-4c94-b90e-132dc2752f70"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:04.198Z",
-      "updatedAt": "2026-11-04T14:52:04.198Z",
-      "relatedFiles": [
-        {
-          "path": "ui/",
-          "type": "REFERENCE",
-          "description": "Shared onboarding flow"
-        }
-      ],
-      "implementationGuide": "Use installed D8 shared onboarding; focus on workspace/execution/components only, no Cloudflare mutation.",
-      "verificationCriteria": "D8 setup shows correct install/repo root, Windows and optional WSL flow, selected distro/effective target, recommended components and resumable state."
-    },
-    {
-      "id": "dc33c0e9-9eec-4738-9b22-927c030d7859",
-      "name": "F15 — Verify two-profile Cloudflare onboarding and safe resource reuse/create",
-      "description": "Preserve SETUP1 Cloudflare scope: at least two named credential profiles, account/zone discovery, existing tunnel enumeration, compatible reuse or explicit create-new, no silent takeover.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "42983990-9426-42c0-8b4a-40bced0c1310"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:04.198Z",
-      "updatedAt": "2026-11-04T14:52:04.198Z",
-      "relatedFiles": [
-        {
-          "path": "setup/src/plan.rs",
-          "type": "REFERENCE",
-          "description": "Cloudflare discovery/plan authority"
-        }
-      ],
-      "implementationGuide": "Use isolated D8 resources only; preserve ordered profiles and secure secrets.",
-      "verificationCriteria": "Two profiles work in order; discovery precedes mutation; only compatible Developer-owned/empty tunnel reuse or explicit new creation occurs."
-    },
-    {
-      "id": "9442c2c5-1dc1-444d-b0e6-3bb5e286f5c5",
-      "name": "F16 — Fresh-machine/no-SDK D8 install acceptance",
-      "description": "Preserve SETUP1/Phase12 fresh-machine criterion: install signed D8 without development SDK/toolchain dependency.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "dc33c0e9-9eec-4738-9b22-927c030d7859"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:18.774Z",
-      "updatedAt": "2026-11-04T14:52:18.774Z",
-      "relatedFiles": [
-        {
-          "path": "desktop/packaging/",
-          "type": "REFERENCE",
-          "description": "Signed installer payload"
-        }
-      ],
-      "implementationGuide": "Use an actually clean Windows target when available; if environment unavailable, record exact blocker and stop without faking acceptance.",
-      "verificationCriteria": "Fresh target installs/launches D8 with no dev SDK/toolchain requirement, or a precise environmental blocker is recorded."
-    },
-    {
-      "id": "70a0058f-622c-4875-b13b-92467c67ae5c",
-      "name": "F17 — Reboot/resume onboarding acceptance",
-      "description": "Preserve SETUP1 reboot-resume criterion without risking D7 production control-plane continuity.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "9442c2c5-1dc1-444d-b0e6-3bb5e286f5c5"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:18.774Z",
-      "updatedAt": "2026-11-04T14:52:18.774Z",
-      "relatedFiles": [
-        {
-          "path": "ui/",
-          "type": "REFERENCE",
-          "description": "Resumable onboarding state"
-        }
-      ],
-      "implementationGuide": "Use an isolated D8 target/session; persist onboarding before reboot, restart target, verify exact resume step/state.",
-      "verificationCriteria": "D8 onboarding resumes correctly after reboot and no D7 resource is affected."
-    },
-    {
-      "id": "0f0b242a-4a68-4a13-b70c-f221e54e2acc",
-      "name": "F18 — Verify D8 update-in-place lifecycle",
-      "description": "Preserve Phase12 update safety: update only D8 package/install while preserving D8 state/credentials/projects and leaving D7 untouched.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "70a0058f-622c-4875-b13b-92467c67ae5c"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:18.774Z",
-      "updatedAt": "2026-11-04T14:52:18.774Z",
-      "relatedFiles": [
-        {
-          "path": "desktop/packaging/",
-          "type": "REFERENCE",
-          "description": "D8 update lifecycle"
-        }
-      ],
-      "implementationGuide": "Build/use next D8 revision only; snapshot non-secret state before/after.",
-      "verificationCriteria": "D8 update succeeds with state continuity and zero D7 mutation."
-    },
-    {
-      "id": "5495f5c4-8565-4d4e-88b2-6d6b1b253c96",
-      "name": "F19 — Verify D8 uninstall/preservation lifecycle",
-      "description": "Preserve Phase12 uninstall criterion: uninstall D8 cleanly with defined state preservation/removal semantics and no D7 impact.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "0f0b242a-4a68-4a13-b70c-f221e54e2acc"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:18.774Z",
-      "updatedAt": "2026-11-04T14:52:18.774Z",
-      "relatedFiles": [
-        {
-          "path": "desktop/packaging/DeveloperSetup.iss.in",
-          "type": "REFERENCE",
-          "description": "D8 uninstall behavior"
-        }
-      ],
-      "implementationGuide": "Use isolated D8 install; verify package/install-root cleanup and intended user-data behavior. Reinstall D8 afterward only if required for later acceptance.",
-      "verificationCriteria": "D8 uninstall semantics are correct and D7 remains installed/running/healthy."
-    },
-    {
-      "id": "5bbcf832-f6d0-435c-9ab6-d428bce027d3",
-      "name": "F20 — Final installed D8 black-box UI acceptance",
-      "description": "Preserve P7 installed-app scope: credential continuity, setup state, repositories, responsive UI, components/capabilities, health/proxy and usage.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "5495f5c4-8565-4d4e-88b2-6d6b1b253c96"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:18.774Z",
-      "updatedAt": "2026-11-04T14:52:18.774Z",
-      "relatedFiles": [
-        {
-          "path": "ui/",
-          "type": "REFERENCE",
-          "description": "Shared installed UI"
-        }
-      ],
-      "implementationGuide": "Use real signed installed D8 WebView; no fixture substitution. Installed D8 must remain installed after this task.",
-      "verificationCriteria": "All installed UI criteria pass with no missing feature and D8 remains installed."
-    },
-    {
-      "id": "2d265e3b-fd03-45a9-8352-18abd5165d88",
-      "name": "F21 — Final D8 online UI/MCP capability acceptance",
-      "description": "Preserve P7 endpoint scope: test actual D8 Online UI/public MCP, compare D7 production inventory, and call representative Browser/GitNexus/LSP/Shrimp/Octofs/PTY tools.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "5bbcf832-f6d0-435c-9ab6-d428bce027d3"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:18.774Z",
-      "updatedAt": "2026-11-04T14:52:18.774Z",
-      "relatedFiles": [
-        {
-          "path": "edge/",
-          "type": "REFERENCE",
-          "description": "Public D8 endpoint"
-        }
-      ],
-      "implementationGuide": "Use only D8 isolated endpoint for mutation/calls; D7 is comparison baseline only.",
-      "verificationCriteria": "D8 endpoint/lease works, has no baseline capability regression, includes Octofs+PTY, and exact UI/MCP URLs/slug are recorded."
-    },
-    {
-      "id": "d4acfca5-be94-4be6-ab74-d9f8b4191a84",
-      "name": "F22 — Final signed D8 commercial release gate",
-      "description": "Preserve T6/Phase12 final acceptance: representative PowerShell/WSL, packaged Browser, MCP/tools, credentials, health, lifecycle, install path and signed artifacts.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "2d265e3b-fd03-45a9-8352-18abd5165d88"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:18.774Z",
-      "updatedAt": "2026-11-04T14:52:18.774Z",
-      "relatedFiles": [
-        {
-          "path": "desktop/packaging/Build-WindowsRelease.ps1",
-          "type": "REFERENCE",
-          "description": "Final signed D8 release"
-        }
-      ],
-      "implementationGuide": "Reuse prior focused evidence where source unchanged; run only coherent final milestone gates. Do not cut over D7.",
-      "verificationCriteria": "All prerequisite D8 tasks green; final signed x64/ARM64 release accepted; D7 still healthy and untouched."
-    },
-    {
-      "id": "647f1f87-1b91-47cf-b3ad-866a23bee5e6",
-      "name": "F23 — Publish D8 handoff without D7 cutover",
-      "description": "Close remaining umbrella work by recording exact D8 artifacts/endpoints/identity, owner reconnect steps and rollback/removal path while keeping D7 as independent installed fallback.",
-      "status": "pending",
-      "dependencies": [
-        {
-          "taskId": "d4acfca5-be94-4be6-ab74-d9f8b4191a84"
-        }
-      ],
-      "createdAt": "2026-11-04T14:52:18.774Z",
-      "updatedAt": "2026-11-04T14:52:18.774Z",
-      "relatedFiles": [
-        {
-          "path": "HANDOFF.md",
-          "type": "TO_MODIFY",
-          "description": "Final D8 release handoff"
-        }
-      ],
-      "implementationGuide": "Reconcile Shrimp/HANDOFF, record hashes/URLs/package/state/slug/ports. No live D7 replacement or endpoint retarget.",
-      "verificationCriteria": "Handoff is complete, all unfinished legacy scopes are mapped/closed, D8 is independently usable, and D7 remains an intact fallback."
+      "createdAt": "2026-11-04T16:15:42.933Z",
+      "updatedAt": "2026-11-04T16:15:42.933Z",
+      "implementationGuide": "Use real signed installed D8 and isolated public D8 endpoint. Reuse earlier evidence when source/artifact is unchanged. Rebuild/sign x64 only if fixes after the last candidate changed release source. Run representative PowerShell/WSL, packaged Browser, Browser/GitNexus/LSP/Shrimp/Octofs/PTY, credentials, health/proxy/usage, lifecycle and install-path checks once at this final milestone. Never retarget D7.",
+      "verificationCriteria": "Installed UI passes credential continuity, Setup, repositories, responsive UI, components/capabilities, health/proxy and Usage; isolated D8 Online/public MCP has no D7-baseline provider regression and representative provider calls pass; final signed x64 artifacts/receipt/source identity are internally consistent; handoff records exact hashes/URLs/package/state/slug/ports/reconnect/rollback; D8 is independently usable and D7 remains healthy fallback. ARM64 remains deferred.",
+      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab."
     }
   ]
 }
