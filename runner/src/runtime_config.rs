@@ -387,6 +387,10 @@ pub fn skill_file(config_dir: &Path, name: &str) -> Result<PathBuf> {
 }
 
 pub fn skill_description(config_dir: &Path, name: &str) -> Result<String> {
+    validate_name("skill", name)?;
+    if let Some(content) = crate::engineering::resource(name) {
+        return Ok(description_from_markdown(content));
+    }
     let path = skill_file(config_dir, name)?;
     let content = fs::read_to_string(&path)
         .with_context(|| format!("cannot read configured skill {}", path.display()))?;
@@ -686,6 +690,19 @@ mod tests {
             config.servers.insert("invalid".into(), server);
             assert!(config.validate().is_err());
         }
+    }
+
+    #[test]
+    fn built_in_engineering_workflow_description_does_not_require_disk_skill() {
+        let description = skill_description(
+            Path::new("definitely-missing-developer-config"),
+            "engineering-workflow",
+        )
+        .unwrap();
+        assert_eq!(
+            description,
+            "Active Developer engineering loop: evidence first, minimal change, focused verification, and reusable learning."
+        );
     }
 
     #[test]
