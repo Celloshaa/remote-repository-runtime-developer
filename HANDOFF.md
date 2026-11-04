@@ -1,11 +1,11 @@
-# HANDOFF — D8 side-by-side continuation with 25-minute task boundaries
+# HANDOFF — D8 side-by-side continuation with phase-complete task boundaries
 
 Date: 2026-11-04
 Project: `p3b-v7`
 Runner transport: `mcp`
 Source checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
 Current branch: `d8-side-by-side-release`
-Current implementation HEAD: `97b5fc0df2046053eda7a88b7e86670125107fa3`
+Verified D8 x64 release source commit: `c02a95724a6e16d59832b763234dfc43091c6d4b`
 Shrimp is the task-state authority. This file is the repository-local handoff authority.
 
 ## Mandatory execution rule
@@ -20,10 +20,10 @@ The user explicitly requires:
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
-Current Shrimp counts during D8-02:
-- completed: 35
+Current Shrimp counts after D8-02:
+- completed: 36
 - pending: 30
-- in_progress: 1
+- in_progress: 0
 - blocked: 0
 
 The new sequence is strictly dependency chained from `D8-01` through `F23`. Do not recreate old unfinished umbrella tasks.
@@ -114,39 +114,36 @@ Pinned patched cloudflared cache for D8 was seeded read-only from the live D7 co
 - D8 cache root uses `D:\DeveloperBuildD8\cloudflared`
 No live D7 file was modified.
 
-## Current state — D8-02 in progress; x64 build acquisition blocker
+## Current state — D8-02 complete; next task D8-03
 
-D8-01 is complete. D8-02 was executed for inspection and verification but did not pass acceptance.
+D8-02 is completed and verified in Shrimp.
 
-Existing x64 build evidence:
-- durable job ID: `f68c6da06b4e4dbabd2cfa34e4cb90a5`
-- source commit: `97b5fc0df2046053eda7a88b7e86670125107fa3`
-- the previous rustup blocker is fixed; rust-analyzer materialization succeeded
-- shared UI, Desktop publish, Runner build, edge-build and setup build advanced successfully
-- build then failed while acquiring pinned Chrome for Testing `156.0.8078.47`: the Google storage request returned HTTP 403 after retries
-- `dist/windows` contains zero files
-- `DeveloperSetup-D8.exe`, final receipt and signed final artifact do not exist yet
-- generated staging manifest correctly uses package name `Developer.D8`
-- D8 identity authority remains `DeveloperD8` / `d8` / `58724`
-- the installed D7 browser runtime was inspected read-only and reports the same pinned Chrome product version; D7 was not modified
-- `backup.ab` remains untouched
+Verified x64 release evidence:
+- clean release source commit: `c02a95724a6e16d59832b763234dfc43091c6d4b`
+- final signed build job: `08cd38c7b49f4ddf98ed23182f82cb42`, exit code 0
+- installer: `DeveloperSetup-D8.exe`
+- installer SHA-256: `3f24661ba0063ab2fc1327682e36fb0f6d8618ab000f08925fd2370ba6e0a4af`
+- identity package: `Developer.Identity-7.0.0-V8-x64.msix`
+- identity SHA-256: `801ee4e5603ef88dbbb724c2c3ef0b864dfb5860a55471eea5660dd5bfaf7c7d`
+- both final artifacts have valid Authenticode signatures from `CN=Developer Preview` with RFC3161 timestamps
+- release receipt `Developer-7.0.0-V8-release.json` matches both artifact hashes and records `package_name=Developer.D8`, channel V8, x64, and the exact source commit
+- final package `channel.json` records `state_root=DeveloperD8`, `slug=d8`, `preferred_port=58724`, `display_name=Developer D8`
+- final MSIX manifest records `Identity Name=Developer.D8`, publisher `CN=Developer Preview`, architecture x64, and display name `Developer D8`
+- final receipt/channel contain no `Developer.V7`, `DeveloperV7`, D7 slug, or port 57724
+- Chrome for Testing acquisition was made deterministic by seeding the D8-owned build cache from a preserved archive whose SHA-256 exactly matched the pinned official release hash
+- terminal assembly was made deterministic by using a D8-owned copy of the preserved terminal bundle whose SHA-256 exactly matched the pinned release hash
+- GitNexus/tooling audit blockers were fixed without bypass by pinning patched dependency overrides; focused npm audit reports zero vulnerabilities
+- focused release-preparation verification passes
+- D7 was not mutated and `backup.ab` remains untracked and untouched
 
-D8-02 verification intentionally failed because a signed final x64 artifact does not yet exist. Do not start D8-03.
+Do not rebuild x64 and do not repeat D8-02.
 
-This is the only next action:
-`D8-02 — Verify signed D8 x64 artifact isolation`
+This is the only next action when the user asks to continue:
+`D8-03 — Start isolated ARM64 D8 package build`
 Shrimp ID:
-`398398f9-7149-49f6-8935-0578c9360899`
+`23c6ea06-71ff-4dd8-8446-c94fe22e2698`
 
-For the next D8-02 turn:
-1. inspect/fix only the Chrome for Testing acquisition/cache path using D8-owned build state and strict version/checksum validation;
-2. do not mutate D7; its browser component may be used only as read-only evidence unless a separately validated D8-owned reuse/copy path is implemented;
-3. run focused release-preparation verification and commit only the minimal fix;
-4. start exactly one replacement signed x64 D8 build from a clean committed snapshot;
-5. if that build exceeds the turn, record its durable job ID and STOP;
-6. only after a final artifact exists, verify signature, hashes, receipt, `Developer.D8`, `DeveloperD8`, `d8`, `58724`, and `DeveloperSetup-D8.exe`.
-
-Do not install D8, provision remote resources, edit unrelated features, or start D8-03.
+For D8-03, continue the full phase through its own acceptance boundary according to the current execution rule. Do not install D8 or provision remote resources unless a later task explicitly authorizes it.
 
 ## New Shrimp execution sequence
 

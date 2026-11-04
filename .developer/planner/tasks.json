@@ -1579,14 +1579,14 @@
       "id": "398398f9-7149-49f6-8935-0578c9360899",
       "name": "D8-02 — Verify signed D8 x64 artifact isolation",
       "description": "Resolve the observed D8-only Chrome for Testing acquisition blocker, then verify the signed x64 D8 artifact isolation. Do not install or deploy.",
-      "status": "in_progress",
+      "status": "completed",
       "dependencies": [
         {
           "taskId": "ee0e2d2a-6067-49d2-a0c5-9432cf74b47b"
         }
       ],
       "createdAt": "2026-11-04T14:51:20.473Z",
-      "updatedAt": "2026-11-04T15:26:00.108Z",
+      "updatedAt": "2026-11-04T15:59:19.211Z",
       "relatedFiles": [
         {
           "path": "desktop/packaging/channel.v8.json",
@@ -1597,7 +1597,9 @@
       "implementationGuide": "Continue only D8-02. Inspect/fix only the Chrome for Testing acquisition/cache path using D8-owned build state and strict version/checksum validation; do not mutate D7. Run focused release-preparation verification, commit the minimal fix, then start exactly one replacement signed x64 D8 build from a clean committed snapshot. If the build exceeds the turn, record its durable job ID and stop. On a later D8-02 turn, verify final signature, hashes, receipt, Developer.D8, DeveloperD8, d8, 58724 and DeveloperSetup-D8.exe. Never start D8-03 until this task passes.",
       "verificationCriteria": "A final signed x64 D8 artifact exists and is internally consistent: valid signature, hashes/receipt match, package Developer.D8, state root DeveloperD8, slug d8, preferred port 58724, installer DeveloperSetup-D8.exe, with no D7 identity/path/slug/port reuse.",
       "analysisResult": "Keep all completed history. Replace only unfinished work with strictly sequential <=25-minute tasks. One task per turn; never auto-continue. Long builds/jobs may be started but must checkpoint by 25 minutes with durable job ID. Preserve every unfinished requirement from Phase12, SETUP1, SETUP1-P1..P7, T6 plus D8 side-by-side safety. D7 is immutable baseline: do not overwrite Developer.V7, DeveloperV7, mcp/57724, D7 Worker/Tunnel/origins, or backup.ab.",
-      "notes": "Existing durable job f68c6da06b4e4dbabd2cfa34e4cb90a5 failed after rust-analyzer succeeded because the pinned Chrome for Testing archive download returned HTTP 403. No DeveloperSetup-D8.exe, final receipt, or signed dist artifact was produced. Generated staging manifest correctly uses Developer.D8. D7 browser runtime was inspected read-only and has the same pinned Chrome product version 156.0.8078.47; D7 must remain untouched."
+      "notes": "Existing durable job f68c6da06b4e4dbabd2cfa34e4cb90a5 failed after rust-analyzer succeeded because the pinned Chrome for Testing archive download returned HTTP 403. No DeveloperSetup-D8.exe, final receipt, or signed dist artifact was produced. Generated staging manifest correctly uses Developer.D8. D7 browser runtime was inspected read-only and has the same pinned Chrome product version 156.0.8078.47; D7 must remain untouched.",
+      "summary": "D8-02 کامل شد. build امضاشده x64 از snapshot تمیز c02a957 با exit code 0 ساخته شد. DeveloperSetup-D8.exe و Developer.Identity-7.0.0-V8-x64.msix هر دو Authenticode معتبر و timestamp‌شده دارند و SHA-256 واقعی هر دو دقیقاً با receipt نهایی برابر است. receipt package_name را Developer.D8 ثبت می‌کند؛ channel نهایی state_root=DeveloperD8، slug=d8، preferred_port=58724 و display_name=Developer D8 دارد؛ manifest واقعی MSIX نیز Identity Name=Developer.D8، Publisher=CN=Developer Preview و معماری x64 را تأیید می‌کند. هیچ Developer.V7، DeveloperV7، slug mcp یا port 57724 در receipt/channel نهایی وجود ندارد. D7 تغییر نکرد و backup.ab همچنان untracked و دست‌نخورده است.",
+      "completedAt": "2026-11-04T15:59:19.209Z"
     },
     {
       "id": "23c6ea06-71ff-4dd8-8446-c94fe22e2698",
