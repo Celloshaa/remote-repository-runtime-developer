@@ -49,7 +49,7 @@ export function CredentialCenterPanel(props:{store:AppStore}):JSX.Element {
       const result=await ownerCredentials(runner,mutation);
       if(current!==generation)return;
       setEntries(result.entries);
-      if(mutation){props.store.credentialsChanged();setNotice(mutation.action==='import_legacy'?'Legacy credentials imported; source retained.':'Credential saved.');await props.store.listProjects();if(mutation.action==='save'&&mutation.id.startsWith('remote.'))await props.store.loadConnectionHealth(true);}
+      if(mutation){props.store.credentialsChanged();setNotice(mutation.action==='import_legacy'?'Legacy credentials imported; source retained.':'Credential saved.');await Promise.all([props.store.listProjects(),props.store.loadOnboarding()]);if(mutation.action==='save'&&mutation.id.startsWith('remote.'))await props.store.loadConnectionHealth(true);}
     } catch(cause){if(current===generation)setError(cause instanceof Error?cause.message:'Credential operation failed.');}
     finally{if(current===generation)setBusy(false);}
   };

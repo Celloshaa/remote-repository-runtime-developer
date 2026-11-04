@@ -138,10 +138,10 @@ fn source_path(directory: &Path, stored: &Path) -> std::path::PathBuf {
     {
         // WSL metadata contains native Linux absolute paths. Resolve them in the explicitly
         // selected WSL share, never against a Windows drive or a guessed distribution.
-        let directory = directory.to_string_lossy();
-        let share = directory
+        let directory_text = directory.to_string_lossy();
+        let share = directory_text
             .strip_prefix(r"\\wsl.localhost\")
-            .or_else(|| directory.strip_prefix(r"\\?\UNC\wsl.localhost\"));
+            .or_else(|| directory_text.strip_prefix(r"\\?\UNC\wsl.localhost\"));
         if let Some(share) = share
             && stored.to_string_lossy().starts_with('/')
         {
@@ -151,6 +151,24 @@ fn source_path(directory: &Path, stored: &Path) -> std::path::PathBuf {
                 prefix,
                 stored.to_string_lossy().replace('/', r"\")
             ));
+        }
+
+        // Older Windows installations can retain an absolute Vault metadata path after the
+        // instance directory is moved. Never guess another directory: if that recorded path
+        // is gone, rebase only the DPAPI backing filename into the explicitly selected legacy
+        // instance's credentials directory. Existing recorded paths always win.
+        if stored.is_file() {
+            return stored.to_path_buf();
+        }
+        if stored
+            .extension()
+            .is_some_and(|extension| extension == "dpapi")
+            && let Some(file_name) = stored.file_name()
+        {
+            let rebased = directory.join("credentials").join(file_name);
+            if rebased.is_file() {
+                return rebased;
+            }
         }
     }
     let _ = directory;
@@ -223,4 +241,36 @@ pub fn import_legacy(source: &Path, target: &Path) -> Result<()> {
     #[cfg(any(windows, test))]
     crate::remote_access::import_profiles(&source, target)?;
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_source_path_rebases_only_missing_dpapi_backing_into_selected_instance() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-owner-credential-rebase-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let source = root.join("selected");
+        let stale = root
+            .join("old-location")
+            .join("credentials")
+            .join("github.owner.dpapi");
+        let rebased = source.join("credentials").join("github.owner.dpapi");
+        std::fs::create_dir_all(rebased.parent().unwrap()).unwrap();
+        std::fs::write(&rebased, b"protected-fixture").unwrap();
+
+        assert_eq!(source_path(&source, &stale), rebased);
+
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, b"existing-recorded-fixture").unwrap();
+        assert_eq!(source_path(&source, &stale), stale);
+
+        let missing_plain = root.join("old-location").join("credential.txt");
+        assert_eq!(source_path(&source, &missing_plain), missing_plain);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

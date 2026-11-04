@@ -19,7 +19,7 @@ test('commercial setup is one signed Inno EXE with owner-selectable install dire
   assert.doesNotMatch(release, /\.appinstaller/);
 
   assert.match(script, /DisableDirPage=no/);
-  assert.match(script, /OutputBaseFilename=DeveloperSetup/);
+  assert.match(script, /OutputBaseFilename=__OUTPUT_BASE_FILENAME__/);
   assert.match(script, /SignedUninstaller=yes/);
   assert.match(script, /SignTool=developer/);
   assert.match(script, /DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__/);
@@ -38,7 +38,7 @@ test('sparse identity preserves package identity without owning install location
   assert.match(manifest, /AllowExternalContent>true/);
   assert.match(manifest, /RuntimeBehavior="win32App"/);
   assert.match(manifest, /TrustLevel="mediumIL"/);
-  assert.match(manifest, /Executable="Developer\.Desktop\.exe"/);
+  assert.match(manifest, /Executable="Developer\.exe"/);
   assert.doesNotMatch(manifest, /StartupTask/);
   assert.match(register, /Add-AppxPackage -Path \$package -ExternalLocation \$external/);
   assert.doesNotMatch(register, /token|password|secret/i);
@@ -50,6 +50,8 @@ test('shared onboarding is resumable and reuses existing product authorities', (
   const workspace = readFileSync('ui/src/features/workspace/WorkspacePanel.tsx', 'utf8');
   const projectsApi = readFileSync('ui/src/api/projects.ts', 'utf8');
   const state = readFileSync('runner/src/onboarding.rs', 'utf8');
+  const githubTokenPanel = readFileSync('ui/src/features/machine/GitHubTokenPanel.tsx', 'utf8');
+  const credentialCenter = readFileSync('ui/src/features/machine/CredentialCenterPanel.tsx', 'utf8');
 
   for (const step of ['network', 'cloudflare', 'github', 'workspace', 'components', 'review', 'ready']) {
     assert.match(state, new RegExp(`"${step}"`));
@@ -87,6 +89,10 @@ test('shared onboarding is resumable and reuses existing product authorities', (
   assert.match(projectsApi, /action: 'inspect_repository'/);
   assert.match(projectsApi, /action: 'initialize_repository'/);
   assert.doesNotMatch(workspace, /label="Name"/);
+  assert.match(githubTokenPanel, /openCredentials\(\)/);
+  assert.doesNotMatch(githubTokenPanel, /ownerCredentials|<textarea|action:\s*'save'/);
+  assert.match(credentialCenter, /ownerCredentials/);
+  assert.match(credentialCenter, /loadOnboarding\(\)/);
 });
 
 test('Cloudflare discovery enumerates accounts, zones and tunnels before mutation', () => {
