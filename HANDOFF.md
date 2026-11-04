@@ -1,11 +1,11 @@
-# HANDOFF — D8 side-by-side continuation with one remaining final phase
+# HANDOFF — D8 side-by-side x64 release complete
 
 Date: 2026-11-04
 Project: `p3b-v7`
 Runner transport: `mcp`
 Source checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
 Current branch: `d8-side-by-side-release`
-Verified/current R4 release source commit: `d08c8b8c076678d3182b1c0c43f539a3cf9c3af2`
+Verified/final x64 release source commit: `d08c8b8c076678d3182b1c0c43f539a3cf9c3af2`
 Shrimp is the task-state authority. This file is the repository-local handoff authority.
 
 ## Mandatory execution rule
@@ -20,13 +20,13 @@ The user explicitly requires:
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
-Current Shrimp counts after R4 verification:
-- completed: 40
-- pending: 1
+Final Shrimp counts after R5 verification:
+- completed: 41
+- pending: 0
 - in_progress: 0
 - blocked: 0
 
-R1 through R4 are completed. The remaining current-machine plan is exactly one final phase, `R5`. The former non-ARM pending scope remains absorbed into R1..R5 with all acceptance preserved. ARM64-only D8-03/D8-04 remain deferred future architecture work, not a current release gate.
+R1 through R5 are completed. There is no remaining current-machine R-phase. The signed x64 D8 release is accepted with the explicit limitations recorded below. ARM64-only D8-03/D8-04 remain deferred future architecture work, not part of this completed x64 release.
 
 ## Live safety baseline: D7 must remain untouched
 
@@ -114,7 +114,7 @@ Pinned patched cloudflared cache for D8 was seeded read-only from the live D7 co
 - D8 cache root uses `D:\DeveloperBuildD8\cloudflared`
 No live D7 file was modified.
 
-## Current state — R1 through R4 completed; one final round remains
+## Current state — x64 D8 release complete
 
 R1 is completed and verified in Shrimp with score 99.
 
@@ -152,9 +152,9 @@ Update preservation evidence:
 
 Do not repeat R1. Do not rebuild x64 again unless a later phase changes release source and its milestone explicitly requires a new candidate. Do not build ARM64 in the current plan.
 
-## Remaining final Shrimp phase
+## Final Shrimp state
 
-R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`), R2 (`c7cf829c-5be5-4142-bab2-d048080d9821`), R3 (`f0aa6130-a856-4dfd-938f-f877abd30cc2`) and R4 (`915ef66c-1d3c-4117-aca5-0aaee3d8400c`) are completed. The next authorized phase, only when explicitly requested, is R5.
+R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`), R2 (`c7cf829c-5be5-4142-bab2-d048080d9821`), R3 (`f0aa6130-a856-4dfd-938f-f877abd30cc2`), R4 (`915ef66c-1d3c-4117-aca5-0aaee3d8400c`) and R5 (`0a59dfaf-db7a-4a50-a85f-c40ab90559d4`) are completed. Do not invent or auto-start an R6.
 ### R2 — Complete onboarding, credentials, and capability authority — COMPLETED
 Shrimp ID: `c7cf829c-5be5-4142-bab2-d048080d9821`
 Source commit: `8adcf99655f5243a01207120518ee278f0b6229c`
@@ -209,9 +209,85 @@ R4 used exactly one new signed x64 candidate and reused it across lifecycle acce
 - literal Windows reboot was NOT claimed as passed: rebooting the active host would sever the only DeveloperV7 execution channel and no independent Windows guest exists. Exact on-disk resume across full Desktop/Runner stop-start is proven, but OS-reboot evidence remains an environmental limitation.
 - engineering evidence completeness check passed; `backup.ab` remained untouched.
 
-### R5 — Final D8 black-box, online, signed release, and handoff
+### R5 — Final D8 black-box, online, signed release, and handoff — COMPLETED WITH ONE CREDENTIAL LIMITATION
 Shrimp ID: `0a59dfaf-db7a-4a50-a85f-c40ab90559d4`
-Absorbs former F20..F23: real installed signed D8 WebView black-box acceptance, isolated Online UI/public MCP capability acceptance, final commercial signed x64 gate, and exact artifact/endpoint/identity/reconnect/rollback handoff while D7 remains fallback.
+Verification score: 94
+Final release source commit: `d08c8b8c076678d3182b1c0c43f539a3cf9c3af2`
+Final release source tree: `15c256ccc556c54f6e5bc579a91bfec1b32d0ff7`
+
+R5 reused the R4 revision-3 candidate because no product source changed after `d08c8b8`; only `HANDOFF.md` and Shrimp state changed. No redundant x64 rebuild was performed.
+
+Final installed black-box evidence:
+- installed package: `Developer.D8_7.0.0.3_x64__drdw6atqg410j`
+- installed Desktop ProductVersion: `1.0.0+d08c8b8c076678d3182b1c0c43f539a3cf9c3af2`
+- install root: `C:\Program Files\Developer D8`
+- state root: `C:\Users\arsha\AppData\Local\DeveloperD8\instance`
+- local Runner: slug `d8`, listener `127.0.0.1:58724`
+- live WebView2 renderer is bound to `Developer.exe` and the D8-specific WebView profile
+- current startup reached `webview-core-ready`, `owner-transport-configured`, `desktop-bridge-configured`, `webview-hooks-ready`, `agent-ready-after-webview`, and `shell-navigation-started`
+- synthetic Desktop transport served `index.html`, `_runners`, and onboarding with HTTP 200
+- the existing `last-fatal.log` is historical at 17:48 UTC and predates the verified current launch at 19:58 UTC; no current recoverable/fatal event was produced
+
+Final Online/public acceptance:
+- public origin: `https://d8.7x0.ir`
+- Runner origin: `https://runner-d8.7x0.ir`
+- Worker: `repository-runtime-edge-8db45476-d8`
+- Tunnel: `repository-runtime-8db45476-d8`
+- Tunnel ID: `479f14e6-3c16-4126-8f9b-97cea833181f`
+- authenticated Online UI rendered successfully with no browser console messages
+- owner connection health reported `online`; Agent/Runner/Tunnel/Edge/MCP/Auth/Network/Runtime layers were ready
+- manual proxy state and network test were explicit; application HTTP reachability was ready
+- Usage returned Cloudflare plan/quota metadata without exposing secrets
+- `server/discover`, `tools/list`, `manage_projects`, and `open_repository` all passed on the public D8 endpoint
+- final public open returned lease `d8.5313ff33-d685-41a2-9d4b-69c54b29a3a9`
+- public discovery exposed all expected provider families: chrome-devtools, GitNexus, LSP, Shrimp, Octofs and Terminal
+- representative calls `shrimp__list_tasks`, `octofs__view`, `chrome-devtools__list_pages`, `terminal__terminal_list`, `gitnexus__list_repos`, and `lsp__get_diagnostics` each returned HTTP 200 with `isError=false`
+- native PowerShell returned `D8_POWERSHELL_OK`
+- WSL discovery found `DeveloperWSL`; an actual command inside that distro returned `D8_WSL_OK`
+- a real PTY PowerShell session returned `D8_PTY_OK` and was closed cleanly
+- the temporary public acceptance lease closed with `closed=true`
+- the PTY smoke created an untracked `logs/mcp_server.log`; its timestamp/content proved it was R5-generated and it was removed before closure
+
+Responsive/UI evidence:
+- R3 exact production UI evidence remains authoritative because the final R5 artifact contains the same UI source: 1440x900, 1024x650, 800x600 and 430x760 rendered without horizontal/main-content overflow
+- the R5 browser resize control did not actually change the persistent shared browser window dimensions, so R5 does NOT falsely claim new exact-size evidence; it observed no overflow at the actual final viewport and reused the unchanged R3 artifact evidence
+
+Final artifact gate:
+- installer: `D:\Developer\Rebaseline\p3b-d8-release\dist\windows\DeveloperSetup-D8.exe`
+- installer SHA-256: `5ba5e8caf89fb20f588b1a4c7d8029db396f99e398ec1e2c296aba140adcd635`
+- identity package: `D:\Developer\Rebaseline\p3b-d8-release\dist\windows\Developer.Identity-7.0.0-V8-x64.msix`
+- identity SHA-256: `67f4c6ab7cb2f09d4e95f4b7a6b5d7fede728c3e7779e46ad7719406b8673868`
+- receipt source commit/tree/package/architecture agree with the installed release
+- installer and MSIX Authenticode are `Valid`, signer `CN=Developer Preview`, thumbprint `1E4F8EFDE02EB10977332966907C88A1BF25BB7E`, RFC3161 timestamped
+
+Credential limitation, never hide or downgrade:
+- D8 Cloudflare active credentials remain configured and its provider/usage/connection checks pass
+- D8 GitHub credential is NOT configured; onboarding therefore remains incomplete at the GitHub/workspace stage
+- D7 `vault.json` still contains `github.owner` metadata, but the backing credential is not recoverable by the current D7 read path: direct DPAPI unprotect fails, file-based `import_legacy` fails closed before writes, the D7 public owner credential route is unavailable, and D7's own `repository-runner git-credential ... get` returns no GitHub password for the exact `github.com` request
+- no GitHub token was fabricated, printed, copied to disk as plaintext, or inferred
+- if authenticated GitHub catalog/clone is needed on D8, the owner must provide/replace a valid GitHub token through the D8 Credential Center
+- this limitation is inherited credential state, not a final D8 transport/provider regression
+
+D7/fallback safety:
+- `Developer.V7 7.0.0.12` remains installed
+- D7 `install.json`, Cloudflare API, Tunnel, `vault.json`, and `credentials\github.owner.dpapi` hashes remained exact throughout R5
+- `backup.ab` remains untracked, 0-byte, and untouched
+- D8 retains all D7-baseline provider families (chrome-devtools, GitNexus, LSP, Shrimp) and additionally has Octofs + PTY
+
+Reconnect:
+1. Launch `C:\Program Files\Developer D8\Developer.exe`.
+2. Confirm local D8 listener `127.0.0.1:58724` and connection health `online`.
+3. Model/remote clients use `https://d8.7x0.ir` and Runner slug `d8`; do not point them at D7 resources.
+4. If GitHub authentication is required, replace the GitHub token in D8 Credential Center before catalog/clone work.
+
+Rollback/fallback:
+1. D7 remains the independent fallback at package `Developer.V7`, local port `57724`, public origin `https://mcp.7x0.ir`, Runner origin `https://runner-mcp.7x0.ir`.
+2. Never retarget D8 Worker/Tunnel/origins onto D7 and never mutate D7 to roll D8 back.
+3. D8 may be stopped or uninstalled independently; R4 proved uninstall removes D8 install/identity/bootstrap state while preserving `DeveloperD8` user state.
+
+Existing R4 limitations remain explicit: no truly clean no-SDK Windows guest was available and a literal host Windows reboot was not executed in-session. ARM64 remains deferred as a separate future lane.
+
+Engineering evidence completeness passed for the final R5 deployment claim.
 
 ## 25-minute execution and verification policy
 
@@ -279,19 +355,15 @@ Important preserved acceptance details:
 - signed x64 commercial release for the current machine
 - D7 remains healthy and untouched throughout.
 
-## Per-turn onboarding
+## Post-release continuation rule
 
-At the start of every new turn:
-1. D7 lightweight health check only.
-2. Open `p3b-v7`.
-3. Read this HANDOFF and live Shrimp.
-4. Check current Git branch/HEAD/status and durable job list.
-5. Execute only the pending `R5` phase when its dependency is satisfied.
-6. Continue that phase through its complete acceptance boundary; do not begin the next R-phase in the same turn.
-7. Use focused checks while changing code and only the milestone gate declared for that R-phase; do not repeat equivalent builds/tests.
-8. Update Shrimp/HANDOFF when state materially changes.
-9. Never touch/stage/delete `backup.ab`; never mutate D7 except read-only health comparison.
+There is no pending R-phase. Future work must begin only from a new explicit owner request; do not invent R6 or rerun the completed release gates by default.
 
-## Short starter
+For any future work:
+1. Read this HANDOFF and live Shrimp first.
+2. Preserve D7 as read-only fallback and never touch/stage/delete `backup.ab`.
+3. Reuse the accepted revision-3 x64 artifact unless product source changes and a new release is explicitly requested.
+4. If GitHub-authenticated functionality is needed, resolve the owner GitHub credential limitation explicitly through D8 Credential Center.
+5. If ARM64 is requested later, create a separate ARM64 build/verification lane without weakening the accepted x64 side-by-side isolation.
 
-`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط R5 را با dependency کامل اجرا کن و تا acceptance نهایی ادامه بده؛ candidate امضاشده فعلی را reuse کن مگر source تغییر کرده باشد، build/test تکراری نکن؛ D7 و backup.ab را دست نزن.`
+Current release work is closed; no continuation prompt is required.
