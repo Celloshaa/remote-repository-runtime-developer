@@ -1605,17 +1605,19 @@
       "id": "ccf7b916-d756-4383-9471-0d0fd2a25263",
       "name": "R1 — Deploy isolated D8 x64 locally and online",
       "description": "Current-machine deployment phase. Absorb former D8-05..D8-09: install the verified signed x64 D8 side-by-side while D7 stays live; verify local bootstrap/Runner d8:58724 and one restart; derive/collision-check D8 public/Runner/Worker/Tunnel names; provision only D8 resources; smoke the isolated public MCP endpoint. No ARM64 and no D7 cutover.",
-      "status": "pending",
+      "status": "completed",
       "dependencies": [
         {
           "taskId": "398398f9-7149-49f6-8935-0578c9360899"
         }
       ],
       "createdAt": "2026-11-04T16:15:42.933Z",
-      "updatedAt": "2026-11-04T16:16:18.343Z",
+      "updatedAt": "2026-11-04T17:51:22.725Z",
       "implementationGuide": "Target <=25 minutes. Reuse the verified x64 artifact; do not rebuild. Take one lightweight non-secret D7 baseline before and after. Perform one local gate, then derive names before mutation, provision only collision-free D8 resources, then one public open/discover/safe-call/close smoke. Do not repeat equivalent health checks.",
       "verificationCriteria": "D8 x64 installs/launches/restarts independently as Developer.D8/DeveloperD8/d8/58724; D8 remote names/resources are distinct and healthy; public D8 MCP works; D7 package/process/state/port/origins/resources remain healthy and unchanged.",
-      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab."
+      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab.",
+      "summary": "R1 completed end-to-end on the current machine. D8 is installed side-by-side as Developer.D8 7.0.0.2 with state root DeveloperD8, slug d8 and local Runner 127.0.0.1:58724. The corrective signed x64 release from commit 112d8127ff5e64f77cd1c730011323748fdf826e fixed the fresh-install built-in engineering-workflow path failure that was exposed by the required public open_repository smoke; focused test and full signed release build passed. Isolated D8 remote identities are https://d8.7x0.ir, https://runner-d8.7x0.ir, Worker repository-runtime-edge-8db45476-d8 and Tunnel repository-runtime-8db45476-d8 (479f14e6-3c16-4126-8f9b-97cea833181f). D7 and D8 Cloudflare tunnels were concurrently healthy with four connections each. Authenticated public D8 MCP server/discover, tools/list, manage_projects/list, open_repository, leased invoke(discover_tools shell), and close_repository all returned HTTP 200/no error after revision 2. D8 network and DPAPI credential hashes were preserved across the update; D7 install/credential hashes remained byte-for-byte unchanged, Developer.V7 remains installed, and backup.ab remains untracked/untouched. No ARM64 work and no D7 cutover were performed.",
+      "completedAt": "2026-11-04T17:51:22.720Z"
     },
     {
       "id": "c7cf829c-5be5-4142-bab2-d048080d9821",

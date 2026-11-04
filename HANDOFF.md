@@ -1,11 +1,11 @@
-# HANDOFF — D8 side-by-side continuation with five phase-complete rounds
+# HANDOFF — D8 side-by-side continuation with four remaining phase-complete rounds
 
 Date: 2026-11-04
 Project: `p3b-v7`
 Runner transport: `mcp`
 Source checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
 Current branch: `d8-side-by-side-release`
-Verified D8 x64 release source commit: `c02a95724a6e16d59832b763234dfc43091c6d4b`
+Verified/current D8 x64 release source commit: `112d8127ff5e64f77cd1c730011323748fdf826e`
 Shrimp is the task-state authority. This file is the repository-local handoff authority.
 
 ## Mandatory execution rule
@@ -20,13 +20,13 @@ The user explicitly requires:
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
-Current Shrimp counts after five-phase replan:
-- completed: 36
-- pending: 5
+Current Shrimp counts after R1 verification:
+- completed: 37
+- pending: 4
 - in_progress: 0
 - blocked: 0
 
-The remaining current-machine plan is exactly five dependency-chained phases `R1` through `R5`. The former 28 non-ARM pending tasks were absorbed into these phases with their requirements preserved. ARM64-only D8-03/D8-04 were removed from the current execution chain and are deferred future architecture work, not a current release gate.
+R1 is completed. The remaining current-machine plan is exactly four dependency-chained phases `R2` through `R5`. The former 28 non-ARM pending tasks remain absorbed into the R1..R5 plan with their requirements preserved. ARM64-only D8-03/D8-04 remain deferred future architecture work, not a current release gate.
 
 ## Live safety baseline: D7 must remain untouched
 
@@ -114,31 +114,47 @@ Pinned patched cloudflared cache for D8 was seeded read-only from the live D7 co
 - D8 cache root uses `D:\DeveloperBuildD8\cloudflared`
 No live D7 file was modified.
 
-## Current state — x64 release verified; five rounds remain
+## Current state — R1 completed; four rounds remain
 
-D8-02 is completed and verified in Shrimp.
+R1 is completed and verified in Shrimp with score 99.
 
-Verified x64 release evidence:
-- clean release source commit: `c02a95724a6e16d59832b763234dfc43091c6d4b`
-- final signed build job: `08cd38c7b49f4ddf98ed23182f82cb42`, exit code 0
+Deployed corrective x64 release evidence:
+- source commit: `112d8127ff5e64f77cd1c730011323748fdf826e`
+- source tree: `ca4edbcfd36da1fab95275d21169e0621877a468`
+- corrective signed build job: `cec7db8009d4447a81464b8f6a27d7b3`, exit code 0
 - installer: `DeveloperSetup-D8.exe`
-- installer SHA-256: `3f24661ba0063ab2fc1327682e36fb0f6d8618ab000f08925fd2370ba6e0a4af`
+- installer SHA-256: `e182e21ad9c2ae019dfc261e0ff867108e9ff3f3d33f104afb6085f226c516ff`
 - identity package: `Developer.Identity-7.0.0-V8-x64.msix`
-- identity SHA-256: `801ee4e5603ef88dbbb724c2c3ef0b864dfb5860a55471eea5660dd5bfaf7c7d`
+- identity SHA-256: `084745ef1876925f6ab52e7b126a4c5c2b09cc8b801532dacdae0d5e146f3660`
+- package identity/version: `Developer.D8` / `7.0.0.2` / x64
 - both final artifacts have valid Authenticode signatures from `CN=Developer Preview` with RFC3161 timestamps
-- receipt/package/channel identities are isolated to `Developer.D8` / `DeveloperD8` / `d8` / `58724`
-- final receipt/channel contain no `Developer.V7`, `DeveloperV7`, D7 slug, or port `57724`
-- focused release-preparation verification passes
-- D7 was not mutated and `backup.ab` remains untracked and untouched
+- local D8 state root/slug/listener: `DeveloperD8` / `d8` / `127.0.0.1:58724`
+- installed Desktop reports build `112d8127ff5e64f77cd1c730011323748fdf826e`
 
-Do not repeat D8-02. Do not build ARM64 in the current plan.
+R1 remote isolation:
+- public origin: `https://d8.7x0.ir`
+- Runner origin: `https://runner-d8.7x0.ir`
+- Worker: `repository-runtime-edge-8db45476-d8`
+- Tunnel: `repository-runtime-8db45476-d8`
+- Tunnel ID: `479f14e6-3c16-4126-8f9b-97cea833181f`
+- D7 and D8 Tunnels were concurrently `healthy` with four connections each
+- authenticated public D8 MCP `server/discover`, `tools/list`, `manage_projects list`, `open_repository`, leased `invoke(discover_tools shell)`, and `close_repository` all passed; the final open returned a real `d8.*` lease and close returned `closed=true`
 
-## Remaining five Shrimp phases
+The required public `open_repository` smoke on the initially verified x64 artifact exposed a real fresh-install blocker: built-in `engineering-workflow` incorrectly fell through to a disk `SKILL.md` path and returned `os error 3`. Commit `112d812` resolves built-in workflow descriptions from embedded resources first and includes a focused regression. Because this blocker was inside R1 acceptance, one corrective signed x64 revision-2 release was built and installed in place rather than falsely accepting R1.
 
-### R1 — Deploy isolated D8 x64 locally and online
-Shrimp ID: `ccf7b916-d756-4383-9471-0d0fd2a25263`
-Absorbs former D8-05..D8-09: side-by-side x64 install, local bootstrap/Runner/restart, collision-free remote naming, D8-only remote provisioning, and isolated public MCP smoke while D7 stays live. Reuse the already verified x64 artifact; no rebuild.
+Update preservation evidence:
+- D8 network settings and DPAPI Cloudflare/Tunnel credential hashes were unchanged across revision 2
+- D8 remote identity remained the same after update
+- D7 `install.json`, Cloudflare credential and Tunnel credential hashes remained byte-for-byte unchanged
+- `Developer.V7 7.0.0.12` remains installed
+- `backup.ab` remains untracked and untouched
+- no ARM64 work and no D7 cutover were performed
 
+Do not repeat R1. Do not rebuild x64 again unless a later phase changes release source and its milestone explicitly requires a new candidate. Do not build ARM64 in the current plan.
+
+## Remaining four Shrimp phases
+
+R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`) is completed. The next authorized phase, only when explicitly requested, is R2.
 ### R2 — Complete onboarding, credentials, and capability authority
 Shrimp ID: `c7cf829c-5be5-4142-bab2-d048080d9821`
 Absorbs former F01..F07: GitHub catalog/multi-select clone-reuse-register, Browse-first Git + explicit Initialize Git, one Credential Center with secure GitHub + ordered two-profile Cloudflare migration, Octofs four-tool authority, PTY-only terminal, unified Browser lifecycle, and complete D7-baseline MCP parity plus Octofs/PT​​Y.
@@ -162,7 +178,7 @@ Each R-phase is intentionally composed from work that shares the same code/runti
 Verification is evidence-first but non-redundant:
 - during implementation, run only the narrowest meaningful checks for the changed boundary;
 - do not build/package/install after every individual edit;
-- R1 reuses the already signed x64 artifact and performs one local gate plus one final local/remote coexistence gate;
+- R1 reused the verified x64 artifact until its required public `open_repository` smoke exposed a fresh-install blocker; one corrective x64 revision-2 build was then required to satisfy R1 rather than lowering acceptance;
 - R2 runs one consolidated source/integration/provider-inventory gate after the authority/onboarding changes are coherent;
 - R3 runs one shared UI build/update and one installed WebView/Setup acceptance pass after all UI/Settings/observability/Setup changes are coherent;
 - R4 builds/signs at most one new x64 candidate if R2/R3 changed release source, then reuses the same before/after evidence across install/reboot/update/uninstall; no per-step rebuilds;
@@ -228,7 +244,7 @@ At the start of every new turn:
 2. Open `p3b-v7`.
 3. Read this HANDOFF and live Shrimp.
 4. Check current Git branch/HEAD/status and durable job list.
-5. Execute only the first pending R-phase whose dependency is satisfied.
+5. Execute only the first pending R-phase from `R2..R5` whose dependency is satisfied.
 6. Continue that phase through its complete acceptance boundary; do not begin the next R-phase in the same turn.
 7. Use focused checks while changing code and only the milestone gate declared for that R-phase; do not repeat equivalent builds/tests.
 8. Update Shrimp/HANDOFF when state materially changes.
@@ -236,4 +252,4 @@ At the start of every new turn:
 
 ## Short starter
 
-`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط اولین فاز pending از R1..R5 را با dependency کامل اجرا کن و تا acceptance کامل همان فاز ادامه بده؛ هدف <=25 دقیقه، build/test تکراری نکن و broad gate فقط در milestone همان فاز؛ D7 و backup.ab را دست نزن.`
+`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط اولین فاز pending از R2..R5 را با dependency کامل اجرا کن و تا acceptance کامل همان فاز ادامه بده؛ هدف <=25 دقیقه، build/test تکراری نکن و broad gate فقط در milestone همان فاز؛ D7 و backup.ab را دست نزن.`
