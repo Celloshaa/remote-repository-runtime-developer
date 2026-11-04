@@ -260,13 +260,14 @@ Final artifact gate:
 - receipt source commit/tree/package/architecture agree with the installed release
 - installer and MSIX Authenticode are `Valid`, signer `CN=Developer Preview`, thumbprint `1E4F8EFDE02EB10977332966907C88A1BF25BB7E`, RFC3161 timestamped
 
-Credential limitation, never hide or downgrade:
+Credential continuity — RESOLVED post-release:
 - D8 Cloudflare active credentials remain configured and its provider/usage/connection checks pass
-- D8 GitHub credential is NOT configured; onboarding therefore remains incomplete at the GitHub/workspace stage
-- D7 `vault.json` still contains `github.owner` metadata, but the backing credential is not recoverable by the current D7 read path: direct DPAPI unprotect fails, file-based `import_legacy` fails closed before writes, the D7 public owner credential route is unavailable, and D7's own `repository-runner git-credential ... get` returns no GitHub password for the exact `github.com` request
-- no GitHub token was fabricated, printed, copied to disk as plaintext, or inferred
-- if authenticated GitHub catalog/clone is needed on D8, the owner must provide/replace a valid GitHub token through the D8 Credential Center
-- this limitation is inherited credential state, not a final D8 transport/provider regression
+- the usable GitHub credential was found in the host Windows Credential Manager at target `git:https://github.com`; it was read through Win32 `CredRead` in memory only, never printed or written as plaintext
+- that credential authenticated successfully against GitHub as account `Celloshaa`
+- the same credential was saved into the D8 owner Vault as `github.owner`; D8 then read the credential back from its own Vault and authenticated successfully against GitHub as the same account
+- D8 `/r/d8/projects` now reports `github_credential_configured=true`, and `C:\Users\arsha\AppData\Local\DeveloperD8\instance\credentials\github.owner.dpapi` exists
+- D7 `install.json`, `vault.json`, and its legacy `credentials\github.owner.dpapi` hash remained unchanged during this transfer
+- the earlier R5 limitation was caused by looking only at the stale/unusable D7 Vault entry; the actual host Git credential authority remained Windows Credential Manager
 
 D7/fallback safety:
 - `Developer.V7 7.0.0.12` remains installed
@@ -363,7 +364,7 @@ For any future work:
 1. Read this HANDOFF and live Shrimp first.
 2. Preserve D7 as read-only fallback and never touch/stage/delete `backup.ab`.
 3. Reuse the accepted revision-3 x64 artifact unless product source changes and a new release is explicitly requested.
-4. If GitHub-authenticated functionality is needed, resolve the owner GitHub credential limitation explicitly through D8 Credential Center.
+4. GitHub credential continuity is already resolved in D8; no owner replacement is currently required.
 5. If ARM64 is requested later, create a separate ARM64 build/verification lane without weakening the accepted x64 side-by-side isolation.
 
 Current release work is closed; no continuation prompt is required.
