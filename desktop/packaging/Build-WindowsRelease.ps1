@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-  [ValidateSet("Production","Preview","V7")][string]$Channel="Preview",
+  [ValidateSet("Production","Preview","V7","V8")][string]$Channel="Preview",
   [ValidateRange(0,65535)][int]$PackageRevision=0,
   [ValidateSet("x64","arm64")][string[]]$Architectures=@("x64"),
   [Parameter(Mandatory=$true)][string]$SigningCertificateThumbprint,
@@ -725,10 +725,11 @@ $rows=@(
   @{Arch="arm64";Rid="win-arm64";Rust="aarch64-pc-windows-msvc";Node="win-arm64";Cloudflared="arm64"}
 ) | Where-Object { $Architectures -contains $_.Arch }
 if(-not $rows){throw "At least one Windows package architecture is required"}
-$packageName=switch($Channel){"Preview"{"Developer.Preview"};"V7"{"Developer.V7"};default{"Developer"}}
-$displayName=switch($Channel){"Preview"{"Developer Desktop"};"V7"{"Developer v7"};default{"Developer"}}
-$setupDisplayName=switch($Channel){"V7"{"Developer v7"};default{"Developer"}}
-$installDirName=switch($Channel){"V7"{"Developer v7"};default{"Developer"}}
+$packageName=switch($Channel){"Preview"{"Developer.Preview"};"V7"{"Developer.V7"};"V8"{"Developer.D8"};default{"Developer"}}
+$displayName=switch($Channel){"Preview"{"Developer Desktop"};"V7"{"Developer v7"};"V8"{"Developer D8"};default{"Developer"}}
+$setupDisplayName=switch($Channel){"V7"{"Developer v7"};"V8"{"Developer D8"};default{"Developer"}}
+$installDirName=switch($Channel){"V7"{"Developer v7"};"V8"{"Developer D8"};default{"Developer"}}
+$setupOutputBaseName=switch($Channel){"V8"{"DeveloperSetup-D8"};default{"DeveloperSetup"}}
 $applicationId="Developer"
 $setupStage=$null
 $identityPackage=$null
@@ -924,7 +925,16 @@ foreach($row in $rows){
 
   Copy-Item (Join-Path $Root "skills") (Join-Path $stage "skills") -Recurse -Force
 
-  $channelFile=switch($Channel){"Preview"{"channel.preview.json"};"V7"{"channel.v7.json"};default{"channel.production.json"}}
+  $channelFile=switch($Channel){"Preview"{"channel.preview.json"};"V7"{"channel.v7.json"};"V8"{"channel.v8.json"};default{"channel.production.json"}}
+  if($Channel -eq "V8"){
+    $v7Channel=Get-Content -Raw (Join-Path $Root "desktop/packaging/channel.v7.json")|ConvertFrom-Json
+    $v8Channel=Get-Content -Raw (Join-Path $Root "desktop/packaging/channel.v8.json")|ConvertFrom-Json
+    foreach($field in @("state_root","slug","preferred_port")){
+      if([string]$v8Channel.$field -eq [string]$v7Channel.$field){
+        throw "D8 release identity collides with V7 on $field"
+      }
+    }
+  }
   Copy-Item (Join-Path $Root "desktop/packaging/$channelFile") (Join-Path $stage "channel.json") -Force
 
   # Freeze only the core product in the commercial Setup stage. Secondary runtimes are
@@ -1027,7 +1037,7 @@ $stateRoot=[string]$setupChannel.state_root
 if([string]::IsNullOrWhiteSpace($stateRoot) -or $stateRoot -match '[\\/]'){
   throw "Windows release channel state_root is invalid for installer provisioning"
 }
-$appId=switch($Channel){"Preview"{"Developer.Preview"};"V7"{"Developer.V7"};default{"Developer"}}
+$appId=switch($Channel){"Preview"{"Developer.Preview"};"V7"{"Developer.V7"};"V8"{"Developer.D8"};default{"Developer"}}
 $setupTemplate=$setupTemplate.Replace("__VERSION__",$Version)
 $setupTemplate=$setupTemplate.Replace("__FILE_VERSION__",$MsixVersion)
 $setupTemplate=$setupTemplate.Replace("__APP_ID__",$appId)
@@ -1035,6 +1045,7 @@ $setupTemplate=$setupTemplate.Replace("__PACKAGE_NAME__",$packageName)
 $setupTemplate=$setupTemplate.Replace("__STATE_ROOT__",$stateRoot)
 $setupTemplate=$setupTemplate.Replace("__SETUP_DISPLAY_NAME__",$setupDisplayName)
 $setupTemplate=$setupTemplate.Replace("__INSTALL_DIR_NAME__",$installDirName)
+$setupTemplate=$setupTemplate.Replace("__OUTPUT_BASE_FILENAME__",$setupOutputBaseName)
 $setupTemplate=$setupTemplate.Replace("__PUBLISHER_DISPLAY_NAME__",$PublisherDisplayName.Replace('"','""'))
 $setupTemplate=$setupTemplate.Replace("__STAGE__",$setupStage)
 $setupTemplate=$setupTemplate.Replace("__OUTPUT_DIR__",$Dist)
@@ -1049,9 +1060,9 @@ $signCommand=(
 )
 Run $iscc @("--no-ide-signtools",("--signtool=developer="+$signCommand),$iss)
 
-$setup=Join-Path $Dist "DeveloperSetup.exe"
+$setup=Join-Path $Dist ($setupOutputBaseName+".exe")
 if(-not(Test-Path -LiteralPath $setup -PathType Leaf)){
-  throw "Inno Setup did not produce DeveloperSetup.exe"
+  throw "Inno Setup did not produce $setupOutputBaseName.exe"
 }
 Run $signtool @("verify","/pa","/all",$setup)
 

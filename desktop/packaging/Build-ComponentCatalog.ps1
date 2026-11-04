@@ -3,7 +3,7 @@ param(
   [Parameter(Mandatory=$true)][string]$Root,
   [Parameter(Mandatory=$true)][string]$Stage,
   [Parameter(Mandatory=$true)][string]$OutputRoot,
-  [Parameter(Mandatory=$true)][ValidateSet("Production","Preview","V7")][string]$Channel,
+  [Parameter(Mandatory=$true)][ValidateSet("Production","Preview","V7","V8")][string]$Channel,
   [Parameter(Mandatory=$true)][ValidateSet("x64","arm64")][string]$Arch,
   [Parameter(Mandatory=$true)][string]$Version,
   [Parameter(Mandatory=$true)][ValidatePattern("^https://")][string]$ComponentBaseUri,

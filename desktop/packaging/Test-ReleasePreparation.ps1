@@ -102,19 +102,33 @@ try {
   Check ($scriptText -match 'test "\$lock_sha" = "\$4"') "WSL terminal must match the exact audited lock hash"
   Check ($scriptText -notmatch 'while ! timeout 30s "\$node" "\$npm" audit --omit=dev --prefix "\$terminal_root"') "Identical WSL dependency graph must not repeat the external advisory request"
 
-  Check ($scriptText -match 'ValidateSet\("Production","Preview","V7"\)') "Release channel validation must include V7"
+  Check ($scriptText -match 'ValidateSet\("Production","Preview","V7","V8"\)') "Release channel validation must include isolated V7 and V8 channels"
+  $componentScriptText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Build-ComponentCatalog.ps1"))
+  Check ($componentScriptText -match 'ValidateSet\("Production","Preview","V7","V8"\)') "Component catalog release channel validation must include V8"
   Check ($scriptText -match '"V7"\{"Developer\.V7"\}') "V7 package/app identity must be Developer.V7"
+  Check ($scriptText -match '"V8"\{"Developer\.D8"\}') "D8 package/app identity must be Developer.D8"
   Check ($scriptText -match '"V7"\{"channel\.v7\.json"\}') "V7 release must load channel.v7.json"
+  Check ($scriptText -match '"V8"\{"channel\.v8\.json"\}') "D8 release must load channel.v8.json"
   $v7Channel=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "channel.v7.json")|ConvertFrom-Json
+  $v8Channel=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "channel.v8.json")|ConvertFrom-Json
   Check ($v7Channel.state_root -eq "DeveloperV7") "V7 state root must be independent"
   Check ($v7Channel.slug -eq "mcp") "V7 Runner slug must use the canonical independent network identity"
   Check ($v7Channel.preferred_port -eq 57724) "V7 preferred local port must not collide with existing channels"
-  Check ($scriptText -match '\$setupDisplayName=switch\(\$Channel\).*"V7"\{"Developer v7"\}') "V7 installer display identity must be independent"
-  Check ($scriptText -match '\$installDirName=switch\(\$Channel\).*"V7"\{"Developer v7"\}') "V7 default install directory must be independent"
+  Check ($v8Channel.state_root -eq "DeveloperD8") "D8 state root must be independent"
+  Check ($v8Channel.slug -eq "d8") "D8 transport slug must be independent from D7"
+  Check ($v8Channel.preferred_port -eq 58724) "D8 preferred local port must be independent from D7"
+  Check ($v8Channel.state_root -ne $v7Channel.state_root) "D8 and V7 must never share state roots"
+  Check ($v8Channel.slug -ne $v7Channel.slug) "D8 and V7 must never share transport slugs"
+  Check ($v8Channel.preferred_port -ne $v7Channel.preferred_port) "D8 and V7 must never share preferred ports"
+  Check ($scriptText -match '\$setupDisplayName=switch\(\$Channel\).*"V7"\{"Developer v7"\}.*"V8"\{"Developer D8"\}') "V7 and D8 installer display identities must remain independent"
+  Check ($scriptText -match '\$installDirName=switch\(\$Channel\).*"V7"\{"Developer v7"\}.*"V8"\{"Developer D8"\}') "V7 and D8 install directories must remain independent"
+  Check ($scriptText -match '\$setupOutputBaseName=switch\(\$Channel\).*"V8"\{"DeveloperSetup-D8"\}') "D8 installer artifact name must not overwrite D7"
+  Check ($scriptText -match 'D8 release identity collides with V7') "D8 packaging must fail closed on local identity collision"
   $issText=Get-Content -Raw (Join-Path $PSScriptRoot "DeveloperSetup.iss.in")
   Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
+  Check ($issText -match 'OutputBaseFilename=__OUTPUT_BASE_FILENAME__') "Installer template must use channel-specific output artifact name"
 
-  Write-Output "PASS: release script parses; acquisition/cache reuse, mandatory audit retry, audited-lock WSL reuse, and V7 side-by-side identity (zero build/signing)"
+  Write-Output "PASS: release script parses; acquisition/cache reuse, mandatory audit retry, audited-lock WSL reuse, and D7/D8 side-by-side identity isolation (zero build/signing)"
 } finally {
   Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
