@@ -1,11 +1,11 @@
-# HANDOFF — D8 side-by-side continuation with four remaining phase-complete rounds
+# HANDOFF — D8 side-by-side continuation with three remaining phase-complete rounds
 
 Date: 2026-11-04
 Project: `p3b-v7`
 Runner transport: `mcp`
 Source checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
 Current branch: `d8-side-by-side-release`
-Verified/current D8 x64 release source commit: `112d8127ff5e64f77cd1c730011323748fdf826e`
+Verified/current R2 source commit: `8adcf99655f5243a01207120518ee278f0b6229c`
 Shrimp is the task-state authority. This file is the repository-local handoff authority.
 
 ## Mandatory execution rule
@@ -20,13 +20,13 @@ The user explicitly requires:
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
-Current Shrimp counts after R1 verification:
-- completed: 37
-- pending: 4
+Current Shrimp counts after R2 verification:
+- completed: 38
+- pending: 3
 - in_progress: 0
 - blocked: 0
 
-R1 is completed. The remaining current-machine plan is exactly four dependency-chained phases `R2` through `R5`. The former 28 non-ARM pending tasks remain absorbed into the R1..R5 plan with their requirements preserved. ARM64-only D8-03/D8-04 remain deferred future architecture work, not a current release gate.
+R1 and R2 are completed. The remaining current-machine plan is exactly three dependency-chained phases `R3` through `R5`. The former non-ARM pending scope remains absorbed into the R1..R5 plan with its requirements preserved. ARM64-only D8-03/D8-04 remain deferred future architecture work, not a current release gate.
 
 ## Live safety baseline: D7 must remain untouched
 
@@ -152,12 +152,23 @@ Update preservation evidence:
 
 Do not repeat R1. Do not rebuild x64 again unless a later phase changes release source and its milestone explicitly requires a new candidate. Do not build ARM64 in the current plan.
 
-## Remaining four Shrimp phases
+## Remaining three Shrimp phases
 
-R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`) is completed. The next authorized phase, only when explicitly requested, is R2.
-### R2 — Complete onboarding, credentials, and capability authority
+R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`) and R2 (`c7cf829c-5be5-4142-bab2-d048080d9821`) are completed. The next authorized phase, only when explicitly requested, is R3.
+### R2 — Complete onboarding, credentials, and capability authority — COMPLETED
 Shrimp ID: `c7cf829c-5be5-4142-bab2-d048080d9821`
-Absorbs former F01..F07: GitHub catalog/multi-select clone-reuse-register, Browse-first Git + explicit Initialize Git, one Credential Center with secure GitHub + ordered two-profile Cloudflare migration, Octofs four-tool authority, PTY-only terminal, unified Browser lifecycle, and complete D7-baseline MCP parity plus Octofs/PT​​Y.
+Source commit: `8adcf99655f5243a01207120518ee278f0b6229c`
+
+R2 closed the actual gaps without rebuilding the full release candidate:
+- GitHub token editing now has one owner authority: `CredentialCenterPanel`; `GitHubTokenPanel` is status + launcher only, and credential mutations refresh onboarding/repository state from the same authority.
+- legacy Windows credential import safely preserves an existing recorded path and, only when a stored DPAPI backing path is missing, rebases that DPAPI filename into the explicitly selected legacy instance's `credentials` directory; no arbitrary path guessing was added.
+- the existing GitHub catalog auto-load/filter/multi-select clone/reuse/register and Browse-first local-Git/explicit Initialize Git contracts remain intact.
+- the D8 signed component lifecycle installed/reused Browser, GitNexus, Shrimp, LSP, Octofs and Terminal from exact catalog-hash-verified local bundles because the remote component release was not yet published.
+- production-path representative calls through authenticated public D8 Edge succeeded for Shrimp, Octofs, Browser/chrome-devtools, Terminal, LSP and GitNexus with HTTP 200 and no tool error.
+- public D8 capability inventory exposes exactly Octofs `view/text_editor/batch_edit/extract_lines`, Terminal `terminal_list/terminal_operate/terminal_get_info/terminal_close`, and no model-visible Developer `write/edit`.
+- TypeScript check passed; all 5 `setup-contract` tests passed; focused credential-rebase, ordered Cloudflare migration/source-immutability and Octofs/Terminal authority Rust tests passed during R2; final `cargo fmt --check` and `git diff --check` passed.
+- D7 baseline hashes for `install.json`, `cloudflare-api.dpapi` and `tunnel-token.dpapi` remained byte-for-byte unchanged; `backup.ab` remained untouched.
+- no new x64 package was built in R2. These source fixes are intentionally carried into the next signed candidate at the later lifecycle/release milestone instead of triggering a redundant per-phase rebuild.
 
 ### R3 — Finish commercial UI, Settings, observability, and Setup
 Shrimp ID: `f0aa6130-a856-4dfd-938f-f877abd30cc2`

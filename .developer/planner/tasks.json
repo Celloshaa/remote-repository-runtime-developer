@@ -1623,17 +1623,19 @@
       "id": "c7cf829c-5be5-4142-bab2-d048080d9821",
       "name": "R2 — Complete onboarding, credentials, and capability authority",
       "description": "Absorb former F01..F07: GitHub catalog auto-load/filter/multi-select clone-reuse-register; Browse-first Git plus explicit Initialize Git; one Credential Center with secure GitHub + ordered two-profile Cloudflare migration; Octofs required four-tool file authority; PTY-only terminal with Developer shell/host_job sole noninteractive authority; unified host-native Browser lifecycle; full D7-baseline MCP parity plus Octofs+PTY.",
-      "status": "pending",
+      "status": "completed",
       "dependencies": [
         {
           "taskId": "ccf7b916-d756-4383-9471-0d0fd2a25263"
         }
       ],
       "createdAt": "2026-11-04T16:15:42.933Z",
-      "updatedAt": "2026-11-04T16:15:42.933Z",
+      "updatedAt": "2026-11-04T18:31:55.229Z",
       "implementationGuide": "Patch only gaps in the existing shared authorities. Use narrow checks during edits; no per-change build/package. At phase end run one consolidated source/integration/provider inventory gate and representative safe provider calls. Compare credentials only by non-secret metadata/fingerprint.",
       "verificationCriteria": "Catalog and local-Git flows work without duplicate clones or silent non-Git registration; exactly one credential authority remains and GitHub/two Cloudflare profiles preserve order without plaintext exposure; Octofs exposes only view/text_editor/batch_edit/extract_lines and Developer write/edit is absent; terminal is PTY-only; Browser lifecycle is unified; D8 retains chrome-devtools/GitNexus/LSP/Shrimp and adds healthy Octofs+PTY.",
-      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab."
+      "analysisResult": "User-approved five-round current-machine plan. Exactly five dependency-chained phases remain, each designed for normal completion within <=25 minutes using the observed ~7-minute historical task size. Preserve every former feature/fix/acceptance criterion and D8 side-by-side safety. ARM64 is deferred future work and is not a current x64 release gate. Use focused verification while changing code; do not build/package/install after every edit. Run broad build/package/installed/live gates only once at the coherent milestone declared by each phase. Complete one whole R-phase per chat turn and never start the next phase automatically. D7 is immutable except read-only health comparison; never touch/stage/delete backup.ab.",
+      "summary": "R2 completed with focused evidence. GitHub token editing is consolidated into the single Owner Credential Center and onboarding refreshes from that authority. Legacy Windows credential import now safely rebases only missing DPAPI backing files inside the explicitly selected legacy instance, preserving existing recorded paths; focused migration/order/source-immutability tests passed before final non-redundant gate cleanup. Existing GitHub catalog and Browse-first local Git contracts remain intact. D8 signed component lifecycle installed the selected Browser, GitNexus, Shrimp, LSP, Octofs and Terminal provider set from catalog-hash-verified offline bundles. Public authenticated D8 Edge representative calls for Shrimp, Octofs, Browser, Terminal, LSP and GitNexus all returned HTTP 200 with isError=false. Public capability inventory exposes exactly Octofs view/text_editor/batch_edit/extract_lines and Terminal terminal_list/terminal_operate/terminal_get_info/terminal_close; Developer write/edit are absent. TypeScript and all five setup-contract tests pass; cargo fmt --check and git diff --check pass after formatting. D7 sensitive baseline hashes remain unchanged and backup.ab remains untouched.",
+      "completedAt": "2026-11-04T18:31:55.225Z"
     },
     {
       "id": "f0aa6130-a856-4dfd-938f-f877abd30cc2",
