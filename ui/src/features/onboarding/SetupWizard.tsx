@@ -178,7 +178,9 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
             remote access, GitHub, workspace, components and public verification follow in that order.
           </p>
         </div>
-        <span class="rr-item__detail">Step {Math.min(currentIndex() + 1, STEPS.length)} of {STEPS.length}</span>
+        <span class="rr-item__detail">
+          Step {Math.min(currentIndex() + 1, STEPS.length)} of {STEPS.length} · Progress saves automatically
+        </span>
       </header>
 
       <ol class="rr-setup__steps" aria-label="Setup progress">
@@ -296,6 +298,14 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
               </div>
 
               <div class="rr-setup__review">
+                <div>
+                  <span>Install location</span>
+                  <strong><bdi dir="ltr">{state.onboarding?.install_path ?? 'Not reported'}</bdi></strong>
+                </div>
+                <div>
+                  <span>Resume checkpoint</span>
+                  <strong>{state.onboarding?.updated_at ? new Date(state.onboarding.updated_at).toLocaleString() : 'Not saved yet'}</strong>
+                </div>
                 <div><span>Network</span><strong>{state.networkSettings?.mode ?? 'Not loaded'}</strong></div>
                 <div><span>Cloudflare</span><strong>{requirements().cloudflare_credential_ready && requirements().remote_configured ? 'Credential + remote access ready' : 'Not configured'}</strong></div>
                 <div><span>GitHub</span><strong>{requirements().github_credential_ready ? 'Credential validated' : 'Not configured'}</strong></div>

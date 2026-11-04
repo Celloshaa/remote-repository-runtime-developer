@@ -62,6 +62,10 @@ test('shared onboarding is resumable and reuses existing product authorities', (
   assert.match(state, /github_credential_ready/);
   assert.match(state, /workspace_ready/);
   assert.match(state, /components_ready/);
+  assert.match(state, /install_path/);
+  assert.match(wizard, /Progress saves automatically/);
+  assert.match(wizard, /state\.onboarding\?\.install_path/);
+  assert.match(wizard, /state\.onboarding\?\.updated_at/);
   assert.match(state, /assert!\(!serialized\.contains\("token"\)\)/);
   assert.match(state, /assert!\(!serialized\.contains\("password"\)\)/);
   assert.match(wizard, /NetworkProxyPanel store=\{props\.store\}/);
@@ -113,6 +117,8 @@ test('Cloudflare discovery enumerates accounts, zones and tunnels before mutatio
   assert.match(panel, /Developer-owned/);
   assert.match(panel, /empty, reusable/);
   assert.match(panel, /in use, unavailable/);
+  assert.match(panel, /\(profile, index\)/);
+  assert.match(panel, /Saved order \{index\(\) \+ 1\} of \{profiles\(\)\.length\}/);
   assert.match(bridge, /onboarding\.accounts/);
   assert.match(bridge, /cloudflare_profile_activate/);
 });

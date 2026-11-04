@@ -299,7 +299,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
               </p>
             </div>
             <For each={profiles()}>
-              {(profile) => (
+              {(profile, index) => (
                 <div class="rr-item">
                   <div class="rr-item__main">
                     <div class="rr-item__actions">
@@ -307,6 +307,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
                       <Show when={profile.active}><Badge tone="ok">Active</Badge></Show>
                       <Show when={profile.activation_ready === false}><span>Imported credentials; provision an isolated connection on this machine before activation.</span></Show>
                     </div>
+                    <span class="rr-item__detail">Saved order {index() + 1} of {profiles().length}</span>
                     <span class="rr-item__detail">
                       {profile.account_name} · {profile.zone_name}
                     </span>
