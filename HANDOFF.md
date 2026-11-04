@@ -1,11 +1,11 @@
-# HANDOFF — D8 side-by-side continuation with three remaining phase-complete rounds
+# HANDOFF — D8 side-by-side continuation with two remaining phase-complete rounds
 
 Date: 2026-11-04
 Project: `p3b-v7`
 Runner transport: `mcp`
 Source checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
 Current branch: `d8-side-by-side-release`
-Verified/current R2 source commit: `8adcf99655f5243a01207120518ee278f0b6229c`
+Verified/current R3 source commit: `506214035ed83ed77e36293aa9e2cb8c5e32fd60`
 Shrimp is the task-state authority. This file is the repository-local handoff authority.
 
 ## Mandatory execution rule
@@ -20,13 +20,13 @@ The user explicitly requires:
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
-Current Shrimp counts after R2 verification:
-- completed: 38
-- pending: 3
+Current Shrimp counts after R3 verification:
+- completed: 39
+- pending: 2
 - in_progress: 0
 - blocked: 0
 
-R1 and R2 are completed. The remaining current-machine plan is exactly three dependency-chained phases `R3` through `R5`. The former non-ARM pending scope remains absorbed into the R1..R5 plan with its requirements preserved. ARM64-only D8-03/D8-04 remain deferred future architecture work, not a current release gate.
+R1, R2 and R3 are completed. The remaining current-machine plan is exactly two dependency-chained phases `R4` and `R5`. The former non-ARM pending scope remains absorbed into R1..R5 with all acceptance preserved. ARM64-only D8-03/D8-04 remain deferred future architecture work, not a current release gate.
 
 ## Live safety baseline: D7 must remain untouched
 
@@ -114,7 +114,7 @@ Pinned patched cloudflared cache for D8 was seeded read-only from the live D7 co
 - D8 cache root uses `D:\DeveloperBuildD8\cloudflared`
 No live D7 file was modified.
 
-## Current state — R1 completed; four rounds remain
+## Current state — R1 through R3 completed; two rounds remain
 
 R1 is completed and verified in Shrimp with score 99.
 
@@ -152,9 +152,9 @@ Update preservation evidence:
 
 Do not repeat R1. Do not rebuild x64 again unless a later phase changes release source and its milestone explicitly requires a new candidate. Do not build ARM64 in the current plan.
 
-## Remaining three Shrimp phases
+## Remaining two Shrimp phases
 
-R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`) and R2 (`c7cf829c-5be5-4142-bab2-d048080d9821`) are completed. The next authorized phase, only when explicitly requested, is R3.
+R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`), R2 (`c7cf829c-5be5-4142-bab2-d048080d9821`) and R3 (`f0aa6130-a856-4dfd-938f-f877abd30cc2`) are completed. The next authorized phase, only when explicitly requested, is R4.
 ### R2 — Complete onboarding, credentials, and capability authority — COMPLETED
 Shrimp ID: `c7cf829c-5be5-4142-bab2-d048080d9821`
 Source commit: `8adcf99655f5243a01207120518ee278f0b6229c`
@@ -170,9 +170,21 @@ R2 closed the actual gaps without rebuilding the full release candidate:
 - D7 baseline hashes for `install.json`, `cloudflare-api.dpapi` and `tunnel-token.dpapi` remained byte-for-byte unchanged; `backup.ab` remained untouched.
 - no new x64 package was built in R2. These source fixes are intentionally carried into the next signed candidate at the later lifecycle/release milestone instead of triggering a redundant per-phase rebuild.
 
-### R3 — Finish commercial UI, Settings, observability, and Setup
+### R3 — Finish commercial UI, Settings, observability, and Setup — COMPLETED
 Shrimp ID: `f0aa6130-a856-4dfd-938f-f877abd30cc2`
-Absorbs former F08..F15: commercial density/card hierarchy, task-oriented Settings, responsive four-size Desktop acceptance, persistent health, explicit proxy diagnosis, Usage/provider observability, unified install/repository/Windows-WSL-distro/components Setup, and safe ordered two-profile Cloudflare discovery/reuse/create.
+Source commit: `506214035ed83ed77e36293aa9e2cb8c5e32fd60`
+
+R3 closed only verified presentation gaps while preserving the existing shared authorities:
+- Setup now visibly exposes the authoritative install location and saved onboarding resume checkpoint and states that progress saves automatically; no duplicate state was introduced.
+- saved Cloudflare profiles now display their persisted order (`Saved order N of M`) while existing discovery-before-mutation, safe reuse/explicit create, activation and secret-storage authorities remain unchanged.
+- task-oriented Settings retains Runtime, Components, Repository storage, Remote access, Network, Appearance & language, Usage & limits, Integrations and Advanced from the same shared `ui/` tree used by Desktop and Online.
+- focused source verification passed: TypeScript `--noEmit`; 25 direct R3 tests; plus 5 operational-health/usage tests through an external ESM resolver loader after the direct Node runner proved unable to resolve extensionless imports.
+- one production Vite build completed successfully with 73 modules; no full signed release was rebuilt in R3.
+- exact `ui/dist` rendered Setup and Settings at effective 1440x900, 1024x650, 800x600 and 430x760 with no horizontal/main-content overflow; Usage and Connection rendered at 1024x650 with provider/quota semantics, persistent health, all health layers and no secret-value patterns.
+- `desktop.static` is intentionally an unhashed startup directory resource, while signed core files remain SHA-authoritative. The built `wwwroot` was therefore staged, per-file SHA-256 verified, externally backed up at `D:\DeveloperBuildD8\r3-wwwroot-before`, atomically swapped into installed D8, and the in-install previous staging directory removed after success.
+- installed D8 static hashes match the R3 build: `index.html 3d205f2e092325440d0cca7927b0c4cd6cc54a53de6a3cba1a513d062e04d6d5`, JS `ec0c0df31aa9106752e1c6ebefedafc6ac92339c5def043c1ffdb5c1c529cad5`, CSS `dd6b781cc4d5b0083df95a64507ab2d74481bc952da5b123e4e62e9a0a132673`.
+- installed `Developer D8` relaunched successfully through `webview-core-ready`, `owner-transport-configured`, `desktop-bridge-configured`, `agent-ready-after-webview` and `shell-navigation-started`; transport served the new `index.html` with HTTP 200 and no new fatal was recorded.
+- engineering evidence completeness check passed. R3 intentionally did not build a new signed x64 candidate; R4 owns the single signed candidate containing R2/R3 source changes for lifecycle acceptance.
 
 ### R4 — Prove D8 install, reboot, update, and uninstall lifecycle
 Shrimp ID: `915ef66c-1d3c-4117-aca5-0aaee3d8400c`
@@ -255,7 +267,7 @@ At the start of every new turn:
 2. Open `p3b-v7`.
 3. Read this HANDOFF and live Shrimp.
 4. Check current Git branch/HEAD/status and durable job list.
-5. Execute only the first pending R-phase from `R2..R5` whose dependency is satisfied.
+5. Execute only the first pending R-phase from `R4..R5` whose dependency is satisfied.
 6. Continue that phase through its complete acceptance boundary; do not begin the next R-phase in the same turn.
 7. Use focused checks while changing code and only the milestone gate declared for that R-phase; do not repeat equivalent builds/tests.
 8. Update Shrimp/HANDOFF when state materially changes.
@@ -263,4 +275,4 @@ At the start of every new turn:
 
 ## Short starter
 
-`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط اولین فاز pending از R2..R5 را با dependency کامل اجرا کن و تا acceptance کامل همان فاز ادامه بده؛ هدف <=25 دقیقه، build/test تکراری نکن و broad gate فقط در milestone همان فاز؛ D7 و backup.ab را دست نزن.`
+`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط اولین فاز pending از R4..R5 را با dependency کامل اجرا کن و تا acceptance کامل همان فاز ادامه بده؛ هدف <=25 دقیقه، build/test تکراری نکن و broad gate فقط در milestone همان فاز؛ D7 و backup.ab را دست نزن.`
