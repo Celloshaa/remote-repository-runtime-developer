@@ -811,9 +811,13 @@ foreach($row in $rows){
   # Rust language support is a managed language pack. Materialize rust-analyzer from the exact
   # official Rust toolchain at build time so a fresh Windows machine never needs rustup/PATH.
   $rustAnalyzerToolchain="$RustToolchainVersion-$rustTarget"
-  Run $rustup @("toolchain","install",$rustAnalyzerToolchain,"--profile","minimal","--component","rust-analyzer")
-  $rustAnalyzer=(& $rustup which --toolchain $rustAnalyzerToolchain rust-analyzer).Trim()
-  if($LASTEXITCODE -ne 0 -or -not(Test-Path -LiteralPath $rustAnalyzer)){
+  Run $rustup @("toolchain","install",$rustAnalyzerToolchain,"--profile","minimal","--component","rust-analyzer","--no-self-update")
+  $rustAnalyzer=& $rustup which --toolchain $rustAnalyzerToolchain rust-analyzer
+  if($LASTEXITCODE -ne 0 -or -not $rustAnalyzer){
+    throw "Official rust-analyzer is unavailable for $rustAnalyzerToolchain"
+  }
+  $rustAnalyzer=$rustAnalyzer.Trim()
+  if(-not(Test-Path -LiteralPath $rustAnalyzer)){
     throw "Official rust-analyzer is unavailable for $rustAnalyzerToolchain"
   }
   $rustAnalyzerRoot=Join-Path $stage "runtime/rust-analyzer"
