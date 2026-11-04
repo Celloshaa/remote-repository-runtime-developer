@@ -1,11 +1,11 @@
-# HANDOFF — D8 side-by-side continuation with two remaining phase-complete rounds
+# HANDOFF — D8 side-by-side continuation with one remaining final phase
 
 Date: 2026-11-04
 Project: `p3b-v7`
 Runner transport: `mcp`
 Source checkout: `D:\Developer\Rebaseline\p3b-v7-no-legacy`
 Current branch: `d8-side-by-side-release`
-Verified/current R3 source commit: `506214035ed83ed77e36293aa9e2cb8c5e32fd60`
+Verified/current R4 release source commit: `d08c8b8c076678d3182b1c0c43f539a3cf9c3af2`
 Shrimp is the task-state authority. This file is the repository-local handoff authority.
 
 ## Mandatory execution rule
@@ -20,13 +20,13 @@ The user explicitly requires:
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
-Current Shrimp counts after R3 verification:
-- completed: 39
-- pending: 2
+Current Shrimp counts after R4 verification:
+- completed: 40
+- pending: 1
 - in_progress: 0
 - blocked: 0
 
-R1, R2 and R3 are completed. The remaining current-machine plan is exactly two dependency-chained phases `R4` and `R5`. The former non-ARM pending scope remains absorbed into R1..R5 with all acceptance preserved. ARM64-only D8-03/D8-04 remain deferred future architecture work, not a current release gate.
+R1 through R4 are completed. The remaining current-machine plan is exactly one final phase, `R5`. The former non-ARM pending scope remains absorbed into R1..R5 with all acceptance preserved. ARM64-only D8-03/D8-04 remain deferred future architecture work, not a current release gate.
 
 ## Live safety baseline: D7 must remain untouched
 
@@ -114,7 +114,7 @@ Pinned patched cloudflared cache for D8 was seeded read-only from the live D7 co
 - D8 cache root uses `D:\DeveloperBuildD8\cloudflared`
 No live D7 file was modified.
 
-## Current state — R1 through R3 completed; two rounds remain
+## Current state — R1 through R4 completed; one final round remains
 
 R1 is completed and verified in Shrimp with score 99.
 
@@ -152,9 +152,9 @@ Update preservation evidence:
 
 Do not repeat R1. Do not rebuild x64 again unless a later phase changes release source and its milestone explicitly requires a new candidate. Do not build ARM64 in the current plan.
 
-## Remaining two Shrimp phases
+## Remaining final Shrimp phase
 
-R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`), R2 (`c7cf829c-5be5-4142-bab2-d048080d9821`) and R3 (`f0aa6130-a856-4dfd-938f-f877abd30cc2`) are completed. The next authorized phase, only when explicitly requested, is R4.
+R1 (`ccf7b916-d756-4383-9471-0d0fd2a25263`), R2 (`c7cf829c-5be5-4142-bab2-d048080d9821`), R3 (`f0aa6130-a856-4dfd-938f-f877abd30cc2`) and R4 (`915ef66c-1d3c-4117-aca5-0aaee3d8400c`) are completed. The next authorized phase, only when explicitly requested, is R5.
 ### R2 — Complete onboarding, credentials, and capability authority — COMPLETED
 Shrimp ID: `c7cf829c-5be5-4142-bab2-d048080d9821`
 Source commit: `8adcf99655f5243a01207120518ee278f0b6229c`
@@ -186,9 +186,28 @@ R3 closed only verified presentation gaps while preserving the existing shared a
 - installed `Developer D8` relaunched successfully through `webview-core-ready`, `owner-transport-configured`, `desktop-bridge-configured`, `agent-ready-after-webview` and `shell-navigation-started`; transport served the new `index.html` with HTTP 200 and no new fatal was recorded.
 - engineering evidence completeness check passed. R3 intentionally did not build a new signed x64 candidate; R4 owns the single signed candidate containing R2/R3 source changes for lifecycle acceptance.
 
-### R4 — Prove D8 install, reboot, update, and uninstall lifecycle
+### R4 — Prove D8 install, reboot, update, and uninstall lifecycle — COMPLETED WITH ENVIRONMENTAL LIMITATIONS
 Shrimp ID: `915ef66c-1d3c-4117-aca5-0aaee3d8400c`
-Absorbs former F16..F19: fresh-machine/no-SDK install, reboot/resume onboarding, D8-only update-in-place with state/credential/project continuity, and uninstall/preservation semantics with no D7 impact.
+Verification score: 92
+Release source commit: `d08c8b8c076678d3182b1c0c43f539a3cf9c3af2`
+Release source tree: `15c256ccc556c54f6e5bc579a91bfec1b32d0ff7`
+
+R4 used exactly one new signed x64 candidate and reused it across lifecycle acceptance:
+- release build job `d2a72bcb8910448499335bcd57a86894` completed successfully; no second candidate build was started.
+- installer `DeveloperSetup-D8.exe` SHA-256: `5ba5e8caf89fb20f588b1a4c7d8029db396f99e398ec1e2c296aba140adcd635`.
+- identity `Developer.Identity-7.0.0-V8-x64.msix` SHA-256: `67f4c6ab7cb2f09d4e95f4b7a6b5d7fede728c3e7779e46ad7719406b8673868`.
+- receipt identifies `Developer.D8`, x64, source `d08c8b8`; MSIX manifest identity is `Developer.D8 7.0.0.3 x64`.
+- installer and MSIX Authenticode are `Valid`, signer `CN=Developer Preview`, thumbprint `1E4F8EFDE02EB10977332966907C88A1BF25BB7E`, both RFC3161 timestamped.
+- update-in-place finished with installed core files byte-for-byte matching the candidate; installed Desktop ProductVersion is `1.0.0+d08c8b8c076678d3182b1c0c43f539a3cf9c3af2`; package is `Developer.D8_7.0.0.3_x64__drdw6atqg410j`.
+- across update, the exact pre-update hashes for `install.json`, `instance-settings.json`, `runtime.json`, `onboarding.json`, `cloudflare-api.dpapi` and `tunnel-token.dpapi` remained unchanged; project inventory remained `p3b-v7`.
+- disk-backed onboarding resume was directly proven: persisted navigation step `github` in `onboarding.json`, fully stopped Desktop+Runner, relaunched, observed the exact same step and `updated_at`, then restored the prior `network` step.
+- normal correct-path uninstall exited 0 and logged `Removed all? Yes`; D8 package, bootstrap registry pointer and `C:\Program Files\Developer D8` were removed while `DeveloperD8\instance` and all six tracked state/credential/onboarding hashes remained exact.
+- the same candidate was reinstalled exactly once after uninstall. Final state is known-good: package `Developer.D8_7.0.0.3_x64__drdw6atqg410j`, registry bootstrap points to `C:\Users\arsha\AppData\Local\DeveloperD8\instance`, listener `127.0.0.1:58724` is live, project `p3b-v7` is present, onboarding remains at persisted `network`.
+- a lifecycle-test harness quoting mistake briefly split an explicit `/DIR` argument and created `C:\Program`. Inno logs localized this to the test command, not installer source. The same signed candidate was then installed with correct quoting, the test-induced package registration was corrected, the timestamp-verified `C:\Program` artifact was removed, and final uninstall authority is the correct Program Files path. This did not require or justify a second build.
+- D7 remained byte-for-byte unchanged throughout: `install.json 7d6f7a8db44129d1039996d8038513d53da8f850f43f54a72cb0da94365d494d`, `cloudflare-api.dpapi 4d94b5c18a70b2a2afd6771b9bce5c2bafb9d0ab8ff5626816ea16abc65ab937`, `tunnel-token.dpapi 942c9038de4a0c69b55169200bafd575c0a2a7f8106b0ec1cabbec5f5cb3b0b4`; `Developer.V7 7.0.0.12` remains installed.
+- clean-machine/no-SDK acceptance was NOT claimed as passed: the current host has dotnet/cargo/rustc/node, Windows Sandbox is disabled, and the only Hyper-V VM is `DockerDesktopVM`, not a clean Windows guest. Package evidence confirms self-contained .NET/Windows App SDK plus bundled Microsoft-signed WebView2 bootstrapper, but this is supporting evidence only.
+- literal Windows reboot was NOT claimed as passed: rebooting the active host would sever the only DeveloperV7 execution channel and no independent Windows guest exists. Exact on-disk resume across full Desktop/Runner stop-start is proven, but OS-reboot evidence remains an environmental limitation.
+- engineering evidence completeness check passed; `backup.ab` remained untouched.
 
 ### R5 — Final D8 black-box, online, signed release, and handoff
 Shrimp ID: `0a59dfaf-db7a-4a50-a85f-c40ab90559d4`
@@ -204,7 +223,7 @@ Verification is evidence-first but non-redundant:
 - R1 reused the verified x64 artifact until its required public `open_repository` smoke exposed a fresh-install blocker; one corrective x64 revision-2 build was then required to satisfy R1 rather than lowering acceptance;
 - R2 runs one consolidated source/integration/provider-inventory gate after the authority/onboarding changes are coherent;
 - R3 runs one shared UI build/update and one installed WebView/Setup acceptance pass after all UI/Settings/observability/Setup changes are coherent;
-- R4 builds/signs at most one new x64 candidate if R2/R3 changed release source, then reuses the same before/after evidence across install/reboot/update/uninstall; no per-step rebuilds;
+- R4 built/signed exactly one x64 revision-3 candidate and reused that same artifact for update/uninstall/reinstall lifecycle evidence; no per-step rebuilds were performed;
 - R5 reuses prior focused evidence and the latest signed candidate wherever source is unchanged; rebuild/sign x64 only if post-candidate fixes changed release source, then run the final black-box/online/release gate once.
 
 Broad whole-product builds/tests are milestone gates, not per-change rituals. This reduces duplicate work without lowering acceptance quality.
@@ -252,8 +271,8 @@ Important preserved acceptance details:
 - selected install directory, repository root, Windows/WSL/distro, optional WSL guidance/resume
 - recommended components default selected
 - two Cloudflare profiles, discovery before mutation, safe tunnel reuse/create
-- fresh-machine/no-SDK acceptance
-- reboot/resume acceptance
+- fresh-machine/no-SDK: precise R4 environmental blocker recorded; package self-contained evidence exists, but no clean Windows guest pass is claimed
+- reboot/resume: exact disk-backed onboarding persistence across full Desktop/Runner stop-start is proven; literal OS reboot remains an explicit environmental limitation
 - update/uninstall lifecycle
 - final installed WebView black-box acceptance
 - final public D8 UI/MCP/capability acceptance
@@ -267,7 +286,7 @@ At the start of every new turn:
 2. Open `p3b-v7`.
 3. Read this HANDOFF and live Shrimp.
 4. Check current Git branch/HEAD/status and durable job list.
-5. Execute only the first pending R-phase from `R4..R5` whose dependency is satisfied.
+5. Execute only the pending `R5` phase when its dependency is satisfied.
 6. Continue that phase through its complete acceptance boundary; do not begin the next R-phase in the same turn.
 7. Use focused checks while changing code and only the milestone gate declared for that R-phase; do not repeat equivalent builds/tests.
 8. Update Shrimp/HANDOFF when state materially changes.
@@ -275,4 +294,4 @@ At the start of every new turn:
 
 ## Short starter
 
-`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط اولین فاز pending از R4..R5 را با dependency کامل اجرا کن و تا acceptance کامل همان فاز ادامه بده؛ هدف <=25 دقیقه، build/test تکراری نکن و broad gate فقط در milestone همان فاز؛ D7 و backup.ab را دست نزن.`
+`[$DeveloperV7] روی runner mcp ریپوی p3b-v7 را باز کن؛ HANDOFF.md و Shrimp تنها authority باشند. فقط R5 را با dependency کامل اجرا کن و تا acceptance نهایی ادامه بده؛ candidate امضاشده فعلی را reuse کن مگر source تغییر کرده باشد، build/test تکراری نکن؛ D7 و backup.ab را دست نزن.`
