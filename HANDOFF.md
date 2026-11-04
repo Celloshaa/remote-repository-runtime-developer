@@ -11,12 +11,12 @@ Shrimp is the task-state authority. This file is the repository-local handoff au
 ## Mandatory execution rule
 
 The user explicitly requires:
-- exactly ONE concrete Shrimp task per chat turn;
-- target duration <=25 minutes;
-- never start the next task automatically;
-- if a build/job will exceed the turn, start it once, record the durable job ID, checkpoint, and stop; the next task resumes/inspects it;
+- complete exactly ONE current Shrimp phase/task per chat turn before stopping;
+- do not stop merely because an intermediate blocker, retry, cache seed, or bounded build step is encountered when it can be resolved within the same phase;
+- continue the current phase through implementation and focused verification to its acceptance criteria;
+- never start the next dependent task/phase automatically after the current phase completes;
 - no reduction in feature/fix scope or acceptance coverage;
-- focused verification per task; broad gates only when the active task explicitly requires them.
+- focused verification per phase; broad gates only when the active phase explicitly requires them.
 
 The previous unfinished plan was not acceptable: it had 3 simultaneous in-progress umbrella tasks and multiple cross-domain tasks. It has been replaced in Shrimp. Completed historical tasks were preserved.
 
