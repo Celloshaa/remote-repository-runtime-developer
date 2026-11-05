@@ -29,9 +29,10 @@ export function resolveManageSurface(input: ManageSurfaceInput): ManageSurface {
 
   if (input.onboarding === null) return 'setup-loading';
 
-  return input.onboarding.completed && !input.connectionHealthError
-    && modelConnectivityReady(input.connectionHealth, input.selectedRunner)
-    ? 'product' : 'setup-wizard';
+  // Onboarding completion owns the product shell. Connectivity can degrade later
+  // (expired OAuth, tunnel/network issues) without turning an established install
+  // back into first-run setup; those conditions belong to Connection/Status.
+  return input.onboarding.completed ? 'product' : 'setup-wizard';
 }
 export function modelConnectivityReady(
   health: ConnectionHealthSnapshot | null | undefined,

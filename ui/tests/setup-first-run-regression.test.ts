@@ -48,7 +48,7 @@ test('incomplete onboarding owns the Desktop surface after local Runner discover
   }), 'setup-recovery');
 });
 
-test('normal product navigation requires completed onboarding and verified public connectivity', () => {
+test('completed onboarding owns normal product navigation independently of later connectivity degradation', () => {
   assert.equal(resolveManageSurface({
     desktop: true,
     runnersLoaded: true,
@@ -57,18 +57,26 @@ test('normal product navigation requires completed onboarding and verified publi
     onboardingError: null,
     connectionHealth: publicHealth(),
   }), 'product');
+  assert.equal(resolveManageSurface({
+    desktop: true,
+    runnersLoaded: true,
+    selectedRunner: 'desktop',
+    onboarding: { completed: true },
+    onboardingError: null,
+    connectionHealthError: 'HTTP 403 authentication required',
+  }), 'product');
 });
 
-test('local control, stale health, another Runner and every missing public layer cannot admit Ready', () => {
+test('connectivity readiness remains strict without taking the shell away after onboarding completes', () => {
   const input = {
     desktop: true, runnersLoaded: true, selectedRunner: 'desktop',
     onboarding: { completed: true }, onboardingError: null,
   };
-  assert.equal(resolveManageSurface(input), 'setup-wizard');
+  assert.equal(resolveManageSurface(input), 'product');
   const local = { ...publicHealth(), state: 'local_only' as const, remote_configured: false };
-  assert.equal(resolveManageSurface({ ...input, connectionHealth: local }), 'setup-wizard');
+  assert.equal(resolveManageSurface({ ...input, connectionHealth: local }), 'product');
   assert.equal(modelConnectivityReady({ ...publicHealth(), runner: 'other' }, 'desktop'), false);
-  assert.equal(resolveManageSurface({ ...input, connectionHealth: publicHealth(), connectionHealthError: 'Probe failed' }), 'setup-wizard');
+  assert.equal(resolveManageSurface({ ...input, connectionHealth: publicHealth(), connectionHealthError: 'Probe failed' }), 'product');
   for (const key of ['agent', 'edge', 'tunnel', 'auth', 'mcp', 'network'] as const) {
     const health = publicHealth();
     health.layers[key] = { state: 'unknown', message: 'Not verified' };
