@@ -413,7 +413,10 @@ async fn open_repository(
         }
     };
     if let Some(existing) = runner.leases.get_by_workspace(&workspace.id) {
-        return open_repository_output(existing);
+        match existing.execution.retain_owner() {
+            Ok(()) => return open_repository_output(existing),
+            Err(conflict) => return Ok(execution_conflict(conflict, "open_repository")),
+        }
     }
 
     let build = core::build_runtime(&runner.config_dir, &workspace);
@@ -435,7 +438,10 @@ async fn open_repository(
     {
         entry.runtime.close().await;
         if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
-            return open_repository_output(existing);
+            return match existing.execution.retain_owner() {
+                Ok(()) => open_repository_output(existing),
+                Err(conflict) => Ok(execution_conflict(conflict, "open_repository")),
+            };
         }
         return Ok(tool_error(
             ToolErrorContentCode::RepositoryInUse,
@@ -989,6 +995,11 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         }
         Ok(false) => {}
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    }
+    if !transition.release_owner() {
+        return structured(CloseRepositoryOutput {
+            closed: LiteralTrue,
+        });
     }
     transition.mark_closing();
     let outcome = input

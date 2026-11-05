@@ -852,7 +852,8 @@ pub(super) async fn end(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         sessions.remove(&session.id);
         sessions.is_empty()
     };
-    if empty {
+    let final_owner = transition.release_owner();
+    if empty && final_owner {
         transition.mark_closing();
         runner.leases.remove(&lease.token());
         // host_job executors own their lifetime and captured target independently.

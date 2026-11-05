@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -104,6 +105,7 @@ fn component_activation(config_dir: &Path, server: &str) -> Result<Option<String
             ("node", "node-runtime", "node"),
             ("wsl_node", "node-runtime", "wsl_node"),
             ("entry", "gitnexus", "entry"),
+            ("git", "git", "git"),
         ],
         "shrimp" => &[
             ("node", "node-runtime", "node"),
@@ -216,7 +218,169 @@ fn release_owned(server: &ServerConfig) -> bool {
                     })
         })
 }
+fn registry_string(key: &str, value_name: &str) -> Option<String> {
+    let output = StdCommand::new("reg.exe")
+        .args(["query", key, "/v", value_name])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() != Some(value_name) || fields.next() != Some("REG_SZ") {
+            continue;
+        }
+        let value = fields.collect::<Vec<_>>().join(" ");
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    None
+}
 
+fn d7_config_dir() -> Option<PathBuf> {
+    if let Some(path) = registry_string(
+        r"HKCU\Software\OpenAI\Developer\Installations\Developer.V7",
+        "ConfigDirectory",
+    )
+    .map(PathBuf::from)
+    .filter(|path| path.join("runtime.json").is_file())
+    {
+        return Some(path);
+    }
+
+    if let Some(path) = registry_string(
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Developer.V7_is1",
+        "InstallLocation",
+    )
+    .map(PathBuf::from)
+    .map(|root| root.join("State").join("instance"))
+    .filter(|path| path.join("runtime.json").is_file())
+    {
+        return Some(path);
+    }
+
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|root| root.join("DeveloperV7").join("instance"))
+        .filter(|path| path.join("runtime.json").is_file())
+}
+
+fn same_repository(left: &str, right: &str) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left.eq_ignore_ascii_case(right),
+    }
+}
+
+fn merge_legacy_projects_from(
+    source_config_dir: &Path,
+    config: &mut RuntimeConfig,
+) -> Result<usize> {
+    let path = source_config_dir.join("runtime.json");
+    if !path.is_file() {
+        return Ok(0);
+    }
+    let value: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?,
+    )
+    .with_context(|| format!("{} is not valid legacy runtime JSON", path.display()))?;
+    let Some(projects) = value.get("projects").and_then(serde_json::Value::as_object) else {
+        return Ok(0);
+    };
+
+    let mut imported = 0;
+    for (name, legacy) in projects {
+        if config.projects.contains_key(name) {
+            continue;
+        }
+        let Some(repository) = legacy.get("repository").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if repository.trim().is_empty()
+            || config
+                .projects
+                .values()
+                .any(|project| same_repository(&project.repository, repository))
+        {
+            continue;
+        }
+        let default_skills = config.default_skills.clone();
+        config.projects.insert(
+            name.clone(),
+            crate::core::runtime_config::ProjectConfig {
+                repository: repository.to_string(),
+                workspace_id: None,
+                visible: legacy
+                    .get("visible")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true),
+                instructions: legacy
+                    .get("instructions")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                skills: default_skills,
+                disabled_skills: Vec::new(),
+                execution_target: None,
+            },
+        );
+        imported += 1;
+    }
+    Ok(imported)
+}
+
+fn import_d7_projects(config_dir: &Path, config: &mut RuntimeConfig) -> Result<usize> {
+    if crate::observability::install(config_dir)?.slug != "d8" {
+        return Ok(0);
+    }
+    let Some(source) = d7_config_dir() else {
+        return Ok(0);
+    };
+    if source == config_dir {
+        return Ok(0);
+    }
+    merge_legacy_projects_from(&source, config)
+}
+fn import_d7_repository_root(config_dir: &Path) -> Result<bool> {
+    if crate::observability::install(config_dir)?.slug != "d8" {
+        return Ok(false);
+    }
+    if crate::execution_target::InstanceSettings::load(config_dir)?
+        .repository_root
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let Some(source) = d7_config_dir() else {
+        return Ok(false);
+    };
+    let path = source.join(crate::execution_target::INSTANCE_SETTINGS_FILE);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let value: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?,
+    )
+    .with_context(|| {
+        format!(
+            "{} is not valid legacy instance settings JSON",
+            path.display()
+        )
+    })?;
+    let Some(root) = value
+        .get("repository_root")
+        .and_then(serde_json::Value::as_str)
+        .filter(|root| !root.trim().is_empty())
+    else {
+        return Ok(false);
+    };
+    crate::core::set_repository_root(config_dir, root)
+        .map_err(|failure| anyhow::anyhow!("cannot import D7 repository root: {failure:?}"))?;
+    Ok(true)
+}
 pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
     let resolver = crate::resource_resolver::Resolver::new(config_dir);
     resolver.startup("core.runner")?;
@@ -262,6 +426,13 @@ pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
 
     merge_unique(&mut config.default_skills, "engineering-workflow");
 
+    if let Err(error) = import_d7_projects(config_dir, &mut config) {
+        eprintln!("Developer D7 project import skipped: {error:#}");
+    }
+    if let Err(error) = import_d7_repository_root(config_dir) {
+        eprintln!("Developer D7 repository-root import skipped: {error:#}");
+    }
+
     if serde_json::to_vec(&config)? != before {
         config.save(config_dir)?;
     }
@@ -297,6 +468,63 @@ fn activation_resource(activation: &crate::components::Activation, key: &str) ->
         );
     }
     Ok(path)
+}
+
+fn git_runtime_bin(git: &Path) -> Result<PathBuf> {
+    let root = git
+        .parent()
+        .and_then(Path::parent)
+        .context("packaged Git resource is not inside the expected component root")?;
+    for runtime in ["mingw64", "clangarm64", "mingw32"] {
+        let bin = root.join(runtime).join("bin");
+        let Ok(entries) = std::fs::read_dir(&bin) else {
+            continue;
+        };
+        let mut crypto = false;
+        let mut ssl = false;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            crypto |= name.starts_with("libcrypto-3-") && name.ends_with(".dll");
+            ssl |= name.starts_with("libssl-3-") && name.ends_with(".dll");
+        }
+        if crypto && ssl {
+            return Ok(bin);
+        }
+    }
+    anyhow::bail!("packaged Git runtime is missing the OpenSSL 3 DLL pair required by GitNexus")
+}
+
+pub(crate) fn augment_native_environment(
+    config_dir: &Path,
+    server: &str,
+    activation_digest: &str,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    if server != "gitnexus" {
+        return Ok(());
+    }
+    let activation = crate::components::read_activation(config_dir, activation_digest)?;
+    if activation.server != server {
+        anyhow::bail!(
+            "component activation {:?} belongs to {:?}, not {server:?}",
+            activation_digest,
+            activation.server
+        );
+    }
+    let git = activation_resource(&activation, "git")?;
+    let runtime = git_runtime_bin(&git)?;
+    let mut paths = vec![runtime];
+    if let Some(existing) = environment
+        .get("PATH")
+        .cloned()
+        .or_else(|| std::env::var("PATH").ok())
+    {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    let joined = std::env::join_paths(paths)
+        .map_err(|error| anyhow::anyhow!("cannot construct GitNexus DLL search PATH: {error}"))?;
+    environment.insert("PATH".into(), joined.to_string_lossy().into_owned());
+    Ok(())
 }
 
 fn ensure_native_lsp_config(
@@ -550,7 +778,86 @@ mod tests {
         assert!(disabled.contains(&"process_get_execution"));
         assert!(disabled.contains(&"shell_set_default_workdir"));
     }
+    #[test]
+    fn packaged_git_runtime_supplies_openssl_dll_search_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-git-runtime-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let git = root.join("cmd").join("git.exe");
+        let bin = root.join("mingw64").join("bin");
+        std::fs::create_dir_all(git.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(&git, b"git").unwrap();
+        std::fs::write(bin.join("libcrypto-3-x64.dll"), b"crypto").unwrap();
+        std::fs::write(bin.join("libssl-3-x64.dll"), b"ssl").unwrap();
 
+        assert_eq!(git_runtime_bin(&git).unwrap(), bin);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_d7_project_merge_is_read_only_and_duplicate_safe() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-d7-project-import-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let source = root.join("d7");
+        let existing_repo = root.join("existing");
+        let imported_repo = root.join("imported");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&existing_repo).unwrap();
+        std::fs::create_dir_all(&imported_repo).unwrap();
+
+        let source_bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "projects": {
+                "p3b-v7": {
+                    "repository": existing_repo,
+                    "visible": true
+                },
+                "imported-project": {
+                    "repository": imported_repo,
+                    "visible": false,
+                    "instructions": "legacy instructions must remain useful"
+                }
+            }
+        }))
+        .unwrap();
+        std::fs::write(source.join("runtime.json"), &source_bytes).unwrap();
+
+        let mut config = RuntimeConfig {
+            default_skills: vec!["engineering-workflow".into()],
+            ..RuntimeConfig::default()
+        };
+        config.projects.insert(
+            "already-registered".into(),
+            crate::core::runtime_config::ProjectConfig {
+                repository: existing_repo.to_string_lossy().into_owned(),
+                workspace_id: None,
+                visible: true,
+                instructions: String::new(),
+                skills: config.default_skills.clone(),
+                disabled_skills: Vec::new(),
+                execution_target: None,
+            },
+        );
+
+        assert_eq!(merge_legacy_projects_from(&source, &mut config).unwrap(), 1);
+        let imported = config.projects.get("imported-project").unwrap();
+        assert_eq!(imported.repository, imported_repo.to_string_lossy());
+        assert!(!imported.visible);
+        assert_eq!(
+            imported.instructions,
+            "legacy instructions must remain useful"
+        );
+        assert_eq!(imported.skills, ["engineering-workflow"]);
+        assert!(!config.projects.contains_key("p3b-v7"));
+        assert_eq!(
+            std::fs::read(source.join("runtime.json")).unwrap(),
+            source_bytes
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn browser_is_not_a_wsl_release_capability() {
         let config = std::env::temp_dir().join(format!(

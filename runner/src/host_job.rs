@@ -160,7 +160,15 @@ fn result_exit_code(result: &JsonObject) -> Option<i32> {
 }
 
 fn result_terminal_state(result: &JsonObject) -> &'static str {
-    if result.get("isError").and_then(Value::as_bool) == Some(true)
+    let cancelled = result
+        .get("structuredContent")
+        .and_then(Value::as_object)
+        .and_then(|structured| structured.get("cancelled"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if cancelled {
+        "interrupted"
+    } else if result.get("isError").and_then(Value::as_bool) == Some(true)
         || result_exit_code(result).is_some_and(|code| code != 0)
     {
         "failed"
@@ -967,6 +975,32 @@ pub async fn run_helper(arguments: HelperArguments) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn explicit_cancellation_is_interrupted_not_failed() {
+        let cancelled = serde_json::json!({
+            "isError": true,
+            "structuredContent": {
+                "cancelled": true,
+                "exit_code": null
+            }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert_eq!(result_terminal_state(&cancelled), "interrupted");
+
+        let failed = serde_json::json!({
+            "isError": true,
+            "structuredContent": {
+                "cancelled": false,
+                "exit_code": 1
+            }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert_eq!(result_terminal_state(&failed), "failed");
+    }
     #[test]
     fn managed_state_snapshots_execution_target_and_legacy_state_defaults_native() {
         let state = State {

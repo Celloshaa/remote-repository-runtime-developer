@@ -7,9 +7,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::ServiceExt;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientConfig, ContentBlock, Implementation, Tool,
+    CallToolRequestParams, CallToolResult, ClientConfig, ContentBlock, ErrorCode, Implementation,
+    Tool,
 };
-use rmcp::service::{Peer, RoleClient, RunningService};
+use rmcp::service::{Peer, RoleClient, RunningService, ServiceError};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use serde_json::{Value, json};
@@ -24,6 +25,11 @@ use crate::core::runtime_config::{RuntimeConfig, ServerConfig};
 #[derive(Debug)]
 pub enum ExecutionFailure {
     Cancelled,
+    Tool {
+        code: crate::contract::ToolErrorContentCode,
+        message: String,
+        details: Option<crate::contract::JsonObject>,
+    },
     Internal(anyhow::Error),
 }
 
@@ -396,6 +402,18 @@ impl Runtime {
                     _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
                     result = child.peer.call_tool(request) => {
                         result.map_err(|error| {
+                            if let ServiceError::McpError(mcp) = &error
+                                && mcp.code == ErrorCode::INVALID_PARAMS
+                            {
+                                return ExecutionFailure::Tool {
+                                    code: crate::contract::ToolErrorContentCode::InvalidConfig,
+                                    message: mcp.message.to_string(),
+                                    details: mcp
+                                        .data
+                                        .as_ref()
+                                        .and_then(|value| value.as_object().cloned()),
+                                };
+                            }
                             let error = anyhow::Error::new(error);
                             let error = if self.providers.get(server_name).is_some_and(|provider| provider.config.url.is_some()) {
                                 crate::network::classify_mcp_error(&self.config_dir, error)
@@ -732,6 +750,7 @@ impl Runtime {
                 .await
                 .map_err(|failure| match failure {
                     ExecutionFailure::Cancelled => anyhow!("Provider discovery cancelled"),
+                    ExecutionFailure::Tool { message, .. } => anyhow!(message),
                     ExecutionFailure::Internal(error) => error,
                 })?;
         }
@@ -1238,6 +1257,12 @@ async fn start_child(
             {
                 match execution {
                     crate::execution_target::ExecutionTarget::Native => {
+                        crate::windows_release::augment_native_environment(
+                            config_dir,
+                            release_server,
+                            activation,
+                            &mut environment,
+                        )?;
                         let (native_command, native_args) = crate::windows_release::native_stdio(
                             config_dir,
                             release_server,

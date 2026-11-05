@@ -151,7 +151,7 @@ $browser=New-ComponentBundle "browser" "Browser automation" "Windows-host Chrome
   entry="node-tools/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"
 } $null @("https://googlechromelabs.github.io/chrome-for-testing/","https://registry.npmjs.org/chrome-devtools-mcp")
 
-$gitnexus=New-ComponentBundle "gitnexus" "GitNexus" "Repository graph and code-intelligence provider." "recommended" @("node-runtime") @("gitnexus") @(
+$gitnexus=New-ComponentBundle "gitnexus" "GitNexus" "Repository graph and code-intelligence provider." "recommended" @("node-runtime","git") @("gitnexus") @(
   @{Source=(Join-Path $Stage "runtime/node-tools/gitnexus");Relative="node-tools"}
 ) @{entry="node-tools/node_modules/gitnexus/dist/cli/index.js"} $null @("https://registry.npmjs.org/gitnexus")
 

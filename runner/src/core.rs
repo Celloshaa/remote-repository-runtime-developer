@@ -285,6 +285,15 @@ fn map_project_failure(failure: projects::ProjectFailure) -> CoreFailure {
 fn map_execution_failure(failure: runtime::ExecutionFailure) -> CoreFailure {
     match failure {
         runtime::ExecutionFailure::Cancelled => CoreFailure::Cancelled,
+        runtime::ExecutionFailure::Tool {
+            code,
+            message,
+            details,
+        } => CoreFailure::Tool {
+            code,
+            message,
+            details,
+        },
         runtime::ExecutionFailure::Internal(error) => CoreFailure::Internal(error),
     }
 }

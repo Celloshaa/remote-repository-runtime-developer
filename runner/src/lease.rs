@@ -18,11 +18,22 @@ pub(crate) struct ActiveOperation {
     pub changed: tokio::sync::watch::Sender<u64>,
 }
 
-#[derive(Default)]
 struct ExecutionStateInner {
     foreground: usize,
     repository_transition: bool,
     closing: bool,
+    owners: usize,
+}
+
+impl Default for ExecutionStateInner {
+    fn default() -> Self {
+        Self {
+            foreground: 0,
+            repository_transition: false,
+            closing: false,
+            owners: 1,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -68,6 +79,18 @@ impl ExecutionState {
             state: Arc::clone(self),
         })
     }
+
+    pub fn retain_owner(&self) -> Result<(), ExecutionConflict> {
+        let mut inner = self.inner();
+        if inner.closing {
+            return Err(ExecutionConflict::LeaseClosed);
+        }
+        if inner.repository_transition {
+            return Err(ExecutionConflict::RepositoryTransition);
+        }
+        inner.owners = inner.owners.saturating_add(1);
+        Ok(())
+    }
     pub fn begin_repository_transition(
         self: &Arc<Self>,
     ) -> Result<RepositoryTransitionPermit, ExecutionConflict> {
@@ -90,6 +113,21 @@ impl RepositoryTransitionPermit {
     }
     pub fn mark_closing(&self) {
         self.state.inner().closing = true;
+    }
+
+    pub fn release_owner(&self) -> bool {
+        let mut inner = self.state.inner();
+        debug_assert!(
+            inner.owners > 0,
+            "live lease must retain at least one owner"
+        );
+        inner.owners = inner.owners.saturating_sub(1);
+        inner.owners == 0
+    }
+
+    #[cfg(test)]
+    pub fn owner_count(&self) -> usize {
+        self.state.inner().owners
     }
 }
 impl Drop for ForegroundPermit {
@@ -363,6 +401,30 @@ mod tests {
         drop(closing);
         assert!(matches!(
             state.enter_foreground(),
+            Err(ExecutionConflict::LeaseClosed)
+        ));
+    }
+
+    #[test]
+    fn repository_owners_release_without_closing_shared_runtime() {
+        let state = Arc::new(ExecutionState::default());
+        state.retain_owner().unwrap();
+
+        let first_close = state.begin_repository_transition().unwrap();
+        assert_eq!(first_close.owner_count(), 2);
+        assert!(!first_close.release_owner());
+        drop(first_close);
+
+        state.enter_foreground().unwrap();
+
+        let final_close = state.begin_repository_transition().unwrap();
+        assert_eq!(final_close.owner_count(), 1);
+        assert!(final_close.release_owner());
+        final_close.mark_closing();
+        drop(final_close);
+
+        assert!(matches!(
+            state.retain_owner(),
             Err(ExecutionConflict::LeaseClosed)
         ));
     }

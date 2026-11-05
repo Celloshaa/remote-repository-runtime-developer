@@ -35,11 +35,23 @@ pub async fn status(
     args.pop();
     args.extend(["status".into(), "--json".into()]);
 
+    let mut environment = server.env.clone();
+
     #[cfg(windows)]
     let (resolved_command, resolved_args) = if server.lifecycle == ServerLifecycle::Release {
         if let Some((release_server, activation)) =
             crate::windows_release::parse_logical_command(command)
         {
+            if crate::windows_release::augment_native_environment(
+                config_dir,
+                release_server,
+                activation,
+                &mut environment,
+            )
+            .is_err()
+            {
+                return json!({"state":"unknown","repository":repository,"remediation":"The Developer-managed GitNexus runtime dependency environment could not be resolved; repair the GitNexus/Git components."});
+            }
             match crate::windows_release::native_stdio(
                 config_dir,
                 release_server,
@@ -63,7 +75,7 @@ pub async fn status(
     let mut process = tokio::process::Command::new(&resolved_command);
     process
         .args(&resolved_args)
-        .envs(&server.env)
+        .envs(&environment)
         .current_dir(repository)
         .kill_on_drop(true);
     for (name, id) in &server.env_credentials {
