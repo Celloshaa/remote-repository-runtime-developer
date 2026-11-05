@@ -555,8 +555,8 @@ export function ActivityView(props: {
             <div class="activity-empty">
               <h3>
                 {props.taskFilter && progressItems().length
-                  ? 'No Journal entries for this Task'
-                  : 'No Journal entries yet'}
+                  ? 'No activity recorded for this Task'
+                  : 'No activity recorded'}
               </h3>
               <p>
                 {!props.modelActivityEnabled
