@@ -1,62 +1,28 @@
-import { For, Show } from 'solid-js';
+import { For } from 'solid-js';
 import type { JSX } from 'solid-js';
-import { Panel } from '../../design/composites/Panel';
-import { Badge } from '../../design/primitives/Badge';
-import { Button } from '../../design/primitives/Button';
 import type { AppStore } from '../../app/store';
 
+/** Compact machine selector for the persistent top bar. */
 export function RunnerPanel(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
+  const locked = () => state.busy || state.handoff?.state === 'synchronizing' || Boolean(state.repository);
   return (
-    <Panel
-      title="Runner"
-      hint="Selection is local to this browser tab. It does not change any Cloudflare or server-side state."
-      actions={
-        <Button disabled={state.busy} onClick={() => void props.store.loadRunners()}>
-          Refresh
-        </Button>
-      }
-    >
-      <Show
-        when={state.runnersLoaded}
-        fallback={<p class="rr-empty">Loading registered Runners…</p>}
+    <div class="rr-machine-context">
+      <label for="rr-machine-context">Machine</label>
+      <select
+        id="rr-machine-context"
+        aria-label="Current machine"
+        value={state.selectedRunner ?? ''}
+        disabled={!state.runnersLoaded || state.runners.length < 2 || locked()}
+        title={state.repository ? 'Close the current repository runtime before changing machine.' : 'Current machine for this tab'}
+        onChange={event => {
+          const machine = event.currentTarget.value;
+          if (machine) void props.store.selectRunner(machine);
+        }}
       >
-        <Show
-          when={state.runners.length > 0}
-          fallback={<p class="rr-empty">No registered Runner is available.</p>}
-        >
-          <div class="rr-stack">
-            <For each={state.runners}>
-              {(runner) => (
-                <section class="rr-item">
-                  <div class="rr-item__main">
-                    <span class="rr-item__name rr-machine">{runner.slug}</span>
-                    <span class="rr-item__detail rr-machine">{runner.origin}</span>
-                  </div>
-                  <Show
-                    when={runner.slug === state.selectedRunner}
-                    fallback={
-                      <Button
-                        disabled={state.busy || !!state.repository}
-                        onClick={() => void props.store.selectRunner(runner.slug)}
-                      >
-                        Select
-                      </Button>
-                    }
-                  >
-                    <Badge tone="ok">Selected in this tab</Badge>
-                  </Show>
-                </section>
-              )}
-            </For>
-          </div>
-        </Show>
-      </Show>
-      <Show when={state.repository}>
-        <p class="rr-field__hint">
-          Close this tab's repository lease before selecting another Runner.
-        </p>
-      </Show>
-    </Panel>
+        <option value="" disabled>Select machine</option>
+        <For each={state.runners}>{runner => <option value={runner.slug}>{runner.slug}</option>}</For>
+      </select>
+    </div>
   );
 }

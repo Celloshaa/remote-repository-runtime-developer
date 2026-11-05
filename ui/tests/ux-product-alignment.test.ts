@@ -9,6 +9,7 @@ const operationalStatus = readFileSync('ui/src/components/OperationalStatus.tsx'
 const setupWizard = readFileSync('ui/src/features/onboarding/SetupWizard.tsx', 'utf8');
 const networkProxy = readFileSync('ui/src/features/machine/NetworkProxyPanel.tsx', 'utf8');
 const agentLifecycle = readFileSync('runner/src/agent_lifecycle.rs', 'utf8');
+const runnerPanel = readFileSync('ui/src/features/machine/RunnerPanel.tsx', 'utf8');
 
 test('repository-first shell does not present local-only control as healthy model readiness', () => {
   assert.doesNotMatch(manage, /remote access is optional/i);
@@ -34,6 +35,15 @@ test('persistent shell controls keep readable labels and accessible names aligne
   assert.doesNotMatch(operationalStatus, /aria-label=\{`Connection:/);
   assert.match(operationalStatus, /<strong aria-live="polite">\{status\(\)\.label\}<\/strong>/);
   assert.match(operationalStatus, /<span>\{status\(\)\.detail\}<\/span><span>Details<\/span>/);
+});
+
+
+test('Runner control stays compact inside the fixed top bar', () => {
+  assert.match(runnerPanel, /class="rr-machine-context"/);
+  assert.match(runnerPanel, /<select/);
+  assert.match(runnerPanel, /state\.runners\.length < 2/);
+  assert.doesNotMatch(runnerPanel, /<Panel/);
+  assert.doesNotMatch(runnerPanel, /rr-item|rr-stack/);
 });
 
 test('Connection recovery exposes network and proxy before health verification', () => {
