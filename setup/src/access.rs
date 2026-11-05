@@ -352,7 +352,6 @@ async fn ensure_service_policy(
     .await
 }
 
-
 fn machine_application_domain(public_hostname: &str, slug: &str) -> String {
     format!("{public_hostname}/r/{slug}/connection-machine")
 }

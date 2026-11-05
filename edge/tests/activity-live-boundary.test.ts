@@ -5,7 +5,7 @@ import { routeOwnerActivity, type RoutingEnvironment } from '../src/routing';
 const env = {
   PUBLIC_ORIGIN: 'https://example.test',
   RUNNERS: JSON.stringify([
-    { slug: 'runner', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' },
+    { slug: 'runner', lease_owner: 'fixture-user', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' },
   ]),
   RUNNER_ACCESS_CLIENT_ID: 'service-id',
   RUNNER_ACCESS_CLIENT_SECRET: 'service-secret',

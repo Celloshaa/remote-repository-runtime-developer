@@ -13,6 +13,7 @@ pub struct Install {
     pub zone_id: String,
     pub zone_name: String,
     pub slug: String,
+    pub lease_owner: String,
     pub public_origin: String,
     pub worker_script: String,
     pub runner_origin: String,

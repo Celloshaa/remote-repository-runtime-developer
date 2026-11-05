@@ -154,6 +154,35 @@ function Assert-CleanSource([string]$Stage) {
   }
 }
 function Sha([string]$Path){return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()}
+function Directory-Manifest([string]$Path) {
+  if(-not(Test-Path -LiteralPath $Path -PathType Container)){throw "Directory manifest root is missing: $Path"}
+  $root=[IO.Path]::GetFullPath($Path).TrimEnd([char[]]"\/")
+  return @(
+    Get-ChildItem -LiteralPath $root -Recurse -File |
+      ForEach-Object {
+        $relative=$_.FullName.Substring($root.Length).TrimStart([char[]]"\/").Replace('\','/')
+        "$relative`t$(Sha $_.FullName)"
+      } |
+      Sort-Object
+  )
+}
+function Directory-Digest([string]$Path) {
+  $manifest=(Directory-Manifest $Path) -join "`n"
+  $sha256=[Security.Cryptography.SHA256]::Create()
+  try {
+    return ([BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest)))).Replace("-","").ToLowerInvariant()
+  } finally {
+    $sha256.Dispose()
+  }
+}
+function Assert-SameTree([string]$Left,[string]$Right,[string]$Label) {
+  $leftManifest=@(Directory-Manifest $Left)
+  $rightManifest=@(Directory-Manifest $Right)
+  $difference=Compare-Object -ReferenceObject $leftManifest -DifferenceObject $rightManifest
+  if($difference){
+    throw "$Label must be byte-for-byte identical:`n$($difference | Out-String)"
+  }
+}
 function Download([string]$Uri,[string]$Path,[string]$ExpectedSha) {
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path)|Out-Null
 
@@ -684,6 +713,11 @@ if($Architectures.Count -ne 1 -or $Architectures[0] -ne "x64"){
 }
 
 Assert-CleanSource "packaging start"
+$branch=(& git -C $Root branch --show-current).Trim()
+if(-not $branch){throw "Installable Windows packaging requires an attached source branch; detached HEAD is not a release authority."}
+if($Channel -eq "V8" -and $branch -ne "d8-final"){
+  throw "Developer D8 releases must be built from the single final source branch d8-final; current branch is $branch."
+}
 $commit=(& git -C $Root rev-parse HEAD).Trim()
 $tree=(& git -C $Root rev-parse 'HEAD^{tree}').Trim()
 
@@ -716,7 +750,6 @@ Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $MsbuildRoot -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Work,$Dist,$MsbuildRoot|Out-Null
 Run $pnpm @("--dir",(Join-Path $Root "ui"),"exec","tsc","-p","tsconfig.json","--noEmit")
-Run $pnpm @("--dir",(Join-Path $Root "ui"),"exec","vite","build")
 
 $webview=Join-Path $Work "MicrosoftEdgeWebview2Setup.exe"
 Download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" $webview
@@ -735,6 +768,7 @@ $setupOutputBaseName=switch($Channel){"V8"{"DeveloperSetup-D8"};default{"Develop
 $applicationId="Developer"
 $setupStage=$null
 $identityPackage=$null
+$uiSurfaceSha=$null
 foreach($row in $rows){
   $arch=$row.Arch
   $rustTarget=$row.Rust
@@ -751,6 +785,9 @@ foreach($row in $rows){
 
   $desktopManifest=Join-Path $Work ("Developer.Desktop."+$Channel+"."+$arch+".manifest")
   Render-DesktopIdentityManifest (Join-Path $Root "desktop/Developer.Desktop/app.manifest") $desktopManifest $Publisher $packageName $applicationId
+  # Build the Worker and UI exactly once. The helper embeds this exact ui/dist for Online,
+  # and the Desktop publish below copies the same bytes into wwwroot.
+  Run $cargo @("xtask","edge-build","--target",$rustTarget)
 
   Run $dotnet @(
     "publish",
@@ -766,6 +803,10 @@ foreach($row in $rows){
     "-o",$publish
   )
   Assert-CleanSource "Desktop publish ($arch)"
+  $onlineUi=Join-Path $Root "setup/payload/assets"
+  $desktopUi=Join-Path $publish "wwwroot"
+  Assert-SameTree $onlineUi $desktopUi "Desktop and Online UI"
+  $uiSurfaceSha=Directory-Digest $desktopUi
   Copy-Item (Join-Path $publish "*") $stage -Recurse -Force
 
   Run $cargo @("build","--release","--locked","-p","repository-runner","--target",$rustTarget)
@@ -773,9 +814,8 @@ foreach($row in $rows){
   if(-not(Test-Path $runner)){throw "Runner build is missing for $rustTarget"}
   Copy-Item $runner (Join-Path $stage "repository-runner.exe") -Force
 
-  # Reuse the existing setup/Cloudflare provider implementation. edge-build embeds the exact
-  # built UI/Worker payload into the helper instead of creating a second provider implementation.
-  Run $cargo @("xtask","edge-build","--target",$rustTarget)
+  # edge-build above produced the verified setup helper and embedded the same UI bytes
+  # already copied into the Desktop payload; never rebuild the UI on a second release path.
   $setup=Join-Path $Root "target/$rustTarget/release/repository-setup.exe"
   if(-not(Test-Path $setup)) {
     $hostSetup=Join-Path $Root "target/release/repository-setup.exe"
@@ -1081,6 +1121,8 @@ $release=[ordered]@{
   publisher=$Publisher
   source_commit=$commit
   source_tree=$tree
+  source_branch=$branch
+  ui_surface_sha256=$uiSurfaceSha
   installer=[ordered]@{
     file=[IO.Path]::GetFileName($setup)
     sha256=Sha $setup

@@ -68,6 +68,7 @@
     "authority": "all concrete deployment identity is owner-confirmed installation state persisted before the first remote mutation; release/build artifacts contain no authoritative domain, Worker, Tunnel, Runner hostname, listener or service-instance identity",
     "edgeForwardUpdate": "An owner-directed Edge-only forward update may update the stateless Worker/UI when the Runner-facing MCP contract is unchanged. RUNNERS, Access, Tunnel/DNS and local Runner identity are preserved.",
     "instance": "owner-selected local instance token; scopes config, secrets and service lifecycle on the host; not model-visible",
+    "leaseOwner": "exact Windows user name captured by desktop-bootstrap from the user context that installed/runs Developer; this identity prefixes every lease and is independent from the Runner transport slug",
     "listen": "exact owner-confirmed 127.0.0.1:<port> loopback socket; instance-local and never a build constant",
     "ownerUi": "<public_origin>; the one online Developer UI and the MCP endpoint share the exact same public URL. Runner choice is browser-tab-local and is sent explicitly on pre-lease calls; no server-side active Runner exists.",
     "publicMcp": "exact <public_origin>; POST / is fixed for that deployment and never Runner-specific; this is the same URL used for the owner UI.",
@@ -80,8 +81,8 @@
   "edgeState": {
     "database": "none; no Durable Object, D1, KV, R2, registry, queue, or server-side session store is used for routing",
     "oauthState": "Cloudflare Access Managed OAuth is the sole public OAuth authority; Developer Worker stores no OAuth clients, grants, refresh tokens, or OAUTH_KV state.",
-    "routingState": "none; pre-lease routing uses explicit runner metadata and post-open routing uses the lease slug",
-    "runnerInventory": "RUNNERS is setup-owned immutable deployment configuration read by the Worker"
+    "routingState": "none; pre-lease routing uses explicit Runner slug metadata and post-open routing maps the lease-owner prefix through the exact RUNNERS inventory",
+    "runnerInventory": "RUNNERS is setup-owned immutable deployment configuration read by the Worker; every entry binds one unique slug, lease_owner, exact origin and tunnel_id"
   },
   "endpoints": {
     "managedRunnerMcp": {
@@ -1304,7 +1305,7 @@
       "transport": "parser/header/protocol failures before tool execution remain JSON-RPC transport errors"
     },
     "edgeProducedToolErrors": {
-      "LeaseInvalid": "If the leased routing header is syntactically invalid or its slug cannot be routed, Edge returns the frozen ToolResult error after envelope validation; it performs no alternate routing lookup or fallback.",
+      "LeaseInvalid": "If the leased routing header is syntactically invalid or its lease owner cannot be mapped to exactly one Runner, Edge returns the frozen ToolResult error after envelope validation; it performs no alternate routing lookup or fallback.",
       "RunnerUnreachable": "After exactly one downstream fetch attempt fails: Edge performs no retry and returns HTTP 200 RunnerUnreachable with non-secret fetch cause details preserved."
     },
     "failureClassifications": {
@@ -3234,16 +3235,16 @@
   },
   "lease": {
     "exclusiveRepository": "one active lease per canonical repository path on a Runner",
-    "grammar": "public_or_managed = <slug>.<uuid-v4>; local = <uuid-v4>",
-    "leasedForwarding": "For root public MCP the Edge routes leased tools solely from the lease prefix and forwards body and Mcp-Param-Lease unchanged. For the internal /r/<slug> route it additionally requires the prefix to equal the path slug. No body/header rewrite or active-slug fallback occurs.",
+    "grammar": "<windows-user>:<uuid-v4>",
+    "leasedForwarding": "For root public MCP the Edge parses only the Windows-user lease owner, resolves that owner through the unique RUNNERS.lease_owner mapping, and forwards body and Mcp-Param-Lease unchanged to that Runner. For internal /r/<slug> routes, an optional lease must map back to that exact path slug. No body/header rewrite or active-slug fallback occurs.",
     "minting": {
-      "local": "Uninstalled local development uses the frozen self slug local; an installed Runner always mints <slug>.<uuid-v4>.",
-      "publicOrManaged": "Runner receives its self slug from setup-owned installation identity/path validation and mints <slug>.<uuid-v4> only for a fresh materialization. Reopening an already-live canonical repository returns the same live token and immutable runtime/catalog."
+      "local": "Every Windows Runner reads the setup-persisted lease_owner from install.json and mints <windows-user>:<uuid-v4> only for a fresh materialization.",
+      "publicOrManaged": "Runner slug remains transport/inventory identity only. A fresh repository/workspace lease is minted from the setup-persisted Windows user identity; reopening an already-live canonical repository returns the same live token and immutable runtime/catalog."
     },
     "openSynchronization": "open_repository acquires configuration_mutex while resolving the exact Project. If the canonical repository already has a live lease/runtime, it returns that exact lease/runtime without taking a repository-transition permit, minting a token, or rebuilding/replaying the runtime or durable managed job. If no live lease exists, it reads native instructions/skills/configuration, constructs the provider-free runtime and immutable catalog, mints one lease token, then inserts exclusively. close/config/managed-start transitions remain real fail-fast conflicts. No partially mutated native configuration can be snapshotted.",
     "persistence": "none",
     "recovery": "Runner restart invalidates all leases on that Runner",
-    "routing": "Edge interprets only a public/managed lease prefix. Runner accepts the exact live opaque lease token for leased work. Reopening the same live repository returns that token unchanged; the token is never stripped or rewritten.",
+    "routing": "Edge interprets only the Windows-user lease-owner prefix and maps it through RUNNERS.lease_owner to one Runner slug. Runner accepts the exact live opaque lease token for leased work. Reopening the same live repository returns that token unchanged; the token is never stripped or rewritten.",
     "ttl": "none; a live lease remains current until close_repository or Runner restart"
   },
   "mcpRevision": "2026-07-28",
@@ -5037,12 +5038,12 @@
     "consumers": [
       "GET /r/_runners",
       "public pre-lease explicit-runner validation",
-      "lease-slug downstream routing",
+      "lease-owner downstream routing",
       "diagnose_runner"
     ],
     "runtimeOwner": "stateless Edge Worker configuration; read-only at runtime",
     "selection": "no shared selection exists; each browser tab or MCP pre-lease request chooses its Runner independently",
-    "sourceOfTruth": "setup-owned exact slug/origin/tunnel_id entries"
+    "sourceOfTruth": "setup-owned exact slug/lease_owner/origin/tunnel_id entries; slug and lease_owner are independently unique"
   },
   "runnerState": {
     "foreground": "per-lease active invocation accounting only; no lease-wide execution mutex is held across tool execution",
@@ -5354,7 +5355,7 @@
         "skills": "Do not eagerly embed optional Skill bodies or summaries; enabled Skill discovery remains on-demand through discover_tools/load_skill.",
         "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
       },
-      "routingRule": "Public Edge requires runner; returned lease begins with that Runner slug and all later lease-bound tools route from the lease. Internal /r/<slug> calls derive the Runner from the path."
+      "routingRule": "Public Edge requires runner only before open. Returned lease begins with the persisted Windows user as <windows-user>:<uuid-v4>; later lease-bound tools map that lease owner through RUNNERS.lease_owner to the Runner slug. Internal /r/<slug> calls still derive the Runner from the path and verify any supplied lease maps back to that slug."
     }
   },
   "mcpEvents": {

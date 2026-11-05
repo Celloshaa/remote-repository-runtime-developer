@@ -6,7 +6,7 @@ import type { Environment } from '../src/worker';
 
 const env = {
   PUBLIC_ORIGIN: 'https://example.test',
-  RUNNERS: JSON.stringify([{ slug: 'runner', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
+  RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'fixture-user', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
   RUNNER_ACCESS_CLIENT_ID: 'service-id',
   RUNNER_ACCESS_CLIENT_SECRET: 'service-secret',
   CLOUDFLARE_ACCOUNT_ID: 'account',
@@ -225,7 +225,7 @@ test('N ordinary MCP calls make exactly N Runner forwards preserving raw body, e
   const calls: string[] = [];
   const payload = JSON.stringify({
     jsonrpc: '2.0', id: 'correlated-call', method: 'tools/call',
-    params: { name: 'invoke', arguments: { lease: 'runner.lease-token', tool: 'fixture', arguments: {} },
+    params: { name: 'invoke', arguments: { lease: 'fixture-user:00000000-0000-4000-8000-000000000001', tool: 'fixture', arguments: {} },
       _meta: { [REQUEST_META_KEYS[0]]: MCP_REVISION, [REQUEST_META_KEYS[1]]: {}, 'example.test/extension': { opaque: true } } },
   });
   const reply = '{"jsonrpc":"2.0","id":"correlated-call","result":{"_meta":{"extension":true}}}';
@@ -249,7 +249,7 @@ test('N ordinary MCP calls make exactly N Runner forwards preserving raw body, e
         method: 'POST', body: payload, headers: {
           'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
           'MCP-Protocol-Version': MCP_REVISION, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'invoke',
-          'Mcp-Param-Lease': 'runner.lease-token', 'Mcp-Param-Extension': 'opaque',
+          'Mcp-Param-Lease': 'fixture-user:00000000-0000-4000-8000-000000000001', 'Mcp-Param-Extension': 'opaque',
           traceparent, tracestate: 'vendor=opaque', 'X-Request-Id': 'request-fixture', Authorization: 'Bearer owner-secret',
         },
       }), env);
@@ -269,7 +269,7 @@ test('Activity Edge evidence proves exact request and response byte continuity w
     jsonrpc: '2.0', id: 'activity-call', method: 'tools/call',
     params: {
       name: 'invoke',
-      arguments: { lease: 'runner.lease-token', tool: 'fixture', arguments: {} },
+      arguments: { lease: 'fixture-user:00000000-0000-4000-8000-000000000001', tool: 'fixture', arguments: {} },
       _meta: {
         [REQUEST_META_KEYS[0]]: MCP_REVISION,
         [REQUEST_META_KEYS[1]]: { tasks: {} },
@@ -336,7 +336,7 @@ test('Activity Edge evidence proves exact request and response byte continuity w
         'MCP-Protocol-Version': MCP_REVISION,
         'Mcp-Method': 'tools/call',
         'Mcp-Name': 'invoke',
-        'Mcp-Param-Lease': 'runner.lease-token',
+        'Mcp-Param-Lease': 'fixture-user:00000000-0000-4000-8000-000000000001',
       },
     }), env);
     assert.equal(await response.text(), reply);

@@ -460,7 +460,7 @@ async fn open_ephemeral_workspace(
             Err(failure) => return core_failure(failure),
         }
     };
-    let token = lease::mint(runner_slug);
+    let token = lease::mint(&runner.lease_owner);
     let entry = Arc::new(Lease::new(token, workspace, built.runtime));
     if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
     {
@@ -557,7 +557,7 @@ async fn open_repository(
             Err(failure) => return core_failure(failure),
         }
     };
-    let token = lease::mint(runner_slug);
+    let token = lease::mint(&runner.lease_owner);
     let entry = Arc::new(Lease::new(token, workspace, built.runtime));
     if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
     {

@@ -1007,7 +1007,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             root.join("install.json"),
-            serde_json::to_vec(&json!({"slug":"fixture","listen":"127.0.0.1:57123"})).unwrap(),
+            serde_json::to_vec(&json!({"slug":"fixture","lease_owner":"fixture-user","listen":"127.0.0.1:57123"})).unwrap(),
         )
         .unwrap();
         let runner = Runner::load(root.clone()).unwrap();
@@ -1034,7 +1034,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             root.join("install.json"),
-            serde_json::to_vec(&json!({"slug":"fixture","listen":"127.0.0.1:57123"})).unwrap(),
+            serde_json::to_vec(&json!({"slug":"fixture","lease_owner":"fixture-user","listen":"127.0.0.1:57123"})).unwrap(),
         )
         .unwrap();
         let runner = Runner::load(root.clone()).unwrap();
@@ -1065,7 +1065,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             root.join("install.json"),
-            serde_json::to_vec(&json!({"slug":"fixture","listen":"127.0.0.1:57123"})).unwrap(),
+            serde_json::to_vec(&json!({"slug":"fixture","lease_owner":"fixture-user","listen":"127.0.0.1:57123"})).unwrap(),
         )
         .unwrap();
         let runner = Runner::load(root.clone()).unwrap();

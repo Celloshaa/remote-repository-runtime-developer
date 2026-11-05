@@ -358,14 +358,24 @@ impl LeaseMap {
     }
 }
 
-/// `CONTRACT.json.lease.grammar`: `public_or_managed = <slug>.<uuid-v4>`, `local = <uuid-v4>`.
+/// `CONTRACT.json.lease.grammar`: `<windows-user>:<uuid-v4>`.
 /// The Runner mints the token, stores it verbatim and never strips or rewrites it.
-pub fn mint(slug: Option<&str>) -> String {
-    let unique = uuid::Uuid::new_v4();
-    match slug {
-        Some(slug) => format!("{slug}.{unique}"),
-        None => unique.to_string(),
+pub fn mint(owner: &str) -> String {
+    format!("{owner}:{}", uuid::Uuid::new_v4())
+}
+
+pub fn is_owner(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
     }
+    let alphanumeric = |byte: u8| byte.is_ascii_alphanumeric();
+    if !alphanumeric(bytes[0]) || !alphanumeric(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    bytes[1..bytes.len().saturating_sub(1)]
+        .iter()
+        .all(|&byte| alphanumeric(byte) || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 /// `CONTRACT.json.slug` grammar: lowercase alphanumeric endpoints with optional internal hyphens, matched without a regex dependency.
@@ -386,6 +396,21 @@ pub fn is_slug(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lease_token_is_owned_by_windows_user_not_runner_slug() {
+        let token = mint("arsha");
+        let uuid = token
+            .strip_prefix("arsha:")
+            .expect("lease must begin with the persisted Windows user");
+        let parsed = uuid::Uuid::parse_str(uuid).expect("lease suffix must remain a UUID");
+        assert_eq!(parsed.get_version_num(), 4);
+        assert!(!token.starts_with("d8"));
+        assert!(is_owner("arsha"));
+        assert!(is_owner("Arsha.Admin"));
+        assert!(!is_owner("arsha:runner"));
+        assert!(!is_owner(""));
+    }
     #[test]
     fn execution_state_allows_overlap_and_only_blocks_real_conflicts() {
         let state = Arc::new(ExecutionState::default());

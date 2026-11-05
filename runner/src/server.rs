@@ -43,6 +43,7 @@ const HEAVY_COMPUTE_HEADER: &str = "X-Repository-Heavy-Compute";
 pub(crate) struct Runner {
     origins: std::sync::RwLock<Vec<String>>,
     pub(crate) slug: String,
+    pub(crate) lease_owner: String,
     listen: String,
     pub(crate) config_dir: PathBuf,
     pub(crate) leases: LeaseMap,
@@ -90,6 +91,9 @@ impl Runner {
         if !crate::lease::is_slug(&install.slug) {
             anyhow::bail!("install.json contains an invalid Runner slug");
         }
+        if !crate::lease::is_owner(&install.lease_owner) {
+            anyhow::bail!("install.json contains an invalid lease owner");
+        }
         let address: SocketAddr = install
             .listen
             .parse()
@@ -103,6 +107,7 @@ impl Runner {
         Ok(Self {
             origins: std::sync::RwLock::new(origins),
             slug: install.slug,
+            lease_owner: install.lease_owner,
             listen: install.listen,
             config_dir,
             leases: LeaseMap::default(),
@@ -2229,6 +2234,7 @@ mod tests {
             config_dir: std::env::temp_dir(),
             origins: std::sync::RwLock::new(vec!["https://example.test".into()]),
             slug: "test".into(),
+            lease_owner: "fixture-user".into(),
             listen: "127.0.0.1:1".into(),
             leases: LeaseMap::default(),
             project_transition: Arc::new(tokio::sync::RwLock::new(())),
@@ -2350,7 +2356,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("install.json"),
-            br#"{"slug":"fixture","listen":"127.0.0.1:57123"}"#,
+            br#"{"slug":"fixture","lease_owner":"fixture-user","listen":"127.0.0.1:57123"}"#,
         )
         .unwrap();
         std::fs::write(root.join("runtime.json"),br#"{"servers":{"gitnexus":{"command":"missing-provider","args":["mcp"]}},"projects":{}}"#).unwrap();

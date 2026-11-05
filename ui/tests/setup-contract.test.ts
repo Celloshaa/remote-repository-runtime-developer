@@ -31,6 +31,22 @@ test('commercial setup is one signed Inno EXE with owner-selectable install dire
   assert.doesNotMatch(script, /api[_ -]?token|tunnel[_ -]?token|password/i);
 });
 
+test('D8 release uses one final branch and one UI artifact for Desktop and Online', () => {
+  const release = readFileSync('desktop/packaging/Build-WindowsRelease.ps1', 'utf8');
+  const edgeBuild = readFileSync('xtask/src/build_release.rs', 'utf8');
+
+  assert.match(release, /Developer D8 releases must be built from the single final source branch d8-final/);
+  assert.match(release, /source_branch=\$branch/);
+  assert.match(release, /ui_surface_sha256=\$uiSurfaceSha/);
+  assert.match(release, /Assert-SameTree \$onlineUi \$desktopUi "Desktop and Online UI"/);
+  assert.doesNotMatch(release, /"exec","vite","build"/);
+  assert.match(edgeBuild, /"repository-runtime-ui"[\s\S]*"vite"[\s\S]*"build"/);
+
+  const edgeBuildIndex = release.indexOf('"xtask","edge-build"');
+  const desktopPublishIndex = release.indexOf('"publish",');
+  assert.ok(edgeBuildIndex >= 0 && desktopPublishIndex >= 0 && edgeBuildIndex < desktopPublishIndex);
+});
+
 test('sparse identity preserves package identity without owning install location', () => {
   const manifest = readFileSync('desktop/packaging/SparseAppxManifest.xml.in', 'utf8');
   const register = readFileSync('desktop/packaging/Register-DeveloperIdentity.ps1', 'utf8');

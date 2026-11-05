@@ -461,11 +461,7 @@ impl Runtime {
         }
     }
 
-    async fn invalidate_provider_if_current(
-        &self,
-        name: &str,
-        current: &Arc<ProviderReady>,
-    ) {
+    async fn invalidate_provider_if_current(&self, name: &str, current: &Arc<ProviderReady>) {
         let Some(provider) = self.providers.get(name) else {
             return;
         };

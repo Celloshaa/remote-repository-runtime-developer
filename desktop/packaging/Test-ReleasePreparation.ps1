@@ -8,7 +8,7 @@ $tokens=$null; $parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw ($parseErrors | Out-String)}
 # Load the actual preparation helpers without invoking builds, signing or packaging.
-foreach($name in @("Sha","Download","Run-WithRetry","Get-NpmAuditReceiptPath","Write-NpmAuditReceipt","Test-FreshNpmAuditReceipt","Run-NpmAudit")) {
+foreach($name in @("Sha","Directory-Manifest","Directory-Digest","Assert-SameTree","Download","Run-WithRetry","Get-NpmAuditReceiptPath","Write-NpmAuditReceipt","Test-FreshNpmAuditReceipt","Run-NpmAudit")) {
   $definition=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
   if(-not $definition){throw "Missing helper $name"}
   . ([scriptblock]::Create($definition.Extent.Text))
@@ -43,6 +43,19 @@ try {
   $fixture=Join-Path $testRoot "fixture.bin"
   [IO.File]::WriteAllText($fixture,$script:DownloadText)
   $expected=Sha $fixture
+  $leftUi=Join-Path $testRoot "ui-left"
+  $rightUi=Join-Path $testRoot "ui-right"
+  New-Item -ItemType Directory -Force -Path (Join-Path $leftUi "_assets"),(Join-Path $rightUi "_assets") | Out-Null
+  [IO.File]::WriteAllText((Join-Path $leftUi "index.html"),"same-index")
+  [IO.File]::WriteAllText((Join-Path $rightUi "index.html"),"same-index")
+  [IO.File]::WriteAllText((Join-Path $leftUi "_assets/app.js"),"same-js")
+  [IO.File]::WriteAllText((Join-Path $rightUi "_assets/app.js"),"same-js")
+  Assert-SameTree $leftUi $rightUi "UI fixture"
+  Check ((Directory-Digest $leftUi) -eq (Directory-Digest $rightUi)) "Identical UI trees must have the same release digest"
+  [IO.File]::WriteAllText((Join-Path $rightUi "_assets/app.js"),"different-js")
+  $treeRejected=$false
+  try {Assert-SameTree $leftUi $rightUi "UI fixture"} catch {$treeRejected=$true}
+  Check $treeRejected "Desktop/Online UI tree mismatch must fail release preparation"
   $uri="https://example.invalid/pinned/fixture.bin"
   $destination=Join-Path $testRoot "stage/fixture.bin"
   Download $uri $destination $expected
@@ -124,11 +137,14 @@ try {
   Check ($scriptText -match '\$installDirName=switch\(\$Channel\).*"V7"\{"Developer v7"\}.*"V8"\{"Developer D8"\}') "V7 and D8 install directories must remain independent"
   Check ($scriptText -match '\$setupOutputBaseName=switch\(\$Channel\).*"V8"\{"DeveloperSetup-D8"\}') "D8 installer artifact name must not overwrite D7"
   Check ($scriptText -match 'D8 release identity collides with V7') "D8 packaging must fail closed on local identity collision"
+  Check ($scriptText -match 'Developer D8 releases must be built from the single final source branch d8-final') "D8 packaging must require the d8-final branch"
+  Check ($scriptText -match 'Assert-SameTree \$onlineUi \$desktopUi "Desktop and Online UI"') "D8 packaging must compare exact Desktop and Online UI trees"
+  Check ($scriptText -notmatch '"exec","vite","build"') "Windows release script must not run an independent second UI build"
   $issText=Get-Content -Raw (Join-Path $PSScriptRoot "DeveloperSetup.iss.in")
   Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
   Check ($issText -match 'OutputBaseFilename=__OUTPUT_BASE_FILENAME__') "Installer template must use channel-specific output artifact name"
 
-  Write-Output "PASS: release script parses; acquisition/cache reuse, mandatory audit retry, audited-lock WSL reuse, and D7/D8 side-by-side identity isolation (zero build/signing)"
+  Write-Output "PASS: release script parses; acquisition/cache reuse, exact Desktop/Online UI identity, mandatory audit retry, audited-lock WSL reuse, and D7/D8 side-by-side identity isolation (zero build/signing)"
 } finally {
   Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

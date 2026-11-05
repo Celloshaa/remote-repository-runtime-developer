@@ -41,6 +41,8 @@ struct UploadResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RunnerBinding {
     slug: String,
+    #[serde(default)]
+    lease_owner: String,
     origin: String,
     tunnel_id: String,
 }
@@ -282,6 +284,17 @@ fn merge_runners(
         if !valid_slug(&entry.slug) {
             bail!("Worker RUNNERS contains invalid slug {:?}", entry.slug);
         }
+        if entry.lease_owner.is_empty() && entry.slug == current.slug {
+            // Upgrade the current Runner's pre-lease-owner mapping in place.
+            continue;
+        }
+        if !crate::plan::valid_lease_owner(&entry.lease_owner) {
+            bail!(
+                "Worker RUNNERS contains invalid lease_owner {:?} for {}",
+                entry.lease_owner,
+                entry.slug
+            );
+        }
         if entry.tunnel_id.is_empty() {
             bail!(
                 "Worker RUNNERS contains an empty tunnel_id for {}",
@@ -309,6 +322,15 @@ fn merge_runners(
                 entry.tunnel_id
             );
         }
+        if runners
+            .iter()
+            .any(|known: &RunnerBinding| known.lease_owner == entry.lease_owner)
+        {
+            bail!(
+                "Worker RUNNERS contains duplicate lease_owner {}",
+                entry.lease_owner
+            );
+        }
         if active_ids.contains(&entry.tunnel_id) {
             runners.push(entry);
         }
@@ -324,6 +346,16 @@ fn merge_runners(
             );
         }
     } else {
+        if let Some(existing) = runners
+            .iter()
+            .find(|entry| entry.lease_owner == current.lease_owner)
+        {
+            bail!(
+                "Runner mapping collision: lease owner {} already belongs to slug {}",
+                current.lease_owner,
+                existing.slug
+            );
+        }
         if let Some(existing) = runners
             .iter()
             .find(|entry| entry.tunnel_id == current.tunnel_id)
@@ -383,6 +415,7 @@ async fn reconcile_runners(
         &active_ids,
         RunnerBinding {
             slug: plan.slug.clone(),
+            lease_owner: plan.lease_owner.clone(),
             origin: plan.runner_origin.clone(),
             tunnel_id: current_tunnel_id.to_string(),
         },
@@ -653,6 +686,7 @@ mod tests {
     fn runner(slug: &str, origin: &str, tunnel_id: &str) -> RunnerBinding {
         RunnerBinding {
             slug: slug.into(),
+            lease_owner: format!("{slug}-owner"),
             origin: origin.into(),
             tunnel_id: tunnel_id.into(),
         }
@@ -666,6 +700,7 @@ mod tests {
                 name: "example.com".into(),
             },
             slug: "mcp-mobile".into(),
+            lease_owner: "arsha".into(),
             public_origin: "https://mcp.example.com".into(),
             worker_script: "repository-runtime-edge".into(),
             runner_origin: "https://runner.example.com".into(),

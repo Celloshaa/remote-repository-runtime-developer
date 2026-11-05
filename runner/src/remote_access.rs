@@ -352,6 +352,7 @@ pub(crate) struct RemoteInstall {
     pub zone_id: String,
     pub zone_name: String,
     pub slug: String,
+    pub lease_owner: String,
     pub public_origin: String,
     pub worker_script: String,
     pub runner_origin: String,
@@ -432,10 +433,20 @@ fn canonical_origin(value: &str, zone: &str, label: &str) -> Result<()> {
 }
 
 impl RemoteAccessMutation {
-    pub(crate) fn validate(&self, runner_slug: &str, runner_listen: &str) -> Result<()> {
+    pub(crate) fn validate(
+        &self,
+        runner_slug: &str,
+        runner_lease_owner: &str,
+        runner_listen: &str,
+    ) -> Result<()> {
         let install = &self.install;
         if install.slug != runner_slug || !crate::lease::is_slug(&install.slug) {
             bail!("remote-access setup cannot change the local Developer instance slug");
+        }
+        if install.lease_owner != runner_lease_owner
+            || !crate::lease::is_owner(&install.lease_owner)
+        {
+            bail!("remote-access setup cannot change the local Developer lease owner");
         }
         if install.listen != runner_listen {
             bail!("remote-access setup cannot change the local Developer listener");
@@ -561,10 +572,11 @@ pub(crate) fn prepare(
     config_dir: &Path,
     mutation: &RemoteAccessMutation,
     runner_slug: &str,
+    runner_lease_owner: &str,
     runner_listen: &str,
 ) -> Result<PreparedCommit> {
     recover(config_dir)?;
-    mutation.validate(runner_slug, runner_listen)?;
+    mutation.validate(runner_slug, runner_lease_owner, runner_listen)?;
     fs::create_dir_all(config_dir)
         .with_context(|| format!("cannot create {}", config_dir.display()))?;
 
@@ -851,7 +863,7 @@ mod credential_migration_tests {
             serde_json::to_vec(&ai).unwrap(),
         )
         .unwrap();
-        let install:RemoteInstall=serde_json::from_value(json!({"state_version":2,"instance":"legacy","account_id":"a".repeat(32),"zone_id":"c".repeat(32),"zone_name":"example.test","slug":"legacy","public_origin":"https://legacy.example.test","worker_script":"legacy-worker","runner_origin":"https://legacy-runner.example.test","tunnel_name":"legacy-tunnel","tunnel_id":uuid::Uuid::new_v4().to_string(),"listen":"127.0.0.1:57123","release":crate::contract::RELEASE_VERSION})).unwrap();
+        let install:RemoteInstall=serde_json::from_value(json!({"state_version":2,"instance":"legacy","account_id":"a".repeat(32),"zone_id":"c".repeat(32),"zone_name":"example.test","slug":"legacy","lease_owner":"fixture-user","public_origin":"https://legacy.example.test","worker_script":"legacy-worker","runner_origin":"https://legacy-runner.example.test","tunnel_name":"legacy-tunnel","tunnel_id":uuid::Uuid::new_v4().to_string(),"listen":"127.0.0.1:57123","release":crate::contract::RELEASE_VERSION})).unwrap();
         for (id, label) in [("z-first", "Z primary"), ("a-second", "A backup")] {
             save_profile(
                 &source,

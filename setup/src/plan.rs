@@ -15,6 +15,7 @@ pub struct Plan {
     pub instance: String,
     pub zone: Zone,
     pub slug: String,
+    pub lease_owner: String,
     pub public_origin: String,
     pub worker_script: String,
     pub runner_origin: String,
@@ -46,6 +47,20 @@ fn valid_token(value: &str) -> bool {
 
 pub(crate) fn valid_slug(slug: &str) -> bool {
     valid_token(slug)
+}
+
+pub(crate) fn valid_lease_owner(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let alphanumeric = |byte: u8| byte.is_ascii_alphanumeric();
+    if !alphanumeric(bytes[0]) || !alphanumeric(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    bytes[1..bytes.len().saturating_sub(1)]
+        .iter()
+        .all(|&byte| alphanumeric(byte) || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 pub(crate) fn exact_https_origin(value: &str) -> Result<String> {

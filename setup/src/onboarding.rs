@@ -22,6 +22,7 @@ struct InstanceIdentity {
     #[serde(default)]
     instance: Option<String>,
     slug: String,
+    lease_owner: String,
     listen: String,
     #[serde(default)]
     account_id: Option<String>,
@@ -230,6 +231,9 @@ fn read_instance(config_dir: &Path) -> Result<InstanceIdentity> {
     if !plan::valid_slug(&identity.slug) {
         bail!("Developer local instance slug is invalid");
     }
+    if !plan::valid_lease_owner(&identity.lease_owner) {
+        bail!("Developer local lease owner is invalid");
+    }
     let listen = plan::exact_listener(&identity.listen)?;
     if listen != identity.listen {
         bail!("Developer local instance listener is not canonical");
@@ -326,6 +330,7 @@ fn configured_plan(identity: &InstanceIdentity) -> Result<(String, String, Plan,
                 .unwrap_or_else(|| identity.slug.clone()),
             zone,
             slug: identity.slug.clone(),
+            lease_owner: identity.lease_owner.clone(),
             public_origin,
             worker_script,
             runner_origin,
@@ -472,6 +477,7 @@ async fn candidate_plan(
             .unwrap_or_else(|| identity.slug.clone()),
         zone,
         slug: identity.slug.clone(),
+        lease_owner: identity.lease_owner.clone(),
         public_origin,
         worker_script,
         runner_origin,
@@ -645,6 +651,7 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
                 zone_id: zone.id.clone(),
                 zone_name: zone.name.clone(),
                 slug: plan.slug.clone(),
+                lease_owner: plan.lease_owner.clone(),
                 public_origin: plan.public_origin.clone(),
                 worker_script: plan.worker_script.clone(),
                 runner_origin: plan.runner_origin.clone(),

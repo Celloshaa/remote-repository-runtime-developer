@@ -368,7 +368,8 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
     }
     for required in [
         "HEADER_MCP_PARAM_RUNNER",
-        "leaseSlug",
+        "leaseOwner",
+        "runnerSlugForLeaseOwner",
         "routeControlMcp",
         "PRE_LEASE_TOOLS",
         "OWNER_ROUTE_MANIFEST",
@@ -986,14 +987,17 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         || !access.contains("public_hostname,")
         || !access.contains("path_cookie_attribute: false")
         || !access.contains("application.domain == domain")
+        || !access.contains("machine_application_domain(public_hostname, &plan.slug)")
+        || !access.contains("ensure_machine_bypass_policy(api, account_id, &machine).await?")
         || access.contains("legacy_domains")
         || access.contains("remove_duplicate_legacy_applications")
-        || access.contains("{public_hostname}/r")
+        || access.contains("format!(\"{public_hostname}/r\")")
+        || access.contains("format!(\"{public_hostname}/r/*\")")
     {
         fail(
             &mut failures,
             "Cloudflare Access authority",
-            "one exact-host Access application with Managed OAuth must protect the shared root UI/MCP origin without compatibility applications",
+            "one exact-host Access application with Managed OAuth must protect the shared root UI/MCP origin; only the exact machine health exception and Runner origin may use separate Access applications",
         );
     }
     let edge_package = read(root, "edge/package.json")?;
@@ -1349,7 +1353,8 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || routing.contains("explicitRunnerRequest")
         || routing.contains("parseBody(")
         || !routing.contains("HEADER_MCP_PARAM_RUNNER")
-        || !routing.contains("leaseSlug")
+        || !routing.contains("leaseOwner")
+        || !routing.contains("runnerSlugForLeaseOwner")
         || !control_mcp.contains("createMcpHandler")
     {
         failures.push(

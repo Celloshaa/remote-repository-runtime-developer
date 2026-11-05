@@ -590,9 +590,10 @@ mod windows {
             .and_then(|install| install.public_origin);
         let config_dir = runner.config_dir.clone();
         let slug = runner.slug.clone();
+        let lease_owner = runner.lease_owner.clone();
         let listen = runner.listen().to_string();
         let prepared = tokio::task::spawn_blocking(move || {
-            crate::remote_access::prepare(&config_dir, &remote, &slug, &listen)
+            crate::remote_access::prepare(&config_dir, &remote, &slug, &lease_owner, &listen)
         })
         .await
         .context("remote-access commit worker failed")?;

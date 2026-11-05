@@ -17,8 +17,10 @@ import {
 } from './contract';
 import {
   isSlug,
+  isLeaseOwner,
   runnerMappings,
   runnerOrigin,
+  runnerSlugForLeaseOwner,
   type RunnerEnvironment,
 } from './runners';
 import {
@@ -133,12 +135,12 @@ function routingFailure(
   );
 }
 
-export function leaseSlug(lease: string | null): string | null {
+export function leaseOwner(lease: string | null): string | null {
   if (lease === null) return null;
-  const separator = lease.indexOf('.');
-  if (separator <= 0) return null;
-  const slug = lease.slice(0, separator);
-  return isSlug(slug) ? slug : null;
+  const separator = lease.indexOf(':');
+  if (separator <= 0 || separator === lease.length - 1) return null;
+  const owner = lease.slice(0, separator);
+  return isLeaseOwner(owner) ? owner : null;
 }
 
 function taskRunnerSlug(taskId: string | null): string | null {
@@ -287,7 +289,8 @@ export async function routePublicMcp(
       return routeControlMcp(request, env, auth);
     }
     if (isPublicTool(name) && LEASE_TOOLS.includes(name)) {
-      const slug = leaseSlug(decodedHeader(request.headers.get(HEADER_MCP_PARAM_LEASE)));
+      const owner = leaseOwner(decodedHeader(request.headers.get(HEADER_MCP_PARAM_LEASE)));
+      const slug = owner === null ? null : runnerSlugForLeaseOwner(env, owner);
       return slug === null
         ? routingFailure('LeaseInvalid', 400)
         : forward(request, slug, env);
@@ -323,8 +326,11 @@ export async function routeManagedRunnerMcp(
   if (headerFailure) return routingFailure(headerFailure, 400);
 
   const lease = decodedHeader(request.headers.get(HEADER_MCP_PARAM_LEASE));
-  if (lease !== null && leaseSlug(lease) !== slug) {
-    return routingFailure('LeaseInvalid', 400, { runner: slug });
+  if (lease !== null) {
+    const owner = leaseOwner(lease);
+    if (owner === null || runnerSlugForLeaseOwner(env, owner) !== slug) {
+      return routingFailure('LeaseInvalid', 400, { runner: slug });
+    }
   }
 
   const method = request.headers.get(HEADER_MCP_METHOD);

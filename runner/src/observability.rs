@@ -15,6 +15,7 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Install {
     pub slug: String,
+    pub lease_owner: String,
     #[serde(default)]
     pub public_origin: Option<String>,
     pub listen: String,

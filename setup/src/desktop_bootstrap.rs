@@ -113,7 +113,19 @@ fn valid_loopback_listener(value: &str) -> bool {
     )
 }
 
+fn current_lease_owner() -> Result<String> {
+    let value = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .context("Windows user identity is unavailable for Developer lease ownership")?;
+    let value = value.trim();
+    if !crate::plan::valid_lease_owner(value) {
+        bail!("Windows user name cannot be represented as a Developer lease owner");
+    }
+    Ok(value.to_string())
+}
+
 fn read_or_create_install(config_dir: &Path, channel: &Channel) -> Result<()> {
+    let lease_owner = current_lease_owner()?;
     let path = config_dir.join("install.json");
     let mut root = if path.is_file() {
         serde_json::from_slice::<Value>(
@@ -125,6 +137,7 @@ fn read_or_create_install(config_dir: &Path, channel: &Channel) -> Result<()> {
             "state_version": STATE_VERSION,
             "instance": channel.slug,
             "slug": channel.slug,
+            "lease_owner": lease_owner.clone(),
             "listen": choose_listener(channel.preferred_port)?,
             "release": crate::embedded::RELEASE,
         })
@@ -140,6 +153,7 @@ fn read_or_create_install(config_dir: &Path, channel: &Channel) -> Result<()> {
     if !crate::plan::valid_slug(slug) {
         bail!("Developer installation metadata contains an invalid slug");
     }
+    object.insert("lease_owner".to_string(), Value::String(lease_owner));
     let listen = object
         .get("listen")
         .and_then(Value::as_str)
