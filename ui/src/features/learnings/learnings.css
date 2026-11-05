@@ -1,10 +1,8 @@
 .learning-scope-explainer {
   display: grid;
   gap: var(--rr-space-2);
-  padding: var(--rr-space-3);
-  border: 1px solid var(--rr-border);
-  border-radius: var(--rr-radius);
-  background: var(--rr-bg);
+  padding-block: var(--rr-space-2);
+  border-block: 1px solid var(--rr-border);
 }
 
 .learning-scope-explainer p,
@@ -13,10 +11,8 @@
 }
 
 .learning-editor {
-  padding: var(--rr-space-4);
-  border: 1px solid var(--rr-border);
-  border-radius: var(--rr-radius);
-  background: var(--rr-surface-raised);
+  padding-block: var(--rr-space-4);
+  border-block: 1px solid var(--rr-border);
 }
 
 .learning-editor__heading {
@@ -63,6 +59,37 @@
   border-radius: var(--rr-radius);
   background: var(--rr-bg);
   overflow-wrap: anywhere;
+}
+
+.knowledge-search {
+  max-width: 36rem;
+}
+
+.knowledge-retrieval-disclosure {
+  margin-top: var(--rr-space-2);
+}
+
+.knowledge-retrieval {
+  padding-top: var(--rr-space-3);
+}
+
+.knowledge-retrieval__heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--rr-space-3);
+}
+
+.knowledge-retrieval__heading h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.knowledge-retrieval__checkbox {
+  display: flex;
+  align-items: center;
+  gap: var(--rr-space-2);
+  min-height: 32px;
 }
 
 @media (max-width: 650px) {

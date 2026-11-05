@@ -48,11 +48,7 @@ export function App(): JSX.Element {
 
   const addWorkspace = (): void => {
     store.navigate('repositories');
-    queueMicrotask(() => {
-      const section = document.querySelector<HTMLElement>('[aria-label="Add workspace"][tabindex]');
-      section?.scrollIntoView({ block: 'start' });
-      section?.focus();
-    });
+    queueMicrotask(() => document.querySelector<HTMLButtonElement>('[data-add-workspace]')?.click());
   };
 
   createEffect(() => {
@@ -116,7 +112,7 @@ export function App(): JSX.Element {
       />
       <div class="rr-shell" inert={navigationOpen() && narrowNavigation()}>
         <Show when={productAvailable()}>
-          <Header store={store} onMenu={() => setNavigationOpen(true)} onAddWorkspace={addWorkspace} />
+          <Header store={store} onMenu={() => setNavigationOpen(true)} />
         </Show>
         <main class="rr-main" id="main-content">
           <Notifications store={store} />

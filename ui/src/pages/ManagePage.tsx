@@ -24,10 +24,8 @@ import { SetupWizard } from '../features/onboarding/SetupWizard';
 import { readUiDirection, setUiDirection, type UiDirection } from '../app/direction';
 import { desktopAvailable, pickRepositoryRoot } from '../app/desktop';
 import { resolveManageSurface } from '../app/manageSurface';
-import { writeRepositoryRoot, type OwnerActiveSession } from '../api/projects';
+import { writeRepositoryRoot } from '../api/projects';
 import { readUiTheme, setUiTheme, type UiTheme } from '../app/theme';
-import type { ExecutionTargetConfig } from '../api/execution';
-import type { ConnectionState } from '../api/connection';
 import { MCP_REVISION, RELEASE_VERSION } from '../types/contract';
 import type { AppStore } from '../app/store';
 
@@ -39,63 +37,6 @@ const REPOSITORY_TABS = [
   { id: 'repository-settings', label: 'Settings' },
 ];
 
-const CONNECTION_LABELS: Record<ConnectionState, string> = {
-  online: 'Online',
-  connecting: 'Connecting',
-  reconnecting: 'Reconnecting',
-  degraded: 'Degraded',
-  local_only: 'Local controls only',
-  offline: 'Offline',
-  needs_attention: 'Needs attention',
-  not_configured: 'Not configured',
-};
-
-function connectionTone(state: ConnectionState): 'neutral' | 'ok' | 'warn' {
-  if (state === 'online') return 'ok';
-  if (state === 'local_only') return 'warn';
-  if (state === 'connecting' || state === 'reconnecting' || state === 'not_configured') return 'neutral';
-  return 'warn';
-}
-
-function nativeTargetLabel(platform: string | undefined): string {
-  if (platform === 'windows') return 'Windows';
-  if (platform === 'linux') return 'Linux';
-  if (platform === 'macos') return 'macOS';
-  return 'Native host';
-}
-
-function targetLabel(target: ExecutionTargetConfig | undefined, platform?: string): string {
-  if (!target) return 'Not loaded';
-  return target.kind === 'native' ? nativeTargetLabel(platform) : `WSL 2 · ${target.distribution}`;
-}
-
-function activeClientLabel(session: OwnerActiveSession): string | null {
-  if (session.client === null || typeof session.client !== 'object' || Array.isArray(session.client)) return null;
-  const context = session.client as Record<string, unknown>;
-  const info = context.client;
-  const client =
-    info !== null && typeof info === 'object' && !Array.isArray(info)
-      ? (info as Record<string, unknown>)
-      : null;
-  const name = typeof client?.name === 'string' ? client.name : null;
-  const protocol = typeof context.protocol_version === 'string' ? context.protocol_version : null;
-  if (name && protocol) return `${name} · MCP ${protocol}`;
-  if (name) return name;
-  return typeof context.host_session_hash === 'string' ? 'Known host session' : null;
-}
-
-function activeTaskLabel(session: OwnerActiveSession): string | null {
-  const task = session.current_task;
-  if (!task) return null;
-  const name = task.name;
-  return typeof name === 'string' && name.trim() ? name : null;
-}
-
-function activeStateLabel(session: OwnerActiveSession): string {
-  if (session.running) return 'Working now';
-  if (session.deferred) return 'Background work';
-  return 'Ready';
-}
 
 function PageHeader(props: {
   title: string;
@@ -117,249 +58,72 @@ function PageHeader(props: {
   );
 }
 
-function HomeView(props: { store: AppStore }): JSX.Element {
-  const state = props.store.state;
-  const connection = () => state.connectionHealth;
-  const execution = () => state.executionEnvironment;
-  const projectCount = () => state.projects?.reduce((count, project) => count + project.working_dirs.length, 0) ?? 0;
-  const pendingSelectedComponents = () =>
-    state.components?.components.filter(component => component.selected && !component.installed_version).length ?? 0;
-
-  return (
-    <div class="rr-page rr-page--home">
-      <PageHeader
-        title="Home"
-        description={<>See what is working now, where it is working, and move between repositories without opening a runtime first.</>}
-        actions={<><Button onClick={() => props.store.navigate('repositories')}>Repositories</Button><Button onClick={() => props.store.navigate('usage')}>Usage & limits</Button></>}
-      />
-
-      <section class="rr-active-work" aria-labelledby="active-work-title">
-        <div class="rr-section-heading">
-          <div>
-            <h2 id="active-work-title">Active work</h2>
-            <p>Live semantic sessions on this Developer machine. Repository inspection never starts execution.</p>
-          </div>
-          <Badge tone={state.activeSessions.some(session => session.running || session.deferred) ? 'ok' : 'neutral'}>
-            {state.activeSessions.length} active
-          </Badge>
-        </div>
-        <Show
-          when={state.activeSessions.length > 0}
-          fallback={
-            <div class="rr-active-work__empty">
-              <strong>No active work sessions</strong>
-              <p>Choose a repository to inspect its plan, activity, runs, and settings. A work session starts only when an execution action needs one.</p>
-            </div>
-          }
-        >
-          <div class="rr-active-work__list" role="list">
-            <For each={state.activeSessions}>
-              {session => {
-                const repository = () =>
-                  state.projects?.find(project => project.name === session.project)?.working_dirs[0]
-                  ?? session.repository;
-                const task = () => activeTaskLabel(session);
-                const client = () => activeClientLabel(session);
-                return (
-                  <article class="rr-active-work__item" role="listitem" data-state={session.state}>
-                    <div class="rr-active-work__heading">
-                      <div>
-                        <span class="rr-active-work__project">{session.project}</span>
-                        <h3>{session.title}</h3>
-                      </div>
-                      <span class="rr-active-work__state" data-state={session.state}>{activeStateLabel(session)}</span>
-                    </div>
-                    <div class="rr-active-work__meta">
-                      <span><b>Runs on</b> {session.execution_label}</span>
-                      <Show when={client()}>{value => <span><b>Client</b> {value()}</span>}</Show>
-                      <span><b>Last activity</b> {new Date(session.last_activity).toLocaleString()}</span>
-                    </div>
-                    <Show when={task() || session.next_action}>
-                      <div class="rr-active-work__task">
-                        <Show when={task()}>{value => <p><span>Current task</span><strong>{value()}</strong></p>}</Show>
-                        <Show when={session.next_action}><p><span>Next action</span><strong>{session.next_action}</strong></p></Show>
-                      </div>
-                    </Show>
-                    <div class="rr-active-work__actions">
-                      <Button onClick={() => props.store.navigate('activity', repository(), true, { session: session.session_id })}>View activity</Button>
-                      <Button onClick={() => props.store.navigate('overview', repository())}>Open repository</Button>
-                    </div>
-                  </article>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
-      </section>
-
-      <Show when={state.components?.supported && pendingSelectedComponents() > 0}>
-        <section class="rr-context-callout rr-context-callout--strong" aria-label="Recommended Developer components">
-          <div>
-            <strong>Developer core is ready</strong>
-            <p>
-              {pendingSelectedComponents()} selected component(s) are available. Review the recommended
-              selection first, deselect anything you do not want, then install the remaining components.
-            </p>
-          </div>
-          <div class="rr-item__actions">
-            <Button onClick={() => props.store.navigate('settings')}>Review components</Button>
-            <Button
-              variant="primary"
-              disabled={state.componentsConnection === 'mutating'}
-              onClick={() => void props.store.changeComponent('install-selected')}
-            >
-              Install selected
-            </Button>
-          </div>
-        </section>
-      </Show>
-
-      <section class="rr-home-flow" aria-label="Developer status">
-        <div class="rr-home-row">
-          <div class="rr-home-row__icon" aria-hidden="true"><Icon name="connection" /></div>
-          <div class="rr-home-row__body">
-            <span class="rr-home-row__label">Connection</span>
-            <strong>{connection()?.summary ?? (state.connectionHealthConnection === 'loading' ? 'Checking connection…' : 'Connection not checked')}</strong>
-            <p>{connection()?.remote_configured ? 'Remote access is configured for this machine.' : 'Local controls are available for setup and recovery, but public model connectivity is not ready.'}</p>
-          </div>
-          <div class="rr-home-row__action">
-            <Show when={connection()}>
-              {current => <Badge tone={connectionTone(current().state)}>{CONNECTION_LABELS[current().state]}</Badge>}
-            </Show>
-            <Button onClick={() => props.store.navigate('connection')}>View connection</Button>
-          </div>
-        </div>
-
-        <div class="rr-home-row">
-          <div class="rr-home-row__icon" aria-hidden="true"><Icon name="settings" /></div>
-          <div class="rr-home-row__body">
-            <span class="rr-home-row__label">Execution environment</span>
-            <strong>{targetLabel(execution()?.machine_default, execution()?.platform)}</strong>
-            <p>New repository runtimes use this default unless that repository has its own setting.</p>
-          </div>
-          <div class="rr-home-row__action">
-            <Show when={execution()?.capabilities.native === false}>
-              <Badge tone="neutral">Native execution unavailable</Badge>
-            </Show>
-            <Button onClick={() => props.store.navigate('settings')}>Runtime settings</Button>
-          </div>
-        </div>
-
-        <div class="rr-home-row">
-          <div class="rr-home-row__icon" aria-hidden="true"><Icon name="repositories" /></div>
-          <div class="rr-home-row__body">
-            <span class="rr-home-row__label">Repositories</span>
-            <strong>{state.projects === null ? 'Loading repositories…' : `${projectCount()} registered`}</strong>
-            <p>
-              <Show
-                when={props.store.workspaceProject()}
-                fallback={<>Choose a repository to inspect its plan, activity, runs, and settings.</>}
-              >
-                {selected => <>Current repository: <bdi class="rr-machine-inline" dir="ltr">{selected().name}</bdi>.</>}
-              </Show>
-            </p>
-          </div>
-          <div class="rr-home-row__action">
-            <Button onClick={() => props.store.navigate('repositories')}>Browse repositories</Button>
-          </div>
-        </div>
-      </section>
-
-      <Show when={desktopAvailable() && connection() && !connection()?.remote_configured}>
-        <section class="rr-context-callout rr-context-callout--strong" aria-label="Public model connectivity setup">
-          <div>
-            <strong>Public model connectivity needs setup</strong>
-            <p>Local controls support setup and recovery. Model work requires the public Edge/Worker, Tunnel, Runner and MCP path.</p>
-          </div>
-          <Button variant="primary" onClick={() => props.store.navigate('connection')}>Set up remote access</Button>
-        </section>
-      </Show>
-
-      <Show when={state.projects?.length === 0}>
-        <section class="rr-empty-state" aria-labelledby="home-empty-title">
-          <div class="rr-empty-state__icon" aria-hidden="true"><Icon name="repositories" size={24} /></div>
-          <div>
-            <h2 id="home-empty-title">Add your first repository</h2>
-            <p>Register a workspace with this Developer machine. Registration does not open a runtime or start work.</p>
-          </div>
-          <Button variant="primary" onClick={() => props.store.navigate('repositories')}>Register repository</Button>
-        </section>
-      </Show>
-    </div>
-  );
-}
 
 function RepositoriesView(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
   let workspaceSection: HTMLDivElement | undefined;
-  const [query, setQuery] = createSignal('');
+  const [adding, setAdding] = createSignal(false);
   const paths = createMemo(() => (state.projects ?? []).flatMap(project => project.working_dirs.map(path => ({ project, path }))));
-  const filteredPaths = createMemo(() => {
-    const needle = query().trim().toLowerCase();
-    if (!needle) return paths();
-    return paths().filter(({ project, path }) =>
-      `${project.name} ${path}`.toLowerCase().includes(needle),
-    );
-  });
 
   return (
     <div class="rr-page">
       <PageHeader
         title="Repositories"
-        description={<>Registered workspaces on this machine. Opening a page never implies that an agent is executing work.</>}
+        description={<>Choose a repository to inspect Activity, Plan, Runs and Settings. Opening it does not start execution.</>}
         actions={
           <>
-            <Button variant="primary" onClick={() => {
-              workspaceSection?.scrollIntoView({ block: 'start' });
-              workspaceSection?.focus();
-            }}>Add workspace</Button>
+            <Button variant="primary" data-add-workspace onClick={() => {
+              setAdding(true);
+              queueMicrotask(() => { workspaceSection?.scrollIntoView({ block: 'start' }); workspaceSection?.focus(); });
+            }}>Add repository</Button>
             <Button disabled={state.busy} onClick={() => void props.store.refreshProjects()}>Refresh</Button>
           </>
         }
       />
 
-      <Show when={paths().length > 0}>
-        <label class="rr-repository-search">
-          <span>Find repository</span>
-          <input
-            type="search"
-            value={query()}
-            placeholder="Search by name or path"
-            onInput={event => setQuery(event.currentTarget.value)}
-          />
-        </label>
+      <Show when={state.activeSessions.length > 0}>
+        <section class="rr-return-work" aria-label="Active work"><h2>Active work</h2>
+          <For each={state.activeSessions}>{session => {
+            const path = () => state.projects?.find(project => project.name === session.project)?.working_dirs[0];
+            return <article class="rr-work-row"><Icon name="repositories" /><div><strong>{session.title || session.project}</strong><p>{session.project} · {session.execution_label}</p><Show when={session.next_action}><span>Next: {session.next_action}</span></Show></div>
+              <Badge tone={session.running ? 'warn' : 'neutral'}>{session.running ? 'Working' : session.deferred ? 'Background work' : 'Ready to continue'}</Badge>
+              <Button disabled={!path()} onClick={() => props.store.navigate('activity', path(), true, {session:session.session_id})}>View activity</Button>
+            </article>;
+          }}</For>
+        </section>
       </Show>
-
+      <h2 class="rr-section-heading">Your repositories</h2>
       <Show
         when={state.projects !== null}
         fallback={<div class="rr-loading-state" role="status"><span /><span /><span /></div>}
       >
         <Show
-          when={filteredPaths().length > 0}
+          when={paths().length > 0}
           fallback={
             <section class="rr-empty-state">
               <div class="rr-empty-state__icon" aria-hidden="true"><Icon name="repositories" size={24} /></div>
               <div>
-                <h2>{paths().length > 0 ? 'No matching repositories' : 'No repositories yet'}</h2>
-                <p>{paths().length > 0 ? 'Try a different name or path.' : 'Add a workspace below: browse a local Git repository or clone from GitHub.'}</p>
+                <h2>No repositories yet</h2>
+                <p>Add a repository below: browse a local Git repository or clone from GitHub.</p>
               </div>
             </section>
           }
         >
           <div class="rr-repository-list" role="list">
-            <For each={filteredPaths()}>
+            <For each={paths()}>
               {({ project, path }) => (
                 <article class="rr-repository-row" role="listitem">
                   <div class="rr-repository-row__main">
                     <div class="rr-repository-row__title">
                       <strong>{project.name}</strong>
-                      <Badge tone={project.visible ? 'ok' : 'neutral'}>{project.visible ? 'Model visible' : 'Owner only'}</Badge>
+                      <Show when={!project.visible}><Badge>Owner only</Badge></Show>
                     </div>
                     <bdi class="rr-repository-row__path rr-machine" dir="ltr">{path}</bdi>
+
                   </div>
                   <div class="rr-repository-row__actions">
-                    <Button variant="primary" disabled={state.busy} onClick={() => props.store.navigate('overview', path)}>
-                      Select
+                    <Button variant="primary" disabled={state.busy} onClick={() => props.store.navigate('activity', path)}>
+                      Open repository
                     </Button>
                     <details class="rr-row-menu">
                       <summary aria-label={`More actions for ${project.name}`}>More</summary>
@@ -393,9 +157,10 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
         </Show>
       </Show>
 
-      <div ref={workspaceSection} tabIndex={-1} aria-label="Add workspace" style={{ 'scroll-margin-block-start': 'var(--rr-topbar-height)' }}>
-        <WorkspacePanel store={props.store} />
-      </div>
+      <Show when={adding() || paths().length === 0}><div ref={workspaceSection} tabIndex={-1} aria-label="Add repository" style={{ 'scroll-margin-block-start': 'var(--rr-topbar-height)' }}>
+        <Show when={paths().length > 0}><Button onClick={() => setAdding(false)}>Cancel adding repository</Button></Show>
+        <WorkspacePanel store={props.store} mode="all" />
+      </div></Show>
     </div>
   );
 }
@@ -951,17 +716,17 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
 
       <Match when={surface() === 'product'}>
         <Switch>
-          <Match when={state.view === 'home'}><HomeView store={props.store} /></Match>
+          <Match when={state.view === 'home'}><RepositoriesView store={props.store} /></Match>
           <Match when={state.view === 'repositories'}><RepositoriesView store={props.store} /></Match>
           <Match when={state.view === 'capabilities'}>
             <div class="rr-page">
-              <PageHeader title="Capabilities" description={<>Skills and MCP servers available to Developer and its registered repositories.</>} />
+              <PageHeader title="Tools" description={<>Make a tool ready, then use it through your AI client.</>} />
               <CapabilitiesPanel store={props.store} />
             </div>
           </Match>
           <Match when={state.view === 'learnings'}>
             <div class="rr-page">
-              <PageHeader title="Learnings" description={<>Verified reusable engineering knowledge, separated by global and project scope.</>} />
+              <PageHeader title="Knowledge" description={<>Browse and maintain verified reusable Knowledge items. Semantic retrieval is optional secondary configuration.</>} />
               <LearningsPanel store={props.store} />
             </div>
           </Match>

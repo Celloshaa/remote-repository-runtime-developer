@@ -2,25 +2,26 @@ import { For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { Icon } from '../design/primitives/Icon';
 import type { AppStore } from '../app/store';
+import { RunnerPanel } from '../features/machine/RunnerPanel';
 
 const LABELS: Record<string, string> = {
-  home: 'Home',
+  home: 'Repositories',
   repositories: 'Repositories',
-  capabilities: 'Capabilities',
-  learnings: 'Learnings',
+  capabilities: 'Tools',
+  learnings: 'Knowledge',
   connection: 'Connection',
   settings: 'Settings',
-  help: 'Help & diagnostics',
+  help: 'Help',
   usage: 'Usage & limits',
   deployment: 'Help & diagnostics',
-  overview: 'Overview',
+  overview: 'Activity',
   plan: 'Plan',
   activity: 'Activity',
   executions: 'Runs',
   'repository-settings': 'Settings',
 };
 
-export function Header(props: { store: AppStore; onMenu: () => void; onAddWorkspace: () => void }): JSX.Element {
+export function Header(props: { store: AppStore; onMenu: () => void }): JSX.Element {
   const state = props.store.state;
   const pageLabel = () => LABELS[state.view] ?? 'Developer';
   const repositories = () =>
@@ -38,9 +39,9 @@ export function Header(props: { store: AppStore; onMenu: () => void; onAddWorksp
       </button>
 
       <div class="rr-header__location">
-        <Show when={state.projects}>
+        <Show when={state.projects && ['activity', 'overview', 'plan', 'executions', 'repository-settings'].includes(state.view)}>
           <div class="rr-header__repository-context">
-            <label for="rr-repository-context">Workspace</label>
+            <label for="rr-repository-context">Repository</label>
             <select
               id="rr-repository-context"
               aria-label="Current repository"
@@ -61,11 +62,8 @@ export function Header(props: { store: AppStore; onMenu: () => void; onAddWorksp
         <span class="rr-header__title">{pageLabel()}</span>
       </div>
 
-      <button type="button" class="rr-header__add" onClick={props.onAddWorkspace}>Add workspace</button>
       <div class="rr-header__status">
-        <Show when={state.selectedRunner}>
-          {runner => <span class="rr-header__runner">{runner()}</span>}
-        </Show>
+        <div class="rr-header__machine"><RunnerPanel store={props.store} /></div>
         <Show when={state.busy}>
           <span class="rr-header__working" role="status">Working…</span>
         </Show>

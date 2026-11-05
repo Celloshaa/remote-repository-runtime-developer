@@ -16,23 +16,18 @@ function section(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-test('Home makes Active work first-class and renders owner-facing semantic session context', () => {
-  const home = section(manage, 'function HomeView', 'function RepositoriesView');
-  const active = home.indexOf('class="rr-active-work"');
-  const machineStatus = home.indexOf('class="rr-home-flow"');
-  assert.ok(active >= 0 && active < machineStatus, 'Active work must precede machine status');
+test('Repositories keeps Active work first-class and links directly to observed Activity', () => {
+  const repositories = section(manage, 'function RepositoriesView', 'function ConnectionView');
   for (const token of [
     'state.activeSessions',
     'session.title',
     'session.project',
     'session.execution_label',
-    'activeClientLabel(session)',
-    'activeTaskLabel(session)',
     'session.next_action',
-    'session.last_activity',
-    'activeStateLabel(session)',
-  ]) assert.ok(home.includes(token), 'missing Active work field: ' + token);
-  assert.doesNotMatch(home, /session_ref/);
+    'session.session_id',
+  ]) assert.ok(repositories.includes(token), 'missing Active work field: ' + token);
+  assert.match(repositories, /View activity/);
+  assert.doesNotMatch(navigation, /label: 'Home'/);
 });
 
 test('repository selection is persistent UI context and never starts a work session', () => {
@@ -44,18 +39,18 @@ test('repository selection is persistent UI context and never starts a work sess
   assert.doesNotMatch(store, /const path = scoped \? repository : null/);
 
   const repositories = section(manage, 'function RepositoriesView', 'function ConnectionView');
-  assert.match(repositories, />\s*Select\s*</);
-  assert.match(repositories, /navigate\('overview', path\)/);
+  assert.match(repositories, />\s*Open repository\s*</);
+  assert.match(repositories, /navigate\('activity', path\)/);
   assert.doesNotMatch(repositories, /openRepository|start_session/);
 });
 
 test('privacy and destructive repository commands live behind a secondary menu', () => {
   const repositories = section(manage, 'function RepositoriesView', 'function ConnectionView');
-  const primary = repositories.indexOf('Select');
+  const primary = repositories.indexOf('Open repository');
   const menu = repositories.indexOf('class="rr-row-menu"');
   const visibility = repositories.indexOf('Hide from model');
   const remove = repositories.indexOf('Remove registration');
-  assert.ok(primary >= 0 && menu > primary, 'secondary menu must follow the primary Select action');
+  assert.ok(primary >= 0 && menu > primary, 'secondary menu must follow the primary Open repository action');
   assert.ok(visibility > menu, 'Hide from model must be inside the secondary menu');
   assert.ok(remove > menu, 'Remove registration must be inside the secondary menu');
   assert.match(repositories, /Copy path/);
@@ -73,11 +68,11 @@ test('inspection pages remain available without runtime-open ceremony', () => {
   assert.match(repositoryWorkspace, /Opening Runs did not start execution/);
 });
 
-test('shared responsive CSS keeps one selector and Active work usable at narrow widths', () => {
+test('shared responsive CSS preserves the good v7 repository shell and Active work layouts', () => {
   assert.match(css, /\.rr-header__repository-context/);
-  assert.match(css, /\.rr-active-work__list/);
+  assert.match(css, /\.rr-return-work/);
+  assert.match(css, /\.rr-work-row/);
   assert.match(css, /\.rr-row-menu__items/);
   assert.match(css, /@media \(max-width: 650px\)/);
   assert.match(css, /@media \(max-width: 460px\)/);
-  assert.match(css, /\.rr-active-work__list\s*\{\s*grid-template-columns:\s*1fr/);
 });

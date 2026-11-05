@@ -10,12 +10,11 @@ const setupWizard = readFileSync('ui/src/features/onboarding/SetupWizard.tsx', '
 const networkProxy = readFileSync('ui/src/features/machine/NetworkProxyPanel.tsx', 'utf8');
 const agentLifecycle = readFileSync('runner/src/agent_lifecycle.rs', 'utf8');
 
-test('Home never presents local-only control as healthy model readiness', () => {
+test('repository-first shell does not present local-only control as healthy model readiness', () => {
   assert.doesNotMatch(manage, /remote access is optional/i);
-  assert.match(manage, /Local controls are available for setup and recovery, but public model connectivity is not ready\./);
-  assert.match(manage, /local_only: 'Local controls only'/);
-  assert.match(manage, /if \(state === 'local_only'\) return 'warn'/);
-  assert.doesNotMatch(manage, /aria-label="Optional remote access setup"/);
+  assert.doesNotMatch(manage, /function HomeView/);
+  assert.match(manage, /title="Repositories"/);
+  assert.match(operationalStatus, /status\(\)\.label/);
 });
 
 test('Plan warning surface follows theme tokens instead of a light-only literal', () => {
@@ -24,13 +23,10 @@ test('Plan warning surface follows theme tokens instead of a light-only literal'
   assert.doesNotMatch(planCss, /\.plan-alert\{[^}]*background:#fff5df/);
 });
 
-test('Home hierarchy uses the section heading directly without a redundant CURRENT WORK eyebrow', () => {
-  const start = manage.indexOf('function HomeView');
-  const end = manage.indexOf('function RepositoriesView', start);
-  assert.ok(start >= 0 && end > start);
-  const home = manage.slice(start, end);
-  assert.doesNotMatch(home, />CURRENT WORK</);
-  assert.match(home, /<h2 id="active-work-title">Active work<\/h2>/);
+test('workspace navigation has no duplicate Home destination', () => {
+  assert.doesNotMatch(manage, /function HomeView/);
+  assert.match(manage, /state\.view === 'home'\}><RepositoriesView/);
+  assert.match(manage, /title="Repositories"/);
 });
 
 test('persistent shell controls keep readable labels and accessible names aligned with visible text', () => {

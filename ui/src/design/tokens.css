@@ -1,5 +1,5 @@
 /* Design tokens and the primitive/composite styles built from them. Design code
-   has no dependency on app/api/pages/features (ARCHITECTURE.md §13), so this
+   has no dependency on app/api/pages/features (ARCHITECTURE.md A13), so this
    stylesheet only knows about the class names the design layer emits. */
 
 :root {
@@ -256,7 +256,7 @@ body {
 
 .rr-banner {
   border: 1px solid var(--rr-border);
-  border-inline-start-width: 3px;
+  border-inline-start-width: 1px;
   border-radius: var(--rr-radius);
   padding: var(--rr-space-3);
   display: flex;

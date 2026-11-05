@@ -4,16 +4,15 @@ import { Icon, type IconName } from '../design/primitives/Icon';
 import type { AppStore } from '../app/store';
 
 const NAVIGATION: Array<{ id: string; label: string; icon: IconName }> = [
-  { id: 'home', label: 'Home', icon: 'home' },
-  { id: 'capabilities', label: 'Capabilities', icon: 'capabilities' },
-  { id: 'learnings', label: 'Learnings', icon: 'learnings' },
+  { id: 'capabilities', label: 'Tools', icon: 'capabilities' },
+  { id: 'learnings', label: 'Knowledge', icon: 'learnings' },
   { id: 'connection', label: 'Connection', icon: 'connection' },
 ];
 
 const SECONDARY: Array<{ id: string; label: string; icon: IconName }> = [
   { id: 'usage', label: 'Usage & limits', icon: 'capabilities' },
   { id: 'settings', label: 'Settings', icon: 'settings' },
-  { id: 'help', label: 'Help & diagnostics', icon: 'help' },
+  { id: 'help', label: 'Help', icon: 'help' },
 ];
 
 const REPOSITORY_VIEWS = new Set(['overview', 'plan', 'activity', 'executions', 'repository-settings']);
@@ -70,13 +69,13 @@ export function Navigation(props: {
       <Show when={props.mobile}>
         <button type="button" class="rr-nav__item" onClick={props.onClose}>Close navigation</button>
       </Show>
-      <nav class="rr-nav__workspaces" aria-label="Workspaces">
+      <nav class="rr-nav__workspaces" aria-label="Repositories">
         <div class="rr-nav__workspace-heading">
-          <strong>Workspaces</strong>
+          <strong>Repositories</strong>
           <button type="button" onClick={() => { props.onClose(); props.onAddWorkspace(); }}>Add</button>
         </div>
-        {navButton({ id: 'repositories', label: 'All workspaces', icon: 'repositories' })}
-        <Show when={state.projects?.length} fallback={<p class="rr-nav__empty">Add a workspace to begin.</p>}>
+        {navButton({ id: 'repositories', label: 'Repositories', icon: 'repositories' })}
+        <Show when={state.projects?.length} fallback={<p class="rr-nav__empty">Add a repository to begin.</p>}>
           <For each={state.projects}>{project =>
             <For each={project.working_dirs}>{repository =>
               <div>
@@ -84,7 +83,7 @@ export function Navigation(props: {
                   classList={{ 'rr-nav__item--active': state.workspacePath === repository }}
                   aria-current={state.workspacePath === repository ? 'location' : undefined}
                   title={repository}
-                  onClick={() => { props.store.navigate('overview', repository); props.onClose(); }}>
+                  onClick={() => { props.store.navigate('activity', repository); props.onClose(); }}>
                   <Icon name="repositories" /><span>{project.name}</span>
                 </button>
                 <For each={state.activeSessions.filter(session => (state.projects?.find(item => item.name === session.project)?.working_dirs[0] ?? session.repository) === repository)}>{session =>
