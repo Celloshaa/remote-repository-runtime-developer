@@ -408,7 +408,6 @@ impl Runtime {
                         json!({"message":"Tool is not available from this provider"}),
                     ));
                 }
-                let child = &provider.child;
                 let provider_arguments = provider_call_arguments(
                     server_name,
                     actual,
@@ -420,26 +419,32 @@ impl Runtime {
                     .with_arguments(provider_arguments);
                 tokio::select! {
                     _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
-                    result = child.peer.call_tool(request) => {
-                        result.map_err(|error| {
-                            if let ServiceError::McpError(mcp) = &error
-                                && child_mcp_error_is_invalid_params(mcp)
-                            {
-                                return ExecutionFailure::Tool {
-                                    code: crate::contract::ToolErrorContentCode::InvalidConfig,
-                                    message: mcp.message.to_string(),
-                                    details: mcp
-                                        .data
-                                        .as_ref()
-                                        .and_then(|value| value.as_object().cloned()),
-                                };
+                    result = provider.child.peer.call_tool(request) => {
+                        match result {
+                            Ok(result) => Ok(result),
+                            Err(error) => {
+                                if matches!(&error, ServiceError::TransportClosed) {
+                                    self.invalidate_provider_if_current(server_name, &provider).await;
+                                }
+                                if let ServiceError::McpError(mcp) = &error
+                                    && child_mcp_error_is_invalid_params(mcp)
+                                {
+                                    return Err(ExecutionFailure::Tool {
+                                        code: crate::contract::ToolErrorContentCode::InvalidConfig,
+                                        message: mcp.message.to_string(),
+                                        details: mcp
+                                            .data
+                                            .as_ref()
+                                            .and_then(|value| value.as_object().cloned()),
+                                    });
+                                }
+                                let error = anyhow::Error::new(error);
+                                let error = if self.providers.get(server_name).is_some_and(|provider| provider.config.url.is_some()) {
+                                    crate::network::classify_mcp_error(&self.config_dir, error)
+                                } else { error };
+                                Err(ExecutionFailure::Internal(error.context(format!("{server_name} tools/call failed"))))
                             }
-                            let error = anyhow::Error::new(error);
-                            let error = if self.providers.get(server_name).is_some_and(|provider| provider.config.url.is_some()) {
-                                crate::network::classify_mcp_error(&self.config_dir, error)
-                            } else { error };
-                            ExecutionFailure::Internal(error.context(format!("{server_name} tools/call failed")))
-                        })
+                        }
                     }
                 }
             }
@@ -452,6 +457,20 @@ impl Runtime {
             if let ProviderState::Ready(ready) = &*state {
                 ready.child.close().await;
             }
+            *state = ProviderState::NotStarted;
+        }
+    }
+
+    async fn invalidate_provider_if_current(
+        &self,
+        name: &str,
+        current: &Arc<ProviderReady>,
+    ) {
+        let Some(provider) = self.providers.get(name) else {
+            return;
+        };
+        let mut state = provider.state.lock().await;
+        if matches!(&*state, ProviderState::Ready(ready) if Arc::ptr_eq(ready, current)) {
             *state = ProviderState::NotStarted;
         }
     }

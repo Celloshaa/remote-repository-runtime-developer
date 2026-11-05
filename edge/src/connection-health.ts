@@ -218,7 +218,7 @@ export function deriveConnectionHealth(input: ConnectionProjectionInput): Connec
   }
 
   const summary: Record<ConnectionState, string> = {
-    online: 'Developer is online and the end-to-end MCP path is healthy.',
+    online: 'MCP healthy',
     connecting: 'Developer is connecting remote access.',
     reconnecting: 'Developer is reconnecting remote access; provider-native retry remains in control.',
     degraded: 'Remote access is available but one or more connection layers are degraded.',
