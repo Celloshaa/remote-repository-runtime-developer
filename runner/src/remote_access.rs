@@ -250,6 +250,20 @@ pub(crate) fn remote_configured(config_dir: &Path) -> bool {
         && config_dir.join(TUNNEL_SECRET_FILE).is_file()
 }
 
+#[cfg(windows)]
+pub(crate) fn active_api_credential(config_dir: &Path) -> Result<String> {
+    let path = config_dir.join(CLOUDFLARE_SECRET_FILE);
+    let protected = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let token = String::from_utf8(unprotect_secret(&protected)?)
+        .context("Cloudflare API credential is not valid UTF-8")?
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        bail!("Cloudflare API credential is empty");
+    }
+    Ok(token)
+}
+
 fn same_remote(left: &RemoteInstall, right: &RemoteInstall) -> bool {
     left.account_id == right.account_id
         && left.zone_id == right.zone_id

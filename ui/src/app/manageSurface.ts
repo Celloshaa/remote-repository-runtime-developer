@@ -25,7 +25,7 @@ export function resolveManageSurface(input: ManageSurfaceInput): ManageSurface {
   if (!input.selectedRunner)
     return input.desktop ? 'setup-recovery' : 'runner-unavailable';
 
-  if (input.onboardingError) return 'setup-recovery';
+  if (input.onboardingError && input.onboarding === null) return 'setup-recovery';
 
   if (input.onboarding === null) return 'setup-loading';
 

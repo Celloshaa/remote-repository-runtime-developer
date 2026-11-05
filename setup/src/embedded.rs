@@ -37,6 +37,21 @@ pub fn asset_hash(path: &str, base64_bytes: &str) -> String {
     hex(hasher.finalize().as_slice())[..32].to_string()
 }
 
+pub fn online_surface_digest() -> String {
+    let mut hasher = Sha256::new();
+    hasher.update((WORKER_MODULE.len() as u64).to_le_bytes());
+    hasher.update(WORKER_MODULE.as_bytes());
+    hasher.update((EDGE_JSON.len() as u64).to_le_bytes());
+    hasher.update(EDGE_JSON.as_bytes());
+    for asset in ASSETS {
+        hasher.update((asset.path.len() as u64).to_le_bytes());
+        hasher.update(asset.path.as_bytes());
+        hasher.update((asset.bytes.len() as u64).to_le_bytes());
+        hasher.update(asset.bytes);
+    }
+    hex(hasher.finalize().as_slice())
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

@@ -88,6 +88,7 @@ public sealed partial class MainWindow : Window
             {
                 await new AgentBootstrapper(_configuration, _agent).EnsureReadyAsync();
                 DesktopDiagnostics.Mark("agent-ready-after-webview");
+                _ = ReconcileRemoteReleaseAsync();
             }
             catch (Exception error)
             {
@@ -106,6 +107,24 @@ public sealed partial class MainWindow : Window
         catch (Exception error)
         {
             ShowShellError(error);
+        }
+    }
+
+    private async Task ReconcileRemoteReleaseAsync()
+    {
+        try
+        {
+            var response = await _agent.SendAsync("reconcile_remote_release");
+            var message = response.TryGetProperty("message", out var text)
+                ? text.GetString() ?? "Online release reconciliation completed."
+                : "Online release reconciliation completed.";
+            DesktopDiagnostics.Mark($"remote-release-reconcile:{message}");
+        }
+        catch (Exception error)
+        {
+            // Local Desktop remains functional even if Cloudflare is temporarily unavailable.
+            // The next launch retries against the Worker-owned online release digest.
+            DesktopDiagnostics.Recoverable("remote-release-reconcile", error);
         }
     }
 

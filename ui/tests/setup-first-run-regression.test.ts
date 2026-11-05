@@ -75,7 +75,8 @@ test('local control, stale health, another Runner and every missing public layer
     assert.equal(modelConnectivityReady(health, 'desktop'), false, key);
   }
   assert.equal(resolveManageSurface({ ...input, onboarding: { completed: false }, connectionHealth: publicHealth() }), 'setup-wizard');
-  assert.equal(resolveManageSurface({ ...input, connectionHealth: publicHealth(), onboardingError: 'Agent unavailable' }), 'setup-recovery');
+  assert.equal(resolveManageSurface({ ...input, onboarding: null, connectionHealth: publicHealth(), onboardingError: 'Agent unavailable' }), 'setup-recovery');
+  assert.equal(resolveManageSurface({ ...input, connectionHealth: publicHealth(), onboardingError: 'Last mutation was rejected' }), 'product');
   assert.equal(resolveManageSurface({ ...input, connectionHealth: publicHealth() }), 'product');
 });
 

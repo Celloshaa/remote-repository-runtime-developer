@@ -19,6 +19,7 @@ use crate::plan::{Plan, exact_https_origin, valid_slug};
 const MAIN_MODULE: &str = "worker.mjs";
 const RUNNERS_BINDING: &str = "RUNNERS";
 const DEVELOPER_COLAB_BUNDLE_BINDING: &str = "DEVELOPER_COLAB_BUNDLE";
+const DEVELOPER_RELEASE_DIGEST_BINDING: &str = "DEVELOPER_RELEASE_DIGEST";
 
 /// `POST …/assets-upload-session` (EVIDENCE `CF-ASSET-UPLOAD`).
 #[derive(Deserialize)]
@@ -194,6 +195,25 @@ pub async fn guard_release(api: &Cloudflare, account_id: &str, plan: &Plan) -> R
         );
     }
     Ok(true)
+}
+
+pub async fn release_current(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<bool> {
+    let settings: Option<WorkerSettings> = api
+        .get_optional(
+            &format!(
+                "/accounts/{account_id}/workers/scripts/{}/settings",
+                plan.worker_script
+            ),
+            "Worker release discovery",
+        )
+        .await?;
+    let Some(settings) = settings else {
+        return Ok(false);
+    };
+    Ok(
+        optional_text_binding(&settings, DEVELOPER_RELEASE_DIGEST_BINDING)?
+            .is_some_and(|digest| digest == embedded::online_surface_digest()),
+    )
 }
 
 /// Cloudflare's official direct-assets sequence: submit the manifest, upload only the
@@ -404,6 +424,10 @@ fn bindings(
         text("PUBLIC_ORIGIN", &plan.public_origin),
         text("CLOUDFLARE_ACCOUNT_ID", account_id),
         text("WORKER_SCRIPT", &plan.worker_script),
+        text(
+            DEVELOPER_RELEASE_DIGEST_BINDING,
+            &embedded::online_surface_digest(),
+        ),
         json!({ "type": "secret_text", "name": "CLOUDFLARE_API_TOKEN", "text": cloudflare_token }),
         text(
             RUNNERS_BINDING,
@@ -686,6 +710,10 @@ mod tests {
         let binding = |name: &str| bindings.iter().find(|entry| entry["name"] == name).unwrap();
         assert_eq!(binding("CLOUDFLARE_ACCOUNT_ID")["text"], "account");
         assert_eq!(binding("WORKER_SCRIPT")["text"], "repository-runtime-edge");
+        assert_eq!(
+            binding(DEVELOPER_RELEASE_DIGEST_BINDING)["text"],
+            embedded::online_surface_digest()
+        );
         assert_eq!(binding("CLOUDFLARE_API_TOKEN")["type"], "secret_text");
         assert_eq!(
             binding("CLOUDFLARE_API_TOKEN")["text"],

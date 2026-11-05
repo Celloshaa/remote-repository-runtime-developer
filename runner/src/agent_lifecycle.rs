@@ -36,6 +36,7 @@ enum ControlAction {
     ConnectionHealth,
     CloudflareProfiles,
     CloudflareProfileActivate,
+    ReconcileRemoteRelease,
     RemoteAccessApply,
 }
 
@@ -53,6 +54,7 @@ impl ControlAction {
             Self::ConnectionHealth => "connection_health",
             Self::CloudflareProfiles => "cloudflare_profiles",
             Self::CloudflareProfileActivate => "cloudflare_profile_activate",
+            Self::ReconcileRemoteRelease => "reconcile_remote_release",
             Self::RemoteAccessApply => "remote_access_apply",
         }
     }
@@ -140,7 +142,7 @@ mod windows {
 
     use std::ffi::{OsStr, c_void};
     use std::fs;
-    use std::io::{self, Read as _};
+    use std::io::{self, Read as _, Write as _};
     use std::os::windows::ffi::OsStrExt;
     use std::process::{Command as StdCommand, Stdio};
     use std::ptr;
@@ -661,6 +663,96 @@ mod windows {
         }
     }
 
+    async fn reconcile_remote_release(
+        runner: &Arc<Runner>,
+        tunnel: &Arc<Mutex<TunnelManager>>,
+        service_mode: bool,
+    ) -> Result<ControlResponse> {
+        let action = ControlAction::ReconcileRemoteRelease;
+        if !crate::remote_access::remote_configured(&runner.config_dir) {
+            return Ok(ControlResponse {
+                ok: true,
+                action: action.name().into(),
+                message: "No configured online Developer surface requires reconciliation.".into(),
+                status: Some(snapshot(runner, tunnel, service_mode)),
+                ..Default::default()
+            });
+        }
+
+        let setup = crate::resource_resolver::Resolver::new(&runner.config_dir)
+            .startup("core.setup")
+            .context("cannot resolve the verified Developer setup provider")?;
+        let api_token = crate::remote_access::active_api_credential(&runner.config_dir)?;
+        let request = serde_json::to_vec(&serde_json::json!({
+            "action": "reconcile",
+            "api_token": api_token,
+        }))?;
+        let config_dir = runner.config_dir.clone();
+        let output = tokio::task::spawn_blocking(move || -> Result<std::process::Output> {
+            let mut child = StdCommand::new(&setup.path)
+                .arg("desktop-onboarding")
+                .arg("--config-dir")
+                .arg(&config_dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| {
+                    format!(
+                        "cannot start verified Developer setup provider {}",
+                        setup.path.display()
+                    )
+                })?;
+            child
+                .stdin
+                .take()
+                .context("Developer setup provider stdin is unavailable")?
+                .write_all(&request)
+                .context("cannot send release reconciliation request")?;
+            child
+                .wait_with_output()
+                .context("cannot wait for release reconciliation")
+        })
+        .await
+        .context("release reconciliation worker failed")??;
+
+        if !output.status.success() {
+            return Ok(ControlResponse {
+                ok: false,
+                action: action.name().into(),
+                message: format!(
+                    "Online Developer release reconciliation failed in the verified setup provider ({}).",
+                    output.status
+                ),
+                status: Some(snapshot(runner, tunnel, service_mode)),
+                ..Default::default()
+            });
+        }
+
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .context("Developer setup provider returned invalid reconciliation JSON")?;
+        if response.get("kind").and_then(serde_json::Value::as_str) != Some("reconciled") {
+            bail!("Developer setup provider returned an unexpected reconciliation response");
+        }
+        let changed = response
+            .get("changed")
+            .and_then(serde_json::Value::as_bool)
+            .context("Developer reconciliation response is missing changed")?;
+
+        Ok(ControlResponse {
+            ok: true,
+            action: action.name().into(),
+            message: if changed {
+                "Online Developer UI and Worker were reconciled to the installed Desktop release."
+                    .into()
+            } else {
+                "Online Developer UI already matches the installed Desktop release.".into()
+            },
+            status: Some(snapshot(runner, tunnel, service_mode)),
+            ..Default::default()
+        })
+    }
+
     async fn handle_control_connection(
         mut stream: NamedPipeServer,
         expected_token: String,
@@ -838,6 +930,9 @@ mod windows {
                             ..Default::default()
                         },
                     }
+                }
+                ControlAction::ReconcileRemoteRelease => {
+                    reconcile_remote_release(&runner, &tunnel, service_mode).await?
                 }
                 ControlAction::RemoteAccessApply => {
                     let Some(remote) = request.remote else {
@@ -1148,6 +1243,10 @@ mod tests {
             (
                 ControlAction::CloudflareProfileActivate,
                 "\"cloudflare_profile_activate\"",
+            ),
+            (
+                ControlAction::ReconcileRemoteRelease,
+                "\"reconcile_remote_release\"",
             ),
             (ControlAction::RemoteAccessApply, "\"remote_access_apply\""),
         ] {

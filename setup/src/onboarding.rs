@@ -70,6 +70,9 @@ enum Request {
     Accounts {
         api_token: String,
     },
+    Reconcile {
+        api_token: String,
+    },
     Discover {
         credentials: Credentials,
     },
@@ -136,6 +139,11 @@ enum Response {
     },
     Accounts {
         accounts: Vec<AccountSummary>,
+        current: CurrentRemote,
+    },
+    Reconciled {
+        changed: bool,
+        release_digest: String,
         current: CurrentRemote,
     },
     Discover {
@@ -242,6 +250,90 @@ fn current_remote(identity: &InstanceIdentity) -> CurrentRemote {
         worker_script: identity.worker_script.clone(),
         tunnel_name: identity.tunnel_name.clone(),
     }
+}
+
+fn configured_plan(identity: &InstanceIdentity) -> Result<(String, String, Plan, String)> {
+    let account_id = exact_provider_id(
+        identity
+            .account_id
+            .as_deref()
+            .context("Developer remote access has no Cloudflare account")?,
+        "Cloudflare Account ID",
+    )?;
+    let zone_id = exact_provider_id(
+        identity
+            .zone_id
+            .as_deref()
+            .context("Developer remote access has no Cloudflare zone")?,
+        "Cloudflare Zone ID",
+    )?;
+    let zone_name = identity
+        .zone_name
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .context("Developer remote access has no Cloudflare zone name")?
+        .to_string();
+    let zone = Zone {
+        id: zone_id.clone(),
+        name: zone_name.clone(),
+    };
+    let public_origin = origin_in_zone(
+        identity
+            .public_origin
+            .as_deref()
+            .context("Developer remote access has no public origin")?,
+        &zone_name,
+        "Public origin",
+    )?;
+    let runner_origin = origin_in_zone(
+        identity
+            .runner_origin
+            .as_deref()
+            .context("Developer remote access has no Runner origin")?,
+        &zone_name,
+        "Runner origin",
+    )?;
+    if public_origin == runner_origin {
+        bail!("Public origin and Runner origin must be different hostnames");
+    }
+    let worker_script = safe_provider_name(
+        identity
+            .worker_script
+            .as_deref()
+            .context("Developer remote access has no Worker script")?,
+        "Worker script name",
+    )?;
+    let tunnel_name = safe_provider_name(
+        identity
+            .tunnel_name
+            .as_deref()
+            .context("Developer remote access has no Tunnel name")?,
+        "Tunnel name",
+    )?;
+    let tunnel_id = exact_tunnel_id(
+        identity
+            .tunnel_id
+            .as_deref()
+            .context("Developer remote access has no Tunnel ID")?,
+    )?;
+    Ok((
+        account_id,
+        zone_id,
+        Plan {
+            instance: identity
+                .instance
+                .clone()
+                .unwrap_or_else(|| identity.slug.clone()),
+            zone,
+            slug: identity.slug.clone(),
+            public_origin,
+            worker_script,
+            runner_origin,
+            tunnel_name,
+            listen: identity.listen.clone(),
+        },
+        tunnel_id,
+    ))
 }
 
 fn origin_in_zone(origin: &str, zone: &str, label: &str) -> Result<String> {
@@ -444,6 +536,32 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
                 .collect();
             Ok(Response::Accounts {
                 accounts,
+                current: current_remote(&identity),
+            })
+        }
+        Request::Reconcile { api_token } => {
+            crate::embedded::require_edge_packaged()?;
+            let token = exact_token(&api_token)?;
+            let (account_id, zone_id, plan, tunnel_id) = configured_plan(&identity)?;
+            let api = Cloudflare::new(token.clone())?;
+            cloudflare::verify_token(&api, &account_id).await?;
+            let zones = cloudflare::active_zones(&api, &account_id).await?;
+            let zone = selected_zone(&zones, &zone_id)?;
+            if zone.name != plan.zone.name {
+                bail!("configured Cloudflare zone no longer matches the active zone name");
+            }
+            crate::worker::guard_release(&api, &account_id, &plan).await?;
+            let changed = if crate::worker::release_current(&api, &account_id, &plan).await? {
+                false
+            } else {
+                let access = crate::access::ensure(&api, &account_id, &plan).await?;
+                crate::worker::ensure(&api, &account_id, &token, &plan, &access, &tunnel_id)
+                    .await?;
+                true
+            };
+            Ok(Response::Reconciled {
+                changed,
+                release_digest: crate::embedded::online_surface_digest(),
                 current: current_remote(&identity),
             })
         }

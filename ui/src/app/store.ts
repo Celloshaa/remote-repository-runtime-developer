@@ -1003,7 +1003,8 @@ export function createAppStore() {
       if (runner !== state.selectedRunner) return false;
       setState({
         onboardingConnection: state.onboarding ? 'ready' : 'idle',
-        onboardingError: cause instanceof Error ? cause.message : 'Onboarding update failed.',
+        onboardingError: null,
+        error: cause instanceof Error ? cause.message : 'Onboarding update failed.',
       });
       return false;
     }

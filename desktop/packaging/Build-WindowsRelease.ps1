@@ -24,6 +24,8 @@ if(-not $BuildRoot) {
   $BuildRoot=if(Test-Path -LiteralPath "D:\") {"D:\DeveloperBuild"} else {Join-Path $env:LOCALAPPDATA "DeveloperBuild"}
 }
 $BuildRoot=[IO.Path]::GetFullPath($BuildRoot)
+# xtask dependency packagers use this authority for their deterministic caches.
+$env:DEVELOPER_BUILD_ROOT=$BuildRoot
 $Work=Join-Path $BuildRoot ("windows-release/"+$SourceSnapshotName)
 $MsbuildRoot=Join-Path $BuildRoot ("windows-release-msbuild/"+$SourceSnapshotName)
 
