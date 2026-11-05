@@ -1311,6 +1311,8 @@
     "failureClassifications": {
       "expected_self_disconnect": "the accepted Developer-supervised lifecycle transition is still running; reconnect and reconcile that exact Windows product operation instead of treating request loss as terminal failure",
       "managed_execution_interrupted": "the durable helper ownership disappeared without a verified terminal result; reconcile the current job state and do not infer a successful or source/build failure",
+      "managed_execution_cancelled": "the owner explicitly cancelled this durable managed command",
+      "managed_execution_timed_out": "the durable managed command exceeded its caller-selected timeout",
       "native_tool_failure": "an inner tool failed at its local boundary; preserve successful sibling work and fix only that boundary",
       "source_build_failure": "the durable managed command itself reached a terminal failed result/nonzero exit; this is command/source/build evidence rather than transport or lifecycle loss",
       "transport_down": "the Edge cannot reach the selected Runner after its single allowed downstream attempt; preserve completed work and diagnose/reconcile transport or lifecycle before rerunning expensive stages"
@@ -1580,7 +1582,7 @@
         "readOnlyHint": false
       },
       "description": "Controller for independent long-running shell executions. Use run for build, broad validation/test, package, install/download, compiler/linker, or any command with uncertain duration. Each run starts once, returns immediately with a durable job plus operation_ref, and continues independently of the request. Tasks-capable MCP clients should use the returned Task handle and subscriptions/listen notifications. Non-Tasks callers whose current workflow depends on completion must keep observing the same exact job_id with status/output until terminal state; silence is never completion and an unobserved job must not be restarted as a duplicate job. Use stop only for explicit cancellation. status returns newest-first durable jobs in bounded pages for repository restart/recovery. output returns bounded log windows with next_offset continuation.",
-      "executionSemantics": "Runner-owned leased inner tool. run always allocates a new per-execution durable job directory and exact job_id; there is no repository-global execution slot, scheduler, queue, semaphore or duplicate-run gate. Jobs may overlap each other and ordinary foreground tools. Callers must serialize jobs they know contend on the same exclusive build/cache lock; Developer does not infer command-level resource conflicts. Each job owns state.json, result.json, cancel and host.log; host.log is the exact long-output authority for that job. timeout_secs on run is optional and only an explicitly supplied value creates a job deadline. run returns operation_ref=job:<job_id> for non-Tasks fallback and is projected to a standard MCP Task for Tasks-capable clients. status reconciles durable jobs, orders them newest-first and returns a bounded page: default limit 10, caller-selectable offset/limit, maximum 50 jobs per response. output reads exact host.log bytes incrementally; omission of max_bytes uses a 16384-byte response window and explicit max_bytes is capped at 65536 bytes, while next_offset preserves complete on-demand retrieval. stop targets exactly one job_id and requests cancellation without polling behind an invented stop deadline. Same-VM Runner restart rediscovers all per-job directories. No model-facing wait action, queue, retry/replay framework, cross-VM registry or compatibility slot exists.",
+      "executionSemantics": "Runner-owned leased inner tool. run allocates a per-execution durable job directory and exact job_id. A caller-supplied idempotency_key binds identical command, captured target, deadline and compute parameters to that durable job under its existing per-job lock; retries return the same running or terminal job, and different parameters with the same key are rejected. Omission starts an independent job. There is no repository-global execution slot, scheduler, queue or semaphore. Jobs may overlap each other and ordinary foreground tools. Callers must serialize jobs they know contend on the same exclusive build/cache lock; Developer does not infer command-level resource conflicts. Each job owns state.json, result.json, cancel and host.log; host.log is the exact long-output authority for that job. timeout_secs on run is optional and only an explicitly supplied value creates a job deadline. run returns operation_ref=job:<job_id> for non-Tasks fallback and is projected to a standard MCP Task for Tasks-capable clients. status reconciles durable jobs, orders them newest-first and returns a bounded page: default limit 10, caller-selectable offset/limit, maximum 50 jobs per response. output reads exact host.log bytes incrementally; omission of max_bytes uses a 16384-byte response window and explicit max_bytes is capped at 65536 bytes, while next_offset preserves complete on-demand retrieval. stop targets exactly one job_id and requests cancellation without polling behind an invented stop deadline. Same-VM Runner restart rediscovers all per-job directories. No model-facing wait action, queue, retry/replay framework, cross-VM registry or compatibility slot exists.",
       "inputSchema": {
         "oneOf": [
           {
@@ -1597,6 +1599,11 @@
                 "description": "Optional explicit job deadline. Omit for no job deadline.",
                 "minimum": 1,
                 "type": "integer"
+              },
+              "idempotency_key": {
+                "description": "Stable caller identity for a required operation. Retrying the same key and command parameters resumes its durable job, including after restart; different parameters with the same key are rejected. Omit to start an independent job.",
+                "minLength": 1,
+                "type": "string"
               }
             },
             "required": [
@@ -1713,6 +1720,8 @@
                         "running",
                         "completed",
                         "failed",
+                        "cancelled",
+                        "timed_out",
                         "interrupted",
                         "unknown"
                       ],
@@ -1781,6 +1790,8 @@
                       "running",
                       "completed",
                       "failed",
+                      "cancelled",
+                      "timed_out",
                       "interrupted",
                       "unknown"
                     ],
@@ -1826,6 +1837,8 @@
                 "enum": [
                   "managed_execution_success",
                   "source_build_failure",
+                  "managed_execution_cancelled",
+                  "managed_execution_timed_out",
                   "managed_execution_interrupted",
                   "managed_execution_unknown"
                 ],
@@ -1861,6 +1874,8 @@
                       "running",
                       "completed",
                       "failed",
+                      "cancelled",
+                      "timed_out",
                       "interrupted",
                       "unknown"
                     ],

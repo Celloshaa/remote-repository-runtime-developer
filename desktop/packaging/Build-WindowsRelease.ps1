@@ -516,6 +516,9 @@ test "$pty_version" = "$3"
 lock_sha=$(sha256sum "$terminal_root/package-lock.json" | awk '{print $1}')
 test "$lock_sha" = "$4"
 '@
+  # PowerShell here-strings are CRLF on Windows; /bin/sh receives those bytes verbatim through wsl.exe -c.
+  # Normalize to Unix newlines before crossing the WSL boundary so `set -eu` is parsed exactly as intended.
+  $script=$script.Replace("`r`n","`n").Replace("`r","")
   # Bridge existing build proxy variables into WSL without placing their values on the command line.
   $previousWslenv=[Environment]::GetEnvironmentVariable("WSLENV","Process")
   $proxyBridge=@()

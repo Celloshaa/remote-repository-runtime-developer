@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 2323c33765beae26bf9cea895bb73268211600b452f6c29b2b1a20c98704533e
+// sha256: ac6acaea86ba18b4a538365f7eff24208adeec6a1e5dac76408ebd3ab86afebe
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "2323c33765beae26bf9cea895bb73268211600b452f6c29b2b1a20c98704533e";
+export const CONTRACT_SHA256 = "ac6acaea86ba18b4a538365f7eff24208adeec6a1e5dac76408ebd3ab86afebe";
 export const RELEASE_VERSION = "7.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
@@ -5475,6 +5475,7 @@ export type ManageExecutionInputRunAction = "run";
 export interface ManageExecutionInputRun {
   "action": ManageExecutionInputRunAction;
   "command": string;
+  "idempotency_key"?: string;
   "timeout_secs"?: number;
 }
 
@@ -5508,7 +5509,7 @@ export type ManageExecutionInput =
   | ManageExecutionInputOutput
   | ManageExecutionInputStop;
 
-export type ManageExecutionOutputJobsJobsItemState = "running" | "completed" | "failed" | "interrupted" | "unknown";
+export type ManageExecutionOutputJobsJobsItemState = "running" | "completed" | "failed" | "cancelled" | "timed_out" | "interrupted" | "unknown";
 
 export interface ManageExecutionOutputJobsJobsItem {
   "command": string;
@@ -5529,7 +5530,7 @@ export interface ManageExecutionOutputJobs {
   "state": ManageExecutionOutputJobsState;
 }
 
-export type ManageExecutionOutputRunningJobState = "running" | "completed" | "failed" | "interrupted" | "unknown";
+export type ManageExecutionOutputRunningJobState = "running" | "completed" | "failed" | "cancelled" | "timed_out" | "interrupted" | "unknown";
 
 export interface ManageExecutionOutputRunningJob {
   "command": string;
@@ -5551,9 +5552,9 @@ export interface ManageExecutionOutputRunning {
   "state": ManageExecutionOutputRunningState;
 }
 
-export type ManageExecutionOutputCompleteClassification = "managed_execution_success" | "source_build_failure" | "managed_execution_interrupted" | "managed_execution_unknown";
+export type ManageExecutionOutputCompleteClassification = "managed_execution_success" | "source_build_failure" | "managed_execution_cancelled" | "managed_execution_timed_out" | "managed_execution_interrupted" | "managed_execution_unknown";
 
-export type ManageExecutionOutputCompleteJobState = "running" | "completed" | "failed" | "interrupted" | "unknown";
+export type ManageExecutionOutputCompleteJobState = "running" | "completed" | "failed" | "cancelled" | "timed_out" | "interrupted" | "unknown";
 
 export interface ManageExecutionOutputCompleteJob {
   "command": string;

@@ -2288,7 +2288,7 @@ select {
 
 /* Connection is supporting context in the navigation, never a competing status bar. */
 .rr-app { padding-bottom: 0; }
-.rr-nav { padding-bottom: 76px; }
+.rr-nav { padding-bottom: calc(var(--rr-operational-status-height, 0px) + 12px); }
 .rr-operational-status { position: fixed; inset-inline-start: 0; bottom: 0; width: var(--rr-nav-width); z-index: 24; border-top: 1px solid var(--rr-border); background: var(--rr-surface); }
 .rr-app[data-product='true'] .rr-operational-status { inset-inline-start: 0; }
 .rr-operational-status__button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 62px; padding: 10px 22px; border: 0; background: transparent; color: var(--rr-text); text-align: start; cursor: pointer; }
@@ -2299,7 +2299,7 @@ select {
 .rr-operational-status__button[data-tone='warn'] strong::before { background: var(--rr-danger); }
 .rr-operational-status__button:hover { background: var(--rr-surface-hover); }
 @media (max-width: 900px) {
-  .rr-app { padding-bottom: 44px; }
+  .rr-app { padding-bottom: var(--rr-operational-status-height, 0px); }
   .rr-operational-status { width: 100%; }
   .rr-operational-status__button { min-height: 44px; flex-direction: row; align-items: center; gap: 16px; padding: 8px 16px; }
 }
@@ -2437,7 +2437,7 @@ select {
   --rr-content-width: 1080px;
   font-size: 12.5px;
 }
-.rr-app[data-desktop='true'] .rr-nav { gap: 9px; padding: 9px 8px 66px; }
+.rr-app[data-desktop='true'] .rr-nav { gap: 9px; padding: 9px 8px calc(var(--rr-operational-status-height, 0px) + 9px); }
 .rr-app[data-desktop='true'] .rr-nav__brand { min-height: 40px; gap: 9px; padding: 2px 8px 9px; }
 .rr-app[data-desktop='true'] .rr-nav__mark { width: 27px; height: 27px; border-radius: 7px; font-size: 14px; }
 .rr-app[data-desktop='true'] .rr-nav__brand strong { font-size: 14px; }

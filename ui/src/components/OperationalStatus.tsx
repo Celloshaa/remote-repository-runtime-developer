@@ -1,4 +1,4 @@
-import { createSignal, Show } from 'solid-js';
+import { createSignal, onCleanup, onMount, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../app/store';
 import { operationalHealth } from '../api/connection';
@@ -7,7 +7,21 @@ import { Button } from '../design/primitives/Button';
 
 export function OperationalStatus(props: { store: AppStore; inert?: boolean }): JSX.Element {
   const state = props.store.state;
+  let footer: HTMLElement | undefined;
   let trigger: HTMLButtonElement | undefined;
+  onMount(() => {
+    const statusFooter = footer;
+    const app = statusFooter?.closest<HTMLElement>('.rr-app');
+    if (!app || !statusFooter) return;
+    const measure = (): void => app.style.setProperty('--rr-operational-status-height', `${statusFooter.getBoundingClientRect().height}px`);
+    const observer = new ResizeObserver(measure);
+    measure();
+    observer.observe(statusFooter);
+    onCleanup(() => {
+      observer.disconnect();
+      app.style.removeProperty('--rr-operational-status-height');
+    });
+  });
   const close = (): void => { setOpen(false); queueMicrotask(() => trigger?.focus()); };
   const [open, setOpen] = createSignal(false);
   const remoteConfigured = () => Boolean(state.onboarding?.requirements.remote_configured ?? state.connectionHealth?.remote_configured);
@@ -17,7 +31,7 @@ export function OperationalStatus(props: { store: AppStore; inert?: boolean }): 
       ? { label: 'Needs setup/attention', tone: 'warn' as const, detail: 'Finish the remaining setup stages and verify the public model connection.' }
       : operationalHealth(state.connectionHealth, state.connectionHealthError,
         state.connectionHealthConnection === 'loading', state.networkTest);
-  return <footer class="rr-operational-status" inert={props.inert}>
+  return <footer ref={footer} class="rr-operational-status" inert={props.inert}>
     <button ref={trigger} type="button" class="rr-operational-status__button" data-tone={status().tone}
       onClick={() => setOpen(true)}>
       <strong aria-live="polite">{status().label}</strong>

@@ -7,6 +7,7 @@ import type { ContentBlock, ToolFailure, ToolOutcome } from '../api/mcp';
 import { readRunners } from '../api/runners';
 import type { BrowserRunner } from '../api/runners';
 import { managedPath } from './environment';
+import { desktopAvailable } from './desktop';
 import { modelConnectivityReady } from './manageSurface';
 import { handoffWorkspace, SourceUnavailable, type HandoffResult } from '../features/workspace/handoff';
 import { readConnectionHealth, type ConnectionHealthSnapshot } from '../api/connection';
@@ -209,6 +210,7 @@ export function createAppStore() {
 
   function navigate(view: string, repository = state.workspacePath, push = true, context: Record<string, string> = {}): void {
     const previousView = state.view;
+    const previousRepository = state.workspacePath;
     const scoped = ['overview', 'plan', 'activity', 'executions', 'repository-settings'].includes(view);
     // Repository selection is persistent UI context, not a runtime-open ceremony.
     // Callers may pass explicit null only when the context truly must be cleared.
@@ -230,6 +232,7 @@ export function createAppStore() {
     }
     // Publish URL before mounting a view: its initial exact selection reads this authority.
     setState({ workspacePath: path, view, error: null, notice: null });
+    if ((view !== previousView || path !== previousRepository) && typeof window !== 'undefined') window.scrollTo(0, 0);
     if (scoped && !workspaceProject()) {
       setState({ error: 'This repository is not registered on the selected Runner.' });
       return;
@@ -259,7 +262,7 @@ export function createAppStore() {
       void loadNetworkSettings();
       void loadComponents();
     }
-    if (view === 'help' || view === 'deployment') void getLogs();
+    if (!desktopAvailable() && (view === 'help' || view === 'deployment')) void getLogs();
   }
 
   function restoreNavigation(): void {

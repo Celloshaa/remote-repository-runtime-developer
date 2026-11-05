@@ -1,4 +1,24 @@
-# HANDOFF — D8 side-by-side x64 release complete
+# HANDOFF — Production finalization in progress
+
+Current authority date: 2026-11-05. The current owner's full production-finalization request supersedes the historical turn-sized phases and acceptance claims below. No production-ready or final-acceptance claim is currently made.
+
+The current working branch is `d8-final`; the production-finalization change set follows `a52e1d3707cbd542b9c8c691e01136b4103597a3`. The active checkout remains `D:\Developer\Rebaseline\p3b-v7-no-legacy` only until controlled source relocation completes; the canonical destination is `D:\Developer\Repositories\p3b-v7`. Its origin names the GitHub repository directly. Shrimp remains the sole implementation task-state authority; finalization tasks were appended without deleting unfinished work.
+
+Eight historical Windows source repositories were preserved intact under `D:\Developer\Backups\p3b-v7\production-finalization-20261105`, including dirty files, ignored files, stashes and reflogs. `source-inventory.json` records their original paths, HEADs and dirty state; each was verified after moving. The WSL snapshot `/home/arsha/p4-source-20.5.3.5` and plain release/build copies remain to be consolidated. The unrelated dirty WSL `newOne` repository is outside this task.
+
+Fresh source evidence identifies and repairs missing task lookup after Runner restart, suppressed outer MCP tool-error flags, timeout/cancellation conflation, subscription registration races, and duplicate retry identity. Job state and output remain under the existing host-job authority; MCP Tasks and subscriptions are retained. A real protocol acceptance fixture now passes success, nonzero failure, timeout, cancellation, concurrent jobs, disconnect/resubscribe, Runner restart, idempotent redelivery/conflict handling and exact output pagination. A cross-workspace idempotency collision found by that fixture was repaired by scoping stable job identity to the existing workspace authority. No second job database or replay worker was added.
+
+Fresh installed D8 evidence verified authenticated GitHub private-repository access and an authenticated Cloudflare read of the healthy D8 Tunnel. Credentials were neither printed nor modified. Actual Desktop inspection found an invalid Edge-log request on Help, retained page scroll, and footer interception of navigation at smaller desktop sizes. Source corrections pass focused navigation tests. These source fixes are not yet installed or deployed.
+
+The broad Runner checkpoint passed 243 tests and exposed an invalid WSL test probe; the corrected strict numeric-PID probe passed with the real `DeveloperWSL` distribution. The Windows release WSL shell boundary was also repaired to normalize CRLF before `/bin/sh -c`, with an explicit release-preparation regression gate and a real `DeveloperWSL` shell probe. The integrated `cargo xtask check`, focused release-preparation gate and real-protocol managed-execution acceptance pass. Remaining production work is controlled source relocation, package/sign/install, Online deployment/parity, MCP Inspector, rendered Playwright acceptance and third-party MCP lifecycle verification.
+
+The source relocation must preserve completed job results: workspace job directories use stable identity, but `state.json.repository` still binds the former physical root. Registration changes alone do not migrate that binding. Preserve complete runtime/job snapshots, quiesce relevant work, and verify result/log bytes and historical lookup across the controlled relocation. Do not silently discard the job history or leave a permanent path alias.
+
+## Historical handoff — evidence only
+
+The following prior release narrative is retained for provenance. Its branch paths, task counts, phase restrictions and acceptance conclusions are historical and do not override the current request or the current state above.
+
+### Former D8 side-by-side x64 release record
 
 Date: 2026-11-04
 Project: `p3b-v7`

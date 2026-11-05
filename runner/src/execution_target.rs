@@ -1047,21 +1047,19 @@ mod tests {
         let output = child.wait_with_output().await.unwrap();
         assert!(!output.status.success());
 
-        let probe = run_wsl_output(
-            &distribution,
-            [
-                "/bin/sh",
-                "-c",
-                r#"test ! -d "/proc/$1""#,
-                "developer-process-probe",
-                &pid.to_string(),
-            ],
-        )
-        .await
-        .unwrap();
+        // Pass the validated numeric PID in the script: WSL's Windows argv
+        // translation does not preserve this probe's sh positional arguments.
+        let probe_script = format!(
+            "if test -d /proc/{pid}; then cat /proc/{pid}/stat; ps -o pid,ppid,pgid,sid,stat,args -p {pid}; exit 1; fi"
+        );
+        let probe = run_wsl_output(&distribution, ["/bin/sh", "-c", &probe_script])
+            .await
+            .unwrap();
         assert!(
             probe.status.success(),
-            "WSL descendant {pid} survived Windows Job Object termination"
+            "WSL descendant {pid} survived Windows Job Object termination; stdout={}; stderr={}",
+            String::from_utf8_lossy(&probe.stdout),
+            String::from_utf8_lossy(&probe.stderr)
         );
 
         fs::remove_dir_all(root).unwrap();

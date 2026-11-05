@@ -175,7 +175,35 @@ impl DeveloperServer {
     ) -> Result<(PathBuf, crate::host_job::Status), rmcp::ErrorData> {
         let operation_ref = self.operation_ref(task_id)?;
         let job_id = operation_ref.strip_prefix("job:").unwrap_or(operation_ref);
-        for repository in self.runner.leases.repositories() {
+        // Leases deliberately disappear on restart. The persisted workspace registry,
+        // rather than lease membership, owns recovery of request-independent jobs.
+        let config = crate::core::runtime_config::RuntimeConfig::load(&self.runner.config_dir)
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(
+                    format!("managed execution workspace lookup failed: {error:#}"),
+                    None,
+                )
+            })?;
+        let repositories = self
+            .runner
+            .leases
+            .repositories()
+            .into_iter()
+            .chain(
+                config
+                    .projects
+                    .values()
+                    .map(|project| &project.repository)
+                    .chain(
+                        config
+                            .ephemeral_workspaces
+                            .values()
+                            .map(|workspace| &workspace.root),
+                    )
+                    .filter_map(|root| std::fs::canonicalize(root).ok()),
+            )
+            .collect::<std::collections::BTreeSet<_>>();
+        for repository in repositories {
             match crate::host_job::status(&self.runner.config_dir, &repository, job_id) {
                 Ok(Some(crate::host_job::Status::Idle)) | Ok(None) => {}
                 Ok(Some(status)) => return Ok((repository, status)),
@@ -325,6 +353,11 @@ impl DeveloperServer {
                 return Ok(());
             };
             let mut changed = active.changed.subscribe();
+            // A watch receiver starts at the sender's current version. Completion
+            // before subscription would otherwise be treated as an unseen future event.
+            if *changed.borrow_and_update() != 0 {
+                return Ok(());
+            }
             changed.changed().await.map_err(|_| {
                 rmcp::ErrorData::internal_error(
                     "deferred task event channel closed unexpectedly",
@@ -342,8 +375,16 @@ impl DeveloperServer {
             &repository,
             &job.job_id,
             job.pid,
-        )
-        .map_err(|error| {
+        );
+        // Close the read/register race even when helper exit removed its OS identity
+        // during observer registration. Durable state wins over notification delivery.
+        if !matches!(
+            self.managed_job(task_id)?.1,
+            crate::host_job::Status::Running { .. }
+        ) {
+            return Ok(());
+        }
+        let events = events.map_err(|error| {
             rmcp::ErrorData::internal_error(
                 format!("managed task event registration failed: {error:#}"),
                 None,
@@ -375,7 +416,7 @@ impl DeveloperServer {
                 TaskPayload::Working,
             )),
             crate::host_job::Status::Complete { job, result }
-                if job.state == "interrupted"
+                if job.state == "cancelled"
                     || result
                         .get("structuredContent")
                         .and_then(serde_json::Value::as_object)
@@ -636,6 +677,34 @@ impl ServerHandler for DeveloperServer {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn managed_task_recovers_after_runner_restart_without_reopening_repository() {
+        let root =
+            std::env::temp_dir().join(format!("developer-task-restart-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        std::fs::write(
+            root.join("install.json"),
+            br#"{"slug":"fixture","lease_owner":"fixture-user","listen":"127.0.0.1:57123"}"#,
+        )
+        .unwrap();
+        let job = crate::host_job::test_running_job(&root, &root).unwrap();
+        let task_id = format!("runner:fixture:job:{}", job.job_id());
+        let restarted = DeveloperServer::new(Arc::new(Runner::load(root.clone()).unwrap()), false);
+        assert!(restarted.runner.leases.repositories().is_empty());
+        let recovered = restarted
+            .detailed_task_by_id(&task_id)
+            .expect("durable task must outlive the lease map");
+        assert_eq!(recovered.status(), TaskStatus::Working);
+        assert!(
+            restarted
+                .detailed_task_by_id("runner:other:job:missing")
+                .is_err()
+        );
+        drop(job);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn modern_call_tool_stamps_only_the_required_complete_discriminator() {
         let legacy: CallToolResult = serde_json::from_value(serde_json::json!({
@@ -743,6 +812,11 @@ mod tests {
         assert_eq!(task.status(), TaskStatus::Completed);
         let encoded = serde_json::to_value(task).unwrap();
         assert_eq!(
+            encoded.pointer("/result/isError"),
+            Some(&serde_json::json!(true)),
+            "command failure must remain visible at the MCP result boundary"
+        );
+        assert_eq!(
             encoded
                 .pointer("/result/structuredContent/classification")
                 .and_then(serde_json::Value::as_str),
@@ -823,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_execution_interruption_is_cancelled_task() {
+    fn managed_execution_interruption_is_visible_failure_not_owner_cancellation() {
         let job = crate::host_job::Job {
             job_id: "job-cancelled".to_string(),
             command: "sleep 30".to_string(),
@@ -844,7 +918,16 @@ mod tests {
             "runner",
         )
         .unwrap();
-        assert_eq!(task.status(), TaskStatus::Cancelled);
+        assert_eq!(task.status(), TaskStatus::Completed);
+        let encoded = serde_json::to_value(task).unwrap();
+        assert_eq!(
+            encoded.pointer("/result/isError"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            encoded.pointer("/result/structuredContent/classification"),
+            Some(&serde_json::json!("managed_execution_interrupted"))
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 2323c33765beae26bf9cea895bb73268211600b452f6c29b2b1a20c98704533e
+// sha256: ac6acaea86ba18b4a538365f7eff24208adeec6a1e5dac76408ebd3ab86afebe
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "2323c33765beae26bf9cea895bb73268211600b452f6c29b2b1a20c98704533e";
+    "ac6acaea86ba18b4a538365f7eff24208adeec6a1e5dac76408ebd3ab86afebe";
 pub const RELEASE_VERSION: &str = "7.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -4462,6 +4462,8 @@ pub struct ManageExecutionInputRun {
     pub action: ManageExecutionInputRunAction,
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<i64>,
 }
 
@@ -4469,6 +4471,14 @@ impl ManageExecutionInputRun {
     pub fn validate(&self) -> Result<(), String> {
         if self.command.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "command"));
+        }
+        if let Some(value0) = self.idempotency_key.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "idempotency_key"
+            ));
         }
         Ok(())
     }
@@ -4570,6 +4580,10 @@ pub enum ManageExecutionOutputJobsJobsItemState {
     Completed,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "timed_out")]
+    TimedOut,
     #[serde(rename = "interrupted")]
     Interrupted,
     #[serde(rename = "unknown")]
@@ -4633,6 +4647,10 @@ pub enum ManageExecutionOutputRunningJobState {
     Completed,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "timed_out")]
+    TimedOut,
     #[serde(rename = "interrupted")]
     Interrupted,
     #[serde(rename = "unknown")]
@@ -4699,6 +4717,10 @@ pub enum ManageExecutionOutputCompleteClassification {
     ManagedExecutionSuccess,
     #[serde(rename = "source_build_failure")]
     SourceBuildFailure,
+    #[serde(rename = "managed_execution_cancelled")]
+    ManagedExecutionCancelled,
+    #[serde(rename = "managed_execution_timed_out")]
+    ManagedExecutionTimedOut,
     #[serde(rename = "managed_execution_interrupted")]
     ManagedExecutionInterrupted,
     #[serde(rename = "managed_execution_unknown")]
@@ -4714,6 +4736,10 @@ pub enum ManageExecutionOutputCompleteJobState {
     Completed,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "timed_out")]
+    TimedOut,
     #[serde(rename = "interrupted")]
     Interrupted,
     #[serde(rename = "unknown")]

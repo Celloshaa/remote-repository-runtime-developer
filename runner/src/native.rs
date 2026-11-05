@@ -919,9 +919,13 @@ async fn manage_execution(
                 &run.command,
                 timeout_secs,
                 colab_offload_enabled,
+                run.idempotency_key.as_deref(),
             ) {
                 Ok(crate::host_job::Start::Started { job }) => {
                     managed_execution_outcome(crate::host_job::Status::Running { job })
+                }
+                Ok(crate::host_job::Start::Existing { status }) => {
+                    managed_execution_outcome(status)
                 }
                 Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
             }
@@ -947,15 +951,21 @@ pub(crate) fn managed_execution_outcome(status: crate::host_job::Status) -> Resu
             let classification = match job.state.as_str() {
                 "completed" => "managed_execution_success",
                 "failed" => "source_build_failure",
+                "cancelled" => "managed_execution_cancelled",
+                "timed_out" => "managed_execution_timed_out",
                 "interrupted" => "managed_execution_interrupted",
                 _ => "managed_execution_unknown",
             };
-            structured(serde_json::json!({
+            let failed = job.state != "completed"
+                || result.get("isError").and_then(Value::as_bool) == Some(true);
+            let mut outcome = mcp::structured_result(serde_json::json!({
                 "state": "complete",
                 "classification": classification,
                 "job": job,
                 "result": result,
-            }))
+            }));
+            outcome.insert("isError".into(), Value::Bool(failed));
+            Ok(Outcome::Tool(outcome))
         }
     }
 }
@@ -1189,6 +1199,17 @@ fn cancelled(message: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_execution_run_accepts_a_stable_caller_idempotency_key() {
+        let input = serde_json::json!({
+            "action":"run", "command":"echo once", "idempotency_key":"required-build"
+        });
+        assert!(
+            serde_json::from_value::<ManageExecutionInput>(input).is_ok(),
+            "a retried request needs a stable durable identity before it can safely resume"
+        );
+    }
 
     fn outcome_value(outcome: Outcome) -> Value {
         match outcome {

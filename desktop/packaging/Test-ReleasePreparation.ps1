@@ -113,6 +113,7 @@ try {
   Check ($scriptText -match '\$terminalAuditLockSha=Sha \(Join-Path \$windowsTerminalRoot "package-lock\.json"\)') "Audited Windows terminal lock hash must be captured"
   Check ($scriptText -match 'lock_sha=\$\(sha256sum "\$terminal_root/package-lock\.json"') "WSL terminal must verify its rebuilt dependency lock hash"
   Check ($scriptText -match 'test "\$lock_sha" = "\$4"') "WSL terminal must match the exact audited lock hash"
+  Check ($scriptText.Contains('$script=$script.Replace("`r`n","`n").Replace("`r","")')) "WSL shell payload must normalize Windows CRLF before /bin/sh -c"
   Check ($scriptText -notmatch 'while ! timeout 30s "\$node" "\$npm" audit --omit=dev --prefix "\$terminal_root"') "Identical WSL dependency graph must not repeat the external advisory request"
 
   Check ($scriptText -match 'ValidateSet\("Production","Preview","V7","V8"\)') "Release channel validation must include isolated V7 and V8 channels"

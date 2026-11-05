@@ -1,7 +1,7 @@
 //! VM-host managed execution boundary.
 //!
-//! The lease and Runner process are control-plane only. Exactly one shell job per canonical
-//! repository is represented by owner-only host files plus an independent helper process. A
+//! The lease and Runner process are control-plane only. Each independent shell job is
+//! represented by owner-only host files plus an independent helper process. A
 //! later Runner process can rediscover the same PID/nonce record without replaying the command.
 
 use std::fs::{self, File, OpenOptions};
@@ -86,6 +86,7 @@ pub enum Status {
 #[derive(Debug)]
 pub enum Start {
     Started { job: Job },
+    Existing { status: Status },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +110,8 @@ struct State {
     result_sha256: Option<String>,
     #[serde(default)]
     execution: crate::execution_target::ExecutionTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_fingerprint: Option<String>,
 }
 
 pub struct HelperArguments {
@@ -167,7 +170,14 @@ fn result_terminal_state(result: &JsonObject) -> &'static str {
         .and_then(Value::as_bool)
         == Some(true);
     if cancelled {
-        "interrupted"
+        "cancelled"
+    } else if result
+        .get("structuredContent")
+        .and_then(|structured| structured.get("timed_out"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        "timed_out"
     } else if result.get("isError").and_then(Value::as_bool) == Some(true)
         || result_exit_code(result).is_some_and(|code| code != 0)
     {
@@ -554,6 +564,16 @@ fn prepare_executor(directory: &Path) -> Result<PathBuf> {
     Ok(executor)
 }
 
+fn request_job_id(config_dir: &Path, repository: &Path, key: Option<&str>) -> Result<String> {
+    if key.is_some_and(str::is_empty) {
+        bail!("managed execution idempotency_key must be non-empty");
+    }
+    let workspace = crate::workspace::state_key(config_dir, repository)?;
+    Ok(key
+        .map(|key| sha256_hex(format!("managed-execution:{workspace}:{key}").as_bytes()))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()))
+}
+
 pub fn start(
     config_dir: &Path,
     repository: &Path,
@@ -561,13 +581,31 @@ pub fn start(
     command: &str,
     timeout_secs: u64,
     colab_offload_enabled: bool,
+    idempotency_key: Option<&str>,
 ) -> Result<Start> {
     if command.is_empty() {
         bail!("managed execution command must be non-empty");
     }
-    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let nonce = request_job_id(config_dir, repository, idempotency_key)?;
     let directory = state_dir(config_dir, repository, &nonce)?;
     let _lock = lock(&directory)?;
+    let request_fingerprint = idempotency_key
+        .map(|_| {
+            serde_json::to_vec(&(execution, command, timeout_secs, colab_offload_enabled))
+                .map(|bytes| sha256_hex(&bytes))
+        })
+        .transpose()?;
+    if let Some(state) = read_state(&directory)? {
+        validate_state(&state, repository)?;
+        if state.request_fingerprint != request_fingerprint {
+            bail!(
+                "managed execution idempotency_key is already bound to different command parameters"
+            );
+        }
+        return Ok(Start::Existing {
+            status: status_unlocked(&directory, repository)?,
+        });
+    }
     let executor = prepare_executor(&directory)?;
     let log = open_private(&directory.join(LOG_FILE), true)?;
     let log_stderr = log.try_clone()?;
@@ -608,6 +646,7 @@ pub fn start(
         terminal_state: None,
         result_sha256: None,
         execution: execution.clone(),
+        request_fingerprint,
     };
     write_state(&directory, &state)?;
     let job = job_from_state(&directory, &state, None);
@@ -730,6 +769,7 @@ pub(crate) fn test_running_job(config_dir: &Path, repository: &Path) -> Result<T
             terminal_state: None,
             result_sha256: None,
             execution: crate::execution_target::ExecutionTarget::Native,
+            request_fingerprint: None,
         },
     )?;
 
@@ -976,7 +1016,101 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_cancellation_is_interrupted_not_failed() {
+    fn idempotent_job_identity_cannot_alias_another_workspace_task() {
+        let root =
+            std::env::temp_dir().join(format!("developer-key-scope-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        crate::core::runtime_config::RuntimeConfig::default()
+            .save(&root)
+            .unwrap();
+        let first = crate::workspace::create_ephemeral(&root, Some("first")).unwrap();
+        let second = crate::workspace::create_ephemeral(&root, Some("second")).unwrap();
+        let first_id = request_job_id(&root, &first.root, Some("required-build")).unwrap();
+        let retry_id = request_job_id(&root, &first.root, Some("required-build")).unwrap();
+        let other_id = request_job_id(&root, &second.root, Some("required-build")).unwrap();
+        assert_eq!(first_id, retry_id);
+        assert_ne!(
+            first_id, other_id,
+            "Runner-scoped MCP task IDs must never select another workspace's job"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn idempotent_retry_recovers_persisted_result_without_replaying_or_rebinding() {
+        let root =
+            std::env::temp_dir().join(format!("developer-idempotency-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let running = test_running_job(&root, &root).unwrap();
+        let key = "required-build";
+        let command = "echo exactly-once";
+        let execution = crate::execution_target::ExecutionTarget::Native;
+        let nonce = request_job_id(&root, &root, Some(key)).unwrap();
+        let directory = state_dir(&root, &root, &nonce).unwrap();
+        let mut state = read_state(&running.directory).unwrap().unwrap();
+        state.nonce = nonce.clone();
+        state.command = command.into();
+        state.request_fingerprint = Some(sha256_hex(
+            &serde_json::to_vec(&(&execution, command, 0_u64, false)).unwrap(),
+        ));
+        let result = mcp::structured_result(json!({"exit_code": 0}));
+        let guard = lock(&directory).unwrap();
+        complete_state(&directory, state, &result, "completed").unwrap();
+        drop(guard);
+        let bytes = fs::read(directory.join(RESULT_FILE)).unwrap();
+        for _ in 0..2 {
+            match start(&root, &root, &execution, command, 0, false, Some(key)).unwrap() {
+                Start::Existing {
+                    status:
+                        Status::Complete {
+                            job,
+                            result: recovered,
+                        },
+                } => {
+                    assert_eq!(job.job_id, nonce);
+                    assert_eq!(job.state, "completed");
+                    assert_eq!(recovered, result);
+                }
+                other => panic!("retry must recover exact persisted job: {other:?}"),
+            }
+        }
+        assert_eq!(fs::read(directory.join(RESULT_FILE)).unwrap(), bytes);
+        assert!(
+            start(
+                &root,
+                &root,
+                &execution,
+                "different command",
+                0,
+                false,
+                Some(key)
+            )
+            .is_err()
+        );
+        assert!(start(&root, &root, &execution, command, 1, false, Some(key)).is_err());
+        assert!(start(&root, &root, &execution, command, 0, true, Some(key)).is_err());
+        assert!(start(&root, &root, &execution, command, 0, false, Some("")).is_err());
+        drop(running);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn timeout_and_cancellation_have_distinct_terminal_states() {
+        let timeout = serde_json::json!({"isError":true,"structuredContent":{"timed_out":true,"exit_code":null}});
+        assert_eq!(
+            result_terminal_state(timeout.as_object().unwrap()),
+            "timed_out"
+        );
+        let cancelled = serde_json::json!({"isError":true,"structuredContent":{"cancelled":true,"exit_code":null}});
+        assert_eq!(
+            result_terminal_state(cancelled.as_object().unwrap()),
+            "cancelled"
+        );
+    }
+
+    #[test]
+    fn explicit_cancellation_is_cancelled_not_failed() {
         let cancelled = serde_json::json!({
             "isError": true,
             "structuredContent": {
@@ -987,7 +1121,7 @@ mod tests {
         .as_object()
         .unwrap()
         .clone();
-        assert_eq!(result_terminal_state(&cancelled), "interrupted");
+        assert_eq!(result_terminal_state(&cancelled), "cancelled");
 
         let failed = serde_json::json!({
             "isError": true,
@@ -1019,6 +1153,7 @@ mod tests {
                 distribution: "DeveloperWSL".into(),
                 repository: "/mnt/c/repo".into(),
             },
+            request_fingerprint: None,
         };
         let encoded = serde_json::to_value(&state).unwrap();
         assert_eq!(encoded["execution"]["kind"], "wsl");
@@ -1408,6 +1543,7 @@ mod tests {
                 terminal_state: None,
                 result_sha256: None,
                 execution: crate::execution_target::ExecutionTarget::Native,
+                request_fingerprint: None,
             },
         )
         .unwrap();
