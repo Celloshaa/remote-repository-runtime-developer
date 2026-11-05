@@ -34,7 +34,7 @@ test('persistent shell controls keep readable labels and accessible names aligne
   assert.match(commercialCss, /\.rr-header__repository-context label \{\s*color: var\(--rr-text-dim\)/);
   assert.doesNotMatch(operationalStatus, /aria-label=\{`Connection:/);
   assert.match(operationalStatus, /<strong aria-live="polite">\{status\(\)\.label\}<\/strong>/);
-  assert.match(operationalStatus, /<span>\{status\(\)\.detail\}<\/span><span>Details<\/span>/);
+  assert.match(operationalStatus, /<span>\{status\(\)\.detail\}<\/span><span>View<\/span>/);
 });
 
 

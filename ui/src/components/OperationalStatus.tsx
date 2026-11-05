@@ -21,13 +21,13 @@ export function OperationalStatus(props: { store: AppStore; inert?: boolean }): 
     <button ref={trigger} type="button" class="rr-operational-status__button" data-tone={status().tone}
       onClick={() => setOpen(true)}>
       <strong aria-live="polite">{status().label}</strong>
-      <span>{status().detail}</span><span>Details</span>
+      <span>{status().detail}</span><span>View</span>
     </button>
     <Show when={open()}>
       <dialog class="rr-credentials-dialog rr-health-dialog" aria-label="Connection details"
         ref={dialog => queueMicrotask(() => dialog.showModal())}
         onCancel={event => { event.preventDefault(); close(); }}>
-        <Button onClick={close}>Close connection details</Button>
+        <Button onClick={close}>Close</Button>
         <p role="status" class="rr-health-dialog__summary"><strong>{status().label}</strong> · {status().detail}</p>
         <Show
           when={remoteConfigured()}

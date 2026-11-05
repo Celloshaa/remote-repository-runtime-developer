@@ -89,7 +89,7 @@ export function App(): JSX.Element {
   });
 
   return (
-    <div class="rr-app" data-product={productAvailable() ? 'true' : 'false'} style={{ 'grid-template-columns': productAvailable() ? undefined : 'minmax(0, 1fr)' }}>
+    <div class="rr-app" data-desktop={desktopAvailable() ? 'true' : 'false'} data-product={productAvailable() ? 'true' : 'false'} style={{ 'grid-template-columns': productAvailable() ? undefined : 'minmax(0, 1fr)' }}>
       <Show when={productAvailable()}>
       <Navigation
         store={store}

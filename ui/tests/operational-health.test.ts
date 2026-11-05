@@ -8,11 +8,13 @@ const health = (): ConnectionHealthSnapshot => ({
     .map(layer=>[layer,{state:'ready',message:`${layer} verified`}])) as ConnectionHealthSnapshot['layers'],
   runtime_targets:[],actions:[],evidence:{cloudflare_observability:'ready'},
 });
-test('Ready requires public path and runtime; local control never substitutes',()=>{
-  assert.equal(operationalHealth(health(),null,false,null).label,'Ready');
+test('Online requires public path and runtime; local control never substitutes',()=>{
+  const ready=operationalHealth(health(),null,false,null);
+  assert.equal(ready.label,'Online');
+  assert.equal(ready.detail,'MCP healthy');
   for(const layer of ['runner','tunnel','edge','auth','mcp','network','runtime'] as const){
     const value=health();value.layers[layer]={state:'unknown',message:'Not verified'};
-    assert.notEqual(operationalHealth(value,null,false,null).label,'Ready',layer);
+    assert.notEqual(operationalHealth(value,null,false,null).label,'Online',layer);
   }
   const local=health();local.state='local_only';local.remote_configured=false;
   assert.equal(operationalHealth(local,null,false,null).label,'Needs setup/attention');

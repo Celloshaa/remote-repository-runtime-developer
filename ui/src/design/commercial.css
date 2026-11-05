@@ -2427,3 +2427,51 @@ select {
 .rr-loading::before { content: ""; inline-size: 12px; block-size: 12px; border: 2px solid var(--rr-border-strong); border-top-color: var(--rr-accent); border-radius: 50%; animation: rr-loading-turn 900ms linear infinite; flex: none; }
 @keyframes rr-loading-turn { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .rr-loading::before { animation: none; border-style: dotted; } }
+
+
+/* Desktop host: keep the web surface slightly denser so the installed app reads
+   like a native workbench without changing Online sizing. */
+.rr-app[data-desktop='true'] {
+  --rr-nav-width: 196px;
+  --rr-topbar-height: 40px;
+  --rr-content-width: 1080px;
+  font-size: 12.5px;
+}
+.rr-app[data-desktop='true'] .rr-nav { gap: 9px; padding: 9px 8px 66px; }
+.rr-app[data-desktop='true'] .rr-nav__brand { min-height: 40px; gap: 9px; padding: 2px 8px 9px; }
+.rr-app[data-desktop='true'] .rr-nav__mark { width: 27px; height: 27px; border-radius: 7px; font-size: 14px; }
+.rr-app[data-desktop='true'] .rr-nav__brand strong { font-size: 14px; }
+.rr-app[data-desktop='true'] .rr-nav__item { min-height: 32px; gap: 8px; padding: 5px 8px; }
+.rr-app[data-desktop='true'] .rr-nav__machine { gap: 5px; padding: 8px; }
+.rr-app[data-desktop='true'] .rr-nav__select { min-height: 31px; padding-block: 4px; }
+.rr-app[data-desktop='true'] .rr-header { gap: 10px; padding-inline: 18px; }
+.rr-app[data-desktop='true'] .rr-main { padding: 13px 16px 22px; }
+.rr-app[data-desktop='true'] .rr-page-header { margin-bottom: 11px; }
+.rr-app[data-desktop='true'] .rr-page-header h1 { font-size: 22px; }
+.rr-app[data-desktop='true'] .rr-page-header p { margin-top: 6px; font-size: 12.5px; }
+.rr-app[data-desktop='true'] .rr-repository-row { gap: 14px; padding: 11px 14px; }
+.rr-app[data-desktop='true'] .rr-panel__head { gap: 14px; padding: 10px 12px 7px; }
+.rr-app[data-desktop='true'] .rr-panel__body { gap: 10px; padding: 4px 12px 12px; }
+.rr-app[data-desktop='true'] .rr-button { min-height: 28px; padding: 4px 9px; }
+.rr-app[data-desktop='true'] .rr-input,
+.rr-app[data-desktop='true'] .rr-textarea,
+.rr-app[data-desktop='true'] .rr-select { min-height: 32px; padding: 5px 8px; }
+.rr-app[data-desktop='true'] .rr-operational-status__button { min-height: 54px; padding: 8px 18px; }
+
+/* Native <dialog> defaults can flash a light frame inside WebView2. Own the
+   complete surface so dark mode remains visually continuous. */
+.rr-health-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 14px;
+  border: 0;
+  border-radius: 12px;
+  outline: 0;
+  background: var(--rr-surface);
+  color: var(--rr-text);
+  box-shadow: var(--rr-shadow-flyout);
+}
+.rr-health-dialog::backdrop { background: rgb(0 0 0 / 52%); }
+.rr-health-dialog__summary { margin: 10px 0 14px; color: var(--rr-text-dim); }
+.rr-health-dialog__summary strong { color: var(--rr-text); }
