@@ -2146,6 +2146,21 @@ pub fn run_static_toolchain(root: &Path) -> Result<()> {
             "warnings",
         ],
     )?;
+    // Windows shell unit tests execute the real repository-runner helper binary.
+    // Build that binary explicitly so a clean checkout cannot accidentally use a stale
+    // target/debug/repository-runner.exe left by an earlier build.
+    command(
+        root,
+        "cargo",
+        &[
+            "build",
+            "-p",
+            "repository-runner",
+            "--bin",
+            "repository-runner",
+            "--locked",
+        ],
+    )?;
     command(root, "cargo", &["test", "--workspace", "--locked"])?;
     Ok(())
 }
