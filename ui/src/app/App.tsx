@@ -7,10 +7,8 @@ import { Notifications } from '../components/Notifications';
 import { ManagePage } from '../pages/ManagePage';
 import { resolveManageSurface } from './manageSurface';
 import { desktopAvailable } from './desktop';
-import { CredentialCenterPanel } from '../features/machine/CredentialCenterPanel';
 import { observeConnectionHealth } from '../api/connection';
 import { OperationalStatus } from '../components/OperationalStatus';
-import { Button } from '../design/primitives/Button';
 
 export function App(): JSX.Element {
   const store = createAppStore();
@@ -117,13 +115,6 @@ export function App(): JSX.Element {
         <main class="rr-main" id="main-content">
           <Notifications store={store} />
           <ManagePage store={store} />
-          <Show when={store.state.credentialsOpen}>
-            <dialog class="rr-credentials-dialog" aria-label="Owner credentials" ref={dialog => queueMicrotask(() => dialog.showModal())}
-              onCancel={event => { event.preventDefault(); store.closeCredentials(); }}>
-              <Button onClick={() => store.closeCredentials()}>Close owner credentials</Button>
-              <CredentialCenterPanel store={store} />
-            </dialog>
-          </Show>
         </main>
       </div>
       <OperationalStatus store={store} inert={navigationOpen() && narrowNavigation()} />

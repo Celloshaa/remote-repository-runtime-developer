@@ -11,8 +11,6 @@ const statusLabel = (status: string): string => ({ completed: 'Done', in_progres
 export function PlanPanel(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
   const initial = new URLSearchParams(location.hash.split('?')[1] ?? '');
-  const [query, setQuery] = createSignal('');
-  const [filter, setFilter] = createSignal('all');
   const [stream, setStream] = createSignal(initial.get('stream') ?? 'all');
   const [selected, setSelected] = createSignal(initial.get('task') ?? '');
   const [view, setView] = createSignal<'graph' | 'list'>('graph');
@@ -31,11 +29,6 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
   const remaining = createMemo(() => tasks().length - done());
   const selectedTask = createMemo(() => byId().get(selected()));
   const streamTasks = createMemo(() => groups().find(group => group.id === stream())?.tasks ?? tasks());
-  const matches = (task: Task): boolean =>
-    (!query() || [task.name, task.description ?? '', task.id].join(' ').toLowerCase().includes(query().toLowerCase())) &&
-    (filter() === 'all' || (filter() === 'blocked' ? blocked(task, byId()) : task.status === filter()));
-  const visibleTasks = createMemo(() => streamTasks().filter(matches));
-  // Filters dim graph nodes instead of hiding prerequisite context or silently capping the plan.
   const diagram = createMemo(() => layout(streamTasks()));
   const neighbors = createMemo(() => new Set([
     selected(), ...prerequisites(selectedTask() ?? { dependencies: [] } as unknown as Task),
@@ -76,7 +69,7 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
   };
   const selectStream = (id: string): void => { setStream(id); share(); queueMicrotask(fit); };
   const load = async (project: string, plan = 'current'): Promise<void> => {
-    firstFit = true; setSelected(''); setStream('all'); setQuery(''); setFilter('all');
+    firstFit = true; setSelected(''); setStream('all');
     await props.store.loadPlan(project, plan, true); share();
   };
   const restoreSelection = (): void => {
@@ -125,28 +118,36 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
     <section class="plan-detail-section"><h4>{label}</h4><p class="plan-prose" dir="auto">{String(value)}</p></section>
   </Show>;
 
-  return <section class="plan-workspace" aria-label="Repository plan workspace">
+  return <section class="plan-workspace" aria-label="Repository Plan">
     <header class="plan-heading">
-      <div><h2>Plan explorer</h2>
-        <p class="plan-subtitle">The complete dependency map. Directly from your persisted Shrimp plan.</p></div>
+      <div><h2>Plan</h2>
+        <p class="plan-subtitle">Tasks and dependencies from the authoritative Shrimp plan.</p></div>
       <div class="plan-live" data-state={state.planConnection} role="status">
         <span class="plan-live-dot" />{({ live: 'Live · file changes', history: 'Snapshot', loading: 'Connecting', paused: 'Updates paused', idle: 'Not observing' }[state.planConnection])}
         <Button onClick={() => void props.store.loadPlan(undefined, undefined, true)}>Reconnect / refresh</Button>
       </div>
     </header>
-    <div class="plan-selectors">
-      <label>Persisted plan<select aria-label="Persisted plan" value={state.planDocument} onChange={e => void load(state.planProject!, e.currentTarget.value)}>
-        <For each={state.plan?.plans ?? [{ id: 'current', label: 'Current plan', updated_at: 0 }]}>{plan =>
-          <option value={plan.id} selected={state.planDocument===plan.id}>{plan.id === 'current' ? 'Current plan' : 'Archived · ' + plan.label}</option>}</For>
-      </select></label>
-      <label>Workstream<select aria-label="Workstream" value={stream()} onChange={e => selectStream(e.currentTarget.value)}>
-        <option value="all">All workstreams · {groups().length}</option>
-        <For each={groups()}>{group => <option value={group.id} selected={stream()===group.id}>{group.label} · {group.tasks.length}</option>}</For>
-      </select></label>
-      <Button onClick={() => { share(); void navigator.clipboard.writeText(location.href).then(() => setCopied(true)).catch(() => setCopied(false)); }}>{copied() ? 'Link copied' : 'Copy view link'}</Button>
-    </div>
     <Show when={state.planError}><div role="alert" class="plan-alert" dir="auto">{state.planError} <span>The last received plan remains visible. Reconnect to resume.</span></div></Show>
-    <Show when={state.plan} fallback={<p class="rr-empty">{state.projects?.length ? 'Loading the persisted plan…' : 'Register a repository on this Runner to inspect its plan.'}</p>}>
+    <Show when={state.plan} fallback={<p class="rr-empty">{state.projects?.length ? 'Loading the persisted Plan…' : 'Register a repository on this Machine to inspect its Plan.'}</p>}>
+      <Show when={tasks().length > 0} fallback={<>
+        <div class="plan-empty"><h3>No Tasks yet</h3><p>Plan shows intended work and dependencies from Shrimp. Create Tasks with Shrimp when there is work to plan; Activity and Runs do not create Task state here.</p><p>{state.plan?.exists ? 'The selected persisted Plan currently has no Tasks.' : 'No persisted Task plan exists for this repository yet.'}</p></div>
+        <Show when={(state.plan?.plans.length ?? 0) > 1}>
+          <div class="plan-selectors"><label>Persisted Plan<select aria-label="Persisted Plan" value={state.planDocument} onChange={e => void load(state.planProject!, e.currentTarget.value)}>
+            <For each={state.plan?.plans ?? []}>{plan => <option value={plan.id} selected={state.planDocument===plan.id}>{plan.id === 'current' ? 'Current Plan' : 'Archived · ' + plan.label}</option>}</For>
+          </select></label></div>
+        </Show>
+      </>}>
+        <Show when={(state.plan?.plans.length ?? 0) > 1 || groups().length > 1}>
+          <div class="plan-selectors">
+            <Show when={(state.plan?.plans.length ?? 0) > 1}><label>Persisted Plan<select aria-label="Persisted Plan" value={state.planDocument} onChange={e => void load(state.planProject!, e.currentTarget.value)}>
+              <For each={state.plan?.plans ?? []}>{plan => <option value={plan.id} selected={state.planDocument===plan.id}>{plan.id === 'current' ? 'Current Plan' : 'Archived · ' + plan.label}</option>}</For>
+            </select></label></Show>
+            <Show when={groups().length > 1}><label>Workstream<select aria-label="Workstream" value={stream()} onChange={e => selectStream(e.currentTarget.value)}>
+              <option value="all">All workstreams · {groups().length}</option>
+              <For each={groups()}>{group => <option value={group.id} selected={stream()===group.id}>{group.label} · {group.tasks.length}</option>}</For>
+            </select></label></Show>
+          </div>
+        </Show>
       <div class="plan-overview">
         <div class="plan-stat"><strong>{tasks().length}</strong><span>Total tasks</span></div>
         <div class="plan-stat plan-stat-done"><strong>{done()}</strong><span>Completed</span></div>
@@ -161,23 +162,16 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
         </Show>
       </div>
       <Show when={missing().length}><p class="plan-alert">This snapshot references {new Set(missing()).size} unavailable prerequisite(s). Dashed nodes preserve that missing context.</p></Show>
-      <div class="plan-toolbar">
-        <input type="search" aria-label="Search tasks" placeholder="Search tasks, descriptions or IDs…" value={query()} onInput={e=>setQuery(e.currentTarget.value)} />
-        <select aria-label="Task status filter" value={filter()} onChange={e=>setFilter(e.currentTarget.value)}>
-          <option value="all">All statuses</option><option value="in_progress">In progress</option><option value="pending">Pending</option><option value="blocked">Blocked by prerequisites</option><option value="completed">Completed</option>
-        </select>
-        <span class="plan-match-count">{visibleTasks().length} matches</span>
+      <div class="plan-toolbar" aria-label="Plan view controls">
         <div class="plan-view-switch"><Button aria-pressed={view()==='graph'} onClick={()=>setView('graph')}>Graph</Button><Button aria-pressed={view()==='list'} onClick={()=>setView('list')}>List</Button></div>
         <Button class="plan-outline-toggle" aria-expanded={outline()} onClick={()=>setOutline(!outline())}>Tasks</Button>
+        <Button onClick={() => { share(); void navigator.clipboard.writeText(location.href).then(() => setCopied(true)).catch(() => setCopied(false)); }}>{copied() ? 'Link copied' : 'Copy view link'}</Button>
       </div>
-      <Show when={tasks().length} fallback={<div class="plan-empty"><h3>No tasks yet</h3><p>{state.plan?.exists ? 'The selected Shrimp plan is empty.' : 'No persisted tasks.json exists yet. Plan with Shrimp to populate this view.'}</p></div>}>
         <div class="plan-body" classList={{ 'plan-outline-open': outline(), 'plan-list-mode': view()==='list' }}>
-          <aside class="plan-outline" aria-label="Task outline"><div class="plan-rail-heading">TASKS <span>{visibleTasks().length}</span></div>
-            <Show when={visibleTasks().length} fallback={<p class="rr-empty">No tasks match these filters.</p>}>
-              <For each={visibleTasks()}>{task => <button class="plan-outline-task" classList={{ 'is-selected': selected()===task.id }} onClick={()=>{choose(task.id);focus(task.id);setOutline(false);}}>
-                <span class={'plan-status-mark status-'+task.status} /><span><strong dir="auto">{task.name}</strong><small dir="ltr">{blocked(task,byId())?'Blocked':statusLabel(task.status)}</small></span>
-              </button>}</For>
-            </Show>
+          <aside class="plan-outline" aria-label="Task outline"><div class="plan-rail-heading">TASKS <span>{streamTasks().length}</span></div>
+            <For each={streamTasks()}>{task => <button class="plan-outline-task" classList={{ 'is-selected': selected()===task.id }} onClick={()=>{choose(task.id);focus(task.id);setOutline(false);}}>
+              <span class={'plan-status-mark status-'+task.status} /><span><strong dir="auto">{task.name}</strong><small dir="ltr">{blocked(task,byId())?'Blocked':statusLabel(task.status)}</small></span>
+            </button>}</For>
           </aside>
           <div class="plan-canvas" ref={node=>{viewport=node;const observer=new ResizeObserver(()=>{setSize({width:node.clientWidth,height:node.clientHeight});fit();});observer.observe(node);onCleanup(()=>observer.disconnect());}} tabindex="0" role="region" aria-label="Dependency graph; arrows pan, plus/minus zoom, F fits, Escape clears selection"
             onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={()=>drag=null} onPointerCancel={()=>drag=null}
@@ -191,7 +185,7 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
                   const task=()=>byId().get(node.id);
                   return <foreignObject x={node.x-NODE_WIDTH/2} y={node.y-NODE_HEIGHT/2} width={NODE_WIDTH} height={NODE_HEIGHT}>
                     <button class={'plan-node status-'+(task()?.status ?? 'missing')} data-task-id={node.id}
-                      classList={{ 'is-selected':selected()===node.id, 'is-dimmed':!!task()&&!matches(task()!), 'is-neighbor':!!selected()&&neighbors().has(node.id) }}
+                      classList={{ 'is-selected':selected()===node.id, 'is-neighbor':!!selected()&&neighbors().has(node.id) }}
                       onClick={()=>choose(node.id)} title={task()?.name ?? 'Unavailable prerequisite '+node.id}>
                       <span class="plan-node-meta" dir="ltr"><span>{task() ? (blocked(task()!,byId())?'Blocked':statusLabel(task()!.status)):'Unavailable prerequisite'}</span><span>{node.id.slice(0,8)}</span></span>
                       <strong dir={task() ? 'auto' : 'ltr'}>{task()?.name ?? node.id}</strong>
@@ -232,7 +226,7 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
           </aside>
         </div>
       </Show>
-      <footer class="plan-source"><span>SOURCE: SHRIMP · <bdi class="rr-machine-inline" dir="ltr">{state.planDocument}</bdi></span><span>Statuses are persisted task declarations, not a stream of model thoughts. No second planning store.</span></footer>
+      <footer class="plan-source"><span>SOURCE: SHRIMP · <bdi class="rr-machine-inline" dir="ltr">{state.planDocument}</bdi></span><span>Task status comes from Shrimp. Activity and Runs do not infer or duplicate it.</span></footer>
     </Show>
   </section>;
 }

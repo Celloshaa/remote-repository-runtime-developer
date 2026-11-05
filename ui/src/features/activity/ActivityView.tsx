@@ -10,15 +10,14 @@ import type { JSX } from 'solid-js';
 import { Button } from '../../design/primitives/Button';
 import {
   callTitle,
+  activityTextDirection,
   checkpointFreshness,
-  clientLabel,
   duration,
-  compactRelativeAge,
-  displayPath,
+  journalKindLabel,
   newestFirst,
   overlapCounts,
-  planProgress,
   providerDiagnostics,
+  relativeAge,
   sessionPresentation,
   sessionTitle,
   statusLabel,
@@ -28,12 +27,12 @@ import type {
   ActivityConnection,
   ActivityEnding,
   ActivityJob,
+  ActivityJournalKind,
   ActivityOperation,
   ActivitySession,
   ActivitySpan,
   ActivityTask,
   ActivityTransportBoundary,
-  PlanProgress,
   ProviderInventory,
 } from './model';
 import './activity.css';
@@ -42,8 +41,28 @@ interface ProgressItem {
   id: string;
   sequence: number;
   task_id: string | null;
+  kind: ActivityJournalKind;
   text: string;
+  continuation_of: string | null;
+  continuation_count: number;
   created_at: number;
+}
+
+function coalesceProgress(items: ProgressItem[]): ProgressItem[] {
+  const coalesced: ProgressItem[] = [];
+  for (const item of items) {
+    const prior = coalesced[coalesced.length - 1];
+    if (
+      item.continuation_of &&
+      prior?.continuation_of === item.continuation_of &&
+      prior.task_id === item.task_id
+    ) {
+      prior.continuation_count += item.continuation_count;
+      continue;
+    }
+    coalesced.push({ ...item });
+  }
+  return coalesced;
 }
 
 interface PayloadPage {
@@ -55,41 +74,24 @@ interface PayloadPage {
   bytes: number[];
 }
 
-interface JobPage {
-  job: { state: string; job: Record<string, unknown> };
-  output: {
-    job_id: string;
-    offset: number;
-    next_offset: number;
-    data: string;
-    at_end: boolean;
-  };
-}
+type DiagnosticRead = {
+  kind: 'payload';
+  owner: string;
+  id: string;
+  bytes: number[];
+  next: number;
+  total: number;
+  atEnd: boolean;
+};
 
-type DiagnosticRead =
-  | {
-      kind: 'payload';
-      id: string;
-      bytes: number[];
-      next: number;
-      total: number;
-      atEnd: boolean;
-    }
-  | {
-      kind: 'job';
-      id: string;
-      output: string;
-      next: number;
-      atEnd: boolean;
-      metadata: JobPage['job'];
-    };
+type DiagnosticError = {
+  owner: string;
+  message: string;
+};
 
 function diagnosticProgress(value: DiagnosticRead): string {
   if (value.atEnd) return 'Complete evidence loaded.';
-  if (value.kind === 'payload') {
-    return `${value.bytes.length.toLocaleString()} of ${value.total.toLocaleString()} bytes loaded.`;
-  }
-  return 'More managed-job output is available.';
+  return `${value.bytes.length.toLocaleString()} of ${value.total.toLocaleString()} bytes loaded.`;
 }
 
 function basename(path: string): string {
@@ -140,9 +142,9 @@ export function ActivityView(props: {
   tasks: ActivityTask[];
   planRevision?: string | null;
   connection: ActivityConnection;
+  modelActivityEnabled: boolean;
   taskFilter: string;
   degradation?: string | null;
-  planFresh?: boolean;
   live?: boolean;
   ending?: ActivityEnding | null;
   jobs?: ActivityJob[];
@@ -151,21 +153,20 @@ export function ActivityView(props: {
   onTaskFilter: (task: string) => void;
   onPlan: (task: string) => void;
   onPayload: (payload: string, offset: number) => Promise<PayloadPage>;
-  onJob: (job: string, offset: number) => Promise<JobPage>;
   onExport: () => void;
   onDelete: () => void;
   ownerControls?: JSX.Element;
 }): JSX.Element {
-  const [status, setStatus] = createSignal('all');
-  const [view, setView] = createSignal<'progress' | 'evidence'>('evidence');
   const [follow, setFollow] = createSignal(true);
   const [unseen, setUnseen] = createSignal(0);
   const [selected, setSelected] = createSignal<string | null>(null);
   const [now, setNow] = createSignal(Date.now());
   const [focused, setFocused] = createSignal(false);
+  const [diagnosticOwner, setDiagnosticOwner] = createSignal<string | null>(null);
   const [diagnostic, setDiagnostic] = createSignal<DiagnosticRead | null>(null);
-  const [diagnosticLoading, setDiagnosticLoading] = createSignal(false);
-  const [diagnosticError, setDiagnosticError] = createSignal<string | null>(null);
+  const [diagnosticLoading, setDiagnosticLoading] = createSignal<string | null>(null);
+  const [diagnosticError, setDiagnosticError] = createSignal<DiagnosticError | null>(null);
+  const payloadTriggers = new Map<string, HTMLButtonElement>();
 
   let timeline!: HTMLDivElement;
   let dialog!: HTMLDialogElement;
@@ -180,26 +181,27 @@ export function ActivityView(props: {
     ),
   );
   const progressItems = createMemo<ProgressItem[]>(() =>
-    props.checkpoints
-      .filter(
-        item => item.repository === props.repository && item.session_id === props.session,
-      )
-      .map(item => ({
-        id: item.checkpoint_id,
-        sequence: item.sequence,
-        task_id: item.task_id,
-        text: item.text,
-        created_at: item.created_at,
-      }))
-      .sort((a, b) => b.created_at - a.created_at || b.sequence - a.sequence),
+    coalesceProgress(
+      props.checkpoints
+        .filter(
+          item => item.repository === props.repository && item.session_id === props.session,
+        )
+        .map(item => ({
+          id: item.checkpoint_id,
+          sequence: item.sequence,
+          task_id: item.task_id,
+          kind: item.kind ?? 'milestone',
+          text: item.text,
+          continuation_of: item.continuation_of ?? null,
+          continuation_count: 1,
+          created_at: item.created_at,
+        }))
+        .sort((a, b) => b.created_at - a.created_at || b.sequence - a.sequence),
+    ),
   );
   const selectedSpan = createMemo(() => spans().find(span => span.span_id === selected()));
   const running = createMemo(() => spans().filter(span => span.status === 'running'));
   const parallel = createMemo(() => overlapCounts(spans()));
-  const progress = createMemo(() => planProgress(props.tasks));
-  const freshProgress = () => props.planFresh !== false;
-  const progressLabel = () =>
-    freshProgress() ? 'Current plan' : 'Last observed plan · freshness unconfirmed';
   const live = () => props.live ?? props.connection === 'live';
   const head = createMemo(() =>
     sessionPresentation(
@@ -210,28 +212,24 @@ export function ActivityView(props: {
       props.ending,
     ),
   );
-  const visibleEvidence = createMemo(() =>
-    spans().filter(
-      span =>
-        (status() === 'all' || span.status === status()) &&
-        (!props.taskFilter || span.task_id === props.taskFilter),
-    ),
-  );
+  const visibleEvidence = spans;
   const visibleProgress = createMemo(() =>
     progressItems().filter(item => !props.taskFilter || item.task_id === props.taskFilter),
   );
   const task = (id: string) => props.tasks.find(candidate => candidate.id === id);
-  const latestSpan = () => spans()[0];
-  const latestTaskId = () =>
-    progressItems()[0]?.task_id ?? latestSpan()?.task_id ?? null;
-  const latestTask = () => (latestTaskId() ? task(latestTaskId()!) : undefined);
   const currentSession = () =>
     props.sessions.find(session => session.session_id === props.session);
   const currentTask = createMemo(() => {
     const inProgress = props.tasks.filter(candidate => candidate.status === 'in_progress');
-    return [...inProgress].sort((a, b) =>
-      String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')),
-    )[0];
+    return inProgress.length === 1 ? inProgress[0] : undefined;
+  });
+  const currentTaskHandoff = createMemo(() => {
+    const planTask = currentTask();
+    return planTask
+      ? progressItems().find(
+          item => !item.continuation_of && item.kind === 'handoff' && item.task_id === planTask.id,
+        )
+      : undefined;
   });
   const freshness = createMemo(() =>
     checkpointFreshness(props.checkpoints, props.planRevision),
@@ -261,23 +259,22 @@ export function ActivityView(props: {
   };
 
   let previousSession: string | null | undefined;
-  let previousView: 'progress' | 'evidence' | undefined;
   let previousSeq = 0;
   let savedTop = 0;
   let savedHeight = 0;
   createEffect(() => {
     const session = props.session;
-    const mode = view();
-    const feed = mode === 'progress' ? progressItems() : spans();
+    const feed = progressItems();
     const seq = Math.max(0, ...feed.map(item => item.sequence));
-    if (session !== previousSession || mode !== previousView) {
+    if (session !== previousSession) {
       previousSession = session;
-      previousView = mode;
       previousSeq = seq;
       setFollow(true);
       setUnseen(0);
       setSelected(null);
+      setDiagnosticOwner(null);
       setDiagnostic(null);
+      setDiagnosticLoading(null);
       setDiagnosticError(null);
       if (dialog?.open) dialog.close();
       queueMicrotask(latest);
@@ -316,13 +313,28 @@ export function ActivityView(props: {
     if (!dialog.open) dialog.showModal();
   };
 
-  const openPayload = async (payload: string) => {
-    setDiagnosticLoading(true);
+  const closePayload = (owner: string, restoreFocus = true) => {
+    if (diagnosticOwner() !== owner) return;
+    setDiagnosticOwner(null);
+    setDiagnostic(null);
+    setDiagnosticLoading(null);
+    setDiagnosticError(null);
+    if (restoreFocus) {
+      queueMicrotask(() => payloadTriggers.get(owner)?.focus({ preventScroll: true }));
+    }
+  };
+
+  const readPayload = async (owner: string, payload: string) => {
+    setDiagnosticOwner(owner);
+    setDiagnostic(null);
+    setDiagnosticLoading(owner);
     setDiagnosticError(null);
     try {
       const page = await props.onPayload(payload, 0);
+      if (diagnosticOwner() !== owner) return;
       setDiagnostic({
         kind: 'payload',
+        owner,
         id: payload,
         bytes: [...page.bytes],
         next: page.next_offset,
@@ -330,70 +342,50 @@ export function ActivityView(props: {
         atEnd: page.at_end,
       });
     } catch (cause) {
-      setDiagnosticError(cause instanceof Error ? cause.message : 'Payload evidence is unavailable.');
+      if (diagnosticOwner() !== owner) return;
+      setDiagnosticError({
+        owner,
+        message: cause instanceof Error ? cause.message : 'Payload evidence is unavailable.',
+      });
     } finally {
-      setDiagnosticLoading(false);
+      if (diagnosticOwner() === owner) setDiagnosticLoading(null);
     }
   };
 
-  const openJob = async (job: string) => {
-    setDiagnosticLoading(true);
+  const togglePayload = (owner: string, payload: string) => {
+    if (diagnosticOwner() === owner) closePayload(owner);
+    else void readPayload(owner, payload);
+  };
+
+  const loadMoreDiagnostic = async (owner: string) => {
+    const value = diagnostic();
+    if (!value || value.owner !== owner || value.atEnd) return;
+    setDiagnosticLoading(owner);
     setDiagnosticError(null);
     try {
-      const page = await props.onJob(job, 0);
+      const page = await props.onPayload(value.id, value.next);
+      if (diagnosticOwner() !== owner) return;
       setDiagnostic({
-        kind: 'job',
-        id: job,
-        output: page.output.data,
-        next: page.output.next_offset,
-        atEnd: page.output.at_end,
-        metadata: page.job,
+        ...value,
+        bytes: [...value.bytes, ...page.bytes],
+        next: page.next_offset,
+        total: page.total_bytes,
+        atEnd: page.at_end,
       });
     } catch (cause) {
-      setDiagnosticError(cause instanceof Error ? cause.message : 'Managed job evidence is unavailable.');
+      if (diagnosticOwner() !== owner) return;
+      setDiagnosticError({
+        owner,
+        message: cause instanceof Error ? cause.message : 'More diagnostic evidence is unavailable.',
+      });
     } finally {
-      setDiagnosticLoading(false);
-    }
-  };
-
-  const loadMoreDiagnostic = async () => {
-    const value = diagnostic();
-    if (!value || value.atEnd) return;
-    setDiagnosticLoading(true);
-    setDiagnosticError(null);
-    try {
-      if (value.kind === 'payload') {
-        const page = await props.onPayload(value.id, value.next);
-        setDiagnostic({
-          ...value,
-          bytes: [...value.bytes, ...page.bytes],
-          next: page.next_offset,
-          total: page.total_bytes,
-          atEnd: page.at_end,
-        });
-      } else {
-        const page = await props.onJob(value.id, value.next);
-        setDiagnostic({
-          ...value,
-          output: value.output + page.output.data,
-          next: page.output.next_offset,
-          atEnd: page.output.at_end,
-          metadata: page.job,
-        });
-      }
-    } catch (cause) {
-      setDiagnosticError(cause instanceof Error ? cause.message : 'More diagnostic evidence is unavailable.');
-    } finally {
-      setDiagnosticLoading(false);
+      if (diagnosticOwner() === owner) setDiagnosticLoading(null);
     }
   };
 
   const diagnosticText = createMemo(() => {
     const value = diagnostic();
-    if (!value) return '';
-    return value.kind === 'payload'
-      ? new TextDecoder().decode(Uint8Array.from(value.bytes))
-      : value.output;
+    return value ? new TextDecoder().decode(Uint8Array.from(value.bytes)) : '';
   });
 
   let restoreInert: (() => void) | undefined;
@@ -428,24 +420,6 @@ export function ActivityView(props: {
     restoreInert?.();
     if (dialog?.open) dialog.close();
   });
-
-  const Progress = (progressProps: { value: PlanProgress; label: string }) => (
-    <div class="activity-progress-context">
-      <Show
-        when={progressProps.value.percent !== null}
-        fallback={<span>{progressProps.label}: no calculable plan progress</span>}
-      >
-        <span>
-          {progressProps.label}: {Math.round(progressProps.value.percent!)}% complete ·{' '}
-          {progressProps.value.completed}/{progressProps.value.total} completed ·{' '}
-          {progressProps.value.active} active · {progressProps.value.remaining} remaining
-          <Show when={progressProps.value.blocked}>
-            {' '}· {progressProps.value.blocked} dependency-blocked
-          </Show>
-        </span>
-      </Show>
-    </div>
-  );
 
   return (
     <section
@@ -496,91 +470,61 @@ export function ActivityView(props: {
             onChange={event => props.onSession(event.currentTarget.value)}
           >
             <Show when={!props.sessions.length}>
-              <option value="">No recorded work sessions</option>
+              <option value="">No recorded Work Sessions</option>
             </Show>
             <For each={props.sessions}>
               {session => (
                 <option value={session.session_id}>
-                  {sessionTitle(session, props.project || 'Work session')} ·{' '}
-                  {session.context?.execution_label || 'execution target unknown'} ·{' '}
+                  {sessionTitle(session, props.project || 'Work Session')} ·{' '}
                   {endingLabel(session.ending)} ·{' '}
-                  {new Date(session.last_activity ?? session.started_at).toLocaleString()} ·{' '}
-                  {compactRelativeAge(session.last_activity ?? session.started_at, now())}
+                  {new Date(session.last_activity ?? session.started_at).toLocaleString()}
                 </option>
               )}
             </For>
           </select>
         </label>
-        <label>
-          View
-          <select
-            value={view()}
-            onChange={event => setView(event.currentTarget.value as 'progress' | 'evidence')}
-          >
-            <option value="progress">Progress updates</option>
-            <option value="evidence">Execution evidence</option>
-          </select>
-        </label>
-        <Show when={view() === 'evidence'}>
-          <label>
-            Call status
-            <select value={status()} onChange={event => setStatus(event.currentTarget.value)}>
-              <option value="all">All statuses</option>
-              <For each={Object.entries(statusLabel)}>
-                {([value, label]) => <option value={value}>{label}</option>}
-              </For>
-            </select>
-          </label>
-        </Show>
-        <label>
-          Plan task
-          <select
-            value={props.taskFilter}
-            onChange={event => props.onTaskFilter(event.currentTarget.value)}
-          >
-            <option value="">All tasks</option>
-            <For each={props.tasks}>
-              {planTask => <option value={planTask.id}>{planTask.name} · {planTask.status}</option>}
-            </For>
-            <Show when={props.taskFilter && !task(props.taskFilter)}>
-              <option value={props.taskFilter}>Recorded task · current plan unavailable</option>
-            </Show>
-          </select>
-        </label>
       </div>
 
-      <div class="activity-semantic-head" aria-label="Selected work session">
+      <div class="activity-semantic-head" aria-label="Selected Work Session">
         <div>
-          <span class="activity-kicker">WORK SESSION</span>
-          <h3>{sessionTitle(currentSession(), props.project || 'Activity session')}</h3>
-          <p>
-            {props.project || 'Repository'} ·{' '}
-            {currentSession()?.context?.execution_label || 'execution target unknown'}
-            <Show when={clientLabel(currentSession())}>
-              {client => <> · {client()}</>}
-            </Show>
-          </p>
-        </div>
-        <div class="activity-semantic-meta">
-          <span data-state={freshness().state}>{freshness().label}</span>
-          <Show when={currentSession()?.last_activity}>
-            {value => <span title={new Date(value()).toLocaleString()}>Last activity {compactRelativeAge(value(), now())}</span>}
+          <h3>{sessionTitle(currentSession(), props.project || 'Work Session')}</h3>
+          <Show
+            when={currentSession()?.objective?.trim()}
+            fallback={<p>No objective was recorded for this Work Session.</p>}
+          >
+            {objective => <p>{objective()}</p>}
           </Show>
         </div>
+        <div class="activity-semantic-meta">
+          <span data-state={props.connection}>{head().label}</span>
+          <span>{props.modelActivityEnabled ? 'Model Activity on' : 'Model Activity off'}</span>
+          <Show when={currentSession()?.last_activity}>
+            {value => <span>Last activity {new Date(value()).toLocaleString()}</span>}
+          </Show>
+        </div>
+        <p>{head().detail}</p>
+        <Show when={!props.modelActivityEnabled}>
+          <p class="activity-resume">
+            Model Activity is off. Existing Journal history remains readable; new semantic entries
+            and continuity are paused. Mechanical telemetry continues in Session diagnostics.
+          </p>
+        </Show>
         <Show when={resumedFrom()}>
           {prior => (
             <p class="activity-resume">
               Continues the same host conversation after{' '}
-              <strong>{sessionTitle(prior(), 'an earlier work segment')}</strong>.
+              <strong>{sessionTitle(prior(), 'an earlier Work Session')}</strong>.
             </p>
           )}
         </Show>
         <Show when={currentTask()}>
           {planTask => (
             <div class="activity-current-task">
-              <span>Current task</span>
+              <span>Current Task</span>
               <button onClick={() => props.onPlan(planTask().id)}>{planTask().name}</button>
-              <p>Next action: continue this task and satisfy its verification criteria before dependent work.</p>
+              <Show when={currentTaskHandoff()}>
+                {handoff => <p>Next action: {handoff().text}</p>}
+              </Show>
             </div>
           )}
         </Show>
@@ -589,25 +533,12 @@ export function ActivityView(props: {
       <div class="activity-follow">
         <p role="status" aria-live="polite">
           {follow()
-            ? view() === 'progress'
-              ? 'Following latest progress'
-              : 'Following latest execution evidence'
-            : 'Reading history' + (unseen() ? ' · ' + unseen() + ' newer updates' : '')}
+            ? 'Following latest Journal'
+            : 'Reading Journal history' + (unseen() ? ' · ' + unseen() + ' newer entries' : '')}
         </p>
         <Show when={!follow()}>
-          <Button onClick={latest}>Show newer activity</Button>
+          <Button onClick={latest}>Show newer Journal entries</Button>
         </Show>
-        <div class="activity-owner-actions">
-          <Button disabled={!props.session || props.exporting} onClick={props.onExport}>
-            {props.exporting ? 'Building diagnostics…' : 'Export diagnostics'}
-          </Button>
-          <Button
-            disabled={!props.session || running().length > 0}
-            onClick={props.onDelete}
-          >
-            Delete session
-          </Button>
-        </div>
       </div>
 
       <div
@@ -615,105 +546,107 @@ export function ActivityView(props: {
         ref={timeline}
         onScroll={onScroll}
         role="region"
-        aria-label={
-          view() === 'progress'
-            ? 'Newest-first task progress'
-            : 'Newest-first execution evidence'
-        }
+        aria-label="Newest-first Work Session Journal"
         tabindex="0"
       >
-        <Show when={props.session || props.connection === 'loading'}>
-          <article
-            class="activity-live-head"
-            data-active={head().active}
-            aria-label="Session state"
-          >
-            <div class="activity-head-title">
-              <span class="activity-live-marker" aria-hidden="true" />
-              <h3 aria-live="polite" aria-atomic="true">{head().label}</h3>
-            </div>
-            <p>{head().detail}</p>
-            <Show when={latestTask()}>
-              {planTask => (
-                <button
-                  class="activity-task-link"
-                  onClick={() => props.onPlan(planTask().id)}
-                >
-                  <span>{planTask().name}</span> · {planTask().status}
-                </button>
-              )}
-            </Show>
-            <Show when={head().active}>
-              <div
-                class="activity-live-progress"
-                role="progressbar"
-                aria-label="Authoritative plan completion"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={
-                  freshProgress() ? progress().percent ?? undefined : undefined
-                }
-                aria-valuetext={
-                  !freshProgress() || progress().percent === null
-                    ? 'Indeterminate active work; no task percentage available'
-                    : progress().completed + ' of ' + progress().total + ' tasks completed'
-                }
-              >
-                <span
-                  style={{
-                    width:
-                      !freshProgress() || progress().percent === null
-                        ? undefined
-                        : progress().percent + '%',
-                  }}
-                  classList={{
-                    'is-indeterminate':
-                      !freshProgress() || progress().percent === null,
-                  }}
-                />
-              </div>
-            </Show>
-            <Progress value={progress()} label={progressLabel()} />
-            <Show when={view() === 'evidence'}>
-              <div class="activity-context">
-                <Show when={live() && currentSession()}>
-                  Session age {Math.max(
-                    0,
-                    Math.floor((now() - currentSession()!.started_at) / 1000),
-                  )}s · a live session does not prove continuous model work
-                </Show>
-                <Show when={running().length}>
-                  {' '}· {running().length} active operation{running().length === 1 ? '' : 's'}
-                </Show>
-                <Show when={latestSpan()}>
-                  {' '}· last call{' '}
-                  <time datetime={new Date(latestSpan()!.started_at).toISOString()}>
-                    {new Date(latestSpan()!.started_at).toLocaleTimeString()}
-                  </time>
-                </Show>
-              </div>
-            </Show>
-          </article>
-        </Show>
-
         <Show
-          when={view() === 'progress'}
+          when={visibleProgress().length}
           fallback={
+            <div class="activity-empty">
+              <h3>
+                {props.taskFilter && progressItems().length
+                  ? 'No Journal entries for this Task'
+                  : 'No Journal entries yet'}
+              </h3>
+              <p>
+                {!props.modelActivityEnabled
+                  ? 'Model Activity is off. Mechanical telemetry remains available in Session diagnostics.'
+                  : props.taskFilter && progressItems().length
+                    ? 'This Work Session has Journal history, but none is associated with the selected Task.'
+                    : 'Journal entries appear when meaningful work state changes.'}
+              </p>
+              <Show when={props.taskFilter}>
+                <Button onClick={() => props.onTaskFilter('')}>Show all Journal entries</Button>
+              </Show>
+            </div>
+          }
+        >
+          <ol class="activity-list">
+            <For each={visibleProgress()}>
+              {item => (
+                <li
+                  class="activity-row activity-row--checkpoint"
+                  classList={{ 'activity-row--continuation': !!item.continuation_of }}
+                  data-checkpoint-id={item.id}
+                  data-kind={item.kind}
+                  data-continuation={item.continuation_of ? 'true' : 'false'}
+                >
+                  <time
+                    class="rr-machine"
+                    dir="ltr"
+                    datetime={new Date(item.created_at).toISOString()}
+                  >
+                    {new Date(item.created_at).toLocaleTimeString([], { hour12: false })} · {relativeAge(item.created_at, now())}
+                  </time>
+                  <div>
+                    <div class="activity-context">
+                      <strong>
+                        {item.continuation_of
+                          ? 'Continuing current work'
+                          : journalKindLabel[item.kind]}
+                      </strong>
+                      <Show when={item.task_id}>
+                        {id => (
+                          <button class="activity-task-link" onClick={() => props.onPlan(id())}>
+                            {task(id())?.name ?? 'Recorded Task'} · View in Plan
+                          </button>
+                        )}
+                      </Show>
+                    </div>
+                    <Show
+                      when={item.continuation_of}
+                      fallback={<p class="activity-checkpoint" dir={activityTextDirection(item.text)}>{item.text}</p>}
+                    >
+                      <div class="activity-continuation">
+                        <blockquote dir={activityTextDirection(item.text)}>{item.text}</blockquote>
+                        <p>
+                          {item.continuation_count === 1
+                            ? 'Still current · confirmed before this operation'
+                            : `Still current · confirmed across ${item.continuation_count} operations`}
+                        </p>
+                      </div>
+                    </Show>
+                  </div>
+                </li>
+              )}
+            </For>
+          </ol>
+        </Show>
+      </div>
+
+      <details class="activity-diagnostics">
+        <summary>Session diagnostics</summary>
+        <div class="activity-diagnostics__body">
+          <div class="activity-owner-actions">
+            <Button disabled={!props.session || props.exporting} onClick={props.onExport}>
+              {props.exporting ? 'Building diagnostics…' : 'Export diagnostics'}
+            </Button>
+            <Button
+              disabled={!props.session || running().length > 0}
+              onClick={props.onDelete}
+            >
+              Delete Work Session
+            </Button>
+          </div>
+
+          <section aria-labelledby="activity-tools-title">
+            <h3 id="activity-tools-title">Tool activity</h3>
             <Show
               when={visibleEvidence().length}
               fallback={
-                <div class="activity-empty">
-                  <h3>
-                    {spans().length
-                      ? 'No calls match these filters'
-                      : 'No execution evidence recorded'}
-                  </h3>
-                  <p>
-                    {spans().length
-                      ? 'Clear the status or task filter to see recorded calls.'
-                      : 'Actual invocations appear here when recorded.'}
-                  </p>
-                </div>
+                <p class="activity-diagnostic-muted">
+                  No mechanical tool activity was recorded for this Work Session.
+                </p>
               }
             >
               <ol class="activity-list">
@@ -730,9 +663,7 @@ export function ActivityView(props: {
                         datetime={new Date(span.started_at).toISOString()}
                         title={new Date(span.started_at).toISOString()}
                       >
-                        {new Date(span.started_at).toLocaleTimeString([], {
-                          hour12: false,
-                        })} · {compactRelativeAge(span.started_at, now())}
+                        {new Date(span.started_at).toLocaleTimeString([], { hour12: false })} · {relativeAge(span.started_at, now())}
                       </time>
                       <div class="activity-call">
                         <button
@@ -746,9 +677,11 @@ export function ActivityView(props: {
                         >
                           <strong>{callTitle(span)}</strong>
                         </button>
-                        <p class="activity-narrative" dir="auto">
-                          {span.summary}
-                          <Show when={span.detail}> · {span.detail}</Show>
+                        <p class="activity-narrative">
+                          <span dir={activityTextDirection(span.summary)}>{span.summary}</span>
+                          <Show when={span.detail}>
+                            {detail => <> · <span dir={activityTextDirection(detail())}>{detail()}</span></>}
+                          </Show>
                         </p>
                         <div class="activity-context">
                           <span>{span.tool}{span.action ? ' · ' + span.action : ''}</span>
@@ -758,12 +691,8 @@ export function ActivityView(props: {
                                 class="activity-task-link"
                                 onClick={() => props.onPlan(id())}
                               >
-                                <span>
-                                  {span.plan_progress?.task?.name ??
-                                    task(id())?.name ??
-                                    'Recorded task'}
-                                </span>{' '}
-                                · View in Plan
+                                {span.plan_progress?.task?.name ?? task(id())?.name ?? 'Recorded Task'}
+                                {' '}· View in Plan
                               </button>
                             )}
                           </Show>
@@ -778,63 +707,18 @@ export function ActivityView(props: {
                             ? 'Running at last observation'
                             : statusLabel[span.status]}
                         </span>
-                        <span>{duration(span, now())}{span.status === 'running' ? ' elapsed' : ''}</span>
+                        <span>
+                          {duration(span, now())}
+                          {span.status === 'running' ? ' elapsed' : ''}
+                        </span>
                       </div>
                     </li>
                   )}
                 </For>
               </ol>
             </Show>
-          }
-        >
-          <Show
-            when={visibleProgress().length}
-            fallback={
-              <div class="activity-empty">
-                <h3>
-                  {spans().length || progressItems().length
-                    ? 'No task-level progress update matches this filter'
-                    : 'No activity recorded'}
-                </h3>
-                <p>
-                  {spans().length || progressItems().length
-                    ? 'Progress checkpoints are intentionally sparse; execution evidence remains available in the timeline.'
-                    : 'Progress checkpoints appear only after the requested work materially changes.'}
-                </p>
-                <Show when={spans().length}>
-                  <Button onClick={() => setView('evidence')}>Show execution timeline</Button>
-                </Show>
-              </div>
-            }
-          >
-            <ol class="activity-list">
-              <For each={visibleProgress()}>
-                {item => (
-                  <li
-                    class="activity-row activity-row--checkpoint"
-                    data-checkpoint-id={item.id}
-                  >
-                    <time
-                      class="rr-machine"
-                      dir="ltr"
-                      datetime={new Date(item.created_at).toISOString()}
-                    >
-                      {new Date(item.created_at).toLocaleTimeString([], {
-                        hour12: false,
-                      })} · {compactRelativeAge(item.created_at, now())}
-                    </time>
-                    <p class="activity-checkpoint" dir="auto">{item.text}</p>
-                  </li>
-                )}
-              </For>
-            </ol>
-          </Show>
-        </Show>
-      </div>
+          </section>
 
-      <details class="activity-diagnostics">
-        <summary>Session diagnostics</summary>
-        <div class="activity-diagnostics__body">
           <section aria-labelledby="activity-continuity-title">
             <h3 id="activity-continuity-title">Continuity</h3>
             <div class="activity-diagnostic-status" data-state={freshness().state}>
@@ -883,7 +767,7 @@ export function ActivityView(props: {
                     <li>
                       <div class="activity-boundary-main">
                         <strong>{phaseLabel(boundary.phase)}</strong>
-                        <span>{new Date(boundary.observed_at).toLocaleTimeString()}</span>
+                        <span>{new Date(boundary.observed_at).toLocaleTimeString([], { hour12: false })} · {relativeAge(boundary.observed_at, now())}</span>
                         <Show when={boundary.provider}>
                           {provider => <span>Provider: {provider()}</span>}
                         </Show>
@@ -893,29 +777,115 @@ export function ActivityView(props: {
                       </div>
                       <Show when={boundary.payload}>
                         {payload => (
-                          <div class="activity-boundary-actions">
-                            <span>{payload().wire_bytes.toLocaleString()} wire bytes · {payload().representation}</span>
-                            <Show when={payload().sha256}>
+                          <>
+                            <div class="activity-boundary-actions">
+                              <span>{payload().wire_bytes.toLocaleString()} wire bytes · {payload().representation}</span>
+                              <Show when={payload().sha256}>
+                                {digest => (
+                                  <Button
+                                    ref={element => payloadTriggers.set(boundary.event_id, element)}
+                                    aria-expanded={diagnosticOwner() === boundary.event_id}
+                                    disabled={diagnosticLoading() === boundary.event_id}
+                                    onClick={() => togglePayload(boundary.event_id, digest())}
+                                  >
+                                    {diagnosticLoading() === boundary.event_id
+                                      ? 'Loading exact payload…'
+                                      : diagnosticOwner() === boundary.event_id
+                                        ? 'Hide exact payload'
+                                        : 'View exact payload'}
+                                  </Button>
+                                )}
+                              </Show>
+                              <Show when={payload().job_id}>
+                                <span>Managed job output is available in Runs.</span>
+                              </Show>
+                            </div>
+                            <Show when={diagnosticOwner() === boundary.event_id && payload().sha256}>
                               {digest => (
-                                <Button
-                                  disabled={diagnosticLoading()}
-                                  onClick={() => void openPayload(digest())}
+                                <div
+                                  class="activity-payload-disclosure"
+                                  role="region"
+                                  aria-label={`Exact stored payload for ${phaseLabel(boundary.phase)}`}
+                                  onKeyDown={event => {
+                                    if (event.key === 'Escape') {
+                                      event.preventDefault();
+                                      closePayload(boundary.event_id);
+                                    }
+                                  }}
                                 >
-                                  View exact payload
-                                </Button>
+                                  <div class="activity-payload-disclosure__head">
+                                    <div>
+                                      <strong>Exact stored payload</strong>
+                                      <p class="rr-machine" dir="ltr">{digest()}</p>
+                                    </div>
+                                    <Button onClick={() => closePayload(boundary.event_id)}>
+                                      Close payload
+                                    </Button>
+                                  </div>
+
+                                  <Show
+                                    when={
+                                      diagnosticLoading() === boundary.event_id
+                                      && diagnostic()?.owner !== boundary.event_id
+                                    }
+                                  >
+                                    <p class="activity-diagnostic-muted" role="status">
+                                      Loading the exact stored bytes…
+                                    </p>
+                                  </Show>
+
+                                  <Show
+                                    when={
+                                      diagnosticError()?.owner === boundary.event_id
+                                        ? diagnosticError()
+                                        : null
+                                    }
+                                  >
+                                    {failure => (
+                                      <div class="activity-payload-disclosure__error">
+                                        <p role="alert">{failure().message}</p>
+                                        <Button
+                                          disabled={diagnosticLoading() === boundary.event_id}
+                                          onClick={() => void readPayload(boundary.event_id, digest())}
+                                        >
+                                          Retry
+                                        </Button>
+                                      </div>
+                                    )}
+                                  </Show>
+
+                                  <Show
+                                    when={
+                                      diagnostic()?.owner === boundary.event_id
+                                        ? diagnostic()
+                                        : null
+                                    }
+                                  >
+                                    {value => (
+                                      <>
+                                        <pre tabindex="0">{diagnosticText()}</pre>
+                                        <div class="activity-payload-disclosure__footer">
+                                          <p class="activity-diagnostic-muted">
+                                            {diagnosticProgress(value())}
+                                          </p>
+                                          <Show when={!value().atEnd}>
+                                            <Button
+                                              disabled={diagnosticLoading() === boundary.event_id}
+                                              onClick={() => void loadMoreDiagnostic(boundary.event_id)}
+                                            >
+                                              {diagnosticLoading() === boundary.event_id
+                                                ? 'Loading…'
+                                                : 'Load next page'}
+                                            </Button>
+                                          </Show>
+                                        </div>
+                                      </>
+                                    )}
+                                  </Show>
+                                </div>
                               )}
                             </Show>
-                            <Show when={payload().job_id}>
-                              {job => (
-                                <Button
-                                  disabled={diagnosticLoading()}
-                                  onClick={() => void openJob(job())}
-                                >
-                                  View managed job
-                                </Button>
-                              )}
-                            </Show>
-                          </div>
+                          </>
                         )}
                       </Show>
                     </li>
@@ -936,14 +906,7 @@ export function ActivityView(props: {
                       <span>{operation.status}</span>
                       <span>Updated {new Date(operation.updated_at).toLocaleString()}</span>
                       <Show when={operation.result?.job_id}>
-                        {job => (
-                          <Button
-                            disabled={diagnosticLoading()}
-                            onClick={() => void openJob(job())}
-                          >
-                            View managed job
-                          </Button>
-                        )}
+                        <span>Output available in Runs</span>
                       </Show>
                     </li>
                   )}
@@ -958,7 +921,7 @@ export function ActivityView(props: {
               <dt>Session</dt>
               <dd class="rr-machine" dir="ltr">{props.session ?? 'None'}</dd>
               <dt>Repository path</dt>
-              <dd class="rr-machine" dir="ltr">{displayPath(props.repository)}</dd>
+              <dd class="rr-machine" dir="ltr">{props.repository}</dd>
               <Show when={currentSession()?.resumed_from}>
                 {previous => <>
                   <dt>Continues from session</dt>
@@ -968,42 +931,14 @@ export function ActivityView(props: {
             </dl>
           </section>
 
-          <Show when={diagnosticError()}>
-            <p class="activity-notice" role="alert">{diagnosticError()}</p>
-          </Show>
-          <Show when={diagnostic()}>
-            {value => (
-              <section class="activity-payload-reader" aria-labelledby="activity-payload-title">
-                <div class="activity-payload-reader__head">
-                  <div>
-                    <h3 id="activity-payload-title">
-                      {value().kind === 'payload' ? 'Exact stored payload' : 'Managed job output'}
-                    </h3>
-                    <p class="rr-machine" dir="ltr">{value().id}</p>
-                  </div>
-                  <Show when={!value().atEnd}>
-                    <Button
-                      disabled={diagnosticLoading()}
-                      onClick={() => void loadMoreDiagnostic()}
-                    >
-                      {diagnosticLoading() ? 'Loading…' : 'Load next page'}
-                    </Button>
-                  </Show>
-                </div>
-                <pre tabindex="0">{diagnosticText()}</pre>
-                <p class="activity-diagnostic-muted">
-                  {diagnosticProgress(value())}
-                </p>
-              </section>
-            )}
-          </Show>
+
         </div>
       </details>
 
       <p class="activity-footnote">
-        {view() === 'progress'
-          ? 'Progress checkpoints are model-authored compression hints. The current Plan remains task-state authority.'
-          : 'Execution evidence is mechanically recorded. Exact stored payloads are owner-only and disclosed on request; credential material remains redacted. Managed job output stays host_job-owned.'}
+        Journal entries are model-authored semantic continuity. The current Plan remains Task
+        authority; Session diagnostics contain mechanical evidence, while durable command output
+        stays in Runs.
       </p>
 
       <dialog
@@ -1030,7 +965,7 @@ export function ActivityView(props: {
           {span => (
             <div class="activity-details">
               <h3>{span().tool}</h3>
-              <p dir="auto">{span().summary}</p>
+              <p>{span().summary}</p>
               <dl>
                 <For
                   each={Object.entries({
@@ -1040,7 +975,7 @@ export function ActivityView(props: {
                       ? new Date(span().ended_at!).toISOString()
                       : 'Not recorded',
                     Duration: duration(span(), now()),
-                    Repository: displayPath(span().repository),
+                    Repository: span().repository,
                     Runner: span().runner,
                     Session: span().session_id,
                     Span: span().span_id,
@@ -1062,7 +997,7 @@ export function ActivityView(props: {
                 </For>
               </dl>
               <Show when={span().detail}>
-                <p dir="auto">{span().detail}</p>
+                <p>{span().detail}</p>
               </Show>
             </div>
           )}

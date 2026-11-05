@@ -1,6 +1,22 @@
 // Owner-only observability presentation. Raw/redacted payload bytes remain in Activity
 // and are fetched only on explicit diagnostic disclosure; managed job output remains host_job-owned.
 export type ActivityStatus = 'running' | 'success' | 'failed' | 'cancelled' | 'unknown';
+export type ActivityJournalKind =
+  | 'finding'
+  | 'decision'
+  | 'milestone'
+  | 'verification'
+  | 'blocker'
+  | 'handoff';
+
+export const journalKindLabel: Record<ActivityJournalKind, string> = {
+  finding: 'Finding',
+  decision: 'Decision',
+  milestone: 'Milestone',
+  verification: 'Verification',
+  blocker: 'Blocker',
+  handoff: 'Handoff',
+};
 export type ActivityConnection =
   | 'loading'
   | 'live'
@@ -55,7 +71,9 @@ export interface ActivityCheckpoint {
   runner: string;
   lease: string;
   task_id: string | null;
+  kind?: ActivityJournalKind;
   text: string;
+  continuation_of?: string | null;
   created_at: number;
   covers_through?: number | null;
   source_revisions?: {
@@ -137,6 +155,7 @@ export interface ActivitySession {
   session_id: string;
   started_at: number;
   title?: string | null;
+  objective?: string | null;
   context?: ActivitySessionContext | null;
   last_activity?: number;
   ending?: ActivityEnding | null;
@@ -193,28 +212,6 @@ export function newestFirst(spans: ActivitySpan[]): ActivitySpan[] {
   return [...spans].sort((a, b) => b.started_at - a.started_at || b.sequence - a.sequence);
 }
 
-export function displayPath(value: string): string {
-  if (value.startsWith('\\\\?\\UNC\\')) return '\\\\' + value.slice(8);
-  if (value.startsWith('\\\\?\\')) return value.slice(4);
-  return value;
-}
-
-export function compactRelativeAge(timestamp: number, current = Date.now()): string {
-  const delta = current - timestamp;
-  const future = delta < 0;
-  const seconds = Math.floor(Math.abs(delta) / 1000);
-  if (seconds < 5) return 'now';
-  const amount = seconds < 60
-    ? seconds
-    : seconds < 60 * 60
-      ? Math.floor(seconds / 60)
-      : seconds < 60 * 60 * 24
-        ? Math.floor(seconds / (60 * 60))
-        : Math.floor(seconds / (60 * 60 * 24));
-  const unit = seconds < 60 ? 's' : seconds < 60 * 60 ? 'm' : seconds < 60 * 60 * 24 ? 'h' : 'd';
-  return future ? `in ${amount}${unit}` : `${amount}${unit} ago`;
-}
-
 export function callTitle(span: ActivitySpan): string {
   const tool = span.tool;
   const purpose =
@@ -252,25 +249,25 @@ export function sessionPresentation(
   ending?: ActivityEnding | null,
 ): { label: string; detail: string; active: boolean } {
   if (connection === 'loading') {
-    return { label: 'Loading session evidence', detail: 'Reading the existing Activity journal.', active: false };
+    return { label: 'Loading Activity', detail: 'Reading the existing Work Session journal.', active: false };
   }
   if (connection === 'reconnecting') {
     return {
-      label: 'Reconnecting — completion unknown',
+      label: 'Reconnecting',
       detail: 'The live Activity stream is reconnecting. The last valid observation remains visible and does not prove the Runner or agent stopped.',
       active: false,
     };
   }
   if (connection === 'origin-unavailable') {
     return {
-      label: 'Activity origin unavailable',
+      label: 'Origin unavailable',
       detail: 'The Runner Activity origin could not be reached. The last valid observation remains visible; Tunnel health alone does not establish Activity health.',
       active: false,
     };
   }
   if (connection === 'unauthorized') {
     return {
-      label: 'Activity authorization required',
+      label: 'Sign-in or authorization required',
       detail: 'Owner Activity authorization is unavailable. The last valid observation remains visible.',
       active: false,
     };
@@ -292,9 +289,9 @@ export function sessionPresentation(
       released_unknown: 'Lease released — work completion unknown',
     };
     return {
-      label: ending ? labels[ending.outcome] ?? 'Session ended — completion unknown' : 'Session no longer live — completion unknown',
+      label: 'Recorded history',
       detail: ending
-        ? 'Recorded session outcome; exact diagnostic evidence remains available below.'
+        ? `${labels[ending.outcome] ?? 'Session ended — completion unknown'}. Exact diagnostic evidence remains available below.`
         : 'No final work outcome was recorded. Successful calls alone do not establish that the goal was completed.',
       active: false,
     };
@@ -303,13 +300,13 @@ export function sessionPresentation(
   const active = Math.max(running.length, jobs.length);
   if (active) {
     return {
-      label: 'Work in progress',
-      detail: `${active} active operation${active === 1 ? '' : 's'}. Progress checkpoints appear only when the requested work materially changes.`,
+      label: 'Live',
+      detail: `${active} active operation${active === 1 ? '' : 's'}. Journal entries appear only when meaningful work state changes.`,
       active: true,
     };
   }
   return {
-    label: 'Live session · no active operation',
+    label: 'Live',
     detail: 'No tool is currently running. Developer cannot infer whether the model is thinking or whether the requested work has ended.',
     active: false,
   };
@@ -322,17 +319,17 @@ export function checkpointFreshness(
   planRevision: string | null | undefined,
 ): { state: CheckpointFreshness; label: string; detail: string } {
   if (!checkpoints.length) {
-    return { state: 'missing', label: 'Checkpoint missing', detail: 'No semantic progress checkpoint has been recorded for this work segment yet.' };
+    return { state: 'missing', label: 'Journal entry missing', detail: 'No semantic Journal entry has been recorded for this Work Session yet.' };
   }
   const latest = [...checkpoints].sort((a, b) => b.sequence - a.sequence)[0];
   const checkpointPlan = latest.source_revisions?.plan;
   if (!planRevision || !checkpointPlan) {
-    return { state: 'unavailable', label: 'Checkpoint freshness unavailable', detail: 'Activity remains available, but there is not enough revision evidence to compare this checkpoint with the current plan.' };
+    return { state: 'unavailable', label: 'Journal freshness unavailable', detail: 'Activity remains available, but there is not enough revision evidence to compare the latest Journal entry with the current Plan.' };
   }
   if (checkpointPlan === planRevision) {
-    return { state: 'fresh', label: 'Checkpoint fresh', detail: 'The latest semantic checkpoint was recorded against the current plan revision.' };
+    return { state: 'fresh', label: 'Journal fresh', detail: 'The latest semantic Journal entry was recorded against the current Plan revision.' };
   }
-  return { state: 'stale', label: 'Checkpoint stale', detail: 'The plan has changed since the latest semantic checkpoint. Activity evidence is still valid; use current Plan state for task truth.' };
+  return { state: 'stale', label: 'Journal stale', detail: 'The Plan has changed since the latest semantic Journal entry. Activity evidence is still valid; use current Plan state for Task truth.' };
 }
 
 const unavailableReadiness = /(unavailable|missing|failed|disabled|not[-_ ]enabled|not installed)/i;
@@ -407,6 +404,30 @@ export function duration(span: ActivitySpan, now: number): string {
   if (span.status === 'unknown' && span.ended_at === null) return 'Not recorded';
   const ms = Math.max(0, (span.ended_at ?? now) - span.started_at);
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+export function relativeAge(timestamp: number, now: number): string {
+  const elapsed = Math.max(0, now - timestamp);
+  const seconds = Math.floor(elapsed / 1000);
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+const PERSIAN_SCRIPT = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/u;
+const LATIN_SCRIPT = /[A-Za-z]/u;
+
+export function activityTextDirection(text: string): 'rtl' | 'ltr' {
+  let persian = 0;
+  let latin = 0;
+  for (const character of text) {
+    if (PERSIAN_SCRIPT.test(character)) persian += 1;
+    else if (LATIN_SCRIPT.test(character)) latin += 1;
+  }
+  return persian > latin ? 'rtl' : 'ltr';
 }
 
 export function overlapCounts(spans: ActivitySpan[]): Map<string, number> {

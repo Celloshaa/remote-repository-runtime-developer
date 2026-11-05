@@ -2,9 +2,7 @@ import { Show, createSignal, onCleanup, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import {
-  readActivityJobPage,
   readActivityPayloadPage,
-  readCompleteActivityJobOutput,
   readCompleteActivityPayload,
 } from '../../api/activity';
 import { Button } from '../../design/primitives/Button';
@@ -39,14 +37,11 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
     setExporting(true);
     try {
       const payloadRefs = new Set<string>();
-      const jobRefs = new Set<string>();
       for (const boundary of snapshot.transport ?? []) {
         if (boundary.payload?.sha256) payloadRefs.add(boundary.payload.sha256);
-        if (boundary.payload?.job_id) jobRefs.add(boundary.payload.job_id);
       }
       for (const operation of snapshot.operations ?? []) {
         if (operation.result?.sha256) payloadRefs.add(operation.result.sha256);
-        if (operation.result?.job_id) jobRefs.add(operation.result.job_id);
       }
 
       const payloads: Record<string, { bytes: number; content: string }> = {};
@@ -58,17 +53,12 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
         };
       }
 
-      const jobs: Record<string, unknown> = {};
-      for (const job of jobRefs) {
-        jobs[job] = await readCompleteActivityJobOutput(runner, project, snapshot.selected, job);
-      }
-
       const bundle = {
         kind: 'developer_activity_diagnostic_bundle',
         exported_at: new Date().toISOString(),
         activity: snapshot,
         payloads,
-        jobs,
+        durable_output: 'Managed job output remains canonical in Runs and is not duplicated here.',
       };
       const url = URL.createObjectURL(
         new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }),
@@ -119,7 +109,7 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
           aria-pressed={state.activity?.enabled ?? true}
           onClick={() => void props.store.setActivityEnabled(!(state.activity?.enabled ?? true))}
         >
-          {(state.activity?.enabled ?? true) ? 'Turn Activity off' : 'Turn Activity on'}
+          {(state.activity?.enabled ?? true) ? 'Turn Model Activity off' : 'Turn Model Activity on'}
         </Button>
         <Button onClick={reconnect}>Refresh</Button>
       </>}
@@ -137,8 +127,8 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
           : null
       }
       connection={state.activityConnection}
+      modelActivityEnabled={state.activity?.enabled ?? true}
       taskFilter={state.activityTask}
-      planFresh={state.planConnection === 'live' && !state.planError}
       live={state.activity?.live ?? false}
       ending={state.activity?.ending}
       jobs={state.activity?.jobs ?? []}
@@ -154,17 +144,6 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
           context.project,
           context.session,
           payload,
-          offset,
-        );
-      }}
-      onJob={async (job, offset) => {
-        const context = diagnosticContext();
-        if (!context) throw new Error('Activity diagnostic context is unavailable.');
-        return readActivityJobPage(
-          context.runner,
-          context.project,
-          context.session,
-          job,
           offset,
         );
       }}

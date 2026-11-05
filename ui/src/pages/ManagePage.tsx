@@ -5,15 +5,14 @@ import { Badge } from '../design/primitives/Badge';
 import { Button } from '../design/primitives/Button';
 import { Icon } from '../design/primitives/Icon';
 import { WorkspacePanel } from '../features/workspace/WorkspacePanel';
-import { RunnerPanel } from '../features/machine/RunnerPanel';
-import { GitHubTokenPanel } from '../features/machine/GitHubTokenPanel';
+import { CredentialCenterPanel } from '../features/machine/CredentialCenterPanel';
 import { UsagePanel } from '../features/machine/UsagePanel';
 import { DeploymentPanel } from '../features/machine/DeploymentPanel';
 import { ConnectionHealthPanel } from '../features/machine/ConnectionHealthPanel';
 import { CloudflareOnboardingPanel } from '../features/machine/CloudflareOnboardingPanel';
 import { NetworkProxyPanel } from '../features/machine/NetworkProxyPanel';
 import { DesktopHostPanel } from '../features/machine/DesktopHostPanel';
-import { ComponentsPanel } from '../features/machine/ComponentsPanel';
+import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
 import { ActivityPanel } from '../features/activity/ActivityPanel';
 import { PlanPanel } from '../features/plan/PlanPanel';
@@ -37,7 +36,6 @@ const REPOSITORY_TABS = [
   { id: 'repository-settings', label: 'Settings' },
 ];
 
-
 function PageHeader(props: {
   title: string;
   description?: JSX.Element;
@@ -57,7 +55,6 @@ function PageHeader(props: {
     </header>
   );
 }
-
 
 function RepositoriesView(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
@@ -196,7 +193,6 @@ function ConnectionView(props: { store: AppStore }): JSX.Element {
 
 function SettingsView(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
-  const [query, setQuery] = createSignal('');
   const [direction, setDirection] = createSignal<UiDirection>(readUiDirection());
   const [theme, setTheme] = createSignal<UiTheme>(readUiTheme());
   const [repositoryRootDraft, setRepositoryRootDraft] = createSignal(state.repositoryRoot ?? '');
@@ -204,21 +200,11 @@ function SettingsView(props: { store: AppStore }): JSX.Element {
   const [repositoryRootError, setRepositoryRootError] = createSignal<string | null>(null);
   const [repositoryRootNotice, setRepositoryRootNotice] = createSignal<string | null>(null);
   createEffect(() => setRepositoryRootDraft(state.repositoryRoot ?? ''));
-  const normalized = () => query().trim().toLowerCase();
-  const matches = (...terms: string[]): boolean => {
-    const value = normalized();
-    return value === '' || terms.some(term => term.toLowerCase().includes(value));
-  };
-  const hasMatch = () =>
-    matches('runtime execution environment native linux windows powershell wsl distribution') ||
-    matches('components workloads install update browser git gitnexus lsp pyright shrimp octofs terminal node') ||
-    matches('repository storage root native linux windows github clone wsl performance') ||
-    matches('remote access cloudflare account token domain zone tunnel setup onboarding') ||
-    matches('network proxy system direct manual connection') ||
-    matches('appearance theme dark light system language direction ltr rtl') ||
-    matches('usage limits quotas ai tokens requests consumption') ||
-    matches('integrations credentials github workers ai retrieval') ||
-    matches('runner browser machine advanced');
+  createEffect(() => {
+    const section = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('setting');
+    if (!section) return;
+    queueMicrotask(() => document.querySelector<HTMLElement>(`[data-setting-section="${section}"]`)?.scrollIntoView({ block: 'start' }));
+  });
 
   const chooseDirection = (next: UiDirection): void => {
     setDirection(next);
@@ -267,50 +253,20 @@ function SettingsView(props: { store: AppStore }): JSX.Element {
         description={<>Machine defaults and owner preferences. Repository-specific settings stay with that repository.</>}
       />
 
-      <label class="rr-settings-search">
-        <Icon name="search" size={18} />
-        <span class="rr-sr-only">Search settings</span>
-        <input
-          type="search"
-          placeholder="Search settings"
-          autocomplete="off"
-          value={query()}
-          onInput={event => setQuery(event.currentTarget.value)}
-        />
-        <Show when={query()}>
-          <button type="button" onClick={() => setQuery('')}>Clear</button>
-        </Show>
-      </label>
-
       <div class="rr-settings-list">
-        <Show when={matches('runtime execution environment native linux windows powershell wsl distribution')}>
-          <details class="rr-settings-group rr-settings-disclosure" open={Boolean(normalized())} aria-labelledby="settings-runtime-title">
-            <summary class="rr-settings-group__intro">
+        <section class="rr-settings-group" data-setting-section="runtime">
+            <div class="rr-settings-group__intro">
               <h2 id="settings-runtime-title">Runtime</h2>
               <p>Choose where new repository runtimes execute. Existing leases and jobs keep their captured environment.</p>
-            </summary>
+            </div>
             <ExecutionEnvironmentPanel store={props.store} />
-          </details>
-        </Show>
+        </section>
 
-        <Show when={matches('components workloads install update browser git gitnexus lsp pyright shrimp octofs terminal node')}>
-          <details class="rr-settings-group rr-settings-disclosure" open={Boolean(normalized())} aria-labelledby="settings-components-title">
-            <summary class="rr-settings-group__intro">
-              <h2 id="settings-components-title">Components</h2>
-              <p>
-                Manage required file, terminal, browser and intelligence tools. Optional workloads can be selected separately.
-              </p>
-            </summary>
-            <ComponentsPanel store={props.store} />
-          </details>
-        </Show>
-
-        <Show when={matches('repository storage root native linux windows github clone wsl performance')}>
-          <details class="rr-settings-group rr-settings-disclosure" open={Boolean(normalized())} aria-labelledby="settings-repository-storage-title">
-            <summary class="rr-settings-group__intro">
+        <section class="rr-settings-group" data-setting-section="repository-storage">
+            <div class="rr-settings-group__intro">
               <h2 id="settings-repository-storage-title">Repository storage</h2>
               <p>Choose the canonical host folder used for newly cloned repositories. Existing registrations are never moved automatically.</p>
-            </summary>
+            </div>
             <div class="rr-settings-card rr-stack">
               <label class="rr-field">
                 <span class="rr-field__label">Canonical host repository root</span>
@@ -326,22 +282,13 @@ function SettingsView(props: { store: AppStore }): JSX.Element {
               </label>
               <div class="rr-item__actions">
                 <Show when={desktopAvailable()}>
-                  <Button disabled={repositoryRootBusy()} onClick={() => void browseRepositoryRoot()}>
-                    Browse…
-                  </Button>
+                  <Button disabled={repositoryRootBusy()} onClick={() => void browseRepositoryRoot()}>Browse…</Button>
                 </Show>
                 <Button
                   variant="primary"
-                  disabled={
-                    repositoryRootBusy()
-                    || !state.selectedRunner
-                    || repositoryRootDraft().trim() === ''
-                    || repositoryRootDraft().trim() === (state.repositoryRoot ?? '')
-                  }
+                  disabled={repositoryRootBusy() || !state.selectedRunner || repositoryRootDraft().trim() === '' || repositoryRootDraft().trim() === (state.repositoryRoot ?? '')}
                   onClick={() => void saveRepositoryRoot()}
-                >
-                  Save root
-                </Button>
+                >Save root</Button>
               </div>
               <p class="rr-item__detail">
                 Repositories stay on the selected host filesystem and are never mirrored automatically.
@@ -349,134 +296,58 @@ function SettingsView(props: { store: AppStore }): JSX.Element {
                   ? <> WSL execution translates the same Windows files to <code>/mnt/&lt;drive&gt;/...</code>; cross-filesystem I/O can be slower, but Developer never overrides the selected storage root.</>
                   : <> Native execution uses the same host path directly.</>}
               </p>
-              <Show when={repositoryRootNotice()}>
-                {(message) => <p class="rr-item__detail" role="status">{message()}</p>}
-              </Show>
-              <Show when={repositoryRootError()}>
-                {(message) => <p class="rr-empty" role="alert">{message()}</p>}
-              </Show>
+              <Show when={repositoryRootNotice()}>{message => <p class="rr-item__detail" role="status">{message()}</p>}</Show>
+              <Show when={repositoryRootError()}>{message => <p class="rr-empty" role="alert">{message()}</p>}</Show>
             </div>
-          </details>
-        </Show>
+        </section>
 
-        <Show when={matches('remote access cloudflare account token domain zone tunnel setup onboarding')}>
-          <details class="rr-settings-group rr-settings-disclosure" open={Boolean(normalized())} aria-labelledby="settings-remote-title">
-            <summary class="rr-settings-group__intro">
-              <h2 id="settings-remote-title">Remote access</h2>
-              <p>Manage the required public model connection or move this Runner to another Cloudflare account or domain.</p>
-            </summary>
-            <CloudflareOnboardingPanel store={props.store} />
-          </details>
-        </Show>
-
-        <Show when={matches('network proxy system direct manual connection')}>
-          <details class="rr-settings-group rr-settings-disclosure" open={Boolean(normalized())} aria-labelledby="settings-network-title">
-            <summary class="rr-settings-group__intro">
-              <h2 id="settings-network-title">Network</h2>
-              <p>Application HTTP routing only. Tunnel and WSL networking remain separate.</p>
-            </summary>
-            <NetworkProxyPanel store={props.store} />
-          </details>
-        </Show>
-
-        <Show when={matches('appearance theme dark light system language direction ltr rtl')}>
-          <section class="rr-settings-group" aria-labelledby="settings-appearance-title">
+        <section class="rr-settings-group" data-setting-section="accounts-credentials">
             <div class="rr-settings-group__intro">
-              <h2 id="settings-appearance-title">Appearance & language</h2>
+              <h2 id="settings-credentials-title">Accounts &amp; Credentials</h2>
+              <p>The single owner-managed home for GitHub, Cloudflare, Workers AI and integration token credentials.</p>
+            </div>
+            <CredentialCenterPanel store={props.store} />
+        </section>
+
+        <section class="rr-settings-group" data-setting-section="connectivity">
+            <div class="rr-settings-group__intro">
+              <h2 id="settings-connectivity-title">Connectivity</h2>
+              <p>Persistent Machine network and Remote Access Profile configuration. Connection shows current operational status and recovery only.</p>
+            </div>
+            <Show when={desktopAvailable()} fallback={<p class="rr-local-only">Configure persistent connectivity from Developer Desktop on the Machine.</p>}>
+              <div class="rr-stack">
+                <NetworkProxyPanel store={props.store} />
+                <details class="rr-settings-expander">
+                  <summary>
+                    <span><strong>Remote access profile</strong><small>Cloudflare account, zone, Tunnel and public route</small></span>
+                    <Icon name="arrow" size={16} class="rr-settings-expander__chevron" />
+                  </summary>
+                  <div class="rr-settings-expander__body"><CloudflareOnboardingPanel store={props.store} /></div>
+                </details>
+              </div>
+            </Show>
+        </section>
+
+        <section class="rr-settings-group" data-setting-section="appearance-language" aria-labelledby="settings-appearance-title">
+            <div class="rr-settings-group__intro">
+              <h2 id="settings-appearance-title">Appearance &amp; language</h2>
               <p>Surface preferences for this owner interface.</p>
             </div>
             <div class="rr-settings-card">
               <div class="rr-settings-row">
-                <label for="ui-theme">
-                  <strong>Theme</strong>
-                  <span>Use the Windows/system appearance automatically, or keep this owner surface light or dark.</span>
-                </label>
-                <select
-                  id="ui-theme"
-                  class="rr-select rr-settings-control"
-                  value={theme()}
-                  onChange={event => chooseTheme(event.currentTarget.value as UiTheme)}
-                >
-                  <option value="system">System</option>
-                  <option value="light">Light</option>
-                  <option value="dark">Dark</option>
+                <label for="ui-theme"><strong>Theme</strong><span>Use the Windows/system appearance automatically, or keep this owner surface light or dark.</span></label>
+                <select id="ui-theme" class="rr-select rr-settings-control" value={theme()} onChange={event => chooseTheme(event.currentTarget.value as UiTheme)}>
+                  <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
                 </select>
               </div>
               <div class="rr-settings-row">
-                <label for="ui-direction">
-                  <strong>Reading direction</strong>
-                  <span>Machine text such as paths and IDs stays left-to-right.</span>
-                </label>
-                <select
-                  id="ui-direction"
-                  class="rr-select rr-settings-control"
-                  value={direction()}
-                  onChange={event => chooseDirection(event.currentTarget.value as UiDirection)}
-                >
-                  <option value="ltr">Left to right</option>
-                  <option value="rtl">Right to left</option>
+                <label for="ui-direction"><strong>Reading direction</strong><span>Machine text such as paths and IDs stays left-to-right.</span></label>
+                <select id="ui-direction" class="rr-select rr-settings-control" value={direction()} onChange={event => chooseDirection(event.currentTarget.value as UiDirection)}>
+                  <option value="ltr">Left to right</option><option value="rtl">Right to left</option>
                 </select>
               </div>
             </div>
-          </section>
-        </Show>
-
-        <Show when={matches('usage limits quotas ai tokens requests consumption')}>
-          <section class="rr-settings-group" aria-labelledby="settings-usage-title">
-            <div class="rr-settings-group__intro">
-              <h2 id="settings-usage-title">Usage & limits</h2>
-              <p>AI request and prompt-token usage, provider quota windows and credential status.</p>
-            </div>
-            <Button onClick={() => props.store.navigate('usage')}>Open usage & limits</Button>
-          </section>
-        </Show>
-
-        <Show when={matches('integrations credentials github workers ai retrieval')}>
-          <section class="rr-settings-group" aria-labelledby="settings-integrations-title">
-            <div class="rr-settings-group__intro">
-              <h2 id="settings-integrations-title">Integrations</h2>
-              <p>Credentials and optional services used by Developer.</p>
-            </div>
-            <details
-              class="rr-settings-expander"
-              open={normalized() !== ''}
-            >
-              <summary>
-                <span><strong>Credentials & services</strong><small>GitHub, Cloudflare and Workers AI</small></span>
-                <Icon name="arrow" size={16} class="rr-settings-expander__chevron" />
-              </summary>
-              <div class="rr-settings-expander__body">
-                <GitHubTokenPanel store={props.store} />
-
-              </div>
-            </details>
-          </section>
-        </Show>
-
-        <Show when={matches('runner browser machine advanced')}>
-          <section class="rr-settings-group" aria-labelledby="settings-advanced-title">
-            <div class="rr-settings-group__intro">
-              <h2 id="settings-advanced-title">Advanced</h2>
-              <p>Machine registration and selection.</p>
-            </div>
-            <details class="rr-settings-expander" open={normalized() !== ''}>
-              <summary>
-                <span><strong>Runner registration</strong><small>Advanced owner controls</small></span>
-                <Icon name="arrow" size={16} class="rr-settings-expander__chevron" />
-              </summary>
-              <div class="rr-settings-expander__body"><RunnerPanel store={props.store} /></div>
-            </details>
-          </section>
-        </Show>
-
-        <Show when={!hasMatch()}>
-          <section class="rr-empty-state rr-empty-state--compact" role="status">
-            <div>
-              <h2>No matching settings</h2>
-              <p>Try a broader term such as runtime, network, appearance, or integrations.</p>
-            </div>
-          </section>
-        </Show>
+        </section>
       </div>
     </div>
   );
@@ -494,12 +365,12 @@ function HelpView(props: { store: AppStore }): JSX.Element {
       <section class="rr-help-links" aria-label="Common recovery">
         <button type="button" onClick={() => props.store.navigate('connection')}>
           <Icon name="connection" />
-          <span><strong>Connection health</strong><small>Check remote access and MCP reachability</small></span>
+          <span><strong>Connection or remote access problem</strong><small>Check current reachability and follow the canonical connection recovery path</small></span>
           <Icon name="arrow" size={18} />
         </button>
-        <button type="button" onClick={() => props.store.navigate('settings')}>
+        <button type="button" onClick={() => props.store.openCredentials()}>
           <Icon name="settings" />
-          <span><strong>Runtime & network settings</strong><small>Review execution environment and proxy configuration</small></span>
+          <span><strong>Credential rejected or expired</strong><small>Edit the owner-managed value in Accounts & Credentials</small></span>
           <Icon name="arrow" size={18} />
         </button>
       </section>
@@ -510,19 +381,12 @@ function HelpView(props: { store: AppStore }): JSX.Element {
         </section>
       </Show>
 
-      <section class="rr-help-section" aria-labelledby="help-usage-title">
-        <div class="rr-help-section__heading">
-          <h2 id="help-usage-title">Usage & limits</h2>
-          <p>Observed provider usage and configured capacity.</p>
-        </div>
-        <Button onClick={() => props.store.navigate('usage')}>Open usage & limits</Button>
-      </section>
-
       <details class="rr-disclosure rr-disclosure--technical">
         <summary>Technical diagnostics and logs</summary>
         <div class="rr-disclosure__body rr-stack">
-          <ConnectionHealthPanel store={props.store} detail />
-          <DeploymentPanel store={props.store} />
+          <Show when={!desktopAvailable()} fallback={<section class="rr-stack"><p>Cloudflare logs are available from the authenticated Online Developer interface. Local connection evidence is under Connection → Technical diagnostics.</p></section>}>
+            <DeploymentPanel store={props.store} />
+          </Show>
         </div>
       </details>
 
@@ -559,7 +423,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
           <section class="rr-empty-state" role="alert">
             <div>
               <h1>Repository unavailable</h1>
-              <p>This workspace is no longer registered on the selected Developer machine.</p>
+              <p>This repository is no longer registered on the selected Developer machine.</p>
             </div>
             <Button disabled={state.busy} onClick={() => void props.store.refreshProjects()}>Refresh registrations</Button>
           </section>
@@ -581,6 +445,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
 
             <div role="tabpanel" id={`rr-panel-${state.view}`} aria-labelledby={`rr-tab-${state.view}`} tabindex="0" class="rr-repository-content">
               <Switch>
+
                 <Match when={state.view === 'overview'}>
                   <div class="rr-repository-overview">
                     <section class="rr-repository-summary">
@@ -622,6 +487,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                       <p>Overrides apply to newly opened runtimes for this repository.</p>
                     </div>
                     <ExecutionEnvironmentPanel store={props.store} project={currentProject().name} />
+                    <WorkspacePanel store={props.store} mode="storage" />
                   </div>
                 </Match>
               </Switch>
@@ -661,7 +527,7 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
           <section class="rr-empty-state">
             <div>
               <h2>Starting Developer…</h2>
-              <p>The local shell is ready. Developer is connecting setup services before normal workspace navigation is available.</p>
+              <p>The local shell is ready. Developer is connecting setup services before normal repository navigation is available.</p>
             </div>
           </section>
         </div>
@@ -690,22 +556,32 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
           <PageHeader title="Developer" description={<>Choose a Developer machine to continue.</>} />
           <section class="rr-empty-state">
             <div>
-              <h2>Finding Developer machines…</h2>
-              <p>This should only take a moment.</p>
+              <h2>{state.selectedRunner ? 'Connecting to ' + state.selectedRunner + '…' : 'Finding Developer machines…'}</h2>
+              <p>{state.selectedRunner ? 'Loading this machine state without changing the linked Runner.' : 'This should only take a moment.'}</p>
             </div>
           </section>
         </div>
       </Match>
+
 
       <Match when={surface() === 'runner-unavailable'}>
         <div class="rr-page">
           <PageHeader title="Developer" description={<>Choose a Developer machine to continue.</>} />
           <section class="rr-empty-state">
             <div>
-              <h2>No machine available</h2>
-              <p>Check the local Developer service or remote connection, then try again.</p>
+              <h2>{state.runners.length > 1 ? 'Choose a machine' : 'No machine available'}</h2>
+              <p role={state.error ? 'alert' : undefined}>
+                {state.error ?? (state.runners.length > 1
+                  ? 'More than one Developer machine is registered. Choose the machine for this tab.'
+                  : 'Check the local Developer service or remote connection, then try again.')}
+              </p>
             </div>
-            <Button onClick={() => void props.store.loadRunners()}>Try again</Button>
+            <div class="rr-empty-state__actions">
+              <Show when={state.runners.length > 1}>
+                <RunnerPanel store={props.store} />
+              </Show>
+              <Button onClick={() => void props.store.loadRunners()}>Try again</Button>
+            </div>
           </section>
         </div>
       </Match>
@@ -716,8 +592,9 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
 
       <Match when={surface() === 'product'}>
         <Switch>
-          <Match when={state.view === 'home'}><RepositoriesView store={props.store} /></Match>
+
           <Match when={state.view === 'repositories'}><RepositoriesView store={props.store} /></Match>
+          <Match when={state.view === 'home'}><RepositoriesView store={props.store} /></Match>
           <Match when={state.view === 'capabilities'}>
             <div class="rr-page">
               <PageHeader title="Tools" description={<>Make a tool ready, then use it through your AI client.</>} />
@@ -734,7 +611,7 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
           <Match when={state.view === 'settings'}><SettingsView store={props.store} /></Match>
           <Match when={state.view === 'usage'}>
             <div class="rr-page rr-page--usage">
-              <PageHeader title="Usage & limits" description={<>AI consumption and provider quotas for the selected machine. Authentication credentials are separate from AI usage tokens.</>} />
+              <PageHeader title="Usage & limits" description={<>Read-only usage observations and provider limits for the selected Machine. Configuration stays in its owning surface.</>} />
               <UsagePanel store={props.store} />
             </div>
           </Match>
