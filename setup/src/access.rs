@@ -1,5 +1,5 @@
 //! Setup Phase 4 steps 1, 2 and 7–10: Zero Trust organization, the Cloudflare identity
-//! provider and the public/Runner Access applications with their policies.
+//! provider, the interactive public application, its machine-only path exception, and the Runner application.
 //!
 //! Every step is discover → validate → ensure → verify: an existing matching resource is
 //! reused and unrelated organization settings, applications or policies are never
@@ -352,6 +352,27 @@ async fn ensure_service_policy(
     .await
 }
 
+
+fn machine_application_domain(public_hostname: &str, slug: &str) -> String {
+    format!("{public_hostname}/r/{slug}/connection-machine")
+}
+
+async fn ensure_machine_bypass_policy(
+    api: &Cloudflare,
+    account_id: &str,
+    machine: &Application,
+) -> Result<()> {
+    ensure_policy(
+        api,
+        account_id,
+        machine,
+        "Developer machine credential",
+        "bypass",
+        json!([{ "everyone": {} }]),
+    )
+    .await
+}
+
 /// The frozen owner policy of the interactive upstream applications: Allow for the Cloudflare Account
 /// Member selector of this account (ARCHITECTURE.md §3, CONTRACT.json `policySelector`).
 /// Remote has no user database.
@@ -403,6 +424,25 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
     .await?;
     ensure_owner_policy(api, account_id, &public).await?;
 
+    // Local Desktop health is machine-authenticated with the already-installed Cloudflare
+    // credential. Give only this exact path its own Access application so interactive Access
+    // cannot challenge it before the Worker verifies the Bearer credential.
+    let machine_domain = machine_application_domain(public_hostname, &plan.slug);
+    let machine = ensure_application(
+        api,
+        account_id,
+        &existing,
+        &identity_provider_id,
+        &format!("Repository Runtime Machine {}", plan.slug),
+        &machine_domain,
+        ApplicationOptions {
+            path_cookie_attribute: false,
+            managed_oauth: false,
+        },
+    )
+    .await?;
+    ensure_machine_bypass_policy(api, account_id, &machine).await?;
+
     let runner = ensure_application(
         api,
         account_id,
@@ -431,6 +471,15 @@ pub async fn ensure(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<A
 
 #[cfg(test)]
 mod oauth_tests {
+
+    #[test]
+    fn machine_application_is_scoped_to_exact_health_path() {
+        assert_eq!(
+            machine_application_domain("developer.example.test", "desktop"),
+            "developer.example.test/r/desktop/connection-machine"
+        );
+    }
+
     use super::*;
 
     #[test]

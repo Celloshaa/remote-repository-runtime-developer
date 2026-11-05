@@ -551,10 +551,12 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
                 bail!("configured Cloudflare zone no longer matches the active zone name");
             }
             crate::worker::guard_release(&api, &account_id, &plan).await?;
+            // Access policy can drift independently of Worker assets. Reconcile it even when
+            // the installed Online release digest is already current.
+            let access = crate::access::ensure(&api, &account_id, &plan).await?;
             let changed = if crate::worker::release_current(&api, &account_id, &plan).await? {
                 false
             } else {
-                let access = crate::access::ensure(&api, &account_id, &plan).await?;
                 crate::worker::ensure(&api, &account_id, &token, &plan, &access, &tunnel_id)
                     .await?;
                 true

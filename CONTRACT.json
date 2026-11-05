@@ -71,7 +71,7 @@
     "listen": "exact owner-confirmed 127.0.0.1:<port> loopback socket; instance-local and never a build constant",
     "ownerUi": "<public_origin>; the one online Developer UI and the MCP endpoint share the exact same public URL. Runner choice is browser-tab-local and is sent explicitly on pre-lease calls; no server-side active Runner exists.",
     "publicMcp": "exact <public_origin>; POST / is fixed for that deployment and never Runner-specific; this is the same URL used for the owner UI.",
-    "publicOrigin": "exact owner-confirmed HTTPS origin with no path/query/fragment; Worker custom-domain hostname and the single upstream Access application are derived only by parsing this exact value.",
+    "publicOrigin": "exact owner-confirmed HTTPS origin with no path/query/fragment; Worker custom-domain hostname and the interactive upstream Access application are derived only by parsing this exact value. The exact /r/<slug>/connection-machine path may have a narrower machine-only Access application; the Worker still validates the installed machine credential before returning health.",
     "runnerOrigin": "exact owner-confirmed HTTPS origin for this Runner; Edge routing uses the stored RUNNERS entry and never reconstructs a hostname from zone/slug",
     "tunnelName": "exact owner-confirmed account-scoped Tunnel name; tunnel_id is recorded after creation",
     "workerScript": "exact owner-confirmed account-scoped Worker script identity",
