@@ -865,7 +865,8 @@ mod tests {
         });
         (
             Client {
-                http: reqwest::Client::new(),
+                // Test fixtures must stay on loopback regardless of host/system proxy state.
+                http: reqwest::Client::builder().no_proxy().build().unwrap(),
                 base,
             },
             calls,
