@@ -1033,6 +1033,7 @@ fn install_remote_mcp(
         ServerConfig {
             enabled,
             lifecycle: ServerLifecycle::Release,
+            provisioning: None,
             execution_binding: Some(ServerExecutionBinding::Remote),
             command: None,
             args: Vec::new(),

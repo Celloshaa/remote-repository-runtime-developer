@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 0002875b8515a67f5e4cc81dcf3ca2f7c02778f4c749532f463ec9ec6a0f4b1a
+// sha256: 142224a4ecb0181c0b9446bf11f97cc0a298b43adc93ca65b4f633508a814c82
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "0002875b8515a67f5e4cc81dcf3ca2f7c02778f4c749532f463ec9ec6a0f4b1a";
+export const CONTRACT_SHA256 = "142224a4ecb0181c0b9446bf11f97cc0a298b43adc93ca65b4f633508a814c82";
 export const RELEASE_VERSION = "7.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -26,9 +26,9 @@ export const HEADER_MCP_NAME = "Mcp-Name";
 export const HEADER_MCP_PARAM_LEASE = "Mcp-Param-Lease";
 export const HEADER_MCP_PARAM_RUNNER = "Mcp-Param-Runner";
 
-export const PUBLIC_TOOL_ORDER = ["manage_projects","manage_workspaces","open_repository","open_ephemeral_workspace","invoke","close_repository"] as const;
+export const PUBLIC_TOOL_ORDER = ["manage_projects","manage_mcp","manage_workspaces","open_repository","open_ephemeral_workspace","invoke","close_repository"] as const;
 export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
-export const EDGE_PUBLIC_TOOL_ORDER = ["manage_runners","manage_projects","manage_workspaces","open_repository","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
+export const EDGE_PUBLIC_TOOL_ORDER = ["manage_runners","manage_projects","manage_mcp","manage_workspaces","open_repository","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
 export type EdgePublicToolName = (typeof EDGE_PUBLIC_TOOL_ORDER)[number];
 export const TRANSPORT_ERRORS = {
   "HeaderMismatch": {
@@ -65,7 +65,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_workspaces for Workspace lifecycle; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_mcp for MCPs; manage_workspaces for Workspaces; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -1173,6 +1173,593 @@ export const PUBLIC_TOOLS = [
               "type": "object"
             }
           ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "const": "host"
+            },
+            "entry": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "install_scripts": {
+              "type": "boolean"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "package": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "source": {
+              "const": "npm"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "source",
+            "name",
+            "package",
+            "version",
+            "entry",
+            "binding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "register"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "enum": [
+                "repository",
+                "host",
+                "remote"
+              ],
+              "type": "string"
+            },
+            "command": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_header_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_headers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "transport": {
+              "enum": [
+                "stdio",
+                "http"
+              ],
+              "type": "string"
+            },
+            "url": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "transport",
+            "binding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "edit"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "enum": [
+                "repository",
+                "host",
+                "remote"
+              ],
+              "type": "string"
+            },
+            "clear_tools": {
+              "type": "boolean"
+            },
+            "command": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_header_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_headers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "transport": {
+              "enum": [
+                "stdio",
+                "http"
+              ],
+              "type": "string"
+            },
+            "url": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "test"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "enable"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "disable"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_mcp",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "changed": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "requires_lease_reopen": {
+              "type": "boolean"
+            },
+            "server": {
+              "type": "object"
+            },
+            "servers": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "test": {
+              "type": "object"
+            }
+          },
+          "type": "object"
         },
         {
           "additionalProperties": false,
@@ -2935,6 +3522,612 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "const": "host"
+            },
+            "entry": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "install_scripts": {
+              "type": "boolean"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "package": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "source": {
+              "const": "npm"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "source",
+            "name",
+            "package",
+            "version",
+            "entry",
+            "binding",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "register"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "enum": [
+                "repository",
+                "host",
+                "remote"
+              ],
+              "type": "string"
+            },
+            "command": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_header_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_headers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "transport": {
+              "enum": [
+                "stdio",
+                "http"
+              ],
+              "type": "string"
+            },
+            "url": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "transport",
+            "binding",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "edit"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "enum": [
+                "repository",
+                "host",
+                "remote"
+              ],
+              "type": "string"
+            },
+            "clear_tools": {
+              "type": "boolean"
+            },
+            "command": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_header_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_headers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "transport": {
+              "enum": [
+                "stdio",
+                "http"
+              ],
+              "type": "string"
+            },
+            "url": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "test"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "project",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "enable"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "disable"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "runner"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "runner": {
+          "minLength": 1,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "type": "string",
+          "x-mcp-header": "Runner"
+        }
+      },
+      "required": [
+        "runner"
+      ],
+      "type": "object"
+    },
+    "name": "manage_mcp",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "changed": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "requires_lease_reopen": {
+              "type": "boolean"
+            },
+            "server": {
+              "type": "object"
+            },
+            "servers": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "test": {
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "List or explicitly archive, delete, or promote durable Workspaces on one Runner. Ephemeral Workspace lifecycle is independent from Project registration. Promotion never initializes Git and requires confirm_workspace to exactly match the selected workspace.",
     "inputSchema": {
       "oneOf": [
@@ -3650,6 +4843,182 @@ export interface InvokeInput {
   "arguments": JsonObject;
   "lease": string;
   "tool": string;
+}
+
+export type ManageMcpInputListAction = "list";
+
+export interface ManageMcpInputList {
+  "action": ManageMcpInputListAction;
+  "runner"?: string;
+}
+
+export type ManageMcpInputInstallHostNpmAction = "install";
+
+export type ManageMcpInputInstallHostNpmBinding = "host";
+
+export interface ManageMcpInputInstallHostNpmEnvItem {
+  "name": string;
+  "value": string;
+}
+
+export interface ManageMcpInputInstallHostNpmEnvCredentialsItem {
+  "credential": string;
+  "name": string;
+}
+
+export type ManageMcpInputInstallHostNpmSource = "npm";
+
+export interface ManageMcpInputInstallHostNpm {
+  "action": ManageMcpInputInstallHostNpmAction;
+  "args"?: Array<string>;
+  "binding": ManageMcpInputInstallHostNpmBinding;
+  "entry": string;
+  "env"?: Array<ManageMcpInputInstallHostNpmEnvItem>;
+  "env_credentials"?: Array<ManageMcpInputInstallHostNpmEnvCredentialsItem>;
+  "install_scripts"?: boolean;
+  "name": string;
+  "package": string;
+  "runner"?: string;
+  "source": ManageMcpInputInstallHostNpmSource;
+  "tools"?: Array<string>;
+  "version": string;
+}
+
+export type ManageMcpInputRegisterAction = "register";
+
+export type ManageMcpInputRegisterBinding = "repository" | "host" | "remote";
+
+export interface ManageMcpInputRegisterEnvItem {
+  "name": string;
+  "value": string;
+}
+
+export interface ManageMcpInputRegisterEnvCredentialsItem {
+  "credential": string;
+  "name": string;
+}
+
+export interface ManageMcpInputRegisterHttpHeaderCredentialsItem {
+  "credential": string;
+  "name": string;
+}
+
+export interface ManageMcpInputRegisterHttpHeadersItem {
+  "name": string;
+  "value": string;
+}
+
+export type ManageMcpInputRegisterTransport = "stdio" | "http";
+
+export interface ManageMcpInputRegister {
+  "action": ManageMcpInputRegisterAction;
+  "args"?: Array<string>;
+  "binding": ManageMcpInputRegisterBinding;
+  "command"?: string;
+  "env"?: Array<ManageMcpInputRegisterEnvItem>;
+  "env_credentials"?: Array<ManageMcpInputRegisterEnvCredentialsItem>;
+  "http_header_credentials"?: Array<ManageMcpInputRegisterHttpHeaderCredentialsItem>;
+  "http_headers"?: Array<ManageMcpInputRegisterHttpHeadersItem>;
+  "name": string;
+  "runner"?: string;
+  "tools"?: Array<string>;
+  "transport": ManageMcpInputRegisterTransport;
+  "url"?: string;
+}
+
+export type ManageMcpInputEditAction = "edit";
+
+export type ManageMcpInputEditBinding = "repository" | "host" | "remote";
+
+export interface ManageMcpInputEditEnvItem {
+  "name": string;
+  "value": string;
+}
+
+export interface ManageMcpInputEditEnvCredentialsItem {
+  "credential": string;
+  "name": string;
+}
+
+export interface ManageMcpInputEditHttpHeaderCredentialsItem {
+  "credential": string;
+  "name": string;
+}
+
+export interface ManageMcpInputEditHttpHeadersItem {
+  "name": string;
+  "value": string;
+}
+
+export type ManageMcpInputEditTransport = "stdio" | "http";
+
+export interface ManageMcpInputEdit {
+  "action": ManageMcpInputEditAction;
+  "args"?: Array<string>;
+  "binding"?: ManageMcpInputEditBinding;
+  "clear_tools"?: boolean;
+  "command"?: string;
+  "env"?: Array<ManageMcpInputEditEnvItem>;
+  "env_credentials"?: Array<ManageMcpInputEditEnvCredentialsItem>;
+  "http_header_credentials"?: Array<ManageMcpInputEditHttpHeaderCredentialsItem>;
+  "http_headers"?: Array<ManageMcpInputEditHttpHeadersItem>;
+  "name": string;
+  "runner"?: string;
+  "tools"?: Array<string>;
+  "transport"?: ManageMcpInputEditTransport;
+  "url"?: string;
+}
+
+export type ManageMcpInputTestAction = "test";
+
+export interface ManageMcpInputTest {
+  "action": ManageMcpInputTestAction;
+  "name": string;
+  "project": string;
+  "runner"?: string;
+}
+
+export type ManageMcpInputEnableAction = "enable";
+
+export interface ManageMcpInputEnable {
+  "action": ManageMcpInputEnableAction;
+  "name": string;
+  "runner"?: string;
+}
+
+export type ManageMcpInputDisableAction = "disable";
+
+export interface ManageMcpInputDisable {
+  "action": ManageMcpInputDisableAction;
+  "name": string;
+  "runner"?: string;
+}
+
+export type ManageMcpInputRemoveAction = "remove";
+
+export interface ManageMcpInputRemove {
+  "action": ManageMcpInputRemoveAction;
+  "name": string;
+  "runner"?: string;
+}
+
+export type ManageMcpInput =
+  | ManageMcpInputList
+  | ManageMcpInputInstallHostNpm
+  | ManageMcpInputRegister
+  | ManageMcpInputEdit
+  | ManageMcpInputTest
+  | ManageMcpInputEnable
+  | ManageMcpInputDisable
+  | ManageMcpInputRemove;
+
+export interface ManageMcpOutput {
+  "changed"?: boolean;
+  "kind"?: string;
+  "requires_lease_reopen"?: boolean;
+  "server"?: JsonObject;
+  "servers"?: Array<JsonObject>;
+  "test"?: JsonObject;
 }
 
 export type ManageProjectsInputListAction = "list";
@@ -4451,6 +5820,18 @@ export type OwnerCapabilitiesResponseMcpServersItemExecutionBinding = "repositor
 
 export type OwnerCapabilitiesResponseMcpServersItemLifecycleClass = "release" | "owner" | "unmanaged" | "missing";
 
+export type OwnerCapabilitiesResponseMcpServersItemProvisioningSource = "npm";
+
+export interface OwnerCapabilitiesResponseMcpServersItemProvisioning {
+  "entry": string;
+  "install_scripts": boolean;
+  "integrity": string;
+  "lockfile_sha256": string;
+  "package": string;
+  "source": OwnerCapabilitiesResponseMcpServersItemProvisioningSource;
+  "version": string;
+}
+
 export type OwnerCapabilitiesResponseMcpServersItemReadinessKind = "verified" | "not-probed" | "not-applicable";
 
 export type OwnerCapabilitiesResponseMcpServersItemTransport = "stdio" | "http" | "unknown";
@@ -4468,6 +5849,7 @@ export interface OwnerCapabilitiesResponseMcpServersItem {
   "lifecycle_class": OwnerCapabilitiesResponseMcpServersItemLifecycleClass;
   "name": string;
   "projects": Array<string>;
+  "provisioning"?: OwnerCapabilitiesResponseMcpServersItemProvisioning | null;
   "readiness_kind": OwnerCapabilitiesResponseMcpServersItemReadinessKind;
   "readiness_state": string;
   "remediation"?: string;

@@ -364,6 +364,25 @@
                   },
                   "type": "array"
                 },
+                "provisioning": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "source": {"const": "npm"},
+                        "package": {"minLength": 1, "type": "string"},
+                        "version": {"minLength": 1, "type": "string"},
+                        "integrity": {"minLength": 1, "type": "string"},
+                        "entry": {"minLength": 1, "type": "string"},
+                        "lockfile_sha256": {"pattern": "^[0-9a-f]{64}$", "type": "string"},
+                        "install_scripts": {"type": "boolean"}
+                      },
+                      "required": ["source", "package", "version", "integrity", "entry", "lockfile_sha256", "install_scripts"],
+                      "type": "object"
+                    },
+                    {"type": "null"}
+                  ]
+                },
                 "readiness_kind": {
                   "enum": [
                     "verified",
@@ -4489,6 +4508,145 @@
       "publicRunnerHeader": true,
       "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. Internal managed Runner calls may omit runner. No global active Runner exists."
     },
+    "manage_mcp": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
+      "inputSchema": {
+        "type": "object",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "list"},
+              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+            },
+            "required": ["action"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "install"},
+              "source": {"const": "npm"},
+              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
+              "package": {"minLength": 1, "type": "string"},
+              "version": {"minLength": 1, "type": "string"},
+              "entry": {"minLength": 1, "type": "string"},
+              "binding": {"const": "host"},
+              "args": {"items": {"type": "string"}, "type": "array"},
+              "env": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
+              "env_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
+              "tools": {"items": {"minLength": 1, "type": "string"}, "type": "array"},
+              "install_scripts": {"type": "boolean"},
+              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "source", "name", "package", "version", "entry", "binding"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "register"},
+              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
+              "transport": {"enum": ["stdio", "http"], "type": "string"},
+              "binding": {"enum": ["repository", "host", "remote"], "type": "string"},
+              "command": {"minLength": 1, "type": "string"},
+              "url": {"minLength": 1, "type": "string"},
+              "args": {"items": {"type": "string"}, "type": "array"},
+              "env": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
+              "env_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
+              "http_headers": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
+              "http_header_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
+              "tools": {"items": {"minLength": 1, "type": "string"}, "type": "array"},
+              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "name", "transport", "binding"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "edit"},
+              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
+              "transport": {"enum": ["stdio", "http"], "type": "string"},
+              "binding": {"enum": ["repository", "host", "remote"], "type": "string"},
+              "command": {"minLength": 1, "type": "string"},
+              "url": {"minLength": 1, "type": "string"},
+              "args": {"items": {"type": "string"}, "type": "array"},
+              "env": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
+              "env_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
+              "http_headers": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
+              "http_header_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
+              "tools": {"items": {"minLength": 1, "type": "string"}, "type": "array"},
+              "clear_tools": {"type": "boolean"},
+              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "name"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "test"},
+              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
+              "project": {"minLength": 1, "type": "string"},
+              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "name", "project"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "enable"},
+              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
+              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "name"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "disable"},
+              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
+              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "name"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "remove"},
+              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
+              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "name"],
+            "type": "object"
+          }
+        ]
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {"type": "string"},
+          "changed": {"type": "boolean"},
+          "requires_lease_reopen": {"type": "boolean"},
+          "server": {"type": "object"},
+          "servers": {"items": {"type": "object"}, "type": "array"},
+          "test": {"type": "object"}
+        },
+        "type": "object"
+      },
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. The Runner is the sole lifecycle/provisioning authority. Third-party npm artifacts live in isolated owner-managed Runner state, never the signed built-in component catalog."
+    },
     "manage_workspaces": {
       "annotations": {
         "destructiveHint": true,
@@ -5476,7 +5634,7 @@
         "tools": {},
         "events": {}
       },
-      "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_workspaces for Workspace lifecycle; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+      "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_mcp for MCPs; manage_workspaces for Workspaces; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -5513,6 +5671,7 @@
     "edgeOrder": [
       "manage_runners",
       "manage_projects",
+      "manage_mcp",
       "manage_workspaces",
       "open_repository",
       "open_ephemeral_workspace",
@@ -5529,6 +5688,7 @@
     "openAiDeferredLoading": "This repository serves MCP and does not construct OpenAI Responses or Agents requests. Host integrations that use the Responses API SHOULD configure the MCP server with defer_loading=true and tool_search where supported; Agents API MCP integrations should rely on their supported automatic MCP discovery/deferred loading. Keep tool definitions/order stable for prompt-cache reuse. This requirement is host-owned and must not be implemented here as unused OpenAI client configuration.",
     "order": [
       "manage_projects",
+      "manage_mcp",
       "manage_workspaces",
       "open_repository",
       "open_ephemeral_workspace",

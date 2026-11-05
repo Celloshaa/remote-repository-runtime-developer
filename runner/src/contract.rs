@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 0002875b8515a67f5e4cc81dcf3ca2f7c02778f4c749532f463ec9ec6a0f4b1a
+// sha256: 142224a4ecb0181c0b9446bf11f97cc0a298b43adc93ca65b4f633508a814c82
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "0002875b8515a67f5e4cc81dcf3ca2f7c02778f4c749532f463ec9ec6a0f4b1a";
+    "142224a4ecb0181c0b9446bf11f97cc0a298b43adc93ca65b4f633508a814c82";
 pub const RELEASE_VERSION: &str = "7.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -70,8 +70,9 @@ pub const HEADER_MCP_NAME: &str = "Mcp-Name";
 pub const HEADER_MCP_PARAM_LEASE: &str = "Mcp-Param-Lease";
 pub const HEADER_MCP_PARAM_RUNNER: &str = "Mcp-Param-Runner";
 
-pub const PUBLIC_TOOL_ORDER: [&str; 6] = [
+pub const PUBLIC_TOOL_ORDER: [&str; 7] = [
     "manage_projects",
+    "manage_mcp",
     "manage_workspaces",
     "open_repository",
     "open_ephemeral_workspace",
@@ -139,7 +140,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_workspaces for Workspace lifecycle; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_mcp for MCPs; manage_workspaces for Workspaces; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -1295,6 +1296,593 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "const": "host"
+            },
+            "entry": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "install_scripts": {
+              "type": "boolean"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "package": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "source": {
+              "const": "npm"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "source",
+            "name",
+            "package",
+            "version",
+            "entry",
+            "binding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "register"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "enum": [
+                "repository",
+                "host",
+                "remote"
+              ],
+              "type": "string"
+            },
+            "command": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_header_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_headers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "transport": {
+              "enum": [
+                "stdio",
+                "http"
+              ],
+              "type": "string"
+            },
+            "url": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "transport",
+            "binding"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "edit"
+            },
+            "args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "binding": {
+              "enum": [
+                "repository",
+                "host",
+                "remote"
+              ],
+              "type": "string"
+            },
+            "clear_tools": {
+              "type": "boolean"
+            },
+            "command": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "env": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "env_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_header_credentials": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "credential": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "credential"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "http_headers": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "tools": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "transport": {
+              "enum": [
+                "stdio",
+                "http"
+              ],
+              "type": "string"
+            },
+            "url": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "test"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "enable"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "disable"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_mcp",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "changed": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "requires_lease_reopen": {
+              "type": "boolean"
+            },
+            "server": {
+              "type": "object"
+            },
+            "servers": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "test": {
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "List or explicitly archive, delete, or promote durable Workspaces on one Runner. Ephemeral Workspace lifecycle is independent from Project registration. Promotion never initializes Git and requires confirm_workspace to exactly match the selected workspace.",
     "inputSchema": {
       "oneOf": [
@@ -1922,6 +2510,690 @@ pub struct InvokeInput {
     pub arguments: JsonObject,
     pub lease: String,
     pub tool: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputListAction {
+    #[default]
+    #[serde(rename = "list")]
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputList {
+    pub action: ManageMcpInputListAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageMcpInputList {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputInstallHostNpmAction {
+    #[default]
+    #[serde(rename = "install")]
+    Install,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputInstallHostNpmBinding {
+    #[default]
+    #[serde(rename = "host")]
+    Host,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputInstallHostNpmEnvItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpInputInstallHostNpmEnvItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputInstallHostNpmEnvCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpInputInstallHostNpmEnvCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputInstallHostNpmSource {
+    #[default]
+    #[serde(rename = "npm")]
+    Npm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputInstallHostNpm {
+    pub action: ManageMcpInputInstallHostNpmAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    pub binding: ManageMcpInputInstallHostNpmBinding,
+    pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<ManageMcpInputInstallHostNpmEnvItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_credentials: Option<Vec<ManageMcpInputInstallHostNpmEnvCredentialsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_scripts: Option<bool>,
+    pub name: String,
+    pub package: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    pub source: ManageMcpInputInstallHostNpmSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    pub version: String,
+}
+
+impl ManageMcpInputInstallHostNpm {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.entry.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "entry"));
+        }
+        if let Some(value0) = self.env.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.env_credentials.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if self.package.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "package"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if let Some(value0) = self.tools.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "tools"));
+                }
+            }
+        }
+        if self.version.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "version"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputRegisterAction {
+    #[default]
+    #[serde(rename = "register")]
+    Register,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputRegisterBinding {
+    #[default]
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "host")]
+    Host,
+    #[serde(rename = "remote")]
+    Remote,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputRegisterEnvItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpInputRegisterEnvItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputRegisterEnvCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpInputRegisterEnvCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputRegisterHttpHeaderCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpInputRegisterHttpHeaderCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputRegisterHttpHeadersItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpInputRegisterHttpHeadersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputRegisterTransport {
+    #[default]
+    #[serde(rename = "stdio")]
+    Stdio,
+    #[serde(rename = "http")]
+    Http,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputRegister {
+    pub action: ManageMcpInputRegisterAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    pub binding: ManageMcpInputRegisterBinding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<ManageMcpInputRegisterEnvItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_credentials: Option<Vec<ManageMcpInputRegisterEnvCredentialsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_header_credentials: Option<Vec<ManageMcpInputRegisterHttpHeaderCredentialsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_headers: Option<Vec<ManageMcpInputRegisterHttpHeadersItem>>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    pub transport: ManageMcpInputRegisterTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl ManageMcpInputRegister {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.command.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "command"));
+        }
+        if let Some(value0) = self.env.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.env_credentials.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.http_header_credentials.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.http_headers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if let Some(value0) = self.tools.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "tools"));
+                }
+            }
+        }
+        if let Some(value0) = self.url.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "url"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputEditAction {
+    #[default]
+    #[serde(rename = "edit")]
+    Edit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputEditBinding {
+    #[default]
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "host")]
+    Host,
+    #[serde(rename = "remote")]
+    Remote,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputEditEnvItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpInputEditEnvItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputEditEnvCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpInputEditEnvCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputEditHttpHeaderCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpInputEditHttpHeaderCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputEditHttpHeadersItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpInputEditHttpHeadersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputEditTransport {
+    #[default]
+    #[serde(rename = "stdio")]
+    Stdio,
+    #[serde(rename = "http")]
+    Http,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputEdit {
+    pub action: ManageMcpInputEditAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<ManageMcpInputEditBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<ManageMcpInputEditEnvItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_credentials: Option<Vec<ManageMcpInputEditEnvCredentialsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_header_credentials: Option<Vec<ManageMcpInputEditHttpHeaderCredentialsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_headers: Option<Vec<ManageMcpInputEditHttpHeadersItem>>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ManageMcpInputEditTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl ManageMcpInputEdit {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.command.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "command"));
+        }
+        if let Some(value0) = self.env.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.env_credentials.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.http_header_credentials.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.http_headers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if let Some(value0) = self.tools.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "tools"));
+                }
+            }
+        }
+        if let Some(value0) = self.url.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "url"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputTestAction {
+    #[default]
+    #[serde(rename = "test")]
+    Test,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputTest {
+    pub action: ManageMcpInputTestAction,
+    pub name: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageMcpInputTest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if self.project.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "project"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputEnableAction {
+    #[default]
+    #[serde(rename = "enable")]
+    Enable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputEnable {
+    pub action: ManageMcpInputEnableAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageMcpInputEnable {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputDisableAction {
+    #[default]
+    #[serde(rename = "disable")]
+    Disable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputDisable {
+    pub action: ManageMcpInputDisableAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageMcpInputDisable {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputRemoveAction {
+    #[default]
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputRemove {
+    pub action: ManageMcpInputRemoveAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageMcpInputRemove {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManageMcpInput {
+    List(ManageMcpInputList),
+    InstallHostNpm(ManageMcpInputInstallHostNpm),
+    Register(ManageMcpInputRegister),
+    Edit(ManageMcpInputEdit),
+    Test(ManageMcpInputTest),
+    Enable(ManageMcpInputEnable),
+    Disable(ManageMcpInputDisable),
+    Remove(ManageMcpInputRemove),
+}
+
+impl ManageMcpInput {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ManageMcpInput::List(inner) => inner.validate(),
+            ManageMcpInput::InstallHostNpm(inner) => inner.validate(),
+            ManageMcpInput::Register(inner) => inner.validate(),
+            ManageMcpInput::Edit(inner) => inner.validate(),
+            ManageMcpInput::Test(inner) => inner.validate(),
+            ManageMcpInput::Enable(inner) => inner.validate(),
+            ManageMcpInput::Disable(inner) => inner.validate(),
+            ManageMcpInput::Remove(inner) => inner.validate(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_lease_reopen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<JsonObject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servers: Option<Vec<JsonObject>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<JsonObject>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -4336,6 +5608,43 @@ pub enum OwnerCapabilitiesResponseMcpServersItemLifecycleClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OwnerCapabilitiesResponseMcpServersItemProvisioningSource {
+    #[default]
+    #[serde(rename = "npm")]
+    Npm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilitiesResponseMcpServersItemProvisioning {
+    pub entry: String,
+    pub install_scripts: bool,
+    pub integrity: String,
+    pub lockfile_sha256: String,
+    pub package: String,
+    pub source: OwnerCapabilitiesResponseMcpServersItemProvisioningSource,
+    pub version: String,
+}
+
+impl OwnerCapabilitiesResponseMcpServersItemProvisioning {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.entry.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "entry"));
+        }
+        if self.integrity.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "integrity"));
+        }
+        if self.package.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "package"));
+        }
+        if self.version.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "version"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OwnerCapabilitiesResponseMcpServersItemReadinessKind {
     #[default]
     #[serde(rename = "verified")]
@@ -4372,6 +5681,8 @@ pub struct OwnerCapabilitiesResponseMcpServersItem {
     pub lifecycle_class: OwnerCapabilitiesResponseMcpServersItemLifecycleClass,
     pub name: String,
     pub projects: Vec<String>,
+    #[serde(default)]
+    pub provisioning: Option<OwnerCapabilitiesResponseMcpServersItemProvisioning>,
     pub readiness_kind: OwnerCapabilitiesResponseMcpServersItemReadinessKind,
     pub readiness_state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4400,6 +5711,9 @@ impl OwnerCapabilitiesResponseMcpServersItem {
             if item0.chars().count() < 1 {
                 return Err(format!("{} must have at least 1 character(s)", "projects"));
             }
+        }
+        if let Some(value0) = self.provisioning.as_ref() {
+            value0.validate()?;
         }
         if self.readiness_state.chars().count() < 1 {
             return Err(format!(

@@ -1189,6 +1189,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .context("toolsList.order missing")?;
     let expected_runner = [
         "manage_projects",
+        "manage_mcp",
         "manage_workspaces",
         "open_repository",
         "open_ephemeral_workspace",
@@ -1209,6 +1210,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let expected_edge = [
         "manage_runners",
         "manage_projects",
+        "manage_mcp",
         "manage_workspaces",
         "open_repository",
         "open_ephemeral_workspace",

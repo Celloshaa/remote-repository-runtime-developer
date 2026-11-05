@@ -5,13 +5,18 @@
 //! live leases remain immutable, and live testing is an observation rather than persisted health.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use semver::Version;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 use crate::core::runtime_config::{
-    RuntimeConfig, ServerConfig, ServerExecutionBinding, ServerLifecycle, validate_name,
+    RuntimeConfig, ServerConfig, ServerExecutionBinding, ServerLifecycle, ServerProvisioning,
+    validate_name,
 };
 
 const ACTIONS: &[&str] = &[
@@ -115,6 +120,294 @@ fn requested_binding(operation: &Map<String, Value>) -> Result<Option<ServerExec
         .transpose()
 }
 
+fn third_party_mcp_root(config_dir: &Path) -> PathBuf {
+    config_dir.join("third-party").join("mcp")
+}
+
+fn provisioned_dir(config_dir: &Path, name: &str) -> PathBuf {
+    third_party_mcp_root(config_dir).join(name)
+}
+
+fn validate_npm_package(package: &str) -> Result<()> {
+    if package.is_empty()
+        || package.trim() != package
+        || package.chars().any(char::is_control)
+        || package.bytes().any(|byte| byte == 92)
+        || package.contains("..")
+    {
+        bail!("package must be an exact npm package name without traversal or control characters");
+    }
+    let valid_segment = |value: &str| {
+        !value.is_empty()
+            && value.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'-' | b'_' | b'.')
+            })
+    };
+    if let Some(rest) = package.strip_prefix('@') {
+        let (scope, name) = rest
+            .split_once('/')
+            .context("scoped npm package must be @scope/name")?;
+        if name.contains('/') || !valid_segment(scope) || !valid_segment(name) {
+            bail!("scoped npm package must be @scope/name using lowercase npm-safe characters");
+        }
+    } else if package.contains('/') || !valid_segment(package) {
+        bail!("npm package must use lowercase npm-safe characters");
+    }
+    Ok(())
+}
+
+fn validate_entry(entry: &str) -> Result<()> {
+    let path = Path::new(entry);
+    if entry.is_empty()
+        || entry.trim() != entry
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        bail!("entry must be a non-empty relative file path without traversal");
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let digest = Sha256::digest(bytes);
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn node_runtime(config_dir: &Path) -> Result<PathBuf> {
+    crate::resource_resolver::Resolver::new(config_dir)
+        .component("component.node-runtime.node", "node-runtime", None, "node")
+        .map(|resource| resource.path)
+        .context("the signed Developer Node runtime is not installed")
+}
+
+fn npm_cli(node: &Path) -> Result<PathBuf> {
+    let root = node.parent().context("Node runtime path has no parent")?;
+    let cli = root
+        .join("node_modules")
+        .join("npm")
+        .join("bin")
+        .join("npm-cli.js");
+    if !cli.is_file() {
+        bail!("the signed Developer Node runtime does not contain npm-cli.js");
+    }
+    Ok(cli)
+}
+
+fn npm_package_dir(root: &Path, package: &str) -> PathBuf {
+    package
+        .split('/')
+        .fold(root.join("node_modules"), |path, segment| {
+            path.join(segment)
+        })
+}
+
+fn process_failure(label: &str, output: &std::process::Output) -> anyhow::Error {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let tail = |value: &str| {
+        let mut chars = value.chars().rev().take(4000).collect::<Vec<_>>();
+        chars.reverse();
+        chars.into_iter().collect::<String>()
+    };
+    anyhow::anyhow!(
+        "{label} failed with status {}: stdout={} stderr={}",
+        output.status,
+        tail(&stdout),
+        tail(&stderr)
+    )
+}
+
+pub fn inventory(config_dir: &Path) -> Result<Vec<Value>> {
+    let config = RuntimeConfig::load(config_dir)?;
+    Ok(config
+        .servers
+        .iter()
+        .map(|(name, server)| safe_inventory(name, Some(server)))
+        .collect())
+}
+
+pub async fn install_npm(
+    config_dir: &Path,
+    operation: &Map<String, Value>,
+    cancellation: &CancellationToken,
+) -> Result<OperationResult> {
+    let name = required_string(operation, "name")?;
+    validate_name("server", &name)?;
+    let package = required_string(operation, "package")?;
+    validate_npm_package(&package)?;
+    let version = required_string(operation, "version")?;
+    let parsed = Version::parse(&version).context("version must be an exact semantic version")?;
+    if parsed.to_string() != version {
+        bail!("version must use one exact canonical semantic version, not a range or tag");
+    }
+    let entry = required_string(operation, "entry")?;
+    validate_entry(&entry)?;
+    let install_scripts = match operation.get("install_scripts") {
+        None => false,
+        Some(value) => value
+            .as_bool()
+            .context("install_scripts must be a boolean")?,
+    };
+    if let Some(binding) = optional_string(operation, "binding")?
+        && binding != "host"
+    {
+        bail!("npm-provisioned MCPs currently require explicit host binding");
+    }
+
+    let config = RuntimeConfig::load(config_dir)?;
+    if config.servers.contains_key(&name) {
+        bail!("MCP server {name:?} already exists");
+    }
+
+    let root = third_party_mcp_root(config_dir);
+    let final_dir = provisioned_dir(config_dir, &name);
+    if final_dir.exists() {
+        bail!(
+            "third-party MCP artifact {} already exists without a matching registry entry",
+            final_dir.display()
+        );
+    }
+    std::fs::create_dir_all(&root).with_context(|| format!("cannot create {}", root.display()))?;
+    let staging = root.join(format!(".install-{name}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&staging)
+        .with_context(|| format!("cannot create {}", staging.display()))?;
+
+    let install_result: Result<(ServerProvisioning, ServerConfig)> = async {
+        let package_json = json!({
+            "name": "developer-third-party-mcp",
+            "version": "0.0.0",
+            "private": true
+        });
+        std::fs::write(
+            staging.join("package.json"),
+            serde_json::to_vec_pretty(&package_json)?,
+        )?;
+
+        let node = node_runtime(config_dir)?;
+        let npm = npm_cli(&node)?;
+        let mut command = Command::new(&node);
+        command
+            .arg(&npm)
+            .arg("install")
+            .arg(format!("{package}@{version}"))
+            .arg("--save-exact")
+            .arg("--package-lock=true")
+            .arg("--omit=dev")
+            .arg("--no-audit")
+            .arg("--no-fund")
+            .current_dir(&staging)
+            .kill_on_drop(true);
+        if !install_scripts {
+            command.arg("--ignore-scripts");
+        }
+        let output = tokio::select! {
+            _ = cancellation.cancelled() => bail!("third-party MCP installation was cancelled"),
+            result = command.output() => result.context("cannot start npm installer")?,
+        };
+        if !output.status.success() {
+            return Err(process_failure("npm install", &output));
+        }
+
+        let lock_path = staging.join("package-lock.json");
+        let lock: Value = serde_json::from_slice(
+            &std::fs::read(&lock_path).context("npm did not produce package-lock.json")?,
+        )
+        .context("npm package-lock.json is invalid")?;
+        let package_key = format!("node_modules/{package}");
+        let receipt = lock
+            .pointer(&format!(
+                "/packages/{}",
+                package_key.replace('~', "~0").replace('/', "~1")
+            ))
+            .with_context(|| format!("package-lock.json is missing {package_key}"))?;
+        if receipt.get("version").and_then(Value::as_str) != Some(version.as_str()) {
+            bail!("npm resolved a version different from the requested exact version");
+        }
+        let integrity = receipt
+            .get("integrity")
+            .and_then(Value::as_str)
+            .context("npm lock receipt is missing integrity")?
+            .to_string();
+
+        let staged_package = npm_package_dir(&staging, &package);
+        let staged_entry = staged_package.join(&entry);
+        if !staged_entry.is_file() {
+            bail!(
+                "requested MCP entry {} is not a file in the installed package",
+                entry
+            );
+        }
+
+        let lockfile_sha256 = sha256_file(&lock_path)?;
+        let final_entry = npm_package_dir(&final_dir, &package).join(&entry);
+        let mut args = vec![final_entry.to_string_lossy().into_owned()];
+        args.extend(string_list(operation, "args")?.unwrap_or_default());
+        let mut definition = Map::new();
+        definition.insert("transport".into(), json!("stdio"));
+        definition.insert("binding".into(), json!("host"));
+        definition.insert("command".into(), json!(node.to_string_lossy().into_owned()));
+        definition.insert("args".into(), json!(args));
+        if let Some(value) = operation.get("env") {
+            definition.insert("env".into(), value.clone());
+        }
+        if let Some(value) = operation.get("env_credentials") {
+            definition.insert("env_credentials".into(), value.clone());
+        }
+        if let Some(value) = operation.get("tools") {
+            definition.insert("tools".into(), value.clone());
+        }
+        let server = owner_definition(&definition)?;
+        Ok((
+            ServerProvisioning {
+                source: "npm".into(),
+                package,
+                version,
+                integrity,
+                entry,
+                lockfile_sha256,
+                install_scripts,
+            },
+            server,
+        ))
+    }
+    .await;
+
+    let (provisioning, mut server) = match install_result {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    };
+
+    std::fs::rename(&staging, &final_dir).with_context(|| {
+        format!(
+            "cannot activate third-party MCP artifact {}",
+            final_dir.display()
+        )
+    })?;
+    server.provisioning = Some(provisioning);
+    let mut config = RuntimeConfig::load(config_dir)?;
+    if config.servers.contains_key(&name) {
+        let _ = std::fs::remove_dir_all(&final_dir);
+        bail!("MCP server {name:?} was created concurrently");
+    }
+    config.servers.insert(name.clone(), server);
+    if let Err(error) = config.save(config_dir) {
+        let _ = std::fs::remove_dir_all(&final_dir);
+        return Err(error);
+    }
+    Ok(OperationResult {
+        changed: true,
+        test: None,
+    })
+}
+
 fn owner_definition(operation: &Map<String, Value>) -> Result<ServerConfig> {
     let transport = required_string(operation, "transport")?;
     let binding = requested_binding(operation)?.context("binding is required")?;
@@ -155,6 +448,7 @@ fn owner_definition(operation: &Map<String, Value>) -> Result<ServerConfig> {
     Ok(ServerConfig {
         enabled: true,
         lifecycle: ServerLifecycle::Owner,
+        provisioning: None,
         execution_binding: Some(binding),
         command,
         args,
@@ -173,6 +467,20 @@ fn patch_owner_definition(
 ) -> Result<ServerConfig> {
     if existing.lifecycle != ServerLifecycle::Owner {
         bail!("only owner-managed MCP definitions can be edited");
+    }
+    if existing.provisioning.is_some() {
+        for immutable in ["transport", "command", "url"] {
+            if operation.contains_key(immutable) {
+                bail!(
+                    "provisioned MCP launch identity is immutable; reinstall it to change {immutable}"
+                );
+            }
+        }
+        if let Some(binding) = requested_binding(operation)?
+            && binding != ServerExecutionBinding::Host
+        {
+            bail!("npm-provisioned MCPs require host execution binding");
+        }
     }
     let mut next = existing.clone();
 
@@ -238,7 +546,16 @@ fn patch_owner_definition(
     }
 
     if let Some(args) = string_list(operation, "args")? {
-        next.args = args;
+        if existing.provisioning.is_some() {
+            let launcher_entry = existing
+                .args
+                .first()
+                .cloned()
+                .context("provisioned MCP is missing its managed entry argument")?;
+            next.args = std::iter::once(launcher_entry).chain(args).collect();
+        } else {
+            next.args = args;
+        }
     }
     if let Some(env) = entries_map(operation, "env", "value")? {
         next.env = env;
@@ -409,6 +726,21 @@ pub fn safe_inventory(name: &str, config: Option<&ServerConfig>) -> Value {
         .iter()
         .map(|(name, credential)| json!({"name":name,"credential":credential}))
         .collect::<Vec<_>>();
+    let provisioning = config.provisioning.as_ref().map(|value| {
+        json!({
+            "source": value.source,
+            "package": value.package,
+            "version": value.version,
+            "integrity": value.integrity,
+            "entry": value.entry,
+            "lockfile_sha256": value.lockfile_sha256,
+            "install_scripts": value.install_scripts
+        })
+    });
+    let argument_count = config
+        .args
+        .len()
+        .saturating_sub(usize::from(config.provisioning.is_some()));
 
     json!({
         "lifecycle_class":lifecycle,
@@ -418,10 +750,11 @@ pub fn safe_inventory(name: &str, config: Option<&ServerConfig>) -> Value {
         "enabled":config.enabled,
         "allowed_actions":allowed,
         "blocked_actions":blocked,
+        "provisioning":provisioning,
         "configuration":{
             "command":config.command,
             "url":safe_remote_url(config.url.as_deref()),
-            "argument_count":config.args.len(),
+            "argument_count":argument_count,
             "environment_names":environment_names,
             "environment_credential_refs":environment_credential_refs,
             "http_header_names":http_header_names,
@@ -551,12 +884,47 @@ pub async fn manage(
             let server = config
                 .servers
                 .get(&name)
-                .with_context(|| format!("MCP server {name:?} is unavailable"))?;
+                .with_context(|| format!("MCP server {name:?} is unavailable"))?
+                .clone();
             if server.lifecycle != ServerLifecycle::Owner {
                 bail!("only owner-managed MCP definitions can be removed");
             }
+            let managed_artifact = server
+                .provisioning
+                .as_ref()
+                .map(|_| provisioned_dir(config_dir, &name));
+            let tombstone = managed_artifact.as_ref().and_then(|artifact| {
+                if !artifact.exists() {
+                    return None;
+                }
+                Some(
+                    third_party_mcp_root(config_dir)
+                        .join(format!(".remove-{name}-{}", uuid::Uuid::new_v4())),
+                )
+            });
+            if let (Some(artifact), Some(tombstone)) = (&managed_artifact, &tombstone) {
+                std::fs::rename(artifact, tombstone).with_context(|| {
+                    format!(
+                        "cannot deactivate third-party MCP artifact {}",
+                        artifact.display()
+                    )
+                })?;
+            }
             config.servers.remove(&name);
-            config.save(config_dir)?;
+            if let Err(error) = config.save(config_dir) {
+                if let (Some(artifact), Some(tombstone)) = (&managed_artifact, &tombstone) {
+                    let _ = std::fs::rename(tombstone, artifact);
+                }
+                return Err(error);
+            }
+            if let Some(tombstone) = tombstone {
+                std::fs::remove_dir_all(&tombstone).with_context(|| {
+                    format!(
+                        "MCP registry was removed but artifact cleanup failed at {}",
+                        tombstone.display()
+                    )
+                })?;
+            }
             Ok(OperationResult {
                 changed: true,
                 test: None,

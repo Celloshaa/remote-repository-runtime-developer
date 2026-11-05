@@ -928,6 +928,7 @@ mod tests {
             names,
             [
                 "manage_projects",
+                "manage_mcp",
                 "manage_workspaces",
                 "open_repository",
                 "open_ephemeral_workspace",

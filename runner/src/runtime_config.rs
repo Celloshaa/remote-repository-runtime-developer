@@ -56,6 +56,19 @@ pub enum ServerExecutionBinding {
     Remote,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerProvisioning {
+    pub source: String,
+    pub package: String,
+    pub version: String,
+    pub integrity: String,
+    pub entry: String,
+    pub lockfile_sha256: String,
+    #[serde(default)]
+    pub install_scripts: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
@@ -63,6 +76,8 @@ pub struct ServerConfig {
     pub enabled: bool,
     #[serde(default)]
     pub lifecycle: ServerLifecycle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provisioning: Option<ServerProvisioning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_binding: Option<ServerExecutionBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

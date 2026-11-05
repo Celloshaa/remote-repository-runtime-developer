@@ -11,9 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contract::{
     CloseRepositoryInput, CloseRepositoryOutput, InvokeInput, JsonObject, LiteralTrue,
-    ManageExecutionInput, ManageProjectsInput, ManageWorkspacesInput, OpenEphemeralWorkspaceInput,
-    OpenRepositoryInput, OpenRepositoryOutput, OpenRepositoryOutputWorkspaceKind,
-    ToolErrorContentCode,
+    ManageExecutionInput, ManageMcpInput, ManageProjectsInput, ManageWorkspacesInput,
+    OpenEphemeralWorkspaceInput, OpenRepositoryInput, OpenRepositoryOutput,
+    OpenRepositoryOutputWorkspaceKind, ToolErrorContentCode,
 };
 use crate::lease::{self, InsertRefusal, Lease};
 use crate::mcp::{self, ToolCall};
@@ -21,6 +21,7 @@ use crate::server::Runner;
 use crate::{core, core::CoreFailure};
 
 const MANAGE_PROJECTS: &str = "manage_projects";
+const MANAGE_MCP: &str = "manage_mcp";
 const MANAGE_WORKSPACES: &str = "manage_workspaces";
 const OPEN_REPOSITORY: &str = "open_repository";
 const OPEN_EPHEMERAL_WORKSPACE: &str = "open_ephemeral_workspace";
@@ -87,6 +88,7 @@ pub async fn dispatch_native(
     }
     match call.name.as_str() {
         MANAGE_PROJECTS => manage_projects(runner, call, cancellation).await,
+        MANAGE_MCP => manage_mcp(runner, call, cancellation).await,
         MANAGE_WORKSPACES => manage_workspaces(runner, call).await,
         OPEN_REPOSITORY => open_repository(runner, call, runner_slug, cancellation).await,
         OPEN_EPHEMERAL_WORKSPACE => {
@@ -147,6 +149,129 @@ async fn manage_projects(
         Ok(output) => structured(output),
         Err(failure) => core_failure(failure),
     }
+}
+
+async fn manage_mcp(
+    runner: &Runner,
+    call: &ToolCall,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: ManageMcpInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+
+    let mut operation = serde_json::to_value(&input)
+        .context("failed to serialize manage_mcp input")?
+        .as_object()
+        .cloned()
+        .context("manage_mcp input must serialize to an object")?;
+    operation.remove("runner");
+    let action = operation
+        .get("action")
+        .and_then(Value::as_str)
+        .context("manage_mcp action is missing")?
+        .to_string();
+
+    if action == "list" {
+        let _transition = runner.project_transition.read().await;
+        return match crate::mcp_lifecycle::inventory(&runner.config_dir) {
+            Ok(servers) => structured(json!({"kind":"mcp_inventory","servers":servers})),
+            Err(error) => Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &error.to_string(),
+            )),
+        };
+    }
+
+    let name = operation
+        .get("name")
+        .and_then(Value::as_str)
+        .context("manage_mcp name is missing")?
+        .to_string();
+    let project = operation
+        .get("project")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let result = match action.as_str() {
+        "install" => {
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::install_npm(&runner.config_dir, &operation, cancellation).await
+        }
+        "test" => {
+            operation.insert("action".into(), json!("test-mcp"));
+            let _transition = runner.project_transition.read().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "register" => {
+            operation.insert("action".into(), json!("add-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "edit" => {
+            operation.insert("action".into(), json!("edit-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "enable" => {
+            operation.insert("action".into(), json!("enable-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "disable" => {
+            operation.insert("action".into(), json!("disable-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "remove" => {
+            operation.insert("action".into(), json!("remove-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        _ => unreachable!("validated manage_mcp action"),
+    };
+
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            let code = if action == "install" {
+                ToolErrorContentCode::InstallFailed
+            } else {
+                ToolErrorContentCode::InvalidConfig
+            };
+            return Ok(tool_error(code, &error.to_string()));
+        }
+    };
+    let requires_lease_reopen =
+        result.changed && !runner.leases.repositories().is_empty() && action != "test";
+    let mut response = json!({
+        "kind":"mcp_operation",
+        "changed":result.changed,
+        "requires_lease_reopen":requires_lease_reopen
+    });
+    if let Some(test) = result.test {
+        response["test"] = test;
+    }
+    if action != "remove" {
+        let config = match crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir) {
+            Ok(config) => config,
+            Err(error) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    &error.to_string(),
+                ));
+            }
+        };
+        if let Some(server) = config.servers.get(&name) {
+            response["server"] = crate::mcp_lifecycle::safe_inventory(&name, Some(server));
+        }
+    }
+    structured(response)
 }
 
 fn workspace_busy(runner: &Runner, workspace: &crate::workspace::Workspace) -> Result<bool> {

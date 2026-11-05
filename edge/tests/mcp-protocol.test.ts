@@ -64,7 +64,7 @@ test('contract exposes SDK-valid top-level public Runner-header projections with
     undefined,
   );
 
-  for (const name of ['manage_projects', 'manage_workspaces'] as const) {
+  for (const name of ['manage_projects', 'manage_mcp', 'manage_workspaces'] as const) {
     const tool = EDGE_PUBLIC_TOOLS.find(candidate => candidate.name === name)!;
     const schema = tool.inputSchema as {
       properties?: { runner?: { 'x-mcp-header'?: string } };
