@@ -33,6 +33,26 @@ pub enum ExecutionFailure {
     Internal(anyhow::Error),
 }
 
+fn child_mcp_error_is_invalid_params(error: &rmcp::model::ErrorData) -> bool {
+    if error.code == ErrorCode::INVALID_PARAMS {
+        return true;
+    }
+    if error.code != ErrorCode::INTERNAL_ERROR {
+        return false;
+    }
+    let Ok(Value::Array(issues)) = serde_json::from_str::<Value>(error.message.as_ref()) else {
+        return false;
+    };
+    !issues.is_empty()
+        && issues.iter().all(|issue| {
+            issue.as_object().is_some_and(|issue| {
+                issue.get("code").is_some_and(Value::is_string)
+                    && issue.get("path").is_some_and(Value::is_array)
+                    && issue.get("message").is_some_and(Value::is_string)
+            })
+        })
+}
+
 impl From<anyhow::Error> for ExecutionFailure {
     fn from(error: anyhow::Error) -> Self {
         Self::Internal(error)
@@ -403,7 +423,7 @@ impl Runtime {
                     result = child.peer.call_tool(request) => {
                         result.map_err(|error| {
                             if let ServiceError::McpError(mcp) = &error
-                                && mcp.code == ErrorCode::INVALID_PARAMS
+                                && child_mcp_error_is_invalid_params(mcp)
                             {
                                 return ExecutionFailure::Tool {
                                     code: crate::contract::ToolErrorContentCode::InvalidConfig,
@@ -1649,6 +1669,31 @@ pub fn native_json(result: &CallToolResult) -> Result<JsonObject> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn child_validation_errors_are_invalid_params_without_hiding_real_internal_errors() {
+        let standard = rmcp::model::ErrorData {
+            code: ErrorCode::INVALID_PARAMS,
+            message: std::borrow::Cow::Borrowed("invalid"),
+            data: None,
+        };
+        assert!(child_mcp_error_is_invalid_params(&standard));
+
+        let provider_validation = rmcp::model::ErrorData {
+            code: ErrorCode::INTERNAL_ERROR,
+            message: std::borrow::Cow::Borrowed(
+                r#"[{"code":"too_big","maximum":200,"message":"Number must be less than or equal to 200","path":["limit"]}]"#,
+            ),
+            data: None,
+        };
+        assert!(child_mcp_error_is_invalid_params(&provider_validation));
+
+        let actual_internal = rmcp::model::ErrorData {
+            code: ErrorCode::INTERNAL_ERROR,
+            message: std::borrow::Cow::Borrowed("database unavailable"),
+            data: None,
+        };
+        assert!(!child_mcp_error_is_invalid_params(&actual_internal));
+    }
     #[test]
     fn terminal_creation_is_clamped_to_the_selected_repository_target() {
         let host_repository = PathBuf::from(r"C:\Developer\repo");
