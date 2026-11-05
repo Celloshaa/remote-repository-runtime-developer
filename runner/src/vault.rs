@@ -20,6 +20,55 @@ pub fn credential_header(name: &str) -> bool {
     )
 }
 
+pub fn credential_environment(name: &str) -> bool {
+    let segment_secret = name
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|segment| !segment.is_empty())
+        .any(|segment| {
+            matches!(
+                segment.to_ascii_uppercase().as_str(),
+                "KEY"
+                    | "TOKEN"
+                    | "SECRET"
+                    | "PASSWORD"
+                    | "PASSWD"
+                    | "CREDENTIAL"
+                    | "AUTH"
+                    | "COOKIE"
+            )
+        });
+    if segment_secret {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    if matches!(lower.as_str(), "authorization" | "proxyauthorization") {
+        return true;
+    }
+    [
+        "Key",
+        "Token",
+        "Secret",
+        "Password",
+        "Passwd",
+        "Credential",
+        "Auth",
+        "Cookie",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+        || [
+            "TOKEN",
+            "SECRET",
+            "PASSWORD",
+            "PASSWD",
+            "CREDENTIAL",
+            "AUTH",
+            "COOKIE",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
 /// One-time lossless migration of legacy literal headers. No provider credential is
 /// created, rotated or changed. Unix preserves owner-private source files; Windows
 /// imports the exact value into the user-bound DPAPI Vault without persisting plaintext.

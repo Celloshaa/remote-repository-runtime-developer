@@ -328,6 +328,16 @@ impl RuntimeConfig {
                     bail!("server {name:?} must define exactly one non-empty command or url");
                 }
             }
+
+            if server.lifecycle != ServerLifecycle::Unmanaged {
+                for variable in server.env.keys() {
+                    if crate::vault::credential_environment(variable) {
+                        bail!(
+                            "managed server {name:?} must use env_credentials for credential-bearing environment variable {variable:?}"
+                        );
+                    }
+                }
+            }
             if server.http_header_credentials.keys().any(|key| {
                 server
                     .http_headers
@@ -636,6 +646,43 @@ mod tests {
         let mut legacy = RuntimeConfig::default();
         legacy.servers.insert("legacy".into(), legacy_stdio);
         legacy.validate().unwrap();
+    }
+
+    #[test]
+    fn managed_stdio_rejects_literal_credential_environment_but_allows_reference() {
+        let literal: ServerConfig = serde_json::from_value(serde_json::json!({
+            "lifecycle":"owner",
+            "execution_binding":"host",
+            "command":"server",
+            "env":{"API_TOKEN":"literal-secret"}
+        }))
+        .unwrap();
+        let reference: ServerConfig = serde_json::from_value(serde_json::json!({
+            "lifecycle":"owner",
+            "execution_binding":"host",
+            "command":"server",
+            "env_credentials":{"API_TOKEN":"credential-id"}
+        }))
+        .unwrap();
+        let legacy: ServerConfig = serde_json::from_value(serde_json::json!({
+            "command":"server",
+            "env":{"API_TOKEN":"legacy-literal"}
+        }))
+        .unwrap();
+
+        let mut rejected = RuntimeConfig::default();
+        rejected.servers.insert("managed".into(), literal);
+        assert!(rejected.validate().is_err());
+
+        let mut accepted = RuntimeConfig::default();
+        accepted.servers.insert("managed".into(), reference);
+        accepted.validate().unwrap();
+
+        let mut compatible = RuntimeConfig::default();
+        compatible.servers.insert("legacy".into(), legacy);
+        compatible.validate().unwrap();
+        assert!(!crate::vault::credential_environment("MONKEY"));
+        assert!(crate::vault::credential_environment("GitHubToken"));
     }
 
     #[test]
