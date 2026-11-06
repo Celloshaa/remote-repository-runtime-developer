@@ -1144,15 +1144,17 @@ impl<R: ServiceRole, S: Service<R>> RunningService<R, S> {
         &mut self,
         timeout: Duration,
     ) -> Result<Option<QuitReason>, tokio::task::JoinError> {
-        if let Some(handle) = self.handle.take() {
+        if let Some(mut handle) = self.handle.take() {
             self.cancellation_token.cancel();
-            match tokio::time::timeout(timeout, handle).await {
+            match tokio::time::timeout(timeout, &mut handle).await {
                 Ok(result) => result.map(Some),
                 Err(_elapsed) => {
                     tracing::warn!(
-                        "close_with_timeout: cleanup did not complete within {:?}",
+                        "close_with_timeout: cleanup did not complete within {:?}; aborting service task",
                         timeout
                     );
+                    handle.abort();
+                    let _ = handle.await;
                     Ok(None)
                 }
             }

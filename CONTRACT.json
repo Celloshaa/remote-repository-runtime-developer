@@ -4997,7 +4997,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Close a lease. After any in-flight invocation finishes, remove the lease and drop its runtime.",
+      "description": "Close only the referenced repository lease ownership. A final-owner close invalidates that old lease, concurrently performs bounded child-provider teardown, and returns an explicit success or error; it does not close the public MCP connection or imply that the caller's workflow is complete. The same caller may immediately open_repository again and continue with the refreshed immutable catalog.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -5075,7 +5075,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Close a lease. After any in-flight invocation finishes, remove the lease and drop its runtime.",
+      "description": "Close only the referenced repository lease ownership. A final-owner close invalidates that old lease, concurrently performs bounded child-provider teardown, and returns an explicit success or error; it does not close the public MCP connection or imply that the caller's workflow is complete. The same caller may immediately open_repository again and continue with the refreshed immutable catalog.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -5380,8 +5380,93 @@
       "events/unsubscribe"
     ],
     "delivery": "webhook",
-    "authority": "Activity journal event identity/sequence; subscription metadata is delivery state only",
+    "authority": "Activity journal for deferred child operations; host_job state/result for managed_execution.finished; subscription metadata is delivery state only",
     "definitions": [
+    {
+      "name": "managed_execution.finished",
+      "description": "A durable managed execution reached a terminal state. Data is a compact host_job reference; read command output through manage_execution output instead of embedding logs in the event.",
+      "delivery": [
+        "webhook"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "project": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operation_ref": {
+            "type": "string",
+            "pattern": "^job:[A-Za-z0-9_-]+$"
+          }
+        },
+        "required": [
+          "runner",
+          "project",
+          "operation_ref"
+        ]
+      },
+      "payloadSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "runner": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "operation_ref": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed",
+              "timed_out",
+              "cancelled",
+              "interrupted"
+            ],
+            "type": "string"
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "completed_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "result_available": {
+            "const": true
+          },
+          "result_via": {
+            "const": "manage_execution output"
+          }
+        },
+        "required": [
+          "runner",
+          "project",
+          "operation_ref",
+          "job_id",
+          "status",
+          "exit_code",
+          "completed_at",
+          "result_available",
+          "result_via"
+        ]
+      }
+    },
       {
         "name": "operation.completed",
         "description": "A deferred Developer operation completed successfully. Data is a compact Activity reference; read the operation result through manage_operation instead of embedding it in the event.",

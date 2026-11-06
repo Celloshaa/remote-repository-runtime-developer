@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use futures_util::future::join_all;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::ServiceExt;
 use rmcp::model::{
@@ -68,9 +69,21 @@ struct Child {
 
 impl Child {
     async fn close(&self) {
+        const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
         let mut guard = self.service.lock().await;
         if let Some(mut service) = guard.take() {
-            let _ = service.close().await;
+            match service.close_with_timeout(CLOSE_TIMEOUT).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    eprintln!(
+                        "MCP provider cleanup exceeded {:?}; service task was aborted",
+                        CLOSE_TIMEOUT
+                    );
+                }
+                Err(error) => {
+                    eprintln!("MCP provider cleanup failed: {error}");
+                }
+            }
         }
     }
 }
@@ -460,13 +473,18 @@ impl Runtime {
     }
 
     pub async fn close(&self) {
+        let mut children = Vec::new();
         for provider in self.providers.values() {
             let mut state = provider.state.lock().await;
             if let ProviderState::Ready(ready) = &*state {
-                ready.child.close().await;
+                children.push(Arc::clone(&ready.child));
             }
             *state = ProviderState::NotStarted;
         }
+        join_all(children.into_iter().map(|child| async move {
+            child.close().await;
+        }))
+        .await;
     }
 
     async fn invalidate_provider_if_current(&self, name: &str, current: &Arc<ProviderReady>) {
@@ -2335,6 +2353,148 @@ for line in sys.stdin:
             ProviderState::NotStarted
         ));
         runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn runtime_close_bounds_multiple_stubborn_stdio_providers_and_reaps_processes() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-close-stubborn-providers-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        let script = root.join("stubborn-provider.ps1");
+        std::fs::write(
+            &script,
+            r#"
+param([string]$PidFile)
+[System.IO.File]::WriteAllText($PidFile, [string]$PID)
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+    try {
+        $request = $line | ConvertFrom-Json
+        if ($null -eq $request.id) { continue }
+        if ($request.method -eq 'initialize') {
+            $result = @{
+                protocolVersion = $request.params.protocolVersion
+                capabilities = @{ tools = @{} }
+                serverInfo = @{ name = 'stubborn-fixture'; version = '1' }
+            }
+        } elseif ($request.method -eq 'tools/list') {
+            $result = @{
+                tools = @(@{
+                    name = 'echo'
+                    description = 'Echo fixture'
+                    inputSchema = @{ type = 'object' }
+                })
+            }
+        } elseif ($request.method -eq 'tools/call') {
+            $result = @{ content = @(@{ type = 'text'; text = 'ok' }) }
+        } else {
+            $result = @{}
+        }
+        $response = @{
+            jsonrpc = '2.0'
+            id = $request.id
+            result = $result
+        } | ConvertTo-Json -Depth 20 -Compress
+        [Console]::Out.WriteLine($response)
+        [Console]::Out.Flush()
+    } catch {
+    }
+}
+Start-Sleep -Seconds 600
+"#,
+        )
+        .unwrap();
+
+        let mut servers = serde_json::Map::new();
+        let mut pid_files = Vec::new();
+        for index in 0..4 {
+            let name = format!("stubborn{index}");
+            let pid_file = root.join(format!("{name}.pid"));
+            pid_files.push(pid_file.clone());
+            servers.insert(
+                name,
+                json!({
+                    "lifecycle":"owner",
+                    "enabled":true,
+                    "execution_binding":"host",
+                    "command":"powershell.exe",
+                    "args":[
+                        "-NoLogo",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        script,
+                        pid_file
+                    ],
+                    "tools":["echo"]
+                }),
+            );
+        }
+        let config = json!({
+            "servers":servers,
+            "projects":{
+                "Fixture":{
+                    "repository":repository,
+                    "skills":[]
+                }
+            }
+        });
+        std::fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let workspace = crate::workspace::repository(&root, "Fixture", &repository).unwrap();
+        let runtime = Runtime::build(&root, &workspace).await.unwrap();
+
+        for index in 0..4 {
+            let tool = format!("stubborn{index}__echo");
+            let result = runtime
+                .execute_native(&tool, &JsonObject::new(), &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_ne!(
+                serde_json::to_value(result).unwrap().get("isError"),
+                Some(&Value::Bool(true))
+            );
+        }
+        let pids = pid_files
+            .iter()
+            .map(|path| {
+                std::fs::read_to_string(path)
+                    .unwrap()
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+
+        let started = std::time::Instant::now();
+        runtime.close().await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(6),
+            "closing independent providers must be concurrent and bounded; took {elapsed:?}"
+        );
+        for pid in pids {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while crate::platform::test_process_exited(pid).is_ok_and(|exited| !exited)
+                && std::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                crate::platform::test_process_exited(pid).unwrap(),
+                "stubborn MCP process {pid} survived Runtime close"
+            );
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

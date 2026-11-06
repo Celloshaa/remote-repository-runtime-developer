@@ -1217,6 +1217,489 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    fn runner_fixture() -> (std::path::PathBuf, std::path::PathBuf, Runner) {
+        let root =
+            std::env::temp_dir().join(format!("developer-close-reopen-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        std::fs::write(
+            root.join("install.json"),
+            serde_json::to_vec(&json!({
+                "slug":"fixture",
+                "lease_owner":"fixture-user",
+                "listen":"127.0.0.1:57123"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let octofs_script = root.join("octofs-fixture.ps1");
+        std::fs::write(
+            &octofs_script,
+            r#"
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+    try {
+        $request = $line | ConvertFrom-Json
+        if ($null -eq $request.id) { continue }
+        if ($request.method -eq 'initialize') {
+            $result = @{
+                protocolVersion = $request.params.protocolVersion
+                capabilities = @{ tools = @{} }
+                serverInfo = @{ name = 'octofs-fixture'; version = '1' }
+            }
+        } elseif ($request.method -eq 'tools/list') {
+            $result = @{
+                tools = @(
+                    @{ name='view'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='text_editor'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='batch_edit'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='extract_lines'; description='fixture'; inputSchema=@{type='object'} }
+                )
+            }
+        } elseif ($request.method -eq 'tools/call') {
+            $result = @{ content = @(@{ type = 'text'; text = 'octofs-ok' }) }
+        } else {
+            $result = @{}
+        }
+        [Console]::Out.WriteLine((@{
+            jsonrpc = '2.0'
+            id = $request.id
+            result = $result
+        } | ConvertTo-Json -Depth 20 -Compress))
+        [Console]::Out.Flush()
+    } catch {
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&json!({
+                "servers":{
+                    "octofs":{
+                        "lifecycle":"owner",
+                        "enabled":true,
+                        "execution_binding":"host",
+                        "command":"powershell.exe",
+                        "args":[
+                            "-NoLogo",
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            octofs_script
+                        ],
+                        "tools":["view","text_editor","batch_edit","extract_lines"]
+                    }
+                },
+                "projects":{
+                    "Fixture":{
+                        "repository":repository,
+                        "skills":[]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let runner = Runner::load(root.clone()).unwrap();
+        (root, repository, runner)
+    }
+
+    #[cfg(windows)]
+    async fn dispatch_fixture(runner: &Runner, name: &str, arguments: Value) -> Value {
+        outcome_value(
+            dispatch_native(
+                runner,
+                &ToolCall {
+                    name: name.into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+                Some(&runner.slug),
+                false,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap(),
+        )
+    }
+
+    #[cfg(windows)]
+    fn structured_content(value: &Value) -> &Value {
+        value
+            .get("structuredContent")
+            .expect("tool result must contain structuredContent")
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn final_close_reopen_keeps_runner_alive_and_invalidates_only_old_lease() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)));
+        let old_lease = structured_content(&opened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let before = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":old_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_ne!(before.get("isError"), Some(&Value::Bool(true)));
+
+        let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":old_lease})).await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let old_rejected = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":old_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_eq!(old_rejected.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(
+            structured_content(&old_rejected)["code"],
+            "LeaseInvalid",
+            "old lease invalidation must not terminate the Runner"
+        );
+
+        let reopened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        assert_ne!(reopened.get("isError"), Some(&Value::Bool(true)));
+        let new_lease = structured_content(&reopened)["lease"].as_str().unwrap();
+        assert_ne!(new_lease, old_lease);
+
+        let after = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_ne!(after.get("isError"), Some(&Value::Bool(true)));
+        let cleanup = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":new_lease})).await;
+        assert_eq!(structured_content(&cleanup)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn failed_close_is_explicit_and_does_not_poison_following_calls() {
+        let (root, repository, runner) = runner_fixture();
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        let lease = structured_content(&opened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let running = crate::host_job::test_running_job(&root, &repository).unwrap();
+
+        let rejected = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
+        assert_eq!(rejected.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&rejected)["code"], "ExecutionInProgress");
+
+        crate::host_job::request_stop(&root, &repository, running.job_id())
+            .unwrap()
+            .unwrap();
+        let status = crate::host_job::status(&root, &repository, running.job_id())
+            .unwrap()
+            .unwrap();
+        if let crate::host_job::Status::Running { job } = status {
+            crate::host_job::JobEvents::new(&root, &repository, running.job_id(), job.pid)
+                .unwrap()
+                .process_exited()
+                .await
+                .unwrap();
+        }
+
+        let still_alive = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_ne!(still_alive.get("isError"), Some(&Value::Bool(true)));
+        let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        drop(running);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn mcp_refresh_register_test_enable_close_reopen_discovers_and_invokes_new_provider() {
+        let (root, _, runner) = runner_fixture();
+        let script = root.join("refresh-provider.ps1");
+        std::fs::write(
+            &script,
+            r#"
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+    try {
+        $request = $line | ConvertFrom-Json
+        if ($null -eq $request.id) { continue }
+        if ($request.method -eq 'initialize') {
+            $result = @{
+                protocolVersion = $request.params.protocolVersion
+                capabilities = @{ tools = @{} }
+                serverInfo = @{ name = 'refresh-fixture'; version = '1' }
+            }
+        } elseif ($request.method -eq 'tools/list') {
+            $result = @{
+                tools = @(@{
+                    name = 'echo'
+                    description = 'Refresh fixture'
+                    inputSchema = @{ type = 'object' }
+                })
+            }
+        } elseif ($request.method -eq 'tools/call') {
+            $result = @{ content = @(@{ type = 'text'; text = 'refresh-ok' }) }
+        } else {
+            $result = @{}
+        }
+        [Console]::Out.WriteLine((@{
+            jsonrpc = '2.0'
+            id = $request.id
+            result = $result
+        } | ConvertTo-Json -Depth 20 -Compress))
+        [Console]::Out.Flush()
+    } catch {
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let initial = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        let old_lease = structured_content(&initial)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let absent = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":old_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"refresh__echo"}
+            }),
+        )
+        .await;
+        assert!(
+            !serde_json::to_string(&absent)
+                .unwrap()
+                .contains(r#""name":"refresh__echo""#),
+            "existing immutable lease must not gain a provider registered later"
+        );
+
+        let registered = dispatch_fixture(
+            &runner,
+            MANAGE_MCP,
+            json!({
+                "action":"register",
+                "runner":"fixture",
+                "name":"refresh",
+                "transport":"stdio",
+                "binding":"host",
+                "command":"powershell.exe",
+                "args":[
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    script
+                ],
+                "tools":["echo"]
+            }),
+        )
+        .await;
+        assert_eq!(structured_content(&registered)["changed"], true);
+        assert_eq!(
+            structured_content(&registered)["requires_lease_reopen"],
+            true
+        );
+
+        let tested = dispatch_fixture(
+            &runner,
+            MANAGE_MCP,
+            json!({
+                "action":"test",
+                "runner":"fixture",
+                "name":"refresh",
+                "project":"Fixture"
+            }),
+        )
+        .await;
+        assert_eq!(structured_content(&tested)["test"]["state"], "ready");
+        assert_eq!(structured_content(&tested)["test"]["tool_count"], 1);
+
+        let disabled = dispatch_fixture(
+            &runner,
+            MANAGE_MCP,
+            json!({"action":"disable","runner":"fixture","name":"refresh"}),
+        )
+        .await;
+        assert_eq!(structured_content(&disabled)["changed"], true);
+        let enabled = dispatch_fixture(
+            &runner,
+            MANAGE_MCP,
+            json!({"action":"enable","runner":"fixture","name":"refresh"}),
+        )
+        .await;
+        assert_eq!(structured_content(&enabled)["changed"], true);
+        assert_eq!(structured_content(&enabled)["requires_lease_reopen"], true);
+
+        let still_absent = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":old_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"refresh__echo"}
+            }),
+        )
+        .await;
+        assert!(
+            !serde_json::to_string(&still_absent)
+                .unwrap()
+                .contains(r#""name":"refresh__echo""#)
+        );
+
+        let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":old_lease})).await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let reopened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        let new_lease = structured_content(&reopened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(new_lease, old_lease);
+
+        let discovered = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"refresh__echo"}
+            }),
+        )
+        .await;
+        assert!(
+            serde_json::to_string(&discovered)
+                .unwrap()
+                .contains(r#""name":"refresh__echo""#),
+            "reopened lease must materialize the refreshed MCP catalog"
+        );
+
+        let invoked = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"refresh__echo",
+                "arguments":{}
+            }),
+        )
+        .await;
+        assert_ne!(invoked.get("isError"), Some(&Value::Bool(true)));
+        assert!(
+            serde_json::to_string(&invoked)
+                .unwrap()
+                .contains("refresh-ok")
+        );
+
+        let cleanup = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":new_lease})).await;
+        assert_eq!(structured_content(&cleanup)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn multiple_consecutive_final_reopens_do_not_leak_lease_state() {
+        let (root, _, runner) = runner_fixture();
+        let mut previous = None::<String>;
+        for _ in 0..3 {
+            let opened = dispatch_fixture(
+                &runner,
+                OPEN_REPOSITORY,
+                json!({"repository":"Fixture","runner":"fixture"}),
+            )
+            .await;
+            let lease = structured_content(&opened)["lease"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            if let Some(previous) = previous.as_deref() {
+                assert_ne!(lease, previous);
+            }
+            let invoked = dispatch_fixture(
+                &runner,
+                INVOKE,
+                json!({
+                    "lease":lease,
+                    "tool":"discover_tools",
+                    "arguments":{"name":"shell"}
+                }),
+            )
+            .await;
+            assert_ne!(invoked.get("isError"), Some(&Value::Bool(true)));
+            let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
+            assert_eq!(structured_content(&closed)["closed"], true);
+            previous = Some(lease);
+        }
+        assert!(runner.leases.live_leases().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     async fn execution_wait_fixture() -> (std::path::PathBuf, Lease, crate::host_job::TestRunningJob)
     {
         let repository =

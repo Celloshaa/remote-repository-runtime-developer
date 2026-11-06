@@ -207,11 +207,39 @@ fn save(config: &Path, store: &Store) -> Result<()> {
 fn supported_name(name: &str) -> bool {
     matches!(
         name,
-        "operation.completed" | "operation.failed" | "operation.input_required" | "watch.triggered"
+        "operation.completed"
+            | "operation.failed"
+            | "operation.input_required"
+            | "watch.triggered"
+            | "managed_execution.finished"
     )
 }
+
 fn operation_event(name: &str) -> bool {
     matches!(name, "operation.completed" | "operation.failed")
+}
+
+fn managed_execution_event(name: &str) -> bool {
+    name == "managed_execution.finished"
+}
+
+fn managed_job_id(operation_ref: Option<&str>) -> Result<&str> {
+    let operation_ref =
+        operation_ref.context("managed_execution.finished requires operation_ref")?;
+    let job_id = operation_ref
+        .strip_prefix("job:")
+        .context("managed_execution.finished operation_ref must start with job:")?;
+    if job_id.is_empty() || job_id.contains(':') {
+        bail!("managed_execution.finished operation_ref is invalid");
+    }
+    Ok(job_id)
+}
+
+#[derive(Clone)]
+struct DeliveryCandidate {
+    event_id: String,
+    cursor: String,
+    body: Vec<u8>,
 }
 fn parse_arguments(runner: &Runner, value: &Value) -> Result<(EventArguments, PathBuf, String)> {
     let arguments: EventArguments =
@@ -527,6 +555,26 @@ async fn subscribe(
             Ok(value) => value,
             Err(error) => return rpc_error(id, -32602, &error.to_string(), None),
         };
+    if managed_execution_event(&params.name) {
+        let job_id = match managed_job_id(arguments.operation_ref.as_deref()) {
+            Ok(value) => value,
+            Err(error) => return rpc_error(id, -32602, &error.to_string(), None),
+        };
+        match crate::host_job::status(&runner.config_dir, &repository, job_id) {
+            Ok(Some(
+                crate::host_job::Status::Running { .. } | crate::host_job::Status::Complete { .. },
+            )) => {}
+            Ok(Some(crate::host_job::Status::Idle)) | Ok(None) => {
+                return rpc_error(
+                    id,
+                    -32602,
+                    "managed execution operation_ref is unknown",
+                    None,
+                );
+            }
+            Err(error) => return rpc_error(id, -32603, &error.to_string(), None),
+        }
+    }
     let callback = match reqwest::Url::parse(&params.delivery.url) {
         Ok(url) => url.to_string(),
         Err(error) => return rpc_error(id, -32602, &error.to_string(), None),
@@ -937,6 +985,144 @@ fn event_payload(
     .map_err(Into::into)
 }
 
+fn managed_execution_event_id(
+    runner: &Runner,
+    repository: &Path,
+    job: &crate::host_job::Job,
+) -> String {
+    let mut digest = Sha256::new();
+    for part in [
+        "managed_execution.finished",
+        runner.slug.as_str(),
+        repository.to_string_lossy().as_ref(),
+        job.job_id.as_str(),
+        job.state.as_str(),
+        &job.completed_at.unwrap_or_default().to_string(),
+        &job.exit_code
+            .map_or_else(|| "null".to_string(), |value| value.to_string()),
+    ] {
+        digest.update(part.as_bytes());
+        digest.update([0]);
+    }
+    format!(
+        "evt_{}",
+        digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+fn managed_execution_candidate(
+    runner: &Runner,
+    subscription: &Subscription,
+    repository: &Path,
+    arguments: &EventArguments,
+) -> Result<Option<DeliveryCandidate>> {
+    let job_id = managed_job_id(arguments.operation_ref.as_deref())?;
+    let Some(status) = crate::host_job::status(&runner.config_dir, repository, job_id)? else {
+        bail!("managed execution event job is unavailable");
+    };
+    let crate::host_job::Status::Complete { job, .. } = status else {
+        return Ok(None);
+    };
+    let completed_at = job
+        .completed_at
+        .context("managed execution terminal job has no completion timestamp")?;
+    let event_id = managed_execution_event_id(runner, repository, &job);
+    if subscription.cursor.as_deref() == Some(event_id.as_str()) {
+        return Ok(None);
+    }
+    let timestamp = DateTime::<Utc>::from_timestamp_millis(completed_at as i64)
+        .context("managed execution completion timestamp is out of range")?
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let operation_ref = format!("job:{}", job.job_id);
+    let body = serde_json::to_vec(&json!({
+        "eventId":event_id,
+        "name":"managed_execution.finished",
+        "timestamp":timestamp,
+        "data":{
+            "runner":runner.slug,
+            "project":subscription.project,
+            "operation_ref":operation_ref,
+            "job_id":job.job_id,
+            "status":job.state,
+            "exit_code":job.exit_code,
+            "completed_at":completed_at,
+            "result_available":true,
+            "result_via":"manage_execution output"
+        },
+        "cursor":event_id
+    }))?;
+    Ok(Some(DeliveryCandidate {
+        event_id: event_id.clone(),
+        cursor: event_id,
+        body,
+    }))
+}
+
+async fn wait_for_managed_job_change(runner: Arc<Runner>) -> Result<()> {
+    let subscriptions = {
+        let _guard = runner.event_state_lock.lock().await;
+        load(&runner.config_dir)?.subscriptions
+    };
+    let mut watchers = tokio::task::JoinSet::new();
+    for subscription in subscriptions {
+        if !managed_execution_event(&subscription.name) || subscription.expires_at <= now_secs() {
+            continue;
+        }
+        let arguments: EventArguments = serde_json::from_value(subscription.arguments.clone())?;
+        let resolved =
+            crate::core::resolve_repository(&runner.config_dir, &subscription.project)
+                .map_err(|failure| anyhow::anyhow!("event project is unavailable: {failure:?}"))?;
+        let job_id = managed_job_id(arguments.operation_ref.as_deref())?;
+        let Some(status) =
+            crate::host_job::status(&runner.config_dir, &resolved.canonical_repository, job_id)?
+        else {
+            continue;
+        };
+        match status {
+            crate::host_job::Status::Complete { .. } => {
+                // Terminal delivery/retry is owned by process_once and its backoff timer.
+                // Waking here would spin while a webhook retry is intentionally delayed.
+                continue;
+            }
+            crate::host_job::Status::Running { job } => {
+                let events = crate::host_job::JobEvents::new(
+                    &runner.config_dir,
+                    &resolved.canonical_repository,
+                    job_id,
+                    job.pid,
+                )?;
+                if !matches!(
+                    crate::host_job::status(
+                        &runner.config_dir,
+                        &resolved.canonical_repository,
+                        job_id
+                    )?,
+                    Some(crate::host_job::Status::Running { .. })
+                ) {
+                    return Ok(());
+                }
+                watchers.spawn(async move { events.changed().await });
+            }
+            crate::host_job::Status::Idle => {}
+        }
+    }
+    if watchers.is_empty() {
+        std::future::pending::<()>().await;
+        unreachable!();
+    }
+    match watchers.join_next().await {
+        Some(Ok(result)) => result,
+        Some(Err(error)) => Err(anyhow::anyhow!(
+            "managed execution event watcher failed: {error}"
+        )),
+        None => Ok(()),
+    }
+}
+
 async fn update_subscription<F>(runner: &Runner, id: &str, update: F) -> Result<()>
 where
     F: FnOnce(&mut Subscription),
@@ -1020,25 +1206,42 @@ async fn process_subscription(
     let resolved = crate::core::resolve_repository(&runner.config_dir, &subscription.project)
         .map_err(|failure| anyhow::anyhow!("event project is unavailable: {failure:?}"))?;
     let arguments: EventArguments = serde_json::from_value(subscription.arguments.clone())?;
-    let events = if operation_event(&subscription.name) {
-        crate::activity::operation_events(
+    let candidate = if operation_event(&subscription.name) {
+        match crate::activity::operation_events(
             &runner.config_dir,
             &resolved.canonical_repository,
             subscription.cursor.as_deref(),
             &subscription.name,
             arguments.operation_ref.as_deref(),
         )?
+        .into_iter()
+        .next()
+        {
+            Some(event) => Some(DeliveryCandidate {
+                event_id: event.event_id.clone(),
+                cursor: event.cursor.clone(),
+                body: event_payload(runner, &subscription, &event)?,
+            }),
+            None => None,
+        }
+    } else if managed_execution_event(&subscription.name) {
+        managed_execution_candidate(
+            runner.as_ref(),
+            &subscription,
+            &resolved.canonical_repository,
+            &arguments,
+        )?
     } else {
-        Vec::new()
+        None
     };
-    let Some(event) = events.into_iter().next() else {
+    let Some(candidate) = candidate else {
         return Ok(None);
     };
     if let Some(pending) = &subscription.pending
-        && pending.event_id != event.event_id
+        && pending.event_id != candidate.event_id
     {
         update_subscription(runner, &subscription.id, |item| {
-            item.last_error = Some("Activity replay no longer matches pending event".into());
+            item.last_error = Some("event replay no longer matches pending event".into());
             item.pending = Some(Pending {
                 event_id: pending.event_id.clone(),
                 attempts: pending.attempts,
@@ -1048,12 +1251,12 @@ async fn process_subscription(
         .await?;
         return Ok(None);
     }
-    let body = event_payload(runner, &subscription, &event)?;
+    let body = candidate.body;
     if body.len() > MAX_BODY_BYTES {
         update_subscription(runner, &subscription.id, |item| {
-            item.cursor = Some(event.cursor.clone());
+            item.cursor = Some(candidate.cursor.clone());
             item.pending = None;
-            item.last_error = Some("Activity event exceeded 256 KiB and was not delivered".into());
+            item.last_error = Some("event exceeded 256 KiB and was not delivered".into());
         })
         .await?;
         return Ok(Some(0));
@@ -1076,7 +1279,7 @@ async fn process_subscription(
         &secret,
         previous_secret.as_deref(),
         &subscription.id,
-        &event.event_id,
+        &candidate.event_id,
         &body,
         false,
     )
@@ -1084,7 +1287,7 @@ async fn process_subscription(
     match response {
         Ok(response) if response.status().is_success() => {
             update_subscription(runner, &subscription.id, |item| {
-                item.cursor = Some(event.cursor.clone());
+                item.cursor = Some(candidate.cursor.clone());
                 item.pending = None;
                 item.last_error = None;
             })
@@ -1097,9 +1300,9 @@ async fn process_subscription(
         }
         Ok(response) if response.status().as_u16() == 413 => {
             update_subscription(runner, &subscription.id, |item| {
-                item.cursor = Some(event.cursor.clone());
+                item.cursor = Some(candidate.cursor.clone());
                 item.pending = None;
-                item.last_error = Some("callback rejected Activity event with HTTP 413".into());
+                item.last_error = Some("callback rejected event with HTTP 413".into());
             })
             .await?;
             Ok(Some(0))
@@ -1109,7 +1312,8 @@ async fn process_subscription(
                 Ok(response) => format!("callback returned HTTP {}", response.status()),
                 Err(error) => error.to_string(),
             };
-            let pending = retry_pending(&event.event_id, subscription.pending.as_ref(), now_ms());
+            let pending =
+                retry_pending(&candidate.event_id, subscription.pending.as_ref(), now_ms());
             let next = pending.next_attempt_at_ms;
             update_subscription(runner, &subscription.id, |item| {
                 item.pending = Some(pending);
@@ -1145,10 +1349,17 @@ pub(crate) fn start(runner: Arc<Runner>, cancellation: CancellationToken) {
         loop {
             let delay = process_once(&runner).await.ok().flatten();
             let sleep = Duration::from_millis(delay.unwrap_or(60_000).max(1));
+            let managed_change = wait_for_managed_job_change(Arc::clone(&runner));
+            tokio::pin!(managed_change);
             tokio::select! {
                 _ = cancellation.cancelled() => return,
                 _ = runner.event_changed.notified() => {},
                 _ = tokio::time::sleep(sleep) => {},
+                result = &mut managed_change => {
+                    if let Err(error) = result {
+                        eprintln!("MCP Events managed-execution watcher is degraded: {error:#}");
+                    }
+                },
             }
         }
     });
@@ -1275,6 +1486,194 @@ mod tests {
         assert_eq!(pending.event_id, "event-stable");
         assert_eq!(pending.attempts, 2);
         assert_eq!(pending.next_attempt_at_ms, Some(123_456));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn managed_event_fixture() -> (PathBuf, PathBuf, Arc<Runner>) {
+        let root =
+            std::env::temp_dir().join(format!("developer-managed-events-{}", Uuid::new_v4()));
+        let repository = root.join("repository");
+        fs::create_dir_all(&repository).unwrap();
+        let repository = fs::canonicalize(repository).unwrap();
+        fs::write(
+            root.join("install.json"),
+            serde_json::to_vec(&json!({
+                "slug":"fixture",
+                "lease_owner":"fixture-user",
+                "listen":"127.0.0.1:57123"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&json!({
+                "projects":{
+                    "Fixture":{
+                        "repository":repository,
+                        "servers":[],
+                        "skills":[]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let runner = Arc::new(Runner::load(root.clone()).unwrap());
+        (root, repository, runner)
+    }
+
+    fn managed_subscription(job_id: &str) -> Subscription {
+        Subscription {
+            id: "sub_managed_fixture".into(),
+            owner_hash: "a".repeat(64),
+            name: "managed_execution.finished".into(),
+            arguments: json!({
+                "runner":"fixture",
+                "project":"Fixture",
+                "operation_ref":format!("job:{job_id}")
+            }),
+            project: "Fixture".into(),
+            callback_url: "https://callback.example.test/events".into(),
+            secret_ref: "mcp-event-fixture".into(),
+            previous_secret_ref: None,
+            previous_secret_until: None,
+            expires_at: now_secs().saturating_add(600),
+            cursor: None,
+            pending: None,
+            last_error: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_finished_event_uses_terminal_host_job_truth_and_cursor_deduplicates() {
+        let (root, repository, runner) = managed_event_fixture();
+        let running = crate::host_job::test_running_job(&root, &repository).unwrap();
+        let job_id = running.job_id().to_string();
+        let arguments = EventArguments {
+            runner: "fixture".into(),
+            project: "Fixture".into(),
+            operation_ref: Some(format!("job:{job_id}")),
+        };
+        let mut subscription = managed_subscription(&job_id);
+        assert!(
+            managed_execution_candidate(runner.as_ref(), &subscription, &repository, &arguments)
+                .unwrap()
+                .is_none()
+        );
+
+        let status = crate::host_job::status(&root, &repository, &job_id)
+            .unwrap()
+            .unwrap();
+        let crate::host_job::Status::Running { job } = status else {
+            panic!("fixture job must be running");
+        };
+        let events = crate::host_job::JobEvents::new(&root, &repository, &job_id, job.pid).unwrap();
+        crate::host_job::request_stop(&root, &repository, &job_id)
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), events.process_exited())
+            .await
+            .expect("managed job process exit must be observable")
+            .unwrap();
+
+        let first =
+            managed_execution_candidate(runner.as_ref(), &subscription, &repository, &arguments)
+                .unwrap()
+                .expect("terminal job must project an event");
+        let second =
+            managed_execution_candidate(runner.as_ref(), &subscription, &repository, &arguments)
+                .unwrap()
+                .expect("unacknowledged terminal event must be replayable");
+        assert_eq!(first.event_id, second.event_id);
+        assert_eq!(first.cursor, second.cursor);
+        let payload: Value = serde_json::from_slice(&first.body).unwrap();
+        assert_eq!(payload["name"], "managed_execution.finished");
+        assert_eq!(payload["data"]["operation_ref"], format!("job:{job_id}"));
+        assert_eq!(payload["data"]["result_available"], true);
+        assert_eq!(payload["data"]["result_via"], "manage_execution output");
+        assert!(
+            !String::from_utf8(first.body.clone())
+                .unwrap()
+                .contains("test-running-job"),
+            "event payload must not contain the command"
+        );
+
+        subscription.cursor = Some(first.cursor);
+        assert!(
+            managed_execution_candidate(runner.as_ref(), &subscription, &repository, &arguments)
+                .unwrap()
+                .is_none(),
+            "acknowledged cursor must suppress duplicate delivery"
+        );
+
+        drop(running);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn managed_subscription_wakes_on_job_event_without_polling() {
+        let (root, repository, runner) = managed_event_fixture();
+        let running = crate::host_job::test_running_job(&root, &repository).unwrap();
+        let job_id = running.job_id().to_string();
+        let store = Store {
+            version: STORE_VERSION,
+            subscriptions: vec![managed_subscription(&job_id)],
+            verifications: Vec::new(),
+        };
+        save(&root, &store).unwrap();
+
+        let observer = wait_for_managed_job_change(Arc::clone(&runner));
+        tokio::pin!(observer);
+        tokio::task::yield_now().await;
+        crate::host_job::request_stop(&root, &repository, &job_id)
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut observer)
+            .await
+            .expect("event watcher must wake on host job transition")
+            .unwrap();
+
+        drop(running);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_managed_subscription_does_not_bypass_delivery_retry_timer() {
+        let (root, repository, runner) = managed_event_fixture();
+        let running = crate::host_job::test_running_job(&root, &repository).unwrap();
+        let job_id = running.job_id().to_string();
+        let store = Store {
+            version: STORE_VERSION,
+            subscriptions: vec![managed_subscription(&job_id)],
+            verifications: Vec::new(),
+        };
+        save(&root, &store).unwrap();
+
+        let status = crate::host_job::status(&root, &repository, &job_id)
+            .unwrap()
+            .unwrap();
+        let crate::host_job::Status::Running { job } = status else {
+            panic!("fixture job must be running");
+        };
+        let events = crate::host_job::JobEvents::new(&root, &repository, &job_id, job.pid).unwrap();
+        crate::host_job::request_stop(&root, &repository, &job_id)
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), events.process_exited())
+            .await
+            .expect("managed job process exit must be observable")
+            .unwrap();
+
+        let terminal_wait = wait_for_managed_job_change(Arc::clone(&runner));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(75), terminal_wait)
+                .await
+                .is_err(),
+            "terminal jobs are delivered by process_once/retry timing, not by an immediate watcher wake"
+        );
+
+        drop(running);
         fs::remove_dir_all(root).unwrap();
     }
 

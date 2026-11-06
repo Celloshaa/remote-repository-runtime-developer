@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 0d410b94a56ca013f7ffd4bf079c13d5e25dcead0a4d7dbbcb8f6683602d791f
+// sha256: 50ca61b42fb90de358f3f894f9a4f34e6edfcbd940a04849cca3eb4e49c044f2
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "0d410b94a56ca013f7ffd4bf079c13d5e25dcead0a4d7dbbcb8f6683602d791f";
+    "50ca61b42fb90de358f3f894f9a4f34e6edfcbd940a04849cca3eb4e49c044f2";
 pub const RELEASE_VERSION: &str = "7.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -148,6 +148,91 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "ttlMs": 0
 }"#;
 pub const MCP_EVENT_DEFINITIONS_JSON: &str = r#"[
+  {
+    "delivery": [
+      "webhook"
+    ],
+    "description": "A durable managed execution reached a terminal state. Data is a compact host_job reference; read command output through manage_execution output instead of embedding logs in the event.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "operation_ref": {
+          "pattern": "^job:[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "project": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "runner": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "runner",
+        "project",
+        "operation_ref"
+      ],
+      "type": "object"
+    },
+    "name": "managed_execution.finished",
+    "payloadSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "completed_at": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "operation_ref": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "result_available": {
+          "const": true
+        },
+        "result_via": {
+          "const": "manage_execution output"
+        },
+        "runner": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "timed_out",
+            "cancelled",
+            "interrupted"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "runner",
+        "project",
+        "operation_ref",
+        "job_id",
+        "status",
+        "exit_code",
+        "completed_at",
+        "result_available",
+        "result_via"
+      ],
+      "type": "object"
+    }
+  },
   {
     "delivery": [
       "webhook"
@@ -2363,7 +2448,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close a lease. After any in-flight invocation finishes, remove the lease and drop its runtime.",
+    "description": "Close only the referenced repository lease ownership. A final-owner close invalidates that old lease, concurrently performs bounded child-provider teardown, and returns an explicit success or error; it does not close the public MCP connection or imply that the caller's workflow is complete. The same caller may immediately open_repository again and continue with the refreshed immutable catalog.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
