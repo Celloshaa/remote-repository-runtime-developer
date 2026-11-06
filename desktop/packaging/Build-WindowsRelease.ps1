@@ -873,12 +873,6 @@ foreach($row in $rows){
   if(-not $rustDriver){throw "Official rust-analyzer companion rustc_driver DLL is unavailable for $rustAnalyzerToolchain"}
   Copy-Item -LiteralPath $rustDriver.FullName -Destination $rustAnalyzerRoot -Force
 
-  # Browser automation is always Windows-host-owned, independent of repository shell target.
-  # Chrome for Testing does not currently publish a Windows ARM64 archive, so both package
-  # architectures intentionally carry Google's official win64 runtime; Windows 11 ARM provides
-  # x64 emulation for this child process.
-  Chrome-For-Testing $ChromeForTestingVersion $ChromeForTestingWin64Sha (Join-Path $stage "runtime/browser")
-
   # Git is release-owned on Windows; do not depend on a user's PATH or Git install.
   $gitSha=if($arch -eq "x64"){$GitForWindowsX64Sha}else{$GitForWindowsArm64Sha}
   Git-Minig $GitForWindowsVersion $arch $gitSha (Join-Path $stage "runtime/git")
@@ -985,6 +979,13 @@ foreach($row in $rows){
     }
   }
   Copy-Item (Join-Path $Root "desktop/packaging/$channelFile") (Join-Path $stage "channel.json") -Force
+
+  # Browser automation is consumed only by component bundling. Materialize it just-in-time so
+  # unrelated npm/WSL preparation cannot leave the executable-bearing browser tree stale before
+  # Build-ComponentCatalog validates and freezes it. The verified archive/extract cache is reused.
+  # Chrome for Testing does not publish a Windows ARM64 archive, so both package architectures
+  # intentionally carry Google's official win64 runtime; Windows 11 ARM provides x64 emulation.
+  Chrome-For-Testing $ChromeForTestingVersion $ChromeForTestingWin64Sha (Join-Path $stage "runtime/browser")
 
   # Freeze only the core product in the commercial Setup stage. Secondary runtimes are
   # emitted as independently versioned, SHA-verified component bundles; the signed catalog and
