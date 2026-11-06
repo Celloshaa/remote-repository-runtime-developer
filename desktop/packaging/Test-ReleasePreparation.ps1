@@ -144,8 +144,13 @@ try {
   $issText=Get-Content -Raw (Join-Path $PSScriptRoot "DeveloperSetup.iss.in")
   Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
   Check ($issText -match 'OutputBaseFilename=__OUTPUT_BASE_FILENAME__') "Installer template must use channel-specific output artifact name"
+  $desktopProgramText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../Developer.Desktop/Program.cs"))
+  $singleInstanceGate=$desktopProgramText.IndexOf('if (!instance.IsCurrent)',[StringComparison]::Ordinal)
+  $agentStart=$desktopProgramText.IndexOf('AgentProcessHost.EnsureStarted(configuration)',[StringComparison]::Ordinal)
+  Check ($singleInstanceGate -ge 0 -and $agentStart -ge 0 -and $singleInstanceGate -lt $agentStart) "Secondary Desktop instances must redirect before the primary Agent lifecycle is touched"
+  Check ($desktopProgramText -match 'secondary-instance-redirect') "Desktop must retain diagnostic evidence for secondary-instance redirect"
 
-  Write-Output "PASS: release script parses; acquisition/cache reuse, exact Desktop/Online UI identity, mandatory audit retry, audited-lock WSL reuse, and D7/D8 side-by-side identity isolation (zero build/signing)"
+  Write-Output "PASS: release script parses; acquisition/cache reuse, exact Desktop/Online UI identity, mandatory audit retry, audited-lock WSL reuse, side-by-side identity isolation, and primary-only Agent ownership (zero build/signing)"
 } finally {
   Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

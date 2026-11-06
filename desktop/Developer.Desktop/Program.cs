@@ -13,6 +13,19 @@ public static class Program
 
         var configuration = DesktopConfiguration.Load(args);
         DesktopDiagnostics.Initialize(configuration);
+        App.Configuration = configuration;
+
+        var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
+        DesktopDiagnostics.Mark("activation-read");
+        var instance = AppInstance.FindOrRegisterForKey($"Developer.Desktop.{configuration.Slug}");
+
+        if (!instance.IsCurrent)
+        {
+            DesktopDiagnostics.Mark("secondary-instance-redirect");
+            Task.Run(async () => await instance.RedirectActivationToAsync(activation)).GetAwaiter().GetResult();
+            return;
+        }
+
         try
         {
             AgentProcessHost.EnsureStarted(configuration);
@@ -22,17 +35,6 @@ public static class Program
         {
             DesktopDiagnostics.Recoverable("agent-process-start", error);
             DesktopDiagnostics.Mark("agent-process-start-deferred");
-        }
-        App.Configuration = configuration;
-
-        var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
-        DesktopDiagnostics.Mark("activation-read");
-        var instance = AppInstance.FindOrRegisterForKey($"Developer.Desktop.{configuration.Slug}");
-
-        if (!instance.IsCurrent)
-        {
-            Task.Run(async () => await instance.RedirectActivationToAsync(activation)).GetAwaiter().GetResult();
-            return;
         }
 
         instance.Activated += (_, _) =>
