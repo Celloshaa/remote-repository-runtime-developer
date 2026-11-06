@@ -221,7 +221,7 @@ export function operationalHealth(health: ConnectionHealthSnapshot | null, error
   loading: boolean, network: import('./network').NetworkTestResult | null): { label: string; tone: 'ok' | 'warn' | 'neutral'; detail: string } {
   if (network?.application_http.state === 'failed') return { label: 'Degraded', tone: 'warn', detail: `Application HTTP / ${network.mode} proxy mode: ${network.application_http.message}` };
   if (error && /(HTTP 401|HTTP 403|unauthori[sz]ed|forbidden|authentication)/i.test(error)) {
-    return { label: 'Authentication required', tone: 'neutral', detail: 'Sign in to verify MCP.' };
+    return { label: 'Needs attention', tone: 'warn', detail: 'Connection verification failed.' };
   }
   if (error && network?.application_http.state === 'ready') return { label: 'Needs attention', tone: 'warn', detail: error };
   if (error) return { label: 'Offline', tone: 'warn', detail: error };

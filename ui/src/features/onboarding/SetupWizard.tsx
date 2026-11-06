@@ -41,8 +41,12 @@ function executionLabel(store: AppStore): string {
   return snapshot.platform === 'linux' ? 'Linux' : 'Native host';
 }
 
-function errorLooksLikeAuthentication(message: string | null): boolean {
-  return Boolean(message && /(HTTP 401|HTTP 403|unauthori[sz]ed|forbidden|authentication)/i.test(message));
+function connectionVerificationMessage(message: string | null): string {
+  if (!message) return 'Public model connectivity is not verified yet.';
+  if (/(HTTP 401|HTTP 403|unauthori[sz]ed|forbidden|authentication)/i.test(message)) {
+    return 'Public model connectivity could not be verified. Check the configured connection and try again.';
+  }
+  return message;
 }
 
 export function SetupWizard(props: { store: AppStore }): JSX.Element {
@@ -317,22 +321,20 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
                 </div>
                 <div>
                   <span>Public model connection</span>
-                  <strong>{publicReady() ? 'Verified' : errorLooksLikeAuthentication(state.connectionHealthError) ? 'Authentication required' : 'Verification required'}</strong>
+                  <strong>{publicReady() ? 'Verified' : 'Verification required'}</strong>
                 </div>
               </div>
 
               <Show when={!publicReady()}>
                 <p class="rr-empty" role="alert">
-                  {errorLooksLikeAuthentication(state.connectionHealthError)
-                    ? 'The public endpoint is reachable, but sign-in is required. Complete the OAuth sign-in and verify again.'
-                    : state.connectionHealthError ?? 'Public model connectivity is not verified yet.'}
+                  {connectionVerificationMessage(state.connectionHealthError)}
                 </p>
                 <For each={['edge', 'tunnel', 'agent', 'auth', 'mcp', 'network'] as const}>
                   {(key) => <p class="rr-item__detail">{key}: {state.connectionHealth?.layers[key]?.message ?? 'Not verified'}</p>}
                 </For>
               </Show>
 
-              <Show when={!publicReady() && !errorLooksLikeAuthentication(state.connectionHealthError) && desktopAvailable()}>
+              <Show when={!publicReady() && desktopAvailable()}>
                 <div class="rr-settings-group__intro">
                   <h3>Fix the network path before verifying again</h3>
                   <p>If this machine needs an upstream proxy, configure it here. Saving a Manual proxy reconnects the configured Cloudflare Tunnel before the next public verification.</p>

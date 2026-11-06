@@ -398,6 +398,14 @@ impl Runtime {
                 let (server_name, actual) = tool
                     .split_once("__")
                     .context("unknown session capability")?;
+                if let Some(message) = terminal_shell_request_error(
+                    server_name,
+                    actual,
+                    arguments,
+                    &self.execution.target,
+                ) {
+                    return Ok(CallToolResult::structured_error(json!({"message":message})));
+                }
                 let provider = self.ensure_provider(server_name, cancellation).await?;
                 if !provider
                     .tools
@@ -1170,6 +1178,31 @@ impl Runtime {
     }
 }
 
+fn terminal_shell_request_error(
+    server_name: &str,
+    actual: &str,
+    arguments: &JsonObject,
+    execution: &crate::execution_target::ExecutionTarget,
+) -> Option<&'static str> {
+    #[cfg(windows)]
+    if server_name == "terminal"
+        && actual == "terminal_operate"
+        && !arguments.contains_key("terminal_id")
+        && matches!(execution, crate::execution_target::ExecutionTarget::Native)
+        && matches!(
+            arguments.get("shell_type").and_then(Value::as_str),
+            Some("bash") | Some("zsh") | Some("fish")
+        )
+    {
+        return Some(
+            "Unix terminal shells require the repository to use a WSL execution target; switch the repository execution target in Developer and reopen the lease.",
+        );
+    }
+    #[cfg(not(windows))]
+    let _ = (server_name, actual, arguments, execution);
+    None
+}
+
 fn provider_call_arguments(
     server_name: &str,
     actual: &str,
@@ -1779,6 +1812,52 @@ mod tests {
             ),
             requested,
             "host-native Octofs receives no repository-target argument rewriting"
+        );
+    }
+
+    #[test]
+    fn native_windows_terminal_rejects_unix_shell_selection_without_rebinding_wsl() {
+        let requested = json!({"shell_type":"bash"}).as_object().unwrap().clone();
+        let native = terminal_shell_request_error(
+            "terminal",
+            "terminal_operate",
+            &requested,
+            &crate::execution_target::ExecutionTarget::Native,
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            native,
+            Some(
+                "Unix terminal shells require the repository to use a WSL execution target; switch the repository execution target in Developer and reopen the lease."
+            )
+        );
+        #[cfg(not(windows))]
+        assert_eq!(native, None);
+
+        assert_eq!(
+            terminal_shell_request_error(
+                "terminal",
+                "terminal_operate",
+                &requested,
+                &crate::execution_target::ExecutionTarget::Wsl {
+                    distribution: "DeveloperWSL".into(),
+                    repository: "/mnt/d/Developer/repo".into(),
+                },
+            ),
+            None,
+        );
+        let existing = json!({"terminal_id":"terminal-1","shell_type":"bash"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            terminal_shell_request_error(
+                "terminal",
+                "terminal_operate",
+                &existing,
+                &crate::execution_target::ExecutionTarget::Native,
+            ),
+            None,
         );
     }
 

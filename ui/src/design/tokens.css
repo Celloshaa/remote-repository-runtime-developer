@@ -362,7 +362,7 @@ body {
 
 .rr-dialog {
   background: var(--rr-surface);
-  border: 1px solid var(--rr-border);
+  border: 0;
   border-radius: var(--rr-radius);
   padding: var(--rr-space-4);
   max-width: 30rem;

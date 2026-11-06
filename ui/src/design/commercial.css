@@ -1702,7 +1702,7 @@ select {
 }
 
 .rr-dialog {
-  border: 1px solid var(--rr-border);
+  border: 0;
   border-radius: 12px;
   background: var(--rr-surface);
   box-shadow: var(--rr-shadow-flyout);

@@ -19,6 +19,10 @@ test('Online requires public path and runtime; local control never substitutes',
   const local=health();local.state='local_only';local.remote_configured=false;
   assert.equal(operationalHealth(local,null,false,null).label,'Needs setup/attention');
   assert.equal(operationalHealth(health(),'Connection unavailable',false,null).label,'Offline');
+  const authLike=operationalHealth(health(),'HTTP 401 Unauthorized',false,null);
+  assert.equal(authLike.label,'Needs attention');
+  assert.equal(authLike.detail,'Connection verification failed.');
+  assert.doesNotMatch(`${authLike.label} ${authLike.detail}`,/authentication required|sign in/i);
 });
 test('proxy, Tunnel/Edge and Runner/public MCP diagnoses stay distinct',()=>{
   const layer={state:'failed' as const,message:'HTTP proxy rejected authentication'};
