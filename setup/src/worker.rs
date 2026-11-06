@@ -284,8 +284,13 @@ fn merge_runners(
         if !valid_slug(&entry.slug) {
             bail!("Worker RUNNERS contains invalid slug {:?}", entry.slug);
         }
-        if entry.lease_owner.is_empty() && entry.slug == current.slug {
-            // Upgrade the current Runner's pre-lease-owner mapping in place.
+        if entry.slug == current.slug
+            && entry.origin == current.origin
+            && entry.tunnel_id == current.tunnel_id
+        {
+            // The slug + origin + Tunnel identify the same physical Runner. Refresh only
+            // its lease-routing owner so upgrades from slug-owned leases to the current
+            // Windows-user lease owner do not strand newly minted leases at the Edge.
             continue;
         }
         if !crate::plan::valid_lease_owner(&entry.lease_owner) {
@@ -826,6 +831,20 @@ mod tests {
         let active = HashSet::from(["t1".to_string()]);
         assert_eq!(
             merge_runners(vec![current.clone()], &active, current.clone()).unwrap(),
+            vec![current]
+        );
+    }
+
+    #[test]
+    fn same_runner_refreshes_lease_owner() {
+        let active = HashSet::from(["t1".to_string()]);
+        let mut configured = runner("dev", "https://arbitrary.example.com", "t1");
+        configured.lease_owner = "d8".into();
+        let mut current = configured.clone();
+        current.lease_owner = "arsha".into();
+
+        assert_eq!(
+            merge_runners(vec![configured], &active, current.clone()).unwrap(),
             vec![current]
         );
     }
