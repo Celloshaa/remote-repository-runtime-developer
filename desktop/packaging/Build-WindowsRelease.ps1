@@ -64,6 +64,30 @@ function Run-WithRetry(
     if($DelaySeconds -gt 0){Start-Sleep -Seconds $DelaySeconds}
   }
 }
+
+function Resolve-PythonBuildTool {
+  $candidates=New-Object Collections.Generic.List[string]
+  if($env:PYTHON){$candidates.Add($env:PYTHON)}
+  foreach($hive in @("HKCU:","HKLM:")) {
+    $root="$hive\Software\Python\PythonCore"
+    if(-not(Test-Path -LiteralPath $root)){continue}
+    foreach($versionKey in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | Sort-Object {[version]$_.PSChildName} -Descending)) {
+      try {
+        $install=(Get-ItemProperty -LiteralPath (Join-Path $versionKey.PSPath "InstallPath") -ErrorAction Stop)."(default)"
+        if($install){$candidates.Add((Join-Path $install "python.exe"))}
+      } catch {}
+    }
+  }
+  foreach($candidate in $candidates | Select-Object -Unique) {
+    if(-not(Test-Path -LiteralPath $candidate -PathType Leaf)){continue}
+    $versionText=(& $candidate --version 2>&1 | Out-String).Trim()
+    if($LASTEXITCODE -eq 0 -and $versionText -match '^Python\s+(\d+)\.(\d+)(?:\.(\d+))?$') {
+      $major=[int]$Matches[1]; $minor=[int]$Matches[2]
+      if($major -gt 3 -or ($major -eq 3 -and $minor -ge 8)){return [IO.Path]::GetFullPath($candidate)}
+    }
+  }
+  throw "Python 3.8+ build tool is required for node-gyp; no runnable PythonCore installation was found."
+}
 function Get-NpmAuditReceiptPath([string]$Destination) {
   $lock=Join-Path $Destination "package-lock.json"
   if(-not(Test-Path -LiteralPath $lock)){throw "npm audit requires package-lock.json: $Destination"}
@@ -397,8 +421,10 @@ function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$Exp
   if(-not(Test-Path $nodeGyp)){throw "Developer-owned Node runtime is missing node-gyp"}
 
   $previousArch=$env:npm_config_arch
+  $previousPython=$env:PYTHON
   try {
     $env:npm_config_arch=$Arch
+    $env:PYTHON=Resolve-PythonBuildTool
     Push-Location $ptyRoot
     try {
       Run $node @($nodeGyp,"configure","--msvs_version=2022")
@@ -407,6 +433,7 @@ function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$Exp
     }
   } finally {
     $env:npm_config_arch=$previousArch
+    $env:PYTHON=$previousPython
   }
 
   $programFilesX86=[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)

@@ -8,7 +8,7 @@ $tokens=$null; $parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw ($parseErrors | Out-String)}
 # Load the actual preparation helpers without invoking builds, signing or packaging.
-foreach($name in @("Sha","Directory-Manifest","Directory-Digest","Assert-SameTree","Download","Run-WithRetry","Get-NpmAuditReceiptPath","Write-NpmAuditReceipt","Test-FreshNpmAuditReceipt","Run-NpmAudit")) {
+foreach($name in @("Sha","Directory-Manifest","Directory-Digest","Assert-SameTree","Download","Run-WithRetry","Resolve-PythonBuildTool","Get-NpmAuditReceiptPath","Write-NpmAuditReceipt","Test-FreshNpmAuditReceipt","Run-NpmAudit")) {
   $definition=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
   if(-not $definition){throw "Missing helper $name"}
   . ([scriptblock]::Create($definition.Extent.Text))
@@ -116,6 +116,14 @@ try {
   Check ($scriptText.Contains('$script=$script.Replace("`r`n","`n").Replace("`r","")')) "WSL shell payload must normalize Windows CRLF before /bin/sh -c"
   Check ($scriptText -notmatch 'while ! timeout 30s "\$node" "\$npm" audit --omit=dev --prefix "\$terminal_root"') "Identical WSL dependency graph must not repeat the external advisory request"
   Check ($scriptText -notmatch 'Chrome-For-Testing|chrome_for_testing|runtime/browser') "Windows release must not package a second Chrome authority; Developer Browser attaches to system Chrome Stable"
+
+  $pythonBuildTool=Resolve-PythonBuildTool
+  Check (Test-Path -LiteralPath $pythonBuildTool -PathType Leaf) "node-gyp Python resolver must return an existing executable"
+  $pythonVersion=(& $pythonBuildTool --version 2>&1 | Out-String).Trim()
+  Check ($pythonVersion -match '^Python\s+3\.(?:[89]|[1-9][0-9])(?:\.|$)') "node-gyp Python resolver must return Python 3.8+"
+  Check ($scriptText -match '\$previousPython=\$env:PYTHON') "Windows terminal build must preserve caller PYTHON state"
+  Check ($scriptText -match '\$env:PYTHON=Resolve-PythonBuildTool') "Windows terminal node-gyp configure must receive the resolved Python executable explicitly"
+  Check ($scriptText -match '\$env:PYTHON=\$previousPython') "Windows terminal build must restore caller PYTHON state"
   $componentScriptText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Build-ComponentCatalog.ps1"))
   Check ($componentScriptText -match 'Developer-owned Google Chrome Stable') "Browser component must describe the Chrome Stable attach lifecycle"
   Check ($componentScriptText -notmatch 'chrome="browser/chrome\.exe"|runtime/browser|Chrome for Testing') "Browser component must package only the MCP runtime, not Chrome for Testing"
