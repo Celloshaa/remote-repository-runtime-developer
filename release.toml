@@ -47,12 +47,6 @@ terminal_component_x64_sha256 = "8a4fabfaa9ee023329240105a02199ba1bcba47f9641b89
 inno_setup = "7.1.0"
 inno_setup_x64_sha256 = "0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f"
 
-[browser]
-chrome_for_testing = "156.0.8078.47"
-# Chrome for Testing currently publishes win32/win64 rather than a native Windows ARM64 archive.
-# Both Windows package architectures intentionally carry the same official win64 runtime; Windows
-# 11 on ARM executes it through the platform x64 emulation layer.
-chrome_for_testing_win64_sha256 = "a4e0d57245e167e98a9d465af1e3774d2b4ec9f04e483d19bcd97a6f63cf46dd"
 
 [cloudflared]
 release = "2026.10.3"

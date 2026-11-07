@@ -115,10 +115,10 @@ try {
   Check ($scriptText -match 'test "\$lock_sha" = "\$4"') "WSL terminal must match the exact audited lock hash"
   Check ($scriptText.Contains('$script=$script.Replace("`r`n","`n").Replace("`r","")')) "WSL shell payload must normalize Windows CRLF before /bin/sh -c"
   Check ($scriptText -notmatch 'while ! timeout 30s "\$node" "\$npm" audit --omit=dev --prefix "\$terminal_root"') "Identical WSL dependency graph must not repeat the external advisory request"
-  $chromeStage=$scriptText.LastIndexOf('Chrome-For-Testing $ChromeForTestingVersion',[StringComparison]::Ordinal)
-  $catalogStage=$scriptText.IndexOf('Build-ComponentCatalog.ps1',[StringComparison]::Ordinal)
-  $nodeToolsStage=$scriptText.IndexOf('Install-NodeToolComponent $nodeRuntime "chrome-devtools-mcp"',[StringComparison]::Ordinal)
-  Check ($chromeStage -gt $nodeToolsStage -and $chromeStage -lt $catalogStage) "Chrome runtime must be materialized just-in-time after unrelated provider preparation and immediately before component catalog bundling"
+  Check ($scriptText -notmatch 'Chrome-For-Testing|chrome_for_testing|runtime/browser') "Windows release must not package a second Chrome authority; Developer Browser attaches to system Chrome Stable"
+  $componentScriptText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Build-ComponentCatalog.ps1"))
+  Check ($componentScriptText -match 'Developer-owned Google Chrome Stable') "Browser component must describe the Chrome Stable attach lifecycle"
+  Check ($componentScriptText -notmatch 'chrome="browser/chrome\.exe"|runtime/browser|Chrome for Testing') "Browser component must package only the MCP runtime, not Chrome for Testing"
 
   Check ($scriptText -match 'ValidateSet\("Production","Preview","V7","V8"\)') "Release channel validation must include isolated V7 and V8 channels"
   $componentScriptText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Build-ComponentCatalog.ps1"))

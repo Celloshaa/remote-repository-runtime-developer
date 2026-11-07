@@ -256,38 +256,6 @@ function Git-Minig([string]$Version,[string]$Arch,[string]$ExpectedSha,[string]$
     throw "MinGit version verification failed: $versionText"
   }
 }
-function Chrome-For-Testing([string]$Version,[string]$ExpectedSha,[string]$Destination) {
-  $cache=Join-Path $BuildRoot "chrome-for-testing"
-  New-Item -ItemType Directory -Force -Path $cache|Out-Null
-  $archive=Join-Path $cache "chrome-win64-$Version.zip"
-  $valid=(Test-Path $archive) -and ((Sha $archive) -eq $ExpectedSha.ToLowerInvariant())
-  if(-not $valid) {
-    Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-    $temporary="$archive.download"
-    Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
-    Download "https://storage.googleapis.com/chrome-for-testing-public/$Version/win64/chrome-win64.zip" $temporary $ExpectedSha
-    if((Sha $temporary)-ne $ExpectedSha.ToLowerInvariant()){
-      Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
-      throw "Chrome for Testing SHA-256 mismatch for $Version win64"
-    }
-    Move-Item -LiteralPath $temporary -Destination $archive -Force
-  }
-  $extract=Join-Path $cache "extract-$Version"
-  $chrome=Join-Path $extract "chrome-win64/chrome.exe"
-  if(-not(Test-Path $chrome)) {
-    Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
-    Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
-  }
-  if(-not(Test-Path $chrome)){throw "Chrome for Testing archive is missing chrome.exe"}
-  $productVersion=(Get-Item -LiteralPath $chrome).VersionInfo.ProductVersion
-  if(-not $productVersion.StartsWith($Version,[StringComparison]::OrdinalIgnoreCase)){
-    throw "Chrome for Testing version mismatch: expected $Version, got $productVersion"
-  }
-  Remove-Item -LiteralPath $Destination -Recurse -Force -ErrorAction SilentlyContinue
-  New-Item -ItemType Directory -Force -Path $Destination|Out-Null
-  Copy-Item (Join-Path $extract "chrome-win64\*") -Destination $Destination -Recurse -Force
-  if(-not(Test-Path (Join-Path $Destination "chrome.exe"))){throw "Packaged Chrome for Testing runtime is incomplete"}
-}
 
 function Mcpls([string]$Version,[string]$Asset,[string]$Destination) {
   $base="https://github.com/bug-ops/mcpls/releases/download/v$Version"
@@ -689,9 +657,7 @@ $TerminalComponentX64Sha=$pins["windows.terminal_component_x64_sha256"]
 $InnoSetupVersion=$pins["windows.inno_setup"]
 $InnoSetupX64Sha=$pins["windows.inno_setup_x64_sha256"]
 $NodePtyVersion=$pins["upstream.node_pty_release"]
-$ChromeForTestingVersion=$pins["browser.chrome_for_testing"]
-$ChromeForTestingWin64Sha=$pins["browser.chrome_for_testing_win64_sha256"]
-if(-not $Version -or -not $NodeVersion -or -not $RustToolchainVersion -or -not $McplsVersion -or -not $WindowsSdkBuildToolsVersion -or -not $GitForWindowsVersion -or -not $GitForWindowsX64Sha -or -not $GitForWindowsArm64Sha -or -not $OctofsVersion -or -not $OctofsWindowsX64Sha -or -not $OctofsWindowsArm64Sha -or -not $McpShellVersion -or -not $McpShellSha -or -not $TerminalComponentX64Sha -or -not $InnoSetupVersion -or -not $InnoSetupX64Sha -or -not $NodePtyVersion -or -not $ChromeForTestingVersion -or -not $ChromeForTestingWin64Sha){throw "release.toml Windows pins are incomplete"}
+if(-not $Version -or -not $NodeVersion -or -not $RustToolchainVersion -or -not $McplsVersion -or -not $WindowsSdkBuildToolsVersion -or -not $GitForWindowsVersion -or -not $GitForWindowsX64Sha -or -not $GitForWindowsArm64Sha -or -not $OctofsVersion -or -not $OctofsWindowsX64Sha -or -not $OctofsWindowsArm64Sha -or -not $McpShellVersion -or -not $McpShellSha -or -not $TerminalComponentX64Sha -or -not $InnoSetupVersion -or -not $InnoSetupX64Sha -or -not $NodePtyVersion){throw "release.toml Windows pins are incomplete"}
 $versionParts=$Version -split '\.'
 if($versionParts.Count -eq 3){
   $MsixVersion="$Version.$PackageRevision"
@@ -980,12 +946,6 @@ foreach($row in $rows){
   }
   Copy-Item (Join-Path $Root "desktop/packaging/$channelFile") (Join-Path $stage "channel.json") -Force
 
-  # Browser automation is consumed only by component bundling. Materialize it just-in-time so
-  # unrelated npm/WSL preparation cannot leave the executable-bearing browser tree stale before
-  # Build-ComponentCatalog validates and freezes it. The verified archive/extract cache is reused.
-  # Chrome for Testing does not publish a Windows ARM64 archive, so both package architectures
-  # intentionally carry Google's official win64 runtime; Windows 11 ARM provides x64 emulation.
-  Chrome-For-Testing $ChromeForTestingVersion $ChromeForTestingWin64Sha (Join-Path $stage "runtime/browser")
 
   # Freeze only the core product in the commercial Setup stage. Secondary runtimes are
   # emitted as independently versioned, SHA-verified component bundles; the signed catalog and

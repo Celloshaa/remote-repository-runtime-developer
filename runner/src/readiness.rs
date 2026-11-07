@@ -114,10 +114,11 @@ fn project_receipt(repository: &Path, command: &str, receipt: &Value, remediatio
 }
 
 #[cfg(windows)]
-fn windows_browser_managed(
+fn windows_browser_managed_with_chrome(
     config_dir: &Path,
     server: &ServerConfig,
     skill_available: bool,
+    chrome_available: bool,
 ) -> bool {
     let Some(command) = server.command.as_deref() else {
         return false;
@@ -127,14 +128,29 @@ fn windows_browser_managed(
     else {
         return false;
     };
-    let browser_available = crate::resource_resolver::Resolver::new(config_dir)
-        .activation("component.browser.chrome", activation_digest, "chrome")
+    let mcp_available = crate::resource_resolver::Resolver::new(config_dir)
+        .activation("component.browser.entry", activation_digest, "entry")
         .is_some();
     server.args.is_empty()
         && server.execution_binding
             == Some(crate::core::runtime_config::ServerExecutionBinding::Host)
         && skill_available
-        && browser_available
+        && chrome_available
+        && mcp_available
+}
+
+#[cfg(windows)]
+fn windows_browser_managed(
+    config_dir: &Path,
+    server: &ServerConfig,
+    skill_available: bool,
+) -> bool {
+    windows_browser_managed_with_chrome(
+        config_dir,
+        server,
+        skill_available,
+        crate::windows_release::chrome_stable_path().is_ok(),
+    )
 }
 
 pub async fn browser(
@@ -156,13 +172,21 @@ pub async fn browser(
             server,
             crate::windows_release::packaged_skill_path(config_dir, "chrome-devtools").is_some(),
         );
+        let chrome = crate::windows_release::chrome_stable_path().ok();
         json!({
             "configured": true,
             "state": if managed {"ready"} else {"misconfigured"},
-            "launcher": "Developer component browser",
+            "launcher": "Developer Browser (Google Chrome Stable)",
             "mcp_launcher": server.command,
+            "chrome": chrome.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            "profile": crate::resource_resolver::Resolver::new(config_dir)
+                .browser_profile()
+                .ok()
+                .map(|resource| resource.path.to_string_lossy().into_owned()),
             "remediation": if managed {
-                "The verified Browser component owns Chrome for Testing and the Chrome DevTools MCP runtime; repository execution target does not affect Browser ownership."
+                "Developer owns a visible Google Chrome Stable process with the dedicated persistent Developer Browser profile and attaches the official Chrome DevTools MCP over a loopback-only DevTools endpoint."
+            } else if chrome.is_none() {
+                "Install Google Chrome Stable in a standard Windows location, then retry Developer Browser."
             } else {
                 "Install or repair the Browser component from Settings > Components, then reconcile this Runner."
             }
@@ -272,18 +296,20 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_browser_requires_host_binding_and_verified_component_activation() {
+    fn windows_browser_requires_host_binding_verified_mcp_and_chrome_stable() {
         let root = std::env::temp_dir().join(format!(
             "developer-browser-component-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let chrome = root.join("chrome.exe");
-        std::fs::write(&chrome, b"fixture").unwrap();
+        let node = root.join("node.exe");
+        let entry = root.join("chrome-devtools-mcp.js");
+        std::fs::write(&node, b"fixture").unwrap();
+        std::fs::write(&entry, b"fixture").unwrap();
         let activation = crate::components::write_activation(
             &root,
             "browser",
-            std::collections::BTreeMap::from([("chrome".into(), chrome)]),
+            std::collections::BTreeMap::from([("node".into(), node), ("entry".into(), entry)]),
         )
         .unwrap();
         let command = crate::windows_release::logical_command("browser", &activation);
@@ -294,8 +320,15 @@ mod tests {
             "execution_binding": "host"
         }))
         .unwrap();
-        assert!(windows_browser_managed(&root, &current, true));
-        assert!(!windows_browser_managed(&root, &current, false));
+        assert!(windows_browser_managed_with_chrome(
+            &root, &current, true, true
+        ));
+        assert!(!windows_browser_managed_with_chrome(
+            &root, &current, true, false
+        ));
+        assert!(!windows_browser_managed_with_chrome(
+            &root, &current, false, true
+        ));
 
         let repository_bound: ServerConfig = serde_json::from_value(json!({
             "command": crate::windows_release::logical_command("browser", &activation),
@@ -303,7 +336,12 @@ mod tests {
             "execution_binding": "repository"
         }))
         .unwrap();
-        assert!(!windows_browser_managed(&root, &repository_bound, true));
+        assert!(!windows_browser_managed_with_chrome(
+            &root,
+            &repository_bound,
+            true,
+            true
+        ));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

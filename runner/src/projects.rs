@@ -168,8 +168,9 @@ fn browser_supported(config_dir: &Path, config: &RuntimeConfig) -> bool {
             .and_then(|(_, activation)| {
                 crate::components::read_activation(config_dir, activation).ok()
             })
-            .and_then(|activation| activation.resources.get("chrome").cloned())
-            .is_some_and(|path| Path::new(&path).is_file());
+            .and_then(|activation| activation.resources.get("entry").cloned())
+            .is_some_and(|path| Path::new(&path).is_file())
+            && crate::windows_release::chrome_stable_path().is_ok();
         (local_skill
             || crate::windows_release::packaged_skill_path(config_dir, BROWSER_SKILL).is_some())
             && browser_available
@@ -611,7 +612,7 @@ fn list_with_hidden(
         launcher: supported.then(|| {
             #[cfg(windows)]
             {
-                "Developer packaged browser".to_string()
+                "Developer Browser (Google Chrome Stable)".to_string()
             }
             #[cfg(not(windows))]
             {

@@ -143,13 +143,11 @@ $git=New-ComponentBundle "git" "Git" "Git client used for repository clone, fetc
   @{Source=(Join-Path $Stage "runtime/git");Relative="git"}
 ) @{git="git/cmd/git.exe"} $gitProbe @("https://github.com/git-for-windows/git/releases")
 
-$browser=New-ComponentBundle "browser" "Browser automation" "Windows-host Chrome for Testing and Chrome DevTools MCP runtime." "recommended" @("node-runtime") @("chrome-devtools") @(
-  @{Source=(Join-Path $Stage "runtime/browser");Relative="browser"},
+$browser=New-ComponentBundle "browser" "Browser automation" "Official Chrome DevTools MCP runtime attached to a Developer-owned Google Chrome Stable process and dedicated persistent profile." "recommended" @("node-runtime") @("chrome-devtools") @(
   @{Source=(Join-Path $Stage "runtime/node-tools/chrome-devtools");Relative="node-tools"}
 ) @{
-  chrome="browser/chrome.exe"
   entry="node-tools/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"
-} $null @("https://googlechromelabs.github.io/chrome-for-testing/","https://registry.npmjs.org/chrome-devtools-mcp")
+} $null @("https://registry.npmjs.org/chrome-devtools-mcp","https://developer.chrome.com/docs/devtools/")
 
 $gitnexus=New-ComponentBundle "gitnexus" "GitNexus" "Repository graph and code-intelligence provider." "recommended" @("node-runtime","git") @("gitnexus") @(
   @{Source=(Join-Path $Stage "runtime/node-tools/gitnexus");Relative="node-tools"}
