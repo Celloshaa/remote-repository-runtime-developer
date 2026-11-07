@@ -65,25 +65,26 @@
   },
   "contract": "remote-repository-runtime",
   "deploymentAddressing": {
-    "authority": "Cloudflare account/zone selection is owner-confirmed installation state. Within a selected zone, the Developer release major owns the shared Worker/public endpoint identity; each machine owns only its exact-username Runner origin/Tunnel/listener identity. Build artifacts carry no account, zone, Tunnel, listener or machine identity.",
+    "authority": "Cloudflare account/zone selection is owner-confirmed installation state. The Developer product owns one stable Worker/public endpoint identity; release versions and build numbers never participate in provider resource names. Each machine owns only its exact-username Runner origin/Tunnel/listener identity.",
     "edgeForwardUpdate": "An owner-directed Edge-only forward update may update the stateless Worker/UI when the Runner-facing MCP contract is unchanged. RUNNERS, Access, Tunnel/DNS and local Runner identity are preserved.",
     "instance": "exact host OS username; the same canonical value is persisted as instance, Runner routing name/legacy slug and lease_owner. No alias, channel slug, hash or generated suffix is a Machine/Runner identity.",
     "leaseOwner": "exact host OS username captured by desktop-bootstrap; identical to the Runner routing name. Lease/session tokens may add opaque per-session uniqueness, but that uniqueness is never Machine/Runner identity.",
-    "releaseLine": "derived only from RELEASE_VERSION major as d<major>. All releases in one major line share one Worker/public endpoint namespace in a selected Cloudflare zone; 8.x uses d8, 9.x uses d9. Patch/minor upgrades never create another Worker.",
+    "productIdentity": "Developer is the stable deployment identity across all releases. Version/build identity exists only in release metadata and DEVELOPER_RELEASE_DIGEST, never in hostnames, Worker names, Tunnel names, Runner names or routing identity.",
     "listen": "exact owner-confirmed 127.0.0.1:<port> loopback socket; instance-local and never a build constant",
     "ownerUi": "<public_origin>; the one online Developer UI and the MCP endpoint share the exact same public URL. Runner choice is browser-tab-local and is sent explicitly on pre-lease calls; no server-side active Runner exists.",
     "publicMcp": "exact <public_origin>; POST / is fixed for that deployment and never Runner-specific; this is the same URL used for the owner UI.",
-    "publicOrigin": "version-line authority: exactly https://d<major>.<selected-zone>. It is shared by every machine on that Developer major and is not a per-machine/UI override. The interactive upstream Access application is attached to this exact origin.",
+    "publicOrigin": "stable product authority: exactly https://developer.<selected-zone>. It is shared by every machine using this Developer deployment and is not a per-machine or per-version override. The interactive upstream Access application is attached to this exact origin.",
     "runnerOrigin": "per-machine exact HTTPS origin. New machines default to https://runner-<exact-username>.<selected-zone>; existing owned machine origins may be preserved. Edge routing uses only the stored RUNNERS entry and never reconstructs a Runner origin at runtime.",
     "tunnelName": "per-machine account-scoped Tunnel name; new machines default to repository-runtime-<zone-prefix>-<exact-username>, and tunnel_id is recorded after creation.",
-    "workerScript": "version-line authority: repository-runtime-edge-<zone-id-prefix>-d<major>. Every machine on the same Developer major and zone discovers/reconciles this same Worker; the name is not a per-machine/UI override.",
+    "workerScript": "stable product authority: repository-runtime-edge-<zone-id-prefix>-developer. The zone prefix disambiguates separate owner-selected zones; Developer is the product identity. Upgrades reconcile this same Worker regardless of release version; the name is never derived from version/build or machine identity.",
+    "legacyMigration": "The retired Phase 4 version-derived d8 Worker/public origin is migration input only, never current identity. Setup may seed the stable Developer Worker from it only when the stable target Worker is absent and the legacy Worker proves the exact expected PUBLIC_ORIGIN ownership binding. Migration preserves active RUNNERS and plain configuration, creates the new stable Developer provider resources, and does not delete or retarget legacy/V7 resources automatically.",
     "zone": "selected interactively from active zones in the supplied Cloudflare account; retained for Cloudflare API ownership/context, never used by runtime to reconstruct hostnames"
   },
   "edgeState": {
     "database": "none; no Durable Object, D1, KV, R2, registry, queue, or server-side session store is used for routing",
     "oauthState": "Cloudflare Access Managed OAuth is the sole public OAuth authority; Developer Worker stores no OAuth clients, grants, refresh tokens, or OAUTH_KV state.",
     "routingState": "none; pre-lease routing uses the explicit exact-username Runner name and post-open routing maps the lease owner through the exact RUNNERS inventory; no global active Runner exists",
-    "runnerInventory": "One shared version-line Worker owns one setup-managed RUNNERS array containing all active machines on that release line. Every canonical entry binds one exact OS username as both slug and lease_owner plus one exact origin and tunnel_id. Same-machine reconciliation is idempotent; legacy alias on the same origin+tunnel migrates to the username; demonstrably inactive Tunnels may be pruned; an active duplicate username on different resources fails closed with no suffix/hash or silent retarget."
+    "runnerInventory": "One stable Developer Worker owns one setup-managed RUNNERS array containing all active machines in the deployment. Every canonical entry binds one exact OS username as both slug and lease_owner plus one exact origin and tunnel_id. Same-machine reconciliation is idempotent; known legacy aliases may migrate only after exact ownership verification; demonstrably inactive Tunnels may be pruned; an active duplicate username on different resources fails closed with no suffix/hash or silent retarget."
   },
   "endpoints": {
     "managedRunnerMcp": {
@@ -6152,7 +6153,7 @@
       "lease-owner downstream routing",
       "diagnose_runner"
     ],
-    "runtimeOwner": "one stateless Edge Worker per Developer release major within the selected Cloudflare zone; RUNNERS is deployment configuration and read-only at runtime",
+    "runtimeOwner": "one stable stateless Developer Edge Worker for the selected Cloudflare zone; RUNNERS is deployment configuration and read-only at runtime",
     "selection": "no shared selection exists; each browser tab or MCP pre-lease request chooses its Runner independently",
     "sourceOfTruth": "setup-owned exact username/origin/tunnel_id entries; canonical slug == lease_owner == exact OS username. Reconciliation preserves all other active usernames, prunes only inactive Tunnels, and fails closed on active username collisions."
   },

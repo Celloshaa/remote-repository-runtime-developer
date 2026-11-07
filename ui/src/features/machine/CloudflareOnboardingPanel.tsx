@@ -467,7 +467,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
                 <summary>Machine provider identities</summary>
                 <div class="rr-disclosure__body rr-stack">
                   <p class="rr-empty">
-                    The public Developer endpoint and Worker are fixed by this Developer release line. Only this machine&apos;s Runner origin and Tunnel identity can be adjusted here.
+                    The public Developer endpoint and Worker are stable product identities and do not change with app versions. Only this machine&apos;s Runner origin and Tunnel identity can be adjusted here.
                   </p>
                   <TextInput label="Runner origin" value={runnerOrigin()} onValue={(value) => { setRunnerOrigin(value); setPreview(null); }} direction="ltr" placeholder="https://runner-username.example.com" disabled={busy()} />
                   <TextInput

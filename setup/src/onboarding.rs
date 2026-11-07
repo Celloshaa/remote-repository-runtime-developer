@@ -303,7 +303,7 @@ fn configured_plan(identity: &InstanceIdentity) -> Result<(String, String, Plan,
             .context("Developer remote access has no Worker script")?,
         "Worker script name",
     )?;
-    enforce_version_worker_identity(&zone, &public_origin, &worker_script)?;
+    enforce_developer_worker_identity(&zone, &public_origin, &worker_script)?;
     let tunnel_name = safe_provider_name(
         identity
             .tunnel_name
@@ -354,46 +354,88 @@ fn default_name(prefix: &str, zone: &Zone, slug: &str) -> String {
     format!("{prefix}-{zone_prefix}-{slug}")
 }
 
-fn release_line_for(release: &str) -> Result<String> {
-    let major = release
-        .split('.')
-        .next()
-        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .context("Developer release identity must begin with a numeric major version")?;
-    Ok(format!("d{major}"))
-}
-
-fn version_worker_identity(zone: &Zone) -> Result<(String, String)> {
-    let release_line = release_line_for(crate::embedded::RELEASE)?;
+fn developer_worker_identity(zone: &Zone) -> Result<(String, String)> {
     let public_origin = origin_in_zone(
-        &format!("https://{release_line}.{}", zone.name),
+        &format!("https://developer.{}", zone.name),
         &zone.name,
-        "Version public origin",
+        "Developer public origin",
     )?;
     let worker_script = safe_provider_name(
-        &default_name("repository-runtime-edge", zone, &release_line),
+        &default_name("repository-runtime-edge", zone, "developer"),
         "Worker script name",
     )?;
     Ok((public_origin, worker_script))
 }
 
-fn enforce_version_worker_identity(
+fn legacy_phase4_worker_identity(zone: &Zone) -> Result<(String, String)> {
+    let public_origin = origin_in_zone(
+        &format!("https://d8.{}", zone.name),
+        &zone.name,
+        "Legacy Phase 4 public origin",
+    )?;
+    let worker_script = safe_provider_name(
+        &default_name("repository-runtime-edge", zone, "d8"),
+        "Legacy Phase 4 Worker script name",
+    )?;
+    Ok((public_origin, worker_script))
+}
+
+fn enforce_developer_worker_identity(
     zone: &Zone,
     public_origin: &str,
     worker_script: &str,
 ) -> Result<()> {
-    let (expected_origin, expected_worker) = version_worker_identity(zone)?;
-    if public_origin != expected_origin || worker_script != expected_worker {
+    let (expected_origin, expected_worker) = developer_worker_identity(zone)?;
+    if public_origin == expected_origin && worker_script == expected_worker {
+        return Ok(());
+    }
+    let (legacy_origin, legacy_worker) = legacy_phase4_worker_identity(zone)?;
+    if public_origin == legacy_origin && worker_script == legacy_worker {
         bail!(
-            "configured remote access does not belong to Developer release line {}: expected {} / {}, found {} / {}",
-            release_line_for(crate::embedded::RELEASE)?,
+            "configured remote access uses the retired version-derived Developer identity {} / {}; run Developer Cloudflare onboarding once to migrate to {} / {} before remote release reconciliation",
+            legacy_origin,
+            legacy_worker,
             expected_origin,
-            expected_worker,
-            public_origin,
-            worker_script
+            expected_worker
         );
     }
-    Ok(())
+    bail!(
+        "configured remote access does not belong to the stable Developer deployment: expected {} / {}, found {} / {}",
+        expected_origin,
+        expected_worker,
+        public_origin,
+        worker_script
+    )
+}
+
+fn worker_migration_source(
+    identity: &InstanceIdentity,
+    zone: &Zone,
+    same_scope: bool,
+) -> Result<Option<crate::worker::MigrationSource>> {
+    if !same_scope {
+        return Ok(None);
+    }
+    let Some(public_origin) = identity.public_origin.as_deref() else {
+        return Ok(None);
+    };
+    let Some(worker_script) = identity.worker_script.as_deref() else {
+        return Ok(None);
+    };
+    let (expected_origin, expected_worker) = developer_worker_identity(zone)?;
+    if public_origin == expected_origin && worker_script == expected_worker {
+        return Ok(None);
+    }
+    let (legacy_origin, legacy_worker) = legacy_phase4_worker_identity(zone)?;
+    if public_origin == legacy_origin && worker_script == legacy_worker {
+        return Ok(Some(crate::worker::MigrationSource {
+            public_origin: legacy_origin,
+            worker_script: legacy_worker,
+        }));
+    }
+    bail!(
+        "existing Cloudflare resources are neither the stable Developer deployment nor the known Phase 4 legacy deployment; migration will not retarget them"
+    )
 }
 
 fn value_or_default(value: Option<String>, fallback: impl FnOnce() -> String) -> String {
@@ -440,7 +482,7 @@ async fn candidate_plan(
     identity: &InstanceIdentity,
     zone: Zone,
     candidate: CandidateOverrides,
-) -> Result<(Plan, Option<String>)> {
+) -> Result<(Plan, Option<String>, Option<crate::worker::MigrationSource>)> {
     cloudflare::preflight(api, account_id, &zone.id).await?;
     let selected_tunnel_id = candidate
         .tunnel_id
@@ -457,15 +499,8 @@ async fn candidate_plan(
             .as_deref()
             .is_some_and(|current| current.eq_ignore_ascii_case(&zone.id));
 
-    let (public_origin, worker_script) = version_worker_identity(&zone)?;
-    if same_scope
-        && let (Some(existing_origin), Some(existing_worker)) = (
-            identity.public_origin.as_deref(),
-            identity.worker_script.as_deref(),
-        )
-    {
-        enforce_version_worker_identity(&zone, existing_origin, existing_worker)?;
-    }
+    let (public_origin, worker_script) = developer_worker_identity(&zone)?;
+    let migration_source = worker_migration_source(identity, &zone, same_scope)?;
     let runner_origin = value_or_default(candidate.runner_origin, || {
         if same_scope {
             identity
@@ -521,6 +556,19 @@ async fn candidate_plan(
     };
 
     crate::worker::guard_release(api, account_id, &plan).await?;
+    if let Some(source) = migration_source.as_ref() {
+        let legacy_plan = Plan {
+            public_origin: source.public_origin.clone(),
+            worker_script: source.worker_script.clone(),
+            ..plan.clone()
+        };
+        if !crate::worker::guard_release(api, account_id, &legacy_plan).await? {
+            bail!(
+                "legacy Developer Worker {} is no longer present; migration will not guess or recreate its inventory",
+                source.worker_script
+            );
+        }
+    }
     crate::tunnel::preflight(
         api,
         account_id,
@@ -546,7 +594,11 @@ async fn candidate_plan(
         );
     }
 
-    Ok((plan, selected_tunnel_id.or(existing_tunnel_id)))
+    Ok((
+        plan,
+        selected_tunnel_id.or(existing_tunnel_id),
+        migration_source,
+    ))
 }
 
 async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
@@ -586,14 +638,15 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
             // Access policy can drift independently of Worker assets. Reconcile it even when
             // the installed Online release digest is already current.
             let access = crate::access::ensure(&api, &account_id, &plan).await?;
-            let changed =
-                if crate::worker::release_current(&api, &account_id, &plan, &tunnel_id).await? {
-                    false
-                } else {
-                    crate::worker::ensure(&api, &account_id, &token, &plan, &access, &tunnel_id)
-                        .await?;
-                    true
-                };
+            let changed = if crate::worker::release_current(&api, &account_id, &plan, &tunnel_id)
+                .await?
+            {
+                false
+            } else {
+                crate::worker::ensure(&api, &account_id, &token, &plan, &access, &tunnel_id, None)
+                    .await?;
+                true
+            };
             Ok(Response::Reconciled {
                 changed,
                 release_digest: crate::embedded::online_surface_digest(),
@@ -631,7 +684,7 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
         } => {
             let (api, account_id, account_name, zones) = validated_account(&credentials).await?;
             let zone = selected_zone(&zones, &zone_id)?;
-            let (plan, _) =
+            let (plan, _, _) =
                 candidate_plan(&api, &account_id, &identity, zone.clone(), candidate).await?;
             Ok(Response::Preview {
                 account: AccountSummary {
@@ -656,7 +709,7 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
             crate::embedded::require_edge_packaged()?;
             let (api, account_id, account_name, zones) = validated_account(&credentials).await?;
             let zone = selected_zone(&zones, &zone_id)?;
-            let (plan, _) =
+            let (plan, _, migration_source) =
                 candidate_plan(&api, &account_id, &identity, zone.clone(), candidate).await?;
 
             let access = crate::access::ensure(&api, &account_id, &plan).await?;
@@ -668,6 +721,7 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
                 &plan,
                 &access,
                 &tunnel.tunnel_id,
+                migration_source.as_ref(),
             )
             .await?;
 
@@ -749,22 +803,43 @@ mod tests {
     }
 
     #[test]
-    fn release_line_is_stable_within_major_and_separate_across_majors() {
-        assert_eq!(release_line_for("8.0.0").unwrap(), "d8");
-        assert_eq!(release_line_for("8.17.4").unwrap(), "d8");
-        assert_eq!(release_line_for("9.0.0").unwrap(), "d9");
-        assert!(release_line_for("release-eight").is_err());
-    }
-
-    #[test]
-    fn current_v8_worker_identity_reuses_the_existing_v8_namespace() {
+    fn developer_worker_identity_is_stable_product_namespace() {
         let zone = Zone {
             id: "8db45476c51478c4790bc3ff8b372a93".into(),
             name: "7x0.ir".into(),
         };
-        let (origin, worker) = version_worker_identity(&zone).unwrap();
-        assert_eq!(crate::embedded::RELEASE, "8.0.0");
-        assert_eq!(origin, "https://d8.7x0.ir");
-        assert_eq!(worker, "repository-runtime-edge-8db45476-d8");
+        let (origin, worker) = developer_worker_identity(&zone).unwrap();
+        assert_eq!(origin, "https://developer.7x0.ir");
+        assert_eq!(worker, "repository-runtime-edge-8db45476-developer");
+    }
+
+    #[test]
+    fn phase4_version_identity_is_recognized_only_as_legacy_migration_source() {
+        let zone = Zone {
+            id: "8db45476c51478c4790bc3ff8b372a93".into(),
+            name: "7x0.ir".into(),
+        };
+        let identity = InstanceIdentity {
+            instance: Some("arsha".into()),
+            slug: "arsha".into(),
+            lease_owner: "arsha".into(),
+            listen: "127.0.0.1:37600".into(),
+            account_id: Some("a".repeat(32)),
+            zone_id: Some(zone.id.clone()),
+            zone_name: Some(zone.name.clone()),
+            public_origin: Some("https://d8.7x0.ir".into()),
+            worker_script: Some("repository-runtime-edge-8db45476-d8".into()),
+            runner_origin: Some("https://runner-arsha.7x0.ir".into()),
+            tunnel_name: Some("repository-runtime-8db45476-arsha".into()),
+            tunnel_id: Some("f70ff985-a4ef-4643-bbbc-4a0ed4fc8415".into()),
+        };
+        let source = worker_migration_source(&identity, &zone, true)
+            .unwrap()
+            .expect("legacy source");
+        assert_eq!(source.public_origin, "https://d8.7x0.ir");
+        assert_eq!(source.worker_script, "repository-runtime-edge-8db45476-d8");
+        let (stable_origin, stable_worker) = developer_worker_identity(&zone).unwrap();
+        assert_eq!(stable_origin, "https://developer.7x0.ir");
+        assert_eq!(stable_worker, "repository-runtime-edge-8db45476-developer");
     }
 }

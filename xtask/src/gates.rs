@@ -864,20 +864,23 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         "ui/src/features/machine/CloudflareOnboardingPanel.tsx",
     )?;
     for required in [
-        "fn release_line_for(",
-        "fn version_worker_identity(",
-        "enforce_version_worker_identity(&zone, &public_origin, &worker_script)?",
-        "release_current(&api, &account_id, &plan, &tunnel_id)",
+        "fn developer_worker_identity(",
+        "format!(\"https://developer.{}\", zone.name)",
+        "&default_name(\"repository-runtime-edge\", zone, \"developer\")",
+        "fn worker_migration_source(",
+        "legacy_phase4_worker_identity(",
     ] {
         if !onboarding.contains(required) {
             fail(
                 &mut failures,
-                "version Worker authority",
+                "stable Developer Worker authority",
                 format!("Cloudflare onboarding is missing {required}"),
             );
         }
     }
     for forbidden in [
+        "fn release_line_for(",
+        "fn version_worker_identity(",
         "candidate.public_origin",
         "candidate.worker_script",
         "setPublicOrigin(",
@@ -886,9 +889,24 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         if onboarding.contains(forbidden) || onboarding_ui.contains(forbidden) {
             fail(
                 &mut failures,
-                "version Worker authority",
-                format!("per-machine Worker/public identity override returned: {forbidden}"),
+                "stable Developer Worker authority",
+                format!("version/per-machine Worker identity authority returned: {forbidden}"),
             );
+        }
+    }
+    if let Some((_, rest)) = onboarding.split_once("fn developer_worker_identity(")
+        && let Some((body, _)) = rest.split_once("fn legacy_phase4_worker_identity(")
+    {
+        for forbidden in ["embedded::RELEASE", "release_line", "d8", "d9"] {
+            if body.contains(forbidden) {
+                fail(
+                    &mut failures,
+                    "stable Developer Worker authority",
+                    format!(
+                        "Developer Worker identity must not depend on release/version data: {forbidden}"
+                    ),
+                );
+            }
         }
     }
     for required in [
@@ -896,11 +914,16 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         "reconciliation.configured == reconciliation.desired",
         "entry.slug = entry.lease_owner.clone()",
         "active_ids.contains(&entry.tunnel_id)",
+        "migration_source: Option<&MigrationSource>",
+        "legacy Developer Worker",
+        "target_settings.is_none()",
+        "Legacy Developer Worker migration discovery",
+        "legacy Developer Worker has no PUBLIC_ORIGIN ownership binding",
     ] {
         if !worker_setup.contains(required) {
             fail(
                 &mut failures,
-                "multi-machine Worker inventory",
+                "multi-machine Developer Worker inventory",
                 format!("Worker reconciliation is missing {required}"),
             );
         }
@@ -914,15 +937,31 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
     }
     let contract = read(root, "CONTRACT.json")?;
     for required in [
-        "\"releaseLine\"",
-        "one stateless Edge Worker per Developer release major",
+        "\"productIdentity\"",
+        "https://developer.<selected-zone>",
+        "repository-runtime-edge-<zone-id-prefix>-developer",
+        "\"legacyMigration\"",
         "canonical slug == lease_owner == exact OS username",
     ] {
         if !contract.contains(required) {
             fail(
                 &mut failures,
-                "version Worker contract",
+                "stable Developer Worker contract",
                 format!("CONTRACT.json is missing {required}"),
+            );
+        }
+    }
+    for forbidden in [
+        "\"releaseLine\"",
+        "version-line authority",
+        "per Developer release major",
+        "one stateless Edge Worker per Developer release major",
+    ] {
+        if contract.contains(forbidden) {
+            fail(
+                &mut failures,
+                "stable Developer Worker contract",
+                format!("CONTRACT.json still derives provider identity from version: {forbidden}"),
             );
         }
     }

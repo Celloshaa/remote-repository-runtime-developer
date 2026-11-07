@@ -55,6 +55,12 @@ struct RunnerReconciliation {
     release_digest: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct MigrationSource {
+    pub(crate) worker_script: String,
+    pub(crate) public_origin: String,
+}
+
 #[derive(Deserialize)]
 struct WorkerSettings {
     #[serde(default)]
@@ -213,7 +219,7 @@ pub async fn release_current(
     plan: &Plan,
     current_tunnel_id: &str,
 ) -> Result<bool> {
-    let reconciliation = reconcile_runners(api, account_id, plan, current_tunnel_id).await?;
+    let reconciliation = reconcile_runners(api, account_id, plan, current_tunnel_id, None).await?;
     Ok(
         reconciliation.release_digest.as_deref()
             == Some(embedded::online_surface_digest().as_str())
@@ -376,28 +382,75 @@ fn merge_runners(
     Ok(runners)
 }
 
+async fn read_worker_settings(
+    api: &Cloudflare,
+    account_id: &str,
+    worker_script: &str,
+    label: &str,
+) -> Result<Option<WorkerSettings>> {
+    api.get_optional(
+        &format!("/accounts/{account_id}/workers/scripts/{worker_script}/settings"),
+        label,
+    )
+    .await
+}
+
 async fn reconcile_runners(
     api: &Cloudflare,
     account_id: &str,
     plan: &Plan,
     current_tunnel_id: &str,
+    migration_source: Option<&MigrationSource>,
 ) -> Result<RunnerReconciliation> {
-    let settings: Option<WorkerSettings> = api
-        .get_optional(
-            &format!(
-                "/accounts/{account_id}/workers/scripts/{}/settings",
-                plan.worker_script
-            ),
-            "Worker settings discovery",
-        )
-        .await?;
+    let target_settings = read_worker_settings(
+        api,
+        account_id,
+        &plan.worker_script,
+        "Worker settings discovery",
+    )
+    .await?;
+    let migrated_settings = if target_settings.is_none() {
+        if let Some(source) = migration_source {
+            let settings = read_worker_settings(
+                api,
+                account_id,
+                &source.worker_script,
+                "Legacy Developer Worker migration discovery",
+            )
+            .await?
+            .with_context(|| {
+                format!(
+                    "legacy Developer Worker {} disappeared before migration",
+                    source.worker_script
+                )
+            })?;
+            let public_origin = optional_text_binding(&settings, "PUBLIC_ORIGIN")?
+                .context("legacy Developer Worker has no PUBLIC_ORIGIN ownership binding")?;
+            if public_origin != source.public_origin {
+                bail!(
+                    "legacy Developer Worker {} belongs to {}, not {}; migration will not copy it",
+                    source.worker_script,
+                    public_origin,
+                    source.public_origin
+                );
+            }
+            Some(settings)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
+    let seed_settings = target_settings.as_ref().or(migrated_settings.as_ref());
     let mut configured = Vec::new();
     let mut developer_colab_bundle = None;
     let mut release_digest = None;
-    if let Some(settings) = settings {
-        developer_colab_bundle = optional_text_binding(&settings, DEVELOPER_COLAB_BUNDLE_BINDING)?;
-        release_digest = optional_text_binding(&settings, DEVELOPER_RELEASE_DIGEST_BINDING)?;
+    if let Some(settings) = seed_settings {
+        developer_colab_bundle = optional_text_binding(settings, DEVELOPER_COLAB_BUNDLE_BINDING)?;
+        if target_settings.is_some() {
+            release_digest = optional_text_binding(settings, DEVELOPER_RELEASE_DIGEST_BINDING)?;
+        }
         if let Some(binding) = settings
             .bindings
             .iter()
@@ -638,11 +691,13 @@ pub async fn ensure(
     plan: &Plan,
     access: &Access,
     current_tunnel_id: &str,
+    migration_source: Option<&MigrationSource>,
 ) -> Result<()> {
     ensure_protocol_browser_check(api, plan).await?;
     let script = &plan.worker_script;
     let edge = embedded::edge()?;
-    let reconciliation = reconcile_runners(api, account_id, plan, current_tunnel_id).await?;
+    let reconciliation =
+        reconcile_runners(api, account_id, plan, current_tunnel_id, migration_source).await?;
 
     let assets = prepare();
     if assets.is_empty() {
@@ -712,8 +767,8 @@ mod tests {
             },
             slug: "arsha".into(),
             lease_owner: "arsha".into(),
-            public_origin: "https://d8.7x0.ir".into(),
-            worker_script: "repository-runtime-edge-8db45476-d8".into(),
+            public_origin: "https://developer.7x0.ir".into(),
+            worker_script: "repository-runtime-edge-8db45476-developer".into(),
             runner_origin: "https://runner-arsha.7x0.ir".into(),
             tunnel_name: "repository-runtime-8db45476-arsha".into(),
             listen: "127.0.0.1:37600".into(),
@@ -757,7 +812,7 @@ mod tests {
         assert_eq!(binding("CLOUDFLARE_ACCOUNT_ID")["text"], "account");
         assert_eq!(
             binding("WORKER_SCRIPT")["text"],
-            "repository-runtime-edge-8db45476-d8"
+            "repository-runtime-edge-8db45476-developer"
         );
         assert_eq!(
             binding(DEVELOPER_RELEASE_DIGEST_BINDING)["text"],
