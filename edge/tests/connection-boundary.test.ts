@@ -472,12 +472,32 @@ test('events/subscribe routes authenticated principal metadata to one Runner wit
   }
 });
 
-test('public task subscriptions are explicitly rejected instead of silently losing task notifications', async () => {
+test('public task subscriptions route to the owning Runner and preserve the stream', async () => {
   const original = globalThis.fetch;
+  const encoder = new TextEncoder();
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
   let forwards = 0;
-  globalThis.fetch = async () => {
+  let receipts = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/activity/receipt')) {
+      receipts += 1;
+      return Response.json({ recorded: true });
+    }
+    assert.equal(url, 'https://runner.example.test/r/runner');
     forwards += 1;
-    throw new Error('task subscription must not reach Runner');
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+        controller.enqueue(encoder.encode('event: message\ndata: working\n\n'));
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'X-Developer-Activity-Context': 'must-not-leak',
+      },
+    });
   };
   try {
     const payload = JSON.stringify({
@@ -494,6 +514,57 @@ test('public task subscriptions are explicitly rejected instead of silently losi
         },
       },
     });
+    const responsePromise = routePublicMcp(new Request('https://example.test/', {
+      method: 'POST',
+      body: payload,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': MCP_REVISION,
+        'Mcp-Method': 'subscriptions/listen',
+      },
+    }), env);
+    const returnedBeforeClose = await Promise.race([
+      responsePromise.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 75)),
+    ]);
+    assert.equal(returnedBeforeClose, true);
+    const response = await responsePromise;
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('X-Developer-Activity-Context'), null);
+    streamController?.enqueue(encoder.encode('event: message\ndata: terminal\n\n'));
+    streamController?.close();
+    const streamed = await response.text();
+    assert.match(streamed, /working/);
+    assert.match(streamed, /terminal/);
+    assert.equal(forwards, 1);
+    assert.equal(receipts, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('public task subscriptions reject mixed Runner task IDs', async () => {
+  const original = globalThis.fetch;
+  let forwards = 0;
+  globalThis.fetch = async () => {
+    forwards += 1;
+    throw new Error('mixed Runner subscription must not be forwarded');
+  };
+  try {
+    const payload = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'mixed-task-listen',
+      method: 'subscriptions/listen',
+      params: {
+        notifications: {
+          taskIds: [
+            'runner:runner:job:job-1',
+            'runner:other:job:job-2',
+          ],
+        },
+      },
+    });
     const response = await routePublicMcp(new Request('https://example.test/', {
       method: 'POST',
       body: payload,
@@ -504,10 +575,8 @@ test('public task subscriptions are explicitly rejected instead of silently losi
         'Mcp-Method': 'subscriptions/listen',
       },
     }), env);
-    assert.equal(response.status, 200);
-    const value = await response.json() as { error?: { code?: number; message?: string } };
-    assert.equal(value.error?.code, -32602);
-    assert.match(value.error?.message ?? '', /task subscriptions are not supported/i);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json() as { error?: string }).error, 'InvalidTaskRoute');
     assert.equal(forwards, 0);
   } finally {
     globalThis.fetch = original;

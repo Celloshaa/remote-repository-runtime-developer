@@ -152,6 +152,50 @@ function taskRunnerSlug(taskId: string | null): string | null {
   return isSlug(slug) ? slug : null;
 }
 
+type TaskSubscriptionRoute =
+  | { kind: 'none' }
+  | { kind: 'runner'; slug: string }
+  | { kind: 'invalid' };
+
+async function taskSubscriptionRoute(request: Request): Promise<TaskSubscriptionRoute> {
+  if (request.headers.get(HEADER_MCP_METHOD) !== 'subscriptions/listen') {
+    return { kind: 'none' };
+  }
+  let body: unknown;
+  try {
+    body = await request.clone().json();
+  } catch {
+    return { kind: 'none' };
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return { kind: 'none' };
+  }
+  const record = body as Record<string, unknown>;
+  const params = typeof record.params === 'object'
+    && record.params !== null
+    && !Array.isArray(record.params)
+    ? record.params as Record<string, unknown>
+    : null;
+  const notifications = params
+    && typeof params.notifications === 'object'
+    && params.notifications !== null
+    && !Array.isArray(params.notifications)
+    ? params.notifications as Record<string, unknown>
+    : null;
+  const taskIds = notifications?.taskIds;
+  if (!Array.isArray(taskIds) || taskIds.length === 0) {
+    return { kind: 'none' };
+  }
+  const slugs = taskIds.map((taskId) =>
+    typeof taskId === 'string' ? taskRunnerSlug(taskId) : null
+  );
+  const slug = slugs[0];
+  if (slug === null || slugs.some((candidate) => candidate !== slug)) {
+    return { kind: 'invalid' };
+  }
+  return { kind: 'runner', slug };
+}
+
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)]
@@ -311,9 +355,14 @@ export async function routePublicMcp(
       : forward(request, slug, env);
   }
 
-  // Public task subscriptions are deliberately not advertised in P8 because the
-  // 2026 SDK does not expose taskIds subscription routing. Ordinary Control MCP
-  // subscriptions and all Edge-owned custom methods remain SDK-owned.
+  const taskSubscription = await taskSubscriptionRoute(request);
+  if (taskSubscription.kind === 'invalid') {
+    return routingFailure('InvalidTaskRoute', 400);
+  }
+  if (taskSubscription.kind === 'runner') {
+    return forward(request, taskSubscription.slug, env);
+  }
+
   return routeControlMcp(request, env, auth);
 }
 
