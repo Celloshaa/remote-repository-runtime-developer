@@ -130,13 +130,13 @@ try {
   $v7Channel=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "channel.v7.json")|ConvertFrom-Json
   $v8Channel=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "channel.v8.json")|ConvertFrom-Json
   Check ($v7Channel.state_root -eq "DeveloperV7") "V7 state root must be independent"
-  Check ($v7Channel.slug -eq "mcp") "V7 Runner slug must use the canonical independent network identity"
+  Check ($v7Channel.PSObject.Properties.Name -notcontains "slug") "V7 channel metadata must not define Machine/Runner identity; bootstrap derives exact OS username"
   Check ($v7Channel.preferred_port -eq 57724) "V7 preferred local port must not collide with existing channels"
   Check ($v8Channel.state_root -eq "DeveloperD8") "D8 state root must be independent"
-  Check ($v8Channel.slug -eq "d8") "D8 transport slug must be independent from D7"
+  Check ($v8Channel.PSObject.Properties.Name -notcontains "slug") "D8 channel metadata must not define Machine/Runner identity; bootstrap derives exact OS username"
   Check ($v8Channel.preferred_port -eq 58724) "D8 preferred local port must be independent from D7"
   Check ($v8Channel.state_root -ne $v7Channel.state_root) "D8 and V7 must never share state roots"
-  Check ($v8Channel.slug -ne $v7Channel.slug) "D8 and V7 must never share transport slugs"
+  Check ($scriptText -match 'foreach\(\$field in @\("state_root","preferred_port"\)\)') "V7/D8 release collision checks must stay limited to channel-owned state/port identity, not Machine/Runner username"
   Check ($v8Channel.preferred_port -ne $v7Channel.preferred_port) "D8 and V7 must never share preferred ports"
   Check ($scriptText -match '\$setupDisplayName=switch\(\$Channel\).*"V7"\{"Developer v7"\}.*"V8"\{"Developer D8"\}') "V7 and D8 installer display identities must remain independent"
   Check ($scriptText -match '\$installDirName=switch\(\$Channel\).*"V7"\{"Developer v7"\}.*"V8"\{"Developer D8"\}') "V7 and D8 install directories must remain independent"
