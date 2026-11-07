@@ -77,6 +77,7 @@ export interface ActivityObserverCallbacks {
 }
 
 const statuses = new Set(['running', 'success', 'failed', 'cancelled', 'unknown']);
+const journalKinds = new Set(['finding', 'decision', 'milestone', 'verification', 'blocker', 'handoff']);
 const phases = new Set([
   'edge_received',
   'edge_forwarded',
@@ -226,6 +227,7 @@ export function parseActivitySnapshot(
         typeof checkpoint.runner !== 'string' ||
         typeof checkpoint.lease !== 'string' ||
         typeof checkpoint.text !== 'string' ||
+        (checkpoint.kind !== undefined && !journalKinds.has(checkpoint.kind)) ||
         !checkpoint.text.trim() ||
         !safeInteger(checkpoint.sequence) ||
         !safeInteger(checkpoint.created_at) ||

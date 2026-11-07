@@ -1070,13 +1070,21 @@ mod tests {
                 .success(),
             "repository registration fixture must satisfy the existing Git-root contract"
         );
-        let create = serde_json::from_value(
+        let create: crate::contract::ManageProjectsInput = serde_json::from_value(
             json!({"action":"create","project":"newly-registered","working_dirs":[repository]}),
         )
         .unwrap();
-        crate::core::manage_projects(&config_dir, create, &crate::lease::LeaseMap::default())
-            .await
-            .unwrap();
+        let crate::contract::ManageProjectsInput::Create(create) = create else {
+            panic!("expected create input");
+        };
+        let canonical_repository = fs::canonicalize(&repository).unwrap();
+        crate::core::projects::register_ready_repository(
+            &config_dir,
+            create,
+            &canonical_repository,
+            &crate::lease::LeaseMap::default(),
+        )
+        .unwrap();
         let registered = RuntimeConfig::load(&config_dir).unwrap();
         assert_eq!(
             registered.projects["newly-registered"].skills,

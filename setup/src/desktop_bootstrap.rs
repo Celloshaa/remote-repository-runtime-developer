@@ -27,7 +27,6 @@ pub(crate) struct RelocationRoots {
 }
 #[derive(Debug, Deserialize)]
 struct Channel {
-    slug: String,
     preferred_port: u16,
 }
 
@@ -125,7 +124,7 @@ fn current_lease_owner() -> Result<String> {
 }
 
 fn read_or_create_install(config_dir: &Path, channel: &Channel) -> Result<()> {
-    let lease_owner = current_lease_owner()?;
+    let machine_name = current_lease_owner()?;
     let path = config_dir.join("install.json");
     let mut root = if path.is_file() {
         serde_json::from_slice::<Value>(
@@ -135,9 +134,9 @@ fn read_or_create_install(config_dir: &Path, channel: &Channel) -> Result<()> {
     } else {
         json!({
             "state_version": STATE_VERSION,
-            "instance": channel.slug,
-            "slug": channel.slug,
-            "lease_owner": lease_owner.clone(),
+            "instance": machine_name.clone(),
+            "slug": machine_name.clone(),
+            "lease_owner": machine_name.clone(),
             "listen": choose_listener(channel.preferred_port)?,
             "release": crate::embedded::RELEASE,
         })
@@ -146,14 +145,9 @@ fn read_or_create_install(config_dir: &Path, channel: &Channel) -> Result<()> {
     let object = root
         .as_object_mut()
         .context("Developer installation metadata must be a JSON object")?;
-    let slug = object
-        .get("slug")
-        .and_then(Value::as_str)
-        .context("Developer installation metadata is missing slug")?;
-    if !crate::plan::valid_slug(slug) {
-        bail!("Developer installation metadata contains an invalid slug");
-    }
-    object.insert("lease_owner".to_string(), Value::String(lease_owner));
+    object.insert("instance".to_string(), Value::String(machine_name.clone()));
+    object.insert("slug".to_string(), Value::String(machine_name.clone()));
+    object.insert("lease_owner".to_string(), Value::String(machine_name));
     let listen = object
         .get("listen")
         .and_then(Value::as_str)
@@ -285,8 +279,8 @@ pub(crate) fn run(
             .with_context(|| format!("cannot read {}", channel_path.display()))?,
     )
     .with_context(|| format!("{} is invalid", channel_path.display()))?;
-    if !crate::plan::valid_slug(&channel.slug) || channel.preferred_port == 0 {
-        bail!("Developer release channel bootstrap identity is invalid");
+    if channel.preferred_port == 0 {
+        bail!("Developer release channel bootstrap listener is invalid");
     }
 
     fs::create_dir_all(&config_dir)
@@ -334,7 +328,7 @@ mod tests {
         }
         fs::write(
             install.join("channel.json"),
-            br#"{"state_root":"ignored-at-runtime","slug":"desktop-test","preferred_port":59999,"display_name":"Developer Test"}"#,
+            br#"{"state_root":"ignored-at-runtime","preferred_port":59999,"display_name":"Developer Test"}"#,
         )
         .unwrap();
         (install, config)
@@ -380,7 +374,10 @@ mod tests {
 
         let install_json: Value =
             serde_json::from_slice(&fs::read(config.join("install.json")).unwrap()).unwrap();
-        assert_eq!(install_json["slug"], "desktop-test");
+        let machine_name = current_lease_owner().unwrap();
+        assert_eq!(install_json["instance"], machine_name);
+        assert_eq!(install_json["slug"], machine_name);
+        assert_eq!(install_json["lease_owner"], machine_name);
         assert!(valid_loopback_listener(
             install_json["listen"].as_str().unwrap()
         ));
@@ -390,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_preserves_existing_identity_while_advancing_release_metadata() {
+    fn bootstrap_migrates_legacy_alias_identity_to_exact_os_username() {
         let (install, config) = fixture();
         fs::create_dir_all(&config).unwrap();
         fs::write(
@@ -403,8 +400,10 @@ mod tests {
 
         let value: Value =
             serde_json::from_slice(&fs::read(config.join("install.json")).unwrap()).unwrap();
-        assert_eq!(value["instance"], "custom");
-        assert_eq!(value["slug"], "custom-runner");
+        let machine_name = current_lease_owner().unwrap();
+        assert_eq!(value["instance"], machine_name);
+        assert_eq!(value["slug"], machine_name);
+        assert_eq!(value["lease_owner"], machine_name);
         assert_eq!(value["account_id"], "keep");
         assert_eq!(value["release"], crate::embedded::RELEASE);
 

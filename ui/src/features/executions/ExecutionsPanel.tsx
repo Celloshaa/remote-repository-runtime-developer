@@ -11,16 +11,16 @@ export function ExecutionsPanel(props: { store: AppStore }): JSX.Element {
   return (
     <Panel
       title="Executions"
-      hint="Direct view of manage_execution job state and each job's authoritative host.log. No Activity/session history exists."
+      hint="Read-only durable Runs from host_job and authoritative host.log. Opening or refreshing this view creates no work session, execution lease, or new job."
       actions={
-        <Button disabled={state.busy || !state.repository} onClick={() => void props.store.loadExecutions()}>
+        <Button disabled={state.busy || !state.workspacePath} onClick={() => void props.store.loadExecutions()}>
           Refresh
         </Button>
       }
     >
       <Show
-        when={state.repository}
-        fallback={<p class="rr-empty">Open a workspace to inspect managed executions.</p>}
+        when={state.workspacePath}
+        fallback={<p class="rr-empty">Select a registered workspace to inspect durable Runs.</p>}
       >
         <Show
           when={state.executions.length > 0}

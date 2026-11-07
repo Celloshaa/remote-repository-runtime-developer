@@ -8,8 +8,6 @@ use serde::Deserialize;
 
 use crate::cloudflare::{Cloudflare, Zone};
 
-const NAME_MAX: usize = 56;
-
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub instance: String,
@@ -33,20 +31,8 @@ impl Plan {
     }
 }
 
-fn valid_token(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    let label = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    if bytes.is_empty() || bytes.len() > NAME_MAX {
-        return false;
-    }
-    if !label(bytes[0]) || !label(bytes[bytes.len() - 1]) {
-        return false;
-    }
-    bytes.iter().all(|byte| label(*byte) || *byte == b'-')
-}
-
 pub(crate) fn valid_slug(slug: &str) -> bool {
-    valid_token(slug)
+    valid_lease_owner(slug)
 }
 
 pub(crate) fn valid_lease_owner(value: &str) -> bool {
@@ -145,7 +131,13 @@ mod tests {
     #[test]
     fn windows_onboarding_identity_is_strict() {
         assert!(valid_slug("mcp-dev"));
-        assert!(!valid_slug("mcp_dev"));
+        assert!(valid_slug("mcp_dev"));
+        assert!(valid_slug("Arsha.User_2"));
+        assert!(!valid_slug(""));
+        assert!(!valid_slug("_arsha"));
+        assert!(!valid_slug("arsha_"));
+        assert!(!valid_slug("arsha user"));
+        assert!(!valid_slug(&"a".repeat(65)));
         assert_eq!(
             exact_https_origin("https://mcp.example.test").unwrap(),
             "https://mcp.example.test"

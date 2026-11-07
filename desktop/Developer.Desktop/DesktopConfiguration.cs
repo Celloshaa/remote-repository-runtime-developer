@@ -17,7 +17,7 @@ public sealed record DesktopConfiguration(
     string WebViewBootstrapperExecutable)
 {
     private const string BootstrapRegistryRoot = @"Software\OpenAI\Developer\Installations";
-    private static readonly Regex SlugPattern = new("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", RegexOptions.CultureInvariant);
+    private static readonly Regex SlugPattern = new("^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", RegexOptions.CultureInvariant);
 
     public Uri LocalRunnerOrigin => new($"http://{Listen}/", UriKind.Absolute);
 

@@ -5,10 +5,11 @@ use serde::Deserialize;
 
 use crate::contract::{
     LiteralTrue, ManageProjectsInput, ManageProjectsInputCloneRepository,
-    ManageProjectsInputFetchRepository, ManageProjectsInputInitializeRepository,
-    ManageProjectsInputInspectRepository, ManageProjectsInputInspectRepositoryAction,
-    ManageProjectsInputListRemoteRepositories, ManageProjectsInputPullRepository,
-    ManageProjectsOutput, ManageProjectsOutputMutation, ManageProjectsOutputMutationKind,
+    ManageProjectsInputCreate, ManageProjectsInputFetchRepository,
+    ManageProjectsInputInitializeRepository, ManageProjectsInputInspectRepository,
+    ManageProjectsInputInspectRepositoryAction, ManageProjectsInputListRemoteRepositories,
+    ManageProjectsInputPullRepository, ManageProjectsInputPushRepository, ManageProjectsOutput,
+    ManageProjectsOutputMutation, ManageProjectsOutputMutationKind,
     ManageProjectsOutputProjectList, ManageProjectsOutputProjectListBrowser,
     ManageProjectsOutputProjectListKind, ManageProjectsOutputProjectListProjectsItem,
     ManageProjectsOutputRemoteRepositoryList, ManageProjectsOutputRemoteRepositoryListKind,
@@ -367,8 +368,8 @@ fn sync_disposition(
             "Clean branch is behind origin; target may use fast-forward-only pull.",
         ),
         (Some(_), Some(0)) => (
-            "blocked",
-            "Branch is ahead of origin; publish or otherwise resolve it explicitly before handoff.",
+            "ready",
+            "Clean branch is committed ahead of origin and eligible for safe non-force publication.",
         ),
         (Some(_), Some(_)) => (
             "blocked",
@@ -693,6 +694,40 @@ fn require_model_visible(config_dir: &Path, project: &str) -> Result<(), Project
     }
 }
 
+pub(crate) fn register_ready_repository(
+    config_dir: &Path,
+    input: ManageProjectsInputCreate,
+    repository: &Path,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    if leases.holds_repository(repository) {
+        return Err(ProjectFailure::ProjectInUse);
+    }
+    let mut config = RuntimeConfig::load_or_default(config_dir)?;
+    if config.projects.contains_key(&input.project) {
+        return Err(invalid(format!(
+            "project {:?} already exists",
+            input.project
+        )));
+    }
+    ensure_unique_registration(&config, &input.project, repository)?;
+    let default_skills = config.default_skills.clone();
+    config.projects.insert(
+        input.project,
+        ProjectConfig {
+            disabled_skills: Vec::new(),
+            repository: repository.to_string_lossy().into_owned(),
+            workspace_id: None,
+            visible: true,
+            instructions: String::new(),
+            skills: default_skills,
+            execution_target: None,
+        },
+    );
+    config.save(config_dir)?;
+    Ok(mutation())
+}
+
 pub fn manage(
     config_dir: &Path,
     input: ManageProjectsInput,
@@ -721,32 +756,7 @@ pub fn manage(
         }
         ManageProjectsInput::Create(input) => {
             let repository = one_repository(config_dir, &input.working_dirs)?;
-            if leases.holds_repository(&repository) {
-                return Err(ProjectFailure::ProjectInUse);
-            }
-            let mut config = RuntimeConfig::load_or_default(config_dir)?;
-            if config.projects.contains_key(&input.project) {
-                return Err(invalid(format!(
-                    "project {:?} already exists",
-                    input.project
-                )));
-            }
-            ensure_unique_registration(&config, &input.project, &repository)?;
-            let default_skills = config.default_skills.clone();
-            config.projects.insert(
-                input.project,
-                ProjectConfig {
-                    disabled_skills: Vec::new(),
-                    repository: repository.to_string_lossy().into_owned(),
-                    workspace_id: None,
-                    visible: true,
-                    instructions: String::new(),
-                    skills: default_skills,
-                    execution_target: None,
-                },
-            );
-            config.save(config_dir)?;
-            Ok(mutation())
+            register_ready_repository(config_dir, input, &repository, leases)
         }
         ManageProjectsInput::InspectRepository(input) => inspect_repository(config_dir, input),
         ManageProjectsInput::RepositorySyncStatus(input) => {
@@ -795,7 +805,8 @@ pub fn manage(
         ManageProjectsInput::ListRemoteRepositories(_)
         | ManageProjectsInput::CloneRepository(_)
         | ManageProjectsInput::FetchRepository(_)
-        | ManageProjectsInput::PullRepository(_) => Err(invalid(
+        | ManageProjectsInput::PullRepository(_)
+        | ManageProjectsInput::PushRepository(_) => Err(invalid(
             "repository operation requires the asynchronous project dispatcher",
         )),
         ManageProjectsInput::Delete(input) => {
@@ -979,6 +990,18 @@ struct GitHubRepositoryRecord {
     updated_at: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct GitHubUserRecord {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubCreatedRepository {
+    full_name: String,
+    clone_url: String,
+    private: bool,
+}
+
 pub async fn list_remote_repositories(
     config_dir: &Path,
     input: ManageProjectsInputListRemoteRepositories,
@@ -1141,11 +1164,489 @@ fn product_git_output(
         .map_err(|error| ProjectFailure::Internal(error.into()))
 }
 
+fn product_git_output_optional(
+    config_dir: &Path,
+    repository: &Path,
+    args: &[&str],
+) -> Result<Option<String>, ProjectFailure> {
+    let output = product_git_command(config_dir, repository)?
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| ProjectFailure::Internal(error.into()))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    String::from_utf8(output.stdout)
+        .map(|text| Some(text.trim().to_string()))
+        .map_err(|error| ProjectFailure::Internal(error.into()))
+}
+
+fn product_git_succeeds(
+    config_dir: &Path,
+    repository: &Path,
+    args: &[&str],
+) -> Result<bool, ProjectFailure> {
+    Ok(product_git_command(config_dir, repository)?
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| ProjectFailure::Internal(error.into()))?
+        .success())
+}
+
+fn sensitive_publish_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    let name = normalized.rsplit('/').next().unwrap_or(&normalized);
+    name == ".env"
+        || name.starts_with(".env.")
+        || matches!(
+            name,
+            "id_rsa"
+                | "id_ed25519"
+                | "credentials.json"
+                | "service-account.json"
+                | "service_account.json"
+        )
+        || [".pem", ".key", ".p12", ".pfx", ".kdbx"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+        || normalized.ends_with("/.aws/credentials")
+        || normalized.ends_with("/.config/gcloud/application_default_credentials.json")
+}
+
+fn verify_publish_safety(config_dir: &Path, repository: &Path) -> Result<(), ProjectFailure> {
+    let current = product_git_output(
+        config_dir,
+        repository,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+        "publish candidate inventory",
+    )?;
+    let historical = product_git_output_optional(
+        config_dir,
+        repository,
+        &["log", "--all", "--format=", "--name-only"],
+    )?
+    .unwrap_or_default();
+    let candidates = current
+        .split('\0')
+        .chain(historical.lines())
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
+    for path in &candidates {
+        if sensitive_publish_path(path) {
+            return Err(invalid(format!(
+                "publication blocked because sensitive path {path:?} would be included or exists in Git history"
+            )));
+        }
+    }
+    for path in &candidates {
+        let candidate = repository.join(path);
+        let Ok(metadata) = std::fs::metadata(&candidate) else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&candidate) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if text.contains("-----BEGIN PRIVATE KEY-----")
+            || text.contains("-----BEGIN RSA PRIVATE KEY-----")
+            || text.contains("-----BEGIN OPENSSH PRIVATE KEY-----")
+        {
+            return Err(invalid(format!(
+                "publication blocked because private-key material was detected in {path:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn available_private_github_remote(
+    config_dir: &Path,
+    repository_name: &str,
+) -> Result<(String, String, String), ProjectFailure> {
+    let token = crate::vault::read(config_dir, GITHUB_CREDENTIAL_ID)
+        .map_err(|_| invalid("GitHub credential is not configured in the local Runner Vault"))?;
+    let client = crate::network::client_builder(config_dir)?
+        .build()
+        .map_err(anyhow::Error::from)?;
+    let user_response = client
+        .get("https://api.github.com/user")
+        .header(reqwest::header::USER_AGENT, "Developer")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .map_err(anyhow::Error::from)?;
+    if !user_response.status().is_success() {
+        return Err(invalid(format!(
+            "GitHub identity request failed (HTTP {})",
+            user_response.status().as_u16()
+        )));
+    }
+    let user = user_response
+        .json::<GitHubUserRecord>()
+        .await
+        .map_err(anyhow::Error::from)?;
+    let full_name = format!("{}/{}", user.login, repository_name);
+    let expected_remote = canonical_github_remote(&full_name)?;
+    let collision = client
+        .get(format!("https://api.github.com/repos/{full_name}"))
+        .header(reqwest::header::USER_AGENT, "Developer")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .map_err(anyhow::Error::from)?;
+    if collision.status().is_success() {
+        return Err(invalid(format!(
+            "GitHub repository {full_name} already exists; automatic publication refuses ambiguous collisions"
+        )));
+    }
+    if collision.status() != reqwest::StatusCode::NOT_FOUND {
+        return Err(invalid(format!(
+            "GitHub repository collision check failed (HTTP {})",
+            collision.status().as_u16()
+        )));
+    }
+    Ok((user.login, full_name, expected_remote))
+}
+
+async fn create_private_github_remote(
+    config_dir: &Path,
+    repository_name: &str,
+    expected_full_name: &str,
+    expected_remote: &str,
+) -> Result<String, ProjectFailure> {
+    let token = crate::vault::read(config_dir, GITHUB_CREDENTIAL_ID)
+        .map_err(|_| invalid("GitHub credential is not configured in the local Runner Vault"))?;
+    let response = crate::network::client_builder(config_dir)?
+        .build()
+        .map_err(anyhow::Error::from)?
+        .post("https://api.github.com/user/repos")
+        .header(reqwest::header::USER_AGENT, "Developer")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .bearer_auth(token.trim())
+        .json(&serde_json::json!({
+            "name": repository_name,
+            "private": true,
+            "auto_init": false
+        }))
+        .send()
+        .await
+        .map_err(anyhow::Error::from)?;
+    if !response.status().is_success() {
+        return Err(invalid(format!(
+            "GitHub private repository creation failed (HTTP {})",
+            response.status().as_u16()
+        )));
+    }
+    let created = response
+        .json::<GitHubCreatedRepository>()
+        .await
+        .map_err(anyhow::Error::from)?;
+    if !created.private
+        || created.full_name != expected_full_name
+        || !remote_matches(&created.clone_url, expected_remote)
+    {
+        return Err(invalid(
+            "GitHub created repository identity did not match the requested private repository",
+        ));
+    }
+    Ok(created.clone_url)
+}
+
+fn current_branch(config_dir: &Path, repository: &Path) -> Result<String, ProjectFailure> {
+    product_git_output_optional(
+        config_dir,
+        repository,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )?
+    .filter(|branch| !branch.is_empty())
+    .ok_or_else(|| invalid("repository is detached or has no current branch"))
+}
+
+fn ahead_behind(config_dir: &Path, repository: &Path) -> Result<(u64, u64), ProjectFailure> {
+    let counts = product_git_output(
+        config_dir,
+        repository,
+        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+        "ahead/behind inspection",
+    )?;
+    let mut parts = counts.split_whitespace();
+    let ahead = parts
+        .next()
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| invalid("Git ahead/behind output is invalid"))?;
+    let behind = parts
+        .next()
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| invalid("Git ahead/behind output is invalid"))?;
+    if parts.next().is_some() {
+        return Err(invalid("Git ahead/behind output is invalid"));
+    }
+    Ok((ahead, behind))
+}
+
+pub async fn create_ready_repository(
+    config_dir: &Path,
+    input: ManageProjectsInputCreate,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    if input.working_dirs.len() != 1 {
+        return Err(invalid("a Developer project owns exactly one repository"));
+    }
+    let repository = canonical_existing_dir(&input.working_dirs[0])?;
+    if leases.holds_repository(&repository) {
+        return Err(ProjectFailure::ProjectInUse);
+    }
+    {
+        let config = RuntimeConfig::load_or_default(config_dir)?;
+        if config.projects.contains_key(&input.project) {
+            return Err(invalid(format!(
+                "project {:?} already exists",
+                input.project
+            )));
+        }
+        ensure_unique_registration(&config, &input.project, &repository)?;
+    }
+
+    let discovered_root =
+        product_git_output_optional(config_dir, &repository, &["rev-parse", "--show-toplevel"])?;
+    let mut initialized_now = false;
+    let mut planned_remote: Option<(String, String, String, String)> = None;
+    if let Some(root) = discovered_root {
+        let canonical_root = canonical_existing_dir(&root)
+            .map_err(|_| invalid("Git worktree root is unavailable"))?;
+        if canonical_root != repository {
+            return Err(invalid("repository must be the exact Git worktree root"));
+        }
+    } else {
+        if repository.join(".git").exists() {
+            return Err(invalid(
+                "selected folder contains Git metadata but is not a valid Git worktree",
+            ));
+        }
+        if !github_credential_configured(config_dir) {
+            return Err(invalid(
+                "GitHub credential is not configured in the local Runner Vault",
+            ));
+        }
+        let repository_name = local_project_base(&repository);
+        let (login, full_name, expected_remote) =
+            available_private_github_remote(config_dir, &repository_name).await?;
+        planned_remote = Some((repository_name, login, full_name, expected_remote));
+        product_git_run(
+            config_dir,
+            &repository,
+            &["init", "--quiet", "--initial-branch=main"],
+            "automatic Git initialization",
+        )?;
+        initialized_now = true;
+    }
+
+    let origin = product_git_output_optional(
+        config_dir,
+        &repository,
+        &["config", "--get", "remote.origin.url"],
+    )?
+    .filter(|value| !value.is_empty());
+
+    if let Some(origin) = origin {
+        if github_repository_from_remote(&origin).is_none() {
+            return Err(invalid(
+                "repository origin must be a canonical GitHub HTTPS remote for automatic lifecycle",
+            ));
+        }
+        if !github_credential_configured(config_dir) {
+            return Err(invalid(
+                "GitHub credential is not configured in the local Runner Vault",
+            ));
+        }
+        if !product_git_succeeds(config_dir, &repository, &["rev-parse", "--verify", "HEAD"])? {
+            return Err(invalid(
+                "existing Git repository has no commit; Developer will not auto-commit arbitrary existing work",
+            ));
+        }
+        let branch = current_branch(config_dir, &repository)?;
+        product_git_run(
+            config_dir,
+            &repository,
+            &["fetch", "--prune", "origin"],
+            "automatic authenticated fetch",
+        )?;
+        let mut upstream = product_git_output_optional(
+            config_dir,
+            &repository,
+            &["rev-parse", "--symbolic-full-name", "@{upstream}"],
+        )?;
+        if let Some(value) = upstream.as_deref()
+            && !value.starts_with("refs/remotes/origin/")
+        {
+            return Err(invalid(
+                "current branch upstream is not the canonical origin remote",
+            ));
+        }
+        if upstream.is_none() {
+            let remote_ref = format!("refs/remotes/origin/{branch}");
+            let upstream_name = format!("origin/{branch}");
+            if product_git_succeeds(
+                config_dir,
+                &repository,
+                &["show-ref", "--verify", "--quiet", &remote_ref],
+            )? {
+                product_git_run(
+                    config_dir,
+                    &repository,
+                    &["branch", "--set-upstream-to", &upstream_name, &branch],
+                    "automatic upstream configuration",
+                )?;
+            } else {
+                let refspec = format!("HEAD:{branch}");
+                product_git_run(
+                    config_dir,
+                    &repository,
+                    &["push", "--set-upstream", "origin", &refspec],
+                    "automatic safe initial branch push",
+                )?;
+            }
+            upstream = product_git_output_optional(
+                config_dir,
+                &repository,
+                &["rev-parse", "--symbolic-full-name", "@{upstream}"],
+            )?;
+        }
+        if upstream.is_none() {
+            return Err(invalid("repository upstream could not be established"));
+        }
+
+        let (ahead, behind) = ahead_behind(config_dir, &repository)?;
+        if ahead > 0 && behind > 0 {
+            return Err(invalid(
+                "repository has diverged from origin; automatic lifecycle refuses history rewriting",
+            ));
+        }
+        let dirty = !product_git_output(
+            config_dir,
+            &repository,
+            &["status", "--porcelain=v1", "--untracked-files=normal"],
+            "automatic worktree safety inspection",
+        )?
+        .is_empty();
+        if behind > 0 {
+            if dirty {
+                return Err(invalid(
+                    "repository is behind origin and has local changes; automatic lifecycle will not modify the worktree",
+                ));
+            }
+            product_git_run(
+                config_dir,
+                &repository,
+                &["pull", "--ff-only", "--no-rebase"],
+                "automatic fast-forward synchronization",
+            )?;
+        } else if ahead > 0 {
+            product_git_run(
+                config_dir,
+                &repository,
+                &["push", "origin", "HEAD"],
+                "automatic safe committed-ahead push",
+            )?;
+        }
+    } else {
+        if !github_credential_configured(config_dir) {
+            return Err(invalid(
+                "GitHub credential is not configured in the local Runner Vault",
+            ));
+        }
+        let repository_name = local_project_base(&repository);
+        let (repository_name, login, full_name, expected_remote) = match planned_remote {
+            Some(planned) => planned,
+            None => {
+                let (login, full_name, expected_remote) =
+                    available_private_github_remote(config_dir, &repository_name).await?;
+                (repository_name, login, full_name, expected_remote)
+            }
+        };
+        verify_publish_safety(config_dir, &repository)?;
+        if initialized_now {
+            product_git_run(
+                config_dir,
+                &repository,
+                &["add", "-A"],
+                "automatic initial staging",
+            )?;
+            let user_name = format!("user.name={login}");
+            let user_email = format!("user.email={login}@users.noreply.github.com");
+            product_git_run(
+                config_dir,
+                &repository,
+                &[
+                    "-c",
+                    &user_name,
+                    "-c",
+                    &user_email,
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "Initial commit",
+                ],
+                "automatic initial commit",
+            )?;
+        } else if !product_git_succeeds(
+            config_dir,
+            &repository,
+            &["rev-parse", "--verify", "HEAD"],
+        )? {
+            return Err(invalid(
+                "existing Git repository has no commit; Developer will not auto-commit arbitrary existing work",
+            ));
+        }
+        let branch = current_branch(config_dir, &repository)?;
+        let remote = create_private_github_remote(
+            config_dir,
+            &repository_name,
+            &full_name,
+            &expected_remote,
+        )
+        .await?;
+        product_git_run(
+            config_dir,
+            &repository,
+            &["remote", "add", "origin", &remote],
+            "automatic canonical origin configuration",
+        )?;
+        let refspec = format!("HEAD:{branch}");
+        product_git_run(
+            config_dir,
+            &repository,
+            &["push", "--set-upstream", "origin", &refspec],
+            "automatic private GitHub publication",
+        )?;
+    }
+
+    register_ready_repository(config_dir, input, &repository, leases)
+}
+
 fn github_repository_from_remote(remote: &str) -> Option<String> {
     let trimmed = remote.trim().trim_end_matches(".git");
-    let path = trimmed
-        .strip_prefix("https://github.com/")
-        .or_else(|| trimmed.strip_prefix("http://github.com/"))?;
+    let path = trimmed.strip_prefix("https://github.com/")?;
     canonical_github_remote(path).ok()?;
     Some(path.to_string())
 }
@@ -1490,6 +1991,108 @@ pub fn pull_repository(
     )
 }
 
+pub fn push_repository(
+    config_dir: &Path,
+    input: ManageProjectsInputPushRepository,
+    leases: &LeaseMap,
+) -> Result<ManageProjectsOutput, ProjectFailure> {
+    let repository = project_repository_for_git(config_dir, &input.project)?;
+    let remote = product_git_output(
+        config_dir,
+        &repository,
+        &["config", "--get", "remote.origin.url"],
+        "safe publication origin inspection",
+    )?;
+    if github_repository_from_remote(&remote).is_none() {
+        return Err(invalid(
+            "safe publication requires a canonical GitHub HTTPS origin",
+        ));
+    }
+    let branch = current_branch(config_dir, &repository)?;
+    let upstream = product_git_output_optional(
+        config_dir,
+        &repository,
+        &["rev-parse", "--symbolic-full-name", "@{upstream}"],
+    )?
+    .filter(|value| value.starts_with("refs/remotes/origin/"))
+    .ok_or_else(|| invalid("safe publication requires an origin upstream"))?;
+    let expected_upstream = format!("refs/remotes/origin/{branch}");
+    if upstream != expected_upstream {
+        return Err(invalid(
+            "safe publication requires the current branch to track the matching origin branch",
+        ));
+    }
+    let dirty = !product_git_output(
+        config_dir,
+        &repository,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+        ],
+        "safe publication worktree inspection",
+    )?
+    .is_empty();
+    if dirty {
+        return Err(invalid(
+            "safe publication requires a clean worktree and never auto-commits local changes",
+        ));
+    }
+    let lease = leases.get_by_repository(&repository);
+    let active = crate::host_job::has_running(config_dir, &repository)?
+        || lease.as_ref().is_some_and(|lease| {
+            let sessions = lease
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            lease.execution.has_incompatible_operations()
+                || sessions.len() > 1
+                || sessions.values().any(|session| session.is_running())
+        });
+    if active {
+        return Err(invalid(
+            "safe publication requires all managed executions, foreground operations, and competing sessions to finish",
+        ));
+    }
+
+    product_git_run(
+        config_dir,
+        &repository,
+        &["fetch", "--prune", "origin"],
+        "safe publication authenticated fetch",
+    )?;
+    let (ahead, behind) = ahead_behind(config_dir, &repository)?;
+    if behind > 0 {
+        return Err(invalid(if ahead > 0 {
+            "safe publication refuses a diverged branch"
+        } else {
+            "safe publication refuses a branch behind origin"
+        }));
+    }
+    if ahead > 0 {
+        product_git_run(
+            config_dir,
+            &repository,
+            &["push", "origin", "HEAD"],
+            "safe committed-ahead publication",
+        )?;
+        let (after_ahead, after_behind) = ahead_behind(config_dir, &repository)?;
+        if after_ahead != 0 || after_behind != 0 {
+            return Err(invalid(
+                "safe publication completed without reaching synchronized upstream state",
+            ));
+        }
+    }
+    repository_operation_output(
+        config_dir,
+        ManageProjectsOutputRepositoryOperationOperation::Push,
+        input.project,
+        repository,
+        ahead == 0,
+    )
+}
+
 fn exact_sha(sha: &str) -> bool {
     sha.len() == 40
         && sha
@@ -1773,12 +2376,15 @@ mod tests {
             sync_disposition(true, true, true, false, Some(0), Some(2), false).0,
             "behind"
         );
+        assert_eq!(
+            sync_disposition(true, true, true, false, Some(2), Some(0), false).0,
+            "ready"
+        );
         for (canonical, branch, upstream, dirty, ahead, behind, active) in [
             (false, true, true, false, Some(0), Some(0), false),
             (true, false, true, false, Some(0), Some(0), false),
             (true, true, false, false, Some(0), Some(0), false),
             (true, true, true, true, Some(0), Some(0), false),
-            (true, true, true, false, Some(1), Some(0), false),
             (true, true, true, false, Some(1), Some(1), false),
             (true, true, true, false, None, None, false),
             (true, true, true, false, Some(0), Some(0), true),
@@ -1880,6 +2486,135 @@ mod tests {
                 .is_empty()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn safe_create_requires_github_before_initializing_non_git_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-safe-create-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let repository = root.join("new-repository");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+
+        let input: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action":"create",
+            "project":"new-repository",
+            "working_dirs":[repository]
+        }))
+        .unwrap();
+        let ManageProjectsInput::Create(input) = input else {
+            panic!("expected create input");
+        };
+        let failure = create_ready_repository(&config_dir, input, &LeaseMap::default())
+            .await
+            .unwrap_err();
+        match failure {
+            ProjectFailure::InvalidConfig(message) => {
+                assert!(message.contains("GitHub credential is not configured"));
+            }
+            other => panic!("unexpected failure: {other:?}"),
+        }
+        assert!(
+            !repository.join(".git").exists(),
+            "missing credentials must fail before Git initialization"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn safe_push_blocks_dirty_worktree_before_network_publication() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-safe-push-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let repository = root.join("repo");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+        git_run(
+            &repository,
+            &["init", "--quiet", "--initial-branch=main"],
+            "test repository setup",
+        )
+        .unwrap();
+        git_run(
+            &repository,
+            &["config", "user.name", "Developer Test"],
+            "test git identity",
+        )
+        .unwrap();
+        git_run(
+            &repository,
+            &["config", "user.email", "developer-test@example.invalid"],
+            "test git identity",
+        )
+        .unwrap();
+        std::fs::write(repository.join("tracked.txt"), "initial").unwrap();
+        git_run(&repository, &["add", "tracked.txt"], "test staging").unwrap();
+        git_run(
+            &repository,
+            &["commit", "--quiet", "-m", "initial"],
+            "test commit",
+        )
+        .unwrap();
+        git_run(
+            &repository,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/repo.git",
+            ],
+            "test origin",
+        )
+        .unwrap();
+        let head = git_output(&repository, &["rev-parse", "HEAD"], "test HEAD").unwrap();
+        git_run(
+            &repository,
+            &["update-ref", "refs/remotes/origin/main", &head],
+            "test remote ref",
+        )
+        .unwrap();
+        git_run(
+            &repository,
+            &["branch", "--set-upstream-to", "origin/main", "main"],
+            "test upstream",
+        )
+        .unwrap();
+        let canonical = std::fs::canonicalize(&repository).unwrap();
+        ensure_materialized_project(&config_dir, "repo", &canonical, &LeaseMap::default()).unwrap();
+        std::fs::write(repository.join("tracked.txt"), "dirty").unwrap();
+
+        let input: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action":"push_repository",
+            "project":"repo"
+        }))
+        .unwrap();
+        let ManageProjectsInput::PushRepository(input) = input else {
+            panic!("expected push input");
+        };
+        let failure = push_repository(&config_dir, input, &LeaseMap::default()).unwrap_err();
+        match failure {
+            ProjectFailure::InvalidConfig(message) => {
+                assert!(message.contains("clean worktree"));
+            }
+            other => panic!("unexpected failure: {other:?}"),
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    fn publication_safety_recognizes_sensitive_paths_and_https_github_only() {
+        assert!(sensitive_publish_path(".env"));
+        assert!(sensitive_publish_path("secrets/id_ed25519"));
+        assert!(sensitive_publish_path("certs/client.p12"));
+        assert!(!sensitive_publish_path("src/environment.rs"));
+        assert_eq!(
+            github_repository_from_remote("https://github.com/example/repo.git").as_deref(),
+            Some("example/repo")
+        );
+        assert!(github_repository_from_remote("http://github.com/example/repo.git").is_none());
     }
 
     #[test]

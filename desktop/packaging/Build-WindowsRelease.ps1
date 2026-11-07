@@ -938,7 +938,7 @@ foreach($row in $rows){
   if($Channel -eq "V8"){
     $v7Channel=Get-Content -Raw (Join-Path $Root "desktop/packaging/channel.v7.json")|ConvertFrom-Json
     $v8Channel=Get-Content -Raw (Join-Path $Root "desktop/packaging/channel.v8.json")|ConvertFrom-Json
-    foreach($field in @("state_root","slug","preferred_port")){
+    foreach($field in @("state_root","preferred_port")){
       if([string]$v8Channel.$field -eq [string]$v7Channel.$field){
         throw "D8 release identity collides with V7 on $field"
       }

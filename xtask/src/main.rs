@@ -116,6 +116,23 @@ fn update_json_version(path: &Path, version: &Version) -> Result<()> {
     Ok(())
 }
 
+fn replace_exact_version_strings(value: &mut Value, old: &str, new: &str) {
+    match value {
+        Value::String(text) => {
+            if text == old {
+                *text = new.to_string();
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| replace_exact_version_strings(item, old, new)),
+        Value::Object(map) => map
+            .values_mut()
+            .for_each(|item| replace_exact_version_strings(item, old, new)),
+        _ => {}
+    }
+}
+
 fn version_command(args: &[String]) -> Result<()> {
     if args.len() != 1 {
         bail!("usage: cargo xtask version <X.Y.Z>");
@@ -149,23 +166,7 @@ fn version_command(args: &[String]) -> Result<()> {
     contract["constants"]["serverVersion"] = Value::String(next.to_string());
     let old = current.to_string();
     let new = next.to_string();
-    fn replace_strings(value: &mut Value, old: &str, new: &str) {
-        match value {
-            Value::String(text) => {
-                if text.contains(old) {
-                    *text = text.replace(old, new);
-                }
-            }
-            Value::Array(items) => items
-                .iter_mut()
-                .for_each(|item| replace_strings(item, old, new)),
-            Value::Object(map) => map
-                .values_mut()
-                .for_each(|item| replace_strings(item, old, new)),
-            _ => {}
-        }
-    }
-    replace_strings(&mut contract, &old, &new);
+    replace_exact_version_strings(&mut contract, &old, &new);
     fs::write(
         &contract_path,
         format!("{}\n", serde_json::to_string_pretty(&contract)?),
@@ -244,4 +245,22 @@ fn edge_build(args: &[String]) -> Result<()> {
 
 fn test() -> Result<()> {
     check()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_rewrite_changes_only_exact_version_values() {
+        let mut value = serde_json::json!({
+            "version": "7.0.0",
+            "loopback": "127.0.0.1",
+            "sentence": "release 7.0.0 is historical"
+        });
+        replace_exact_version_strings(&mut value, "7.0.0", "8.0.0");
+        assert_eq!(value["version"], "8.0.0");
+        assert_eq!(value["loopback"], "127.0.0.1");
+        assert_eq!(value["sentence"], "release 7.0.0 is historical");
+    }
 }

@@ -317,6 +317,21 @@ async fn route(
         return owner_projects_route(&runner, request).await;
     }
 
+    if path == format!("{mcp_path}/runs") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_runs_route(&runner, request).await;
+    }
+
     if path == format!("{mcp_path}/execution") {
         if method != Method::GET && method != Method::PUT && method != Method::POST {
             return not_allowed("GET, PUT, POST");
@@ -1137,6 +1152,115 @@ async fn owner_network_test_route(runner: &Runner) -> Response<HttpBody> {
     )
 }
 
+async fn owner_runs_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+    let query = request.uri().query().unwrap_or_default();
+    let url = match reqwest::Url::parse(&format!("http://runs.invalid/?{query}")) {
+        Ok(url) => url,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Invalid Runs query"}),
+            );
+        }
+    };
+    let project = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "project").then(|| value.into_owned()));
+    let Some(project) = project.filter(|value| !value.trim().is_empty()) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"Runs requires a registered project"}),
+        );
+    };
+    let resolved = match crate::core::resolve_repository(&runner.config_dir, &project) {
+        Ok(resolved) => resolved,
+        Err(_) => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                &json!({"error":"Registered project is unavailable"}),
+            );
+        }
+    };
+    let value = |name: &str| {
+        url.query_pairs()
+            .find_map(|(key, value)| (key == name).then(|| value.into_owned()))
+    };
+
+    if let Some(job_id) = value("job").filter(|value| !value.is_empty()) {
+        let offset = value("offset")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let max_bytes = value("max_bytes")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(16_384);
+        if max_bytes == 0 || max_bytes > 65_536 {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Runs output max_bytes must be between 1 and 65536"}),
+            );
+        }
+        return match crate::host_job::read_log_with_limit(
+            &runner.config_dir,
+            &resolved.canonical_repository,
+            &job_id,
+            offset,
+            max_bytes,
+        ) {
+            Ok(Some(chunk)) => json_response(
+                StatusCode::OK,
+                &json!({
+                    "state":"output",
+                    "job_id":chunk.job_id,
+                    "offset":chunk.offset,
+                    "next_offset":chunk.next_offset,
+                    "output":chunk.data,
+                    "done":chunk.at_end
+                }),
+            ),
+            Ok(None) => json_response(StatusCode::NOT_FOUND, &json!({"error":"Run not found"})),
+            Err(error) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error":error.to_string()}),
+            ),
+        };
+    }
+
+    let offset = value("offset")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let limit = value("limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(10);
+    if limit == 0 || limit > 50 {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"Runs limit must be between 1 and 50"}),
+        );
+    }
+    match crate::host_job::statuses(&runner.config_dir, &resolved.canonical_repository) {
+        Ok(statuses) => {
+            let mut jobs = statuses
+                .into_iter()
+                .filter_map(|status| match status {
+                    crate::host_job::Status::Running { job }
+                    | crate::host_job::Status::Complete { job, .. } => Some(job),
+                    crate::host_job::Status::Idle => None,
+                })
+                .collect::<Vec<_>>();
+            jobs.reverse();
+            let jobs = jobs
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .collect::<Vec<_>>();
+            json_response(StatusCode::OK, &json!({"state":"jobs","jobs":jobs}))
+        }
+        Err(error) => json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error":error.to_string()}),
+        ),
+    }
+}
 async fn owner_execution_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
     if request.method() == Method::GET {
         return match crate::execution_environment::snapshot(&runner.config_dir, &runner.leases)
@@ -1321,6 +1445,8 @@ fn owner_repository_action_supported(input: &ManageProjectsInput) -> bool {
             | ManageProjectsInput::CloneRepository(_)
             | ManageProjectsInput::FetchRepository(_)
             | ManageProjectsInput::PullRepository(_)
+            | ManageProjectsInput::PushRepository(_)
+            | ManageProjectsInput::Create(_)
     )
 }
 
@@ -2344,7 +2470,8 @@ mod tests {
             "working_dirs": [r"C:\Canonical\Repo"]
         }))
         .unwrap();
-        assert!(!owner_repository_action_supported(&create));
+        assert!(owner_repository_action_supported(&create));
+        assert!(!owner_repository_action_read_only(&create));
     }
 
     #[tokio::test]

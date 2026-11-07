@@ -30,6 +30,8 @@ import { readOwnerProjects, writeProjectVisibility, type OwnerActiveSession } fr
 import { deleteOwnerLearning, readOwnerLearnings, writeOwnerLearning } from '../api/learnings';
 import {
   readExecutionEnvironment,
+  readRunOutput,
+  readRuns,
   runWslProviderAction,
   writeExecutionEnvironment,
   type ExecutionEnvironmentSnapshot,
@@ -40,7 +42,6 @@ import {
 import type {
   GetLogsOutput,
   JsonObject,
-  ManageExecutionOutput,
   ManageExecutionOutputJobsJobsItem,
   ManageProjectsInput,
   ManageProjectsOutput,
@@ -248,7 +249,7 @@ export function createAppStore() {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
       void loadPlan(workspaceProject()?.name, params.get('plan') ?? 'current', true, params.get('task') ?? undefined);
     }
-    if (view === 'executions' && workspaceLease()) void loadExecutions();
+    if (view === 'executions' && workspaceProject()) void loadExecutions();
     if (view === 'learnings') void loadLearnings();
     if (view === 'capabilities' || view === 'activity') void loadCapabilities();
     if (view === 'home') {
@@ -396,23 +397,6 @@ export function createAppStore() {
     return false;
   }
 
-  async function invoke<T>(
-    tool: string,
-    arguments_: JsonObject,
-    apply: (structured: T | undefined, content: ContentBlock[]) => void,
-  ): Promise<boolean> {
-    const lease = workspaceLease()?.lease;
-    if (!lease) {
-      setState({ error: 'Open a workspace first.' });
-      return false;
-    }
-    return request<T>(
-      'invoke',
-      toArgs({ lease, tool, arguments: arguments_ }),
-      lease,
-      apply,
-    );
-  }
 
   async function loadRunners(): Promise<boolean> {
     setState({ busy: true, error: null });
@@ -677,6 +661,7 @@ export function createAppStore() {
       fetchRepository: async (runner, project) => { await handoffTool(runner, 'manage_projects', { action: 'fetch_repository', project }); },
       clone: (runner, github_repository) => handoffTool<{ project: string }>(runner, 'manage_projects', { action: 'clone_repository', github_repository }),
       pull: async (runner, project) => { await handoffTool(runner, 'manage_projects', { action: 'pull_repository', project }); },
+      pushRepository: async (runner, project) => { await handoffTool(runner, 'manage_projects', { action: 'push_repository', project }); },
       closeSource: async () => {
         await handoffTool(source, 'close_repository', { lease: session.lease }, session.lease);
         setState({ repository: null, activeRepository: null, workspaceSyncStatus: null });
@@ -1366,34 +1351,44 @@ export function createAppStore() {
     } catch (cause) { setState({ activityError: cause instanceof Error ? cause.message : 'Delete failed.' }); }
   }
 
-  function loadExecutions(): Promise<boolean> {
-    return invoke<ManageExecutionOutput>(
-      'manage_execution',
-      toArgs({ action: 'status' }),
-      (structured) => {
-        if (structured?.state === 'jobs') {
-          setState({ executions: structured.jobs });
-        }
-      },
-    );
+  async function loadExecutions(): Promise<boolean> {
+    const runner = state.selectedRunner;
+    const project = workspaceProject()?.name;
+    if (!runner || !project) return false;
+    setState({ busy: true, error: null });
+    try {
+      const snapshot = await readRuns(runner, project);
+      setState({ executions: snapshot.jobs });
+      return true;
+    } catch (cause) {
+      setState({ error: cause instanceof Error ? cause.message : 'Managed Runs are unavailable.' });
+      return false;
+    } finally {
+      setState({ busy: false });
+    }
   }
 
-  function loadExecutionOutput(jobId: string, offset = 0): Promise<boolean> {
-    return invoke<ManageExecutionOutput>(
-      'manage_execution',
-      toArgs({ action: 'output', job_id: jobId, offset }),
-      (structured) => {
-        if (structured?.state === 'output') {
-          setState({
-            executionOutput: {
-              jobId: structured.job_id,
-              text: structured.output,
-              done: structured.done,
-            },
-          });
-        }
-      },
-    );
+  async function loadExecutionOutput(jobId: string, offset = 0): Promise<boolean> {
+    const runner = state.selectedRunner;
+    const project = workspaceProject()?.name;
+    if (!runner || !project) return false;
+    setState({ busy: true, error: null });
+    try {
+      const output = await readRunOutput(runner, project, jobId, offset);
+      setState({
+        executionOutput: {
+          jobId: output.job_id,
+          text: output.output,
+          done: output.done,
+        },
+      });
+      return true;
+    } catch (cause) {
+      setState({ error: cause instanceof Error ? cause.message : 'Managed Run output is unavailable.' });
+      return false;
+    } finally {
+      setState({ busy: false });
+    }
   }
 
   function getLogs(): Promise<boolean> {

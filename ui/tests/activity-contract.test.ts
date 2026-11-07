@@ -12,21 +12,15 @@ import {
 } from '../src/api/activity';
 import {
   checkpointFreshness,
-  compactRelativeAge,
-  displayPath,
   providerDiagnostics,
+  relativeAge,
 } from '../src/features/activity/model';
 
-test('Activity display helpers normalize only presentation paths and compact age labels', () => {
-  const drive = String.raw`\\?\C:\Developer\Repo`;
-  const unc = String.raw`\\?\UNC\server\share\Repo`;
-  assert.equal(displayPath(drive), String.raw`C:\Developer\Repo`);
-  assert.equal(displayPath(unc), String.raw`\\server\share\Repo`);
-  assert.equal(drive, String.raw`\\?\C:\Developer\Repo`);
-  assert.equal(compactRelativeAge(100_000, 100_500), 'now');
-  assert.equal(compactRelativeAge(100_000, 112_000), '12s ago');
-  assert.equal(compactRelativeAge(100_000, 400_000), '5m ago');
-  assert.equal(compactRelativeAge(100_000, 7_300_000), '2h ago');
+test('Activity relative age labels remain compact and deterministic', () => {
+  assert.equal(relativeAge(100_000, 100_500), '0s ago');
+  assert.equal(relativeAge(100_000, 112_000), '12s ago');
+  assert.equal(relativeAge(100_000, 400_000), '5m ago');
+  assert.equal(relativeAge(100_000, 7_300_000), '2h ago');
 });
 function snapshot(revision = 'rev-1') {
   return {
@@ -82,6 +76,26 @@ test('Activity project/session identity accepts canonical path metadata differen
   assert.equal(value.repository, 'C:\\Canonical\\Alpha');
   assert.equal(value.spans[0].repository, '/mnt/c/Canonical/Alpha');
   assert.equal(value.checkpoints[0].repository, '/different/presentation/path');
+});
+
+test('Activity checkpoints preserve supported semantic kinds and reject unknown kinds', () => {
+  const typed = snapshot();
+  (typed.checkpoints[0] as typeof typed.checkpoints[0] & { kind?: string }).kind = 'verification';
+  const parsed = parseActivitySnapshot(typed, 'Alpha', 'session-1');
+  assert.equal(parsed.checkpoints[0].kind, 'verification');
+
+  const invalid = snapshot();
+  (invalid.checkpoints[0] as typeof invalid.checkpoints[0] & { kind?: string }).kind = 'other';
+  assert.throws(
+    () => parseActivitySnapshot(invalid, 'Alpha', 'session-1'),
+    (error) => error instanceof ActivityRequestError && error.kind === 'data-incompatible',
+  );
+});
+
+test('Activity view renders semantic checkpoint labels from kind', () => {
+  const source = readFileSync('ui/src/features/activity/ActivityView.tsx', 'utf8');
+  assert.match(source, /data-kind=\{item\.kind\}/);
+  assert.match(source, /journalKindLabel\[item\.kind\]/);
 });
 
 test('Activity parser reports schema/project mismatch as data incompatible', () => {
@@ -382,9 +396,9 @@ test('semantic Activity labels are primary while opaque identities remain diagno
   const source = readFileSync('ui/src/features/activity/ActivityView.tsx', 'utf8');
   assert.doesNotMatch(source, />Latest</);
   assert.doesNotMatch(source, />Previous</);
-  assert.match(source, /sessionTitle\(session, props\.project \|\| 'Work session'\)/);
+  assert.match(source, /sessionTitle\(session, props\.project \|\| 'Work Session'\)/);
   const identity = source.indexOf('Technical identity');
-  const selectedHeading = source.indexOf('aria-label="Selected work session"');
+  const selectedHeading = source.indexOf('aria-label="Selected Work Session"');
   assert.ok(selectedHeading >= 0 && identity > selectedHeading);
   assert.match(source.slice(identity), />Session</);
 });

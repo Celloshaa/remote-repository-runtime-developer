@@ -59,6 +59,7 @@ export const OWNER_ROUTE_MANIFEST = {
   '/usage': 'proxied',
   '/onboarding': 'proxied',
   '/projects': 'proxied',
+  '/runs': 'proxied',
   '/execution': 'proxied',
   '/network': 'proxied',
   '/network/test': 'proxied',
@@ -545,6 +546,14 @@ export function routeOwnerComponents(
   slug: string,
 ): Promise<Response> {
   return routeOwnerSimple(request, env, slug, '/components');
+}
+
+export function routeOwnerRuns(
+  request: Request,
+  env: RoutingEnvironment,
+  slug: string,
+): Promise<Response> {
+  return routeOwnerSimple(request, env, slug, `/runs${new URL(request.url).search}`);
 }
 
 export function routeOwnerOnboarding(

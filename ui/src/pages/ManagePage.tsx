@@ -465,20 +465,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                 <Match when={state.view === 'plan'}><PlanPanel store={props.store} /></Match>
                 <Match when={state.view === 'activity'}><ActivityPanel store={props.store} /></Match>
                 <Match when={state.view === 'executions'}>
-                  <Show
-                    when={currentLease()}
-                    fallback={
-                      <section class="rr-empty-state rr-empty-state--compact">
-                        <div>
-                          <h2>No live work session</h2>
-                          <p>Opening Runs did not start execution. Start a work session only when you want repository-scoped tools or commands.</p>
-                        </div>
-                        <Button disabled={state.busy} onClick={() => void props.store.openRepository(state.workspacePath!, 'executions')}>Start work session</Button>
-                      </section>
-                    }
-                  >
-                    <ExecutionsPanel store={props.store} />
-                  </Show>
+                  <ExecutionsPanel store={props.store} />
                 </Match>
                 <Match when={state.view === 'repository-settings'}>
                   <div class="rr-repository-settings">

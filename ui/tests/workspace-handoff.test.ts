@@ -6,30 +6,44 @@ import type { ManageProjectsOutputRepositorySyncStatus as SyncStatus, OpenReposi
 const status = (overrides: Partial<SyncStatus> = {}): SyncStatus => ({kind:'repository_sync_status', state:'ready', reason:'clean',canonical_origin:'https://github.com/example/repo.git',project:'repo',repository:'/repo',branch:'main',upstream:'refs/remotes/origin/main',dirty:false,ahead:0,behind:0,active_operations:false,lease_held:false,...overrides});
 const input = {source:'source', target:'target', project:'repo', cachedIdentity:status(), allowSourceUnverified:false};
 function fixture(source: SyncStatus, target: SyncStatus) {
- const actions: string[]=[];let closed=false;let current=target;
+ const actions: string[]=[];let closed=false;let currentSource=source;let currentTarget=target;
  const ports:HandoffPorts={
-  inspect:async(runner)=>{actions.push(`${runner}:inspect`);return runner==='source'?{...source,lease_held:!closed}:current;},
+  inspect:async(runner)=>{actions.push(`${runner}:inspect`);return runner==='source'?{...currentSource,lease_held:!closed}:currentTarget;},
   fetchRepository:async(runner)=>{actions.push(`${runner}:fetch`);},
-  clone:async(runner)=>{actions.push(`${runner}:clone`);current=status();return {project:'repo'};},
-  pull:async(runner)=>{actions.push(`${runner}:pull`);current=status();},
+  clone:async(runner)=>{actions.push(`${runner}:clone`);currentTarget=status();return {project:'repo'};},
+  pushRepository:async(runner)=>{actions.push(`${runner}:push`);if(runner==='source')currentSource=status();},
+  pull:async(runner)=>{actions.push(`${runner}:pull`);currentTarget=status();},
   closeSource:async()=>{actions.push('source:end');closed=true;},
   openTarget:async()=>{actions.push('target:start');return {lease:'target.new.lease',repository:'/target',project:'repo'} as OpenRepositoryOutput;},
   progress:()=>{},
  };return {ports,actions};
 }
-test('all source/target unsafe state families block, with no forbidden Git action',async()=>{
- const family=[
-  status({dirty:true}),status({ahead:1}),status({ahead:1,behind:1}),status({upstream:null}),
+test('unsafe source/target state families block without destructive Git action',async()=>{
+ const sourceFamily=[
+  status({dirty:true}),status({ahead:1,behind:1}),status({upstream:null}),
   status({active_operations:true}),status({canonical_origin:null}),status({branch:null}),status({ahead:null}),
  ];
- for(const unsafe of family){
-  for(const role of ['source','target'] as const){
-   assert(syncBlock(unsafe,role));const f=fixture(role==='source'?unsafe:status(),role==='target'?unsafe:status());
-   const result=await handoffWorkspace(input,f.ports);assert.equal(result.state,'blocked');assert(result.reason);
-   assert(!f.actions.includes('target:start'));assert(!f.actions.some(a=>/commit|push|reset|rebase|merge|discard/.test(a)));
-   if(role==='source') assert(!f.actions.includes('source:end'));
-  }
+ for(const unsafe of sourceFamily){
+  assert(syncBlock(unsafe,'source'));const f=fixture(unsafe,status());
+  const result=await handoffWorkspace(input,f.ports);assert.equal(result.state,'blocked');assert(result.reason);
+  assert(!f.actions.includes('target:start'));assert(!f.actions.some(a=>/commit|push|reset|rebase|merge|discard/.test(a)));
+  assert(!f.actions.includes('source:end'));
  }
+ const targetFamily=[...sourceFamily,status({ahead:1})];
+ for(const unsafe of targetFamily){
+  assert(syncBlock(unsafe,'target'));const f=fixture(status(),unsafe);
+  const result=await handoffWorkspace(input,f.ports);assert.equal(result.state,'blocked');assert(result.reason);
+  assert(!f.actions.includes('target:start'));assert(!f.actions.some(a=>/commit|push|reset|rebase|merge|discard/.test(a)));
+ }
+});
+test('clean committed-ahead source is safely published before source closure',async()=>{
+ const f=fixture(status({state:'blocked',reason:'ahead',ahead:2}),status());
+ const r=await handoffWorkspace(input,f.ports);
+ assert.equal(r.state,'ready');
+ assert(f.actions.includes('source:push'));
+ assert(f.actions.indexOf('source:fetch')<f.actions.indexOf('source:push'));
+ assert(f.actions.indexOf('source:push')<f.actions.indexOf('source:end'));
+ assert(f.actions.indexOf('source:end')<f.actions.indexOf('target:start'));
 });
 test('missing target clones after source closure and opens a new target handle',async()=>{
  const f=fixture(status(),status({state:'missing',project:null,repository:null}));const r=await handoffWorkspace(input,f.ports);

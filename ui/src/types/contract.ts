@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 50ca61b42fb90de358f3f894f9a4f34e6edfcbd940a04849cca3eb4e49c044f2
+// sha256: 117226f812711677e1e91bd8c8f5d8001466a6461b5ec5a47f950079e4b82d5a
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "50ca61b42fb90de358f3f894f9a4f34e6edfcbd940a04849cca3eb4e49c044f2";
-export const RELEASE_VERSION = "7.0.0";
+export const CONTRACT_SHA256 = "117226f812711677e1e91bd8c8f5d8001466a6461b5ec5a47f950079e4b82d5a";
+export const RELEASE_VERSION = "8.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"7.0.0"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"8.0.0"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
-export const SLUG_PATTERN = "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$";
+export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
 
 export const HEADER_ACCEPT = "Accept";
@@ -57,7 +57,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "7.0.0"
+      "version": "8.0.0"
     }
   },
   "cacheScope": "private",
@@ -413,7 +413,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List, inspect and register repositories on an explicitly selected Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. list and plan inspect registered repositories and persisted Shrimp history without starting execution. list_remote_repositories reads the authenticated GitHub metadata catalog without cloning. inspect_repository validates an owner-selected local folder with host Git and returns canonical root/origin/branch metadata plus a suggested Project name without mutation. initialize_repository is the explicit owner opt-in that runs host Git init in a selected non-Git folder before returning inspection metadata. clone_repository explicitly materializes one selected GitHub repository into the owner-selected canonical host repository root with host-native Git and registers it; fetch_repository and pull_repository operate on that same clone. The current Windows edition keeps that root on a local Windows drive/folder even when execution uses WSL; a future Linux package uses a native Linux path. create and materialize preserve the existing local/exact-revision flows. delete removes registration only, preserving repository files. Browser lifecycle is managed through Components/Capabilities. doctor is read-only; repair and reset_runtime create a backup before recovery mutation. MCP providers are configured and enabled once for the whole Runner through owner Settings. repository_sync_status provides read-only Ready/Behind/Blocked/Missing Git continuity evidence; it does not itself synchronize or close/open sessions. Runner-bound leases are immutable; cross-machine continuation closes the source and opens a new target lease, with source-unverified requiring explicit decision.",
+    "description": "List, inspect and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. create is the normal lifecycle authority: it prepares one selected folder, establishes or validates canonical Git/GitHub state, performs only safe fetch/ff-only/push transitions, creates a private GitHub repository when a safe local repository has no origin, and registers only after readiness succeeds. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. clone_repository imports a selected GitHub repository and safely reuses/synchronizes a matching clone. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
     "inputSchema": {
       "oneOf": [
         {
@@ -424,7 +424,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -441,7 +441,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -458,7 +458,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -478,7 +478,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -500,7 +500,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "working_dirs": {
@@ -532,7 +532,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "working_dirs": {
@@ -564,7 +564,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -586,7 +586,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -620,7 +620,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "sha": {
@@ -659,7 +659,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -684,7 +684,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -706,7 +706,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -728,7 +728,29 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "push_repository"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -750,7 +772,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -782,7 +804,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -808,7 +830,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -998,7 +1020,8 @@ export const PUBLIC_TOOLS = [
                   "enum": [
                     "clone",
                     "fetch",
-                    "pull"
+                    "pull",
+                    "push"
                   ],
                   "type": "string"
                 },
@@ -1317,7 +1340,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1400,7 +1423,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "source": {
@@ -1542,7 +1565,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "tools": {
@@ -1688,7 +1711,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "tools": {
@@ -1733,7 +1756,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1757,7 +1780,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1780,7 +1803,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1803,7 +1826,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1904,7 +1927,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1921,7 +1944,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -1947,7 +1970,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -1978,7 +2001,7 @@ export const PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -2071,7 +2094,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one repository on an explicitly selected Runner and return its immutable lease plus the current Work Session bootstrap/continuity. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2080,7 +2103,17 @@ export const PUBLIC_TOOLS = [
         },
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+          "type": "string"
+        },
+        "work_objective": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_title": {
+          "maxLength": 160,
+          "minLength": 1,
           "type": "string"
         }
       },
@@ -2095,6 +2128,9 @@ export const PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "continuity": {
+              "type": "object"
+            },
             "instructions": {
               "type": "string"
             },
@@ -2167,6 +2203,15 @@ export const PUBLIC_TOOLS = [
               },
               "type": "array"
             },
+            "work_objective": {
+              "type": "string"
+            },
+            "work_session": {
+              "type": "string"
+            },
+            "work_title": {
+              "type": "string"
+            },
             "workspace": {
               "type": "string"
             },
@@ -2182,7 +2227,9 @@ export const PUBLIC_TOOLS = [
             "workspace_kind",
             "instructions",
             "skills",
-            "tools"
+            "tools",
+            "work_session",
+            "continuity"
           ],
           "type": "object"
         },
@@ -2239,7 +2286,7 @@ export const PUBLIC_TOOLS = [
       "properties": {
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string"
         },
         "title": {
@@ -2342,7 +2389,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
+    "description": "Invoke one tool from the immutable catalog of an open lease. Every call carries a required Task-level work_state decision. Use continue_current when the latest recorded semantic state remains accurate; it writes no Journal entry. Use record_update only when a meaningful finding, decision, milestone, verification, blocker, or handoff changed, and supply owner-safe text. Optional work_session selects the Work Session returned by open_repository; omission uses the lease default session. Mechanical invocation telemetry remains separate.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2355,12 +2402,63 @@ export const PUBLIC_TOOLS = [
         },
         "tool": {
           "type": "string"
+        },
+        "work_session": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_state": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "continue_current"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "finding",
+                    "decision",
+                    "milestone",
+                    "verification",
+                    "blocker",
+                    "handoff"
+                  ],
+                  "type": "string"
+                },
+                "mode": {
+                  "const": "record_update"
+                },
+                "text": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "kind",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
         }
       },
       "required": [
         "lease",
         "tool",
-        "arguments"
+        "arguments",
+        "work_state"
       ],
       "type": "object"
     },
@@ -2373,7 +2471,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. A final-owner close invalidates that old lease, concurrently performs bounded child-provider teardown, and returns an explicit success or error; it does not close the public MCP connection or imply that the caller's workflow is complete. The same caller may immediately open_repository again and continue with the refreshed immutable catalog.",
+    "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2391,10 +2489,61 @@ export const PUBLIC_TOOLS = [
             "failed"
           ],
           "type": "string"
+        },
+        "work_session": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_state": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "continue_current"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "finding",
+                    "decision",
+                    "milestone",
+                    "verification",
+                    "blocker",
+                    "handoff"
+                  ],
+                  "type": "string"
+                },
+                "mode": {
+                  "const": "record_update"
+                },
+                "text": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "kind",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
         }
       },
       "required": [
-        "lease"
+        "lease",
+        "work_state"
       ],
       "type": "object"
     },
@@ -2485,7 +2634,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2516,7 +2665,7 @@ export const EDGE_PUBLIC_TOOLS = [
                       },
                       "slug": {
                         "minLength": 1,
-                        "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                         "type": "string"
                       }
                     },
@@ -2612,7 +2761,7 @@ export const EDGE_PUBLIC_TOOLS = [
                 },
                 "runner": {
                   "minLength": 1,
-                  "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                  "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                   "type": "string"
                 },
                 "summary": {
@@ -2687,7 +2836,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List, inspect and register repositories on an explicitly selected Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. list and plan inspect registered repositories and persisted Shrimp history without starting execution. list_remote_repositories reads the authenticated GitHub metadata catalog without cloning. inspect_repository validates an owner-selected local folder with host Git and returns canonical root/origin/branch metadata plus a suggested Project name without mutation. initialize_repository is the explicit owner opt-in that runs host Git init in a selected non-Git folder before returning inspection metadata. clone_repository explicitly materializes one selected GitHub repository into the owner-selected canonical host repository root with host-native Git and registers it; fetch_repository and pull_repository operate on that same clone. The current Windows edition keeps that root on a local Windows drive/folder even when execution uses WSL; a future Linux package uses a native Linux path. create and materialize preserve the existing local/exact-revision flows. delete removes registration only, preserving repository files. Browser lifecycle is managed through Components/Capabilities. doctor is read-only; repair and reset_runtime create a backup before recovery mutation. MCP providers are configured and enabled once for the whole Runner through owner Settings. repository_sync_status provides read-only Ready/Behind/Blocked/Missing Git continuity evidence; it does not itself synchronize or close/open sessions. Runner-bound leases are immutable; cross-machine continuation closes the source and opens a new target lease, with source-unverified requiring explicit decision.",
+    "description": "List, inspect and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. create is the normal lifecycle authority: it prepares one selected folder, establishes or validates canonical Git/GitHub state, performs only safe fetch/ff-only/push transitions, creates a private GitHub repository when a safe local repository has no origin, and registers only after readiness succeeds. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. clone_repository imports a selected GitHub repository and safely reuses/synchronizes a matching clone. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
     "inputSchema": {
       "oneOf": [
         {
@@ -2698,7 +2847,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2716,7 +2865,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2734,7 +2883,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2755,7 +2904,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2778,7 +2927,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "working_dirs": {
@@ -2811,7 +2960,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "working_dirs": {
@@ -2844,7 +2993,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2867,7 +3016,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2902,7 +3051,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "sha": {
@@ -2942,7 +3091,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2968,7 +3117,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -2991,7 +3140,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -3014,7 +3163,30 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "project",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "push_repository"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -3037,7 +3209,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -3070,7 +3242,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -3097,7 +3269,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -3111,7 +3283,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "properties": {
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string",
           "x-mcp-header": "Runner"
         }
@@ -3299,7 +3471,8 @@ export const EDGE_PUBLIC_TOOLS = [
                   "enum": [
                     "clone",
                     "fetch",
-                    "pull"
+                    "pull",
+                    "push"
                   ],
                   "type": "string"
                 },
@@ -3618,7 +3791,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -3702,7 +3875,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "source": {
@@ -3845,7 +4018,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "tools": {
@@ -3992,7 +4165,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "tools": {
@@ -4038,7 +4211,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -4063,7 +4236,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -4087,7 +4260,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -4111,7 +4284,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -4126,7 +4299,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "properties": {
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string",
           "x-mcp-header": "Runner"
         }
@@ -4224,7 +4397,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -4242,7 +4415,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -4269,7 +4442,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -4301,7 +4474,7 @@ export const EDGE_PUBLIC_TOOLS = [
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -4322,7 +4495,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "properties": {
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string",
           "x-mcp-header": "Runner"
         }
@@ -4406,7 +4579,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one repository on an explicitly selected Runner and return its immutable lease plus the current Work Session bootstrap/continuity. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4415,9 +4588,19 @@ export const EDGE_PUBLIC_TOOLS = [
         },
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string",
           "x-mcp-header": "Runner"
+        },
+        "work_objective": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_title": {
+          "maxLength": 160,
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [
@@ -4432,6 +4615,9 @@ export const EDGE_PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "continuity": {
+              "type": "object"
+            },
             "instructions": {
               "type": "string"
             },
@@ -4504,6 +4690,15 @@ export const EDGE_PUBLIC_TOOLS = [
               },
               "type": "array"
             },
+            "work_objective": {
+              "type": "string"
+            },
+            "work_session": {
+              "type": "string"
+            },
+            "work_title": {
+              "type": "string"
+            },
             "workspace": {
               "type": "string"
             },
@@ -4519,7 +4714,9 @@ export const EDGE_PUBLIC_TOOLS = [
             "workspace_kind",
             "instructions",
             "skills",
-            "tools"
+            "tools",
+            "work_session",
+            "continuity"
           ],
           "type": "object"
         },
@@ -4576,7 +4773,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "properties": {
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string",
           "x-mcp-header": "Runner"
         },
@@ -4699,7 +4896,7 @@ export const EDGE_PUBLIC_TOOLS = [
         },
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string",
           "x-mcp-header": "Runner"
         }
@@ -4788,7 +4985,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
+    "description": "Invoke one tool from the immutable catalog of an open lease. Every call carries a required Task-level work_state decision. Use continue_current when the latest recorded semantic state remains accurate; it writes no Journal entry. Use record_update only when a meaningful finding, decision, milestone, verification, blocker, or handoff changed, and supply owner-safe text. Optional work_session selects the Work Session returned by open_repository; omission uses the lease default session. Mechanical invocation telemetry remains separate.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4801,12 +4998,63 @@ export const EDGE_PUBLIC_TOOLS = [
         },
         "tool": {
           "type": "string"
+        },
+        "work_session": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_state": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "continue_current"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "finding",
+                    "decision",
+                    "milestone",
+                    "verification",
+                    "blocker",
+                    "handoff"
+                  ],
+                  "type": "string"
+                },
+                "mode": {
+                  "const": "record_update"
+                },
+                "text": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "kind",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
         }
       },
       "required": [
         "lease",
         "tool",
-        "arguments"
+        "arguments",
+        "work_state"
       ],
       "type": "object"
     },
@@ -4819,7 +5067,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. A final-owner close invalidates that old lease, concurrently performs bounded child-provider teardown, and returns an explicit success or error; it does not close the public MCP connection or imply that the caller's workflow is complete. The same caller may immediately open_repository again and continue with the refreshed immutable catalog.",
+    "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4837,10 +5085,61 @@ export const EDGE_PUBLIC_TOOLS = [
             "failed"
           ],
           "type": "string"
+        },
+        "work_session": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_state": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "continue_current"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "finding",
+                    "decision",
+                    "milestone",
+                    "verification",
+                    "blocker",
+                    "handoff"
+                  ],
+                  "type": "string"
+                },
+                "mode": {
+                  "const": "record_update"
+                },
+                "text": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "kind",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
         }
       },
       "required": [
-        "lease"
+        "lease",
+        "work_state"
       ],
       "type": "object"
     },
@@ -4903,9 +5202,31 @@ export const EDGE_PUBLIC_TOOLS = [
 
 export type CloseRepositoryInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
 
+export type CloseRepositoryInputWorkStateContinueCurrentMode = "continue_current";
+
+export interface CloseRepositoryInputWorkStateContinueCurrent {
+  "mode": CloseRepositoryInputWorkStateContinueCurrentMode;
+}
+
+export type CloseRepositoryInputWorkStateRecordUpdateKind = "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
+
+export type CloseRepositoryInputWorkStateRecordUpdateMode = "record_update";
+
+export interface CloseRepositoryInputWorkStateRecordUpdate {
+  "kind": CloseRepositoryInputWorkStateRecordUpdateKind;
+  "mode": CloseRepositoryInputWorkStateRecordUpdateMode;
+  "text": string;
+}
+
+export type CloseRepositoryInputWorkState =
+  | CloseRepositoryInputWorkStateContinueCurrent
+  | CloseRepositoryInputWorkStateRecordUpdate;
+
 export interface CloseRepositoryInput {
   "lease": string;
   "outcome"?: CloseRepositoryInputOutcome;
+  "work_session"?: string;
+  "work_state": CloseRepositoryInputWorkState;
 }
 
 export interface CloseRepositoryOutput {
@@ -4924,10 +5245,32 @@ export interface GetLogsOutput {
   "worker_events": Array<JsonObject>;
 }
 
+export type InvokeInputWorkStateContinueCurrentMode = "continue_current";
+
+export interface InvokeInputWorkStateContinueCurrent {
+  "mode": InvokeInputWorkStateContinueCurrentMode;
+}
+
+export type InvokeInputWorkStateRecordUpdateKind = "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
+
+export type InvokeInputWorkStateRecordUpdateMode = "record_update";
+
+export interface InvokeInputWorkStateRecordUpdate {
+  "kind": InvokeInputWorkStateRecordUpdateKind;
+  "mode": InvokeInputWorkStateRecordUpdateMode;
+  "text": string;
+}
+
+export type InvokeInputWorkState =
+  | InvokeInputWorkStateContinueCurrent
+  | InvokeInputWorkStateRecordUpdate;
+
 export interface InvokeInput {
   "arguments": JsonObject;
   "lease": string;
   "tool": string;
+  "work_session"?: string;
+  "work_state": InvokeInputWorkState;
 }
 
 export type ManageMcpInputListAction = "list";
@@ -5218,6 +5561,14 @@ export interface ManageProjectsInputPullRepository {
   "runner"?: string;
 }
 
+export type ManageProjectsInputPushRepositoryAction = "push_repository";
+
+export interface ManageProjectsInputPushRepository {
+  "action": ManageProjectsInputPushRepositoryAction;
+  "project": string;
+  "runner"?: string;
+}
+
 export type ManageProjectsInputDeleteAction = "delete";
 
 export interface ManageProjectsInputDelete {
@@ -5259,6 +5610,7 @@ export type ManageProjectsInput =
   | ManageProjectsInputCloneRepository
   | ManageProjectsInputFetchRepository
   | ManageProjectsInputPullRepository
+  | ManageProjectsInputPushRepository
   | ManageProjectsInputDelete
   | ManageProjectsInputPlan
   | ManageProjectsInputRepositorySyncStatus;
@@ -5317,7 +5669,7 @@ export interface ManageProjectsOutputRepositoryInspection {
 
 export type ManageProjectsOutputRepositoryOperationKind = "repository_operation";
 
-export type ManageProjectsOutputRepositoryOperationOperation = "clone" | "fetch" | "pull";
+export type ManageProjectsOutputRepositoryOperationOperation = "clone" | "fetch" | "pull" | "push";
 
 export interface ManageProjectsOutputRepositoryOperation {
   "github_repository": string;
@@ -5522,6 +5874,8 @@ export interface OpenEphemeralWorkspaceOutput {
 export interface OpenRepositoryInput {
   "repository": string;
   "runner"?: string;
+  "work_objective"?: string;
+  "work_title"?: string;
 }
 
 export interface OpenRepositoryOutputSkillsItem {
@@ -5543,12 +5897,16 @@ export interface OpenRepositoryOutputToolsItem {
 export type OpenRepositoryOutputWorkspaceKind = "repository";
 
 export interface OpenRepositoryOutput {
+  "continuity": JsonObject;
   "instructions": string;
   "lease": string;
   "project": string;
   "repository": string;
   "skills": Array<OpenRepositoryOutputSkillsItem>;
   "tools": Array<OpenRepositoryOutputToolsItem>;
+  "work_objective"?: string;
+  "work_session": string;
+  "work_title"?: string;
   "workspace": string;
   "workspace_kind": OpenRepositoryOutputWorkspaceKind;
 }
@@ -5570,6 +5928,14 @@ export interface ManageExecutionInputStatus {
   "offset"?: number;
 }
 
+export type ManageExecutionInputWaitAction = "wait";
+
+export interface ManageExecutionInputWait {
+  "action": ManageExecutionInputWaitAction;
+  "job_id": string;
+  "timeout_secs": number;
+}
+
 export type ManageExecutionInputOutputAction = "output";
 
 export interface ManageExecutionInputOutput {
@@ -5589,6 +5955,7 @@ export interface ManageExecutionInputStop {
 export type ManageExecutionInput =
   | ManageExecutionInputRun
   | ManageExecutionInputStatus
+  | ManageExecutionInputWait
   | ManageExecutionInputOutput
   | ManageExecutionInputStop;
 
@@ -6186,7 +6553,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "7.0.0";
+export type VersionResponseReleaseVersion = "8.0.0";
 
 export interface VersionResponse {
   "contract_sha256": string;

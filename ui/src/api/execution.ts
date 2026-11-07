@@ -1,4 +1,5 @@
 import { managedPath } from '../app/environment';
+import type { ManageExecutionOutputJobsJobsItem } from '../types/contract';
 
 export type ExecutionTargetConfig =
   | { kind: 'native' }
@@ -98,6 +99,20 @@ export interface ProviderActionResponse {
   state?: TargetReadiness;
 }
 
+export interface RunsSnapshot {
+  state: 'jobs';
+  jobs: ManageExecutionOutputJobsJobsItem[];
+}
+
+export interface RunOutputSnapshot {
+  state: 'output';
+  job_id: string;
+  offset: number;
+  next_offset: number;
+  output: string;
+  done: boolean;
+}
+
 function errorMessage(value: unknown, fallback: string): string {
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
     const error = (value as Record<string, unknown>).error;
@@ -124,6 +139,48 @@ export async function readExecutionEnvironment(runner: string): Promise<Executio
   const body = await responseJson(response);
   if (!response.ok) throw new Error(errorMessage(body, 'Execution environment unavailable.'));
   return body as ExecutionEnvironmentSnapshot;
+}
+
+export async function readRuns(
+  runner: string,
+  project: string,
+  offset = 0,
+  limit = 50,
+): Promise<RunsSnapshot> {
+  const params = new URLSearchParams({
+    project,
+    offset: String(offset),
+    limit: String(limit),
+  });
+  const response = await fetch(`${managedPath(runner)}/runs?${params}`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  const body = await responseJson(response);
+  if (!response.ok) throw new Error(errorMessage(body, 'Managed Runs are unavailable.'));
+  return body as RunsSnapshot;
+}
+
+export async function readRunOutput(
+  runner: string,
+  project: string,
+  jobId: string,
+  offset = 0,
+  maxBytes = 65_536,
+): Promise<RunOutputSnapshot> {
+  const params = new URLSearchParams({
+    project,
+    job: jobId,
+    offset: String(offset),
+    max_bytes: String(maxBytes),
+  });
+  const response = await fetch(`${managedPath(runner)}/runs?${params}`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  const body = await responseJson(response);
+  if (!response.ok) throw new Error(errorMessage(body, 'Managed Run output is unavailable.'));
+  return body as RunOutputSnapshot;
 }
 
 export async function writeExecutionEnvironment(

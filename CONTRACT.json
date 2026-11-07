@@ -7,7 +7,7 @@
     "failure": "journal/owner UI failure is fail-open relative to tool execution, exposed as degraded metadata or connection failure",
     "identifiers": "UUID session/trace/event/span, monotonic per-session event sequence and stable span-start sequence; parent null unless actual caller context exists; the existing MCP JSON-RPC request ID is captured on spans for Edge/Runner/Activity correlation; semantic session refs route internally to the existing runtime and titled Activity session",
     "lifecycle": "Lease ownership is not model thinking. Active calls and existing independent host jobs are observed mechanically. Explicit close outcome is agent-reported; missing outcome/restart/disconnect remains completion unknown.",
-    "narrative": "report_progress is the only model-authored progress boundary and carries exactly one text field. Emit it only for meaningful change in the original request or exact active task. Routine reads, searches, retries, polling, unchanged waiting and tool-call mechanics produce no authored update. Mechanical call telemetry and authoritative Plan progress remain separate evidence.",
+    "narrative": "Model-authored progress is typed semantic state, separate from mechanical invocation telemetry. Every invoke/close carries an explicit work_state decision: continue_current writes nothing and reuses the latest meaningful state; record_update persists exactly one typed checkpoint (finding, decision, milestone, verification, blocker, handoff). Routine reads, searches, retries, polling, unchanged waiting and tool-call mechanics use continue_current and never create Journal spam.",
     "progress": "Compact current Shrimp completed/total counts and exact active task position captured at call start; current UI plan progress is labeled last-observed if its observer disconnects. No elapsed-time percentage.",
     "recovery": "previous session unfinished span shows unknown with no invented completion timestamp; UI disconnect does not affect execution",
     "redaction": "allowlist before persistence: no arguments/results/commands/URLs/headers/provider error strings/credentials; lease is a SHA-256 non-secret identity, never bearer token",
@@ -60,15 +60,15 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "7.0.0",
+    "serverVersion": "8.0.0",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
   "deploymentAddressing": {
     "authority": "all concrete deployment identity is owner-confirmed installation state persisted before the first remote mutation; release/build artifacts contain no authoritative domain, Worker, Tunnel, Runner hostname, listener or service-instance identity",
     "edgeForwardUpdate": "An owner-directed Edge-only forward update may update the stateless Worker/UI when the Runner-facing MCP contract is unchanged. RUNNERS, Access, Tunnel/DNS and local Runner identity are preserved.",
-    "instance": "owner-selected local instance token; scopes config, secrets and service lifecycle on the host; not model-visible",
-    "leaseOwner": "exact Windows user name captured by desktop-bootstrap from the user context that installed/runs Developer; this identity prefixes every lease and is independent from the Runner transport slug",
+    "instance": "exact host OS username; the same canonical value is persisted as instance, Runner routing name/legacy slug and lease_owner. No alias, channel slug, hash or generated suffix is a Machine/Runner identity.",
+    "leaseOwner": "exact host OS username captured by desktop-bootstrap; identical to the Runner routing name. Lease/session tokens may add opaque per-session uniqueness, but that uniqueness is never Machine/Runner identity.",
     "listen": "exact owner-confirmed 127.0.0.1:<port> loopback socket; instance-local and never a build constant",
     "ownerUi": "<public_origin>; the one online Developer UI and the MCP endpoint share the exact same public URL. Runner choice is browser-tab-local and is sent explicitly on pre-lease calls; no server-side active Runner exists.",
     "publicMcp": "exact <public_origin>; POST / is fixed for that deployment and never Runner-specific; this is the same URL used for the owner UI.",
@@ -81,8 +81,8 @@
   "edgeState": {
     "database": "none; no Durable Object, D1, KV, R2, registry, queue, or server-side session store is used for routing",
     "oauthState": "Cloudflare Access Managed OAuth is the sole public OAuth authority; Developer Worker stores no OAuth clients, grants, refresh tokens, or OAUTH_KV state.",
-    "routingState": "none; pre-lease routing uses explicit Runner slug metadata and post-open routing maps the lease-owner prefix through the exact RUNNERS inventory",
-    "runnerInventory": "RUNNERS is setup-owned immutable deployment configuration read by the Worker; every entry binds one unique slug, lease_owner, exact origin and tunnel_id"
+    "routingState": "none; pre-lease routing uses the explicit exact-username Runner name and post-open routing maps the lease owner through the exact RUNNERS inventory; no global active Runner exists",
+    "runnerInventory": "RUNNERS is setup-owned deployment configuration read by the Worker; every entry binds one exact OS username as both routing slug and lease_owner plus one exact origin and tunnel_id. Duplicate active usernames fail closed; no suffix/hash is generated."
   },
   "endpoints": {
     "managedRunnerMcp": {
@@ -97,13 +97,12 @@
     },
     "ownerActivity": {
       "auth": "browser Access application; same-origin required for Activity setting mutation and deletion; existing service-auth tunnel to loopback Runner",
-      "methods": [
-        "GET",
-        "PUT",
-        "DELETE"
-      ],
-      "path": "/r/<slug>/activity",
       "contractVersion": 1,
+      "diagnostics": {
+        "managedJobPage": "GET project+session+job+offset+max_bytes returns activity_job_page only when the job_id is referenced by that Activity session. Exact output is paged from host_job rather than copied into Activity.",
+        "payloadPage": "GET project+session+payload+offset+max_bytes returns activity_payload_page with exact byte slices, offsets, total size and at_end. Stored redaction remains authoritative; paging never creates another payload store.",
+        "sessionProjection": "Snapshot sessions expose human title/context, last_activity, ending, and a resumed_from relation only when a prior semantic segment is mechanically correlated to the same hashed host conversation. Technical identifiers remain diagnostic metadata."
+      },
       "identitySchema": {
         "additionalProperties": false,
         "properties": {
@@ -158,6 +157,13 @@
         ],
         "type": "object"
       },
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "path": "/r/<slug>/activity",
+      "semantics": "Owner-only project-scoped safe invocation journal plus Runner Activity setting and diagnostic retrieval surface. JSON GET project=<registered project name or canonical repository> returns one versioned snapshot immediately, including semantic session titles/context, selected-session transport boundaries, deferred operations and linked managed jobs. Stable identity is project plus selected/current session; canonical repository paths and record paths are metadata only and are never compared as cross-layer identity. GET with Accept: text/event-stream emits Activity-derived full snapshots as activity.snapshot events whose SSE id is the snapshot revision; EventSource reconnect resumes with Last-Event-ID and any changed/unknown revision reconciles to one fresh snapshot. Exact stored payload evidence and linked host_job output are retrieved only through bounded offset pages on this same owner Activity route; no Logs/Handoff/session-admin authority is introduced. PUT {enabled:boolean} persists one Runner setting and updates the live Runner mirror immediately without changing MCP schemas, host refresh or lease reopen. When disabled, subsequent invokes skip Activity validation/journaling and Activity-only plan reads; existing history remains readable/deletable and an already-running span may finish normally. DELETE requires exact project/session. Activity remains the only event authority; no heartbeat, retry scheduler, replica or second event store is introduced. No public MCP tool.",
       "stream": {
         "accept": "text/event-stream",
         "event": "activity.snapshot",
@@ -165,12 +171,6 @@
         "reconnect": "Browser EventSource native reconnect; Last-Event-ID is forwarded unchanged through Edge to Runner.",
         "recovery": "Each event carries the complete current Activity snapshot. A changed or unknown prior revision reconciles by emitting one fresh snapshot; no second event store exists."
       },
-      "diagnostics": {
-        "payloadPage": "GET project+session+payload+offset+max_bytes returns activity_payload_page with exact byte slices, offsets, total size and at_end. Stored redaction remains authoritative; paging never creates another payload store.",
-        "managedJobPage": "GET project+session+job+offset+max_bytes returns activity_job_page only when the job_id is referenced by that Activity session. Exact output is paged from host_job rather than copied into Activity.",
-        "sessionProjection": "Snapshot sessions expose human title/context, last_activity, ending, and a resumed_from relation only when a prior semantic segment is mechanically correlated to the same hashed host conversation. Technical identifiers remain diagnostic metadata."
-      },
-      "semantics": "Owner-only project-scoped safe invocation journal plus Runner Activity setting and diagnostic retrieval surface. JSON GET project=<registered project name or canonical repository> returns one versioned snapshot immediately, including semantic session titles/context, selected-session transport boundaries, deferred operations and linked managed jobs. Stable identity is project plus selected/current session; canonical repository paths and record paths are metadata only and are never compared as cross-layer identity. GET with Accept: text/event-stream emits Activity-derived full snapshots as activity.snapshot events whose SSE id is the snapshot revision; EventSource reconnect resumes with Last-Event-ID and any changed/unknown revision reconciles to one fresh snapshot. Exact stored payload evidence and linked host_job output are retrieved only through bounded offset pages on this same owner Activity route; no Logs/Handoff/session-admin authority is introduced. PUT {enabled:boolean} persists one Runner setting and updates the live Runner mirror immediately without changing MCP schemas, host refresh or lease reopen. When disabled, subsequent invokes skip Activity validation/journaling and Activity-only plan reads; existing history remains readable/deletable and an already-running span may finish normally. DELETE requires exact project/session. Activity remains the only event authority; no heartbeat, retry scheduler, replica or second event store is introduced. No public MCP tool.",
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerCapabilities": {
@@ -336,6 +336,9 @@
                 "configured_on_runner": {
                   "type": "boolean"
                 },
+                "enabled": {
+                  "type": "boolean"
+                },
                 "execution_binding": {
                   "enum": [
                     "repository",
@@ -370,18 +373,47 @@
                     {
                       "additionalProperties": false,
                       "properties": {
-                        "source": {"const": "npm"},
-                        "package": {"minLength": 1, "type": "string"},
-                        "version": {"minLength": 1, "type": "string"},
-                        "integrity": {"minLength": 1, "type": "string"},
-                        "entry": {"minLength": 1, "type": "string"},
-                        "lockfile_sha256": {"pattern": "^[0-9a-f]{64}$", "type": "string"},
-                        "install_scripts": {"type": "boolean"}
+                        "entry": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "install_scripts": {
+                          "type": "boolean"
+                        },
+                        "integrity": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "lockfile_sha256": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "package": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "source": {
+                          "const": "npm"
+                        },
+                        "version": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
                       },
-                      "required": ["source", "package", "version", "integrity", "entry", "lockfile_sha256", "install_scripts"],
+                      "required": [
+                        "source",
+                        "package",
+                        "version",
+                        "integrity",
+                        "entry",
+                        "lockfile_sha256",
+                        "install_scripts"
+                      ],
                       "type": "object"
                     },
-                    {"type": "null"}
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "readiness_kind": {
@@ -406,9 +438,6 @@
                     "unknown"
                   ],
                   "type": "string"
-                },
-                "enabled": {
-                  "type": "boolean"
                 }
               },
               "required": [
@@ -1095,9 +1124,9 @@
             ]
           },
           "project": {
+            "description": "Repository context for a provider test or Skill operation. MCP configuration and enablement are Runner-global and do not require a repository.",
             "minLength": 1,
-            "type": "string",
-            "description": "Repository context for a provider test or Skill operation. MCP configuration and enablement are Runner-global and do not require a repository."
+            "type": "string"
           }
         },
         "required": [
@@ -1164,6 +1193,16 @@
       "semantics": "Owner-only Runner-global MCP definitions and enablement over runtime.json; there is no repository membership or MCP default list. Repository context is optional for configuration and required only to test a provider in a repository execution environment. Provider activation remains lazy and failure-isolated. Existing contextual instances retain captured settings until their sessions finish; new sessions use updated definitions. Skills retain their existing independent repository applicability. Credential references and safe metadata only; no literal secrets or tool schema catalog in inventory.",
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
+    "ownerCredentials": {
+      "auth": "Existing browser Access owner application and exact same-origin writes at Edge; existing service-auth Tunnel to local Runner; local Desktop retains loopback owner trust",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "path": "/r/<slug>/credentials",
+      "semantics": "One canonical authenticated owner management surface. Full unmasked default values for every owner-managed token, editable/copyable without Reveal/Hide. Existing Vault/DPAPI/Agent profile stores. Explicit idempotent legacy import preserves source/order and blocks conflicts; imported remote profiles remain inactive pending isolated provisioning. Values never enter MCP, Activity, logs, CLI args, URLs/remotes or non-owner responses. Cache-Control no-store.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
+    },
     "ownerExecution": {
       "auth": "browser Access application; PUT/POST require exact same-origin Origin; existing service-auth tunnel to loopback Runner",
       "maxMutationBodyBytes": 16384,
@@ -1207,14 +1246,25 @@
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerProjects": {
-      "auth": "browser Access application; PUT requires exact same-origin Origin; existing service-auth tunnel to loopback Runner",
+      "auth": "browser Access application; PUT/POST require exact same-origin Origin; existing service-auth tunnel to loopback Runner",
       "maxMutationBodyBytes": 16384,
       "methods": [
         "GET",
-        "PUT"
+        "PUT",
+        "POST"
       ],
       "path": "/r/<slug>/projects",
       "semantics": "Owner-only registered repository directory. GET includes visible and model-hidden registrations plus active_sessions, a read-only projection of currently live semantic sessions from LeaseMap + Activity with Shrimp-derived current_task/next_action; it creates no session database and technical session identifiers remain diagnostics, not navigation labels. PUT {project,visible} changes only model-facing discovery/open visibility in runtime.json; it never deletes repository files, credentials, task history, Learning, or the registration itself. Model-facing manage_projects list/open omit or reject hidden projects.",
+      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
+    },
+
+    "ownerRuns": {
+      "auth": "browser Access application; GET only; existing service-auth tunnel to loopback Runner",
+      "methods": [
+        "GET"
+      ],
+      "path": "/r/<slug>/runs",
+      "semantics": "Owner-only read-only durable managed-execution view. project selects one registered repository without opening a lease. GET lists host_job state newest-first with bounded offset/limit; job+offset+max_bytes pages that job's authoritative host.log. It creates no work session, lease, execution, scheduler, replay, cache, or second result store. Cache-Control no-store.",
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerWorkersAi": {
@@ -1245,6 +1295,8 @@
         "GET/DELETE /r/<self-slug>/activity",
         "GET/PUT /r/<self-slug>/capabilities",
         "GET/PUT/POST /r/<self-slug>/execution",
+        "GET/PUT/POST /r/<self-slug>/projects",
+        "GET /r/<self-slug>/runs",
         "GET/PUT /r/<self-slug>/workers-ai"
       ],
       "publicAuth": "enforced by downstream Access and cloudflared originRequest.access.required before origin",
@@ -1279,16 +1331,6 @@
       ],
       "servedBy": "Cloudflare Static Assets only; no Runner embeds or serves a UI",
       "workerInvocations": "GET / invokes the Worker once for Access assertion validation and serves index.html through the ASSETS binding; hashed /_assets/* are served directly after Access."
-    },
-    "ownerCredentials": {
-      "auth": "Existing browser Access owner application and exact same-origin writes at Edge; existing service-auth Tunnel to local Runner; local Desktop retains loopback owner trust",
-      "methods": [
-        "GET",
-        "POST"
-      ],
-      "path": "/r/<slug>/credentials",
-      "semantics": "One canonical authenticated owner management surface. Full unmasked default values for every owner-managed token, editable/copyable without Reveal/Hide. Existing Vault/DPAPI/Agent profile stores. Explicit idempotent legacy import preserves source/order and blocks conflicts; imported remote profiles remain inactive pending isolated provisioning. Values never enter MCP, Activity, logs, CLI args, URLs/remotes or non-owner responses. Cache-Control no-store.",
-      "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     }
   },
   "engineering": {
@@ -1310,8 +1352,8 @@
     },
     "failureClassifications": {
       "expected_self_disconnect": "the accepted Developer-supervised lifecycle transition is still running; reconnect and reconcile that exact Windows product operation instead of treating request loss as terminal failure",
-      "managed_execution_interrupted": "the durable helper ownership disappeared without a verified terminal result; reconcile the current job state and do not infer a successful or source/build failure",
       "managed_execution_cancelled": "the owner explicitly cancelled this durable managed command",
+      "managed_execution_interrupted": "the durable helper ownership disappeared without a verified terminal result; reconcile the current job state and do not infer a successful or source/build failure",
       "managed_execution_timed_out": "the durable managed command exceeded its caller-selected timeout",
       "native_tool_failure": "an inner tool failed at its local boundary; preserve successful sibling work and fix only that boundary",
       "source_build_failure": "the durable managed command itself reached a terminal failed result/nonzero exit; this is command/source/build evidence rather than transport or lifecycle loss",
@@ -1581,8 +1623,8 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Controller for independent long-running shell executions. Use run for build, broad validation/test, package, install/download, compiler/linker, or any command with uncertain duration. Each run starts once, returns immediately with a durable job plus operation_ref, and continues independently of the request. Tasks-capable MCP clients should use the returned Task handle and subscriptions/listen notifications. Non-Tasks callers whose current workflow depends on completion must keep observing the same exact job_id with status/output until terminal state; silence is never completion and an unobserved job must not be restarted as a duplicate job. Use stop only for explicit cancellation. status returns newest-first durable jobs in bounded pages for repository restart/recovery. output returns bounded log windows with next_offset continuation.",
-      "executionSemantics": "Runner-owned leased inner tool. run allocates a per-execution durable job directory and exact job_id. A caller-supplied idempotency_key binds identical command, captured target, deadline and compute parameters to that durable job under its existing per-job lock; retries return the same running or terminal job, and different parameters with the same key are rejected. Omission starts an independent job. There is no repository-global execution slot, scheduler, queue or semaphore. Jobs may overlap each other and ordinary foreground tools. Callers must serialize jobs they know contend on the same exclusive build/cache lock; Developer does not infer command-level resource conflicts. Each job owns state.json, result.json, cancel and host.log; host.log is the exact long-output authority for that job. timeout_secs on run is optional and only an explicitly supplied value creates a job deadline. run returns operation_ref=job:<job_id> for non-Tasks fallback and is projected to a standard MCP Task for Tasks-capable clients. status reconciles durable jobs, orders them newest-first and returns a bounded page: default limit 10, caller-selectable offset/limit, maximum 50 jobs per response. output reads exact host.log bytes incrementally; omission of max_bytes uses a 16384-byte response window and explicit max_bytes is capped at 65536 bytes, while next_offset preserves complete on-demand retrieval. stop targets exactly one job_id and requests cancellation without polling behind an invented stop deadline. Same-VM Runner restart rediscovers all per-job directories. No model-facing wait action, queue, retry/replay framework, cross-VM registry or compatibility slot exists.",
+      "description": "Controller for independent long-running shell executions. Use run for build, broad validation/test, package, install/download, compiler/linker, or any command with uncertain duration. Each run starts once, returns immediately with a durable job plus operation_ref, and continues independently of the request. Tasks-capable MCP clients should use the returned Task handle and subscriptions/listen notifications. Non-Tasks callers whose current workflow depends on completion should wait on the same exact job_id; wait is bounded and event-driven, may be repeated only when it returns the job still running, and never reruns work. Silence is never completion and an unobserved job must not be restarted as a duplicate job. Use stop only for explicit cancellation. status returns newest-first durable jobs in bounded pages for restart/recovery. output returns bounded log windows with next_offset continuation.",
+      "executionSemantics": "Runner-owned leased inner tool. run allocates a per-execution durable job directory and exact job_id. A caller-supplied idempotency_key binds identical command, captured target, deadline and compute parameters to that durable job under its existing per-job lock; retries return the same running or terminal job, and different parameters with the same key are rejected. Omission starts an independent job. There is no repository-global execution slot, scheduler, queue or semaphore. Jobs may overlap each other and ordinary foreground tools. Callers must serialize jobs they know contend on the same exclusive build/cache lock; Developer does not infer command-level resource conflicts. Each job owns state.json, result.json, cancel and host.log; host.log is the exact long-output authority for that job. timeout_secs on run is optional and only an explicitly supplied value creates a job deadline. run returns operation_ref=job:<job_id> for non-Tasks fallback and is projected to a standard MCP Task for Tasks-capable clients. wait observes exactly one existing job_id using the Runner job event/process-exit mechanism, closes the read/register race by reconciling after observer registration, and waits only for the caller-selected 1-10 second window. If the window expires it returns the authoritative current running state; request cancellation stops only observation and the durable job continues. wait never starts, retries, replays, or duplicates execution. status reconciles durable jobs, orders them newest-first and returns a bounded page: default limit 10, caller-selectable offset/limit, maximum 50 jobs per response. output reads exact host.log bytes incrementally; omission of max_bytes uses a 16384-byte response window and explicit max_bytes is capped at 65536 bytes, while next_offset preserves complete on-demand retrieval. stop targets exactly one job_id and requests cancellation. Same-VM Runner restart rediscovers all per-job directories. No recurring polling loop, scheduler, retry/replay framework, cross-VM registry or compatibility slot exists.",
       "inputSchema": {
         "oneOf": [
           {
@@ -1595,15 +1637,15 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "timeout_secs": {
-                "description": "Optional explicit job deadline. Omit for no job deadline.",
-                "minimum": 1,
-                "type": "integer"
-              },
               "idempotency_key": {
                 "description": "Stable caller identity for a required operation. Retrying the same key and command parameters resumes its durable job, including after restart; different parameters with the same key are rejected. Omit to start an independent job.",
                 "minLength": 1,
                 "type": "string"
+              },
+              "timeout_secs": {
+                "description": "Optional explicit job deadline. Omit for no job deadline.",
+                "minimum": 1,
+                "type": "integer"
               }
             },
             "required": [
@@ -1633,6 +1675,30 @@
             },
             "required": [
               "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "wait"
+              },
+              "job_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "timeout_secs": {
+                "description": "Bounded event-driven observation window for this exact durable job. Minimum 1, maximum 10 seconds. Expiry returns the current running state without stopping or replaying the job.",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action",
+              "job_id",
+              "timeout_secs"
             ],
             "type": "object"
           },
@@ -1950,147 +2016,6 @@
             "type": "object"
           }
         ]
-      }
-    },
-    "manage_operation": {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Nonblocking fallback for a deferred operation_ref when MCP Tasks are unavailable. status returns current lifecycle state, output returns the terminal child result when available (native job output remains owned by manage_execution), and cancel requests cancellation without waiting.",
-      "executionSemantics": "operation_ref is authoritative identity only, never authorization. job:<job_id> delegates lifecycle to durable host_job. call:<session_id>:<operation_id> uses only the active in-memory child future while running and Activity for persisted lifecycle/result evidence. Runner restart never replays a child call: a persisted running child operation without an active future is marked unknown/interrupted. No polling loop, scheduler, retry or second result store is introduced.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "status",
-              "output",
-              "cancel"
-            ],
-            "type": "string"
-          },
-          "operation_ref": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "offset": {
-            "default": 0,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "max_bytes": {
-            "default": 16384,
-            "maximum": 65536,
-            "minimum": 1,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "action",
-          "operation_ref"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "type": "object"
-      }
-    },
-    "read_continuity": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "description": "Read the next revision-pinned Activity continuity page returned by start_session. The opaque cursor is repository-bound and pages only checkpoint evidence that existed when the bootstrap was created; newly appended Activity does not shift the page window.",
-      "executionSemantics": "Read-only derived projection over existing Activity journals. No continuity database or cache exists. Cursor pages are pinned by per-session checkpoint sequence bounds and fail closed if pinned history is deleted or corrupted. Checkpoints are compression hints only; Shrimp/runtime/job authorities remain current-truth sources.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "cursor": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "limit": {
-            "default": 8,
-            "maximum": 20,
-            "minimum": 1,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "cursor"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "bootstrap_revision": {
-            "minLength": 64,
-            "type": "string"
-          },
-          "complete": {
-            "type": "boolean"
-          },
-          "items": {
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "checkpoint_id": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "session_id": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "sequence": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "task_id": {
-                  "type": "string"
-                },
-                "text": {
-                  "type": "string"
-                },
-                "created_at": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "covers_through": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "source_revisions": {
-                  "type": "object"
-                }
-              },
-              "required": [
-                "checkpoint_id",
-                "session_id",
-                "sequence",
-                "text",
-                "created_at"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "next_cursor": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "bootstrap_revision",
-          "items",
-          "complete"
-        ],
-        "type": "object"
       }
     },
     "manage_learning": {
@@ -2444,6 +2369,52 @@
             "type": "object"
           }
         ]
+      }
+    },
+    "manage_operation": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Nonblocking fallback for a deferred operation_ref when MCP Tasks are unavailable. status returns current lifecycle state, output returns the terminal child result when available (native job output remains owned by manage_execution), and cancel requests cancellation without waiting.",
+      "executionSemantics": "operation_ref is authoritative identity only, never authorization. job:<job_id> delegates lifecycle to durable host_job. call:<session_id>:<operation_id> uses only the active in-memory child future while running and Activity for persisted lifecycle/result evidence. Runner restart never replays a child call: a persisted running child operation without an active future is marked unknown/interrupted. No polling loop, scheduler, retry or second result store is introduced.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "status",
+              "output",
+              "cancel"
+            ],
+            "type": "string"
+          },
+          "max_bytes": {
+            "default": 16384,
+            "maximum": 65536,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operation_ref": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "operation_ref"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object"
       }
     },
     "manage_skills": {
@@ -2873,6 +2844,101 @@
         "type": "object"
       }
     },
+    "read_continuity": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read the next revision-pinned Activity continuity page returned by open_repository. The opaque cursor is repository-bound and pages only checkpoint evidence that existed when the bootstrap was created; newly appended Activity does not shift the page window.",
+      "executionSemantics": "Read-only derived projection over existing Activity journals. No continuity database or cache exists. Cursor pages are pinned by per-session checkpoint sequence bounds and fail closed if pinned history is deleted or corrupted. Checkpoints are compression hints only; Shrimp/runtime/job authorities remain current-truth sources.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "limit": {
+            "default": 8,
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bootstrap_revision": {
+            "minLength": 64,
+            "type": "string"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "checkpoint_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "covers_through": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "created_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "sequence": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "session_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "source_revisions": {
+                  "type": "object"
+                },
+                "task_id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "checkpoint_id",
+                "session_id",
+                "sequence",
+                "text",
+                "created_at"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bootstrap_revision",
+          "items",
+          "complete"
+        ],
+        "type": "object"
+      }
+    },
     "report_progress": {
       "annotations": {
         "destructiveHint": false,
@@ -2880,17 +2946,30 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Record one standalone user-facing task-progress checkpoint for the current repository session. Use this only when previous evidence materially changed what is true about the user's original request or exact active task: a meaningful result was established, a milestone completed, a blocker or decision changed, or the remaining path materially changed. Do not call it merely because another tool starts or ends, because you are reading/searching, retrying, polling, waiting without new information, or moving to the next internal step. The text must be 1-3 concise sentences in the user's language answering what is newly true since the last useful update and what that means for completion, risk, blocker, decision, or remaining work. Ground it only in evidence already observed. Do not announce or predict another tool call; do not include tool names, commands, file paths, raw errors/results, URLs, credentials, headers, private reasoning, or liveness-only narration unless the technical fact itself materially changes the user's outcome or decision. Do not restate the prompt or repeat the previous update. If no user-relevant task state changed, do not call this tool.",
+      "description": "Record one typed standalone user-facing task-progress checkpoint for the current Work Session. Use this only when previous evidence materially changed what is true about the user's original request or exact active task. kind must classify that change as finding, decision, milestone, verification, blocker, or handoff. Routine reads, searches, retries, polling, unchanged waiting and tool-call mechanics do not create authored Journal entries.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "kind": {
+            "enum": [
+              "finding",
+              "decision",
+              "milestone",
+              "verification",
+              "blocker",
+              "handoff"
+            ],
+            "type": "string"
+          },
           "text": {
-            "description": "The complete owner-safe task-progress checkpoint. Exactly one text field is accepted.",
+            "description": "The complete owner-safe task-progress checkpoint in 1-3 concise sentences.",
+            "maxLength": 480,
             "minLength": 1,
             "type": "string"
           }
         },
         "required": [
+          "kind",
           "text"
         ],
         "type": "object"
@@ -3262,6 +3341,347 @@
     "routing": "Edge interprets only the Windows-user lease-owner prefix and maps it through RUNNERS.lease_owner to one Runner slug. Runner accepts the exact live opaque lease token for leased work. Reopening the same live repository returns that token unchanged; the token is never stripped or rewritten.",
     "ttl": "none; a live lease remains current until close_repository or Runner restart"
   },
+  "mcpEvents": {
+    "authority": "Activity journal for deferred child operations; host_job state/result for managed_execution.finished; subscription metadata is delivery state only",
+    "definitions": [
+      {
+        "delivery": [
+          "webhook"
+        ],
+        "description": "A durable managed execution reached a terminal state. Data is a compact host_job reference; read command output through manage_execution output instead of embedding logs in the event.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "operation_ref": {
+              "pattern": "^job:[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project",
+            "operation_ref"
+          ],
+          "type": "object"
+        },
+        "name": "managed_execution.finished",
+        "payloadSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "completed_at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "exit_code": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "job_id": {
+              "type": "string"
+            },
+            "operation_ref": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "result_available": {
+              "const": true
+            },
+            "result_via": {
+              "const": "manage_execution output"
+            },
+            "runner": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "completed",
+                "failed",
+                "timed_out",
+                "cancelled",
+                "interrupted"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project",
+            "operation_ref",
+            "job_id",
+            "status",
+            "exit_code",
+            "completed_at",
+            "result_available",
+            "result_via"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "delivery": [
+          "webhook"
+        ],
+        "description": "A deferred Developer operation completed successfully. Data is a compact Activity reference; read the operation result through manage_operation instead of embedding it in the event.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "operation_ref": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project"
+          ],
+          "type": "object"
+        },
+        "name": "operation.completed",
+        "payloadSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "activity_sequence": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "operation_ref": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "result_available": {
+              "type": "boolean"
+            },
+            "result_via": {
+              "const": "manage_operation output"
+            },
+            "runner": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "status": {
+              "const": "completed"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project",
+            "operation_ref",
+            "session_id",
+            "activity_sequence",
+            "tool",
+            "status",
+            "result_available",
+            "result_via"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "delivery": [
+          "webhook"
+        ],
+        "description": "A deferred Developer operation reached a failed terminal Activity state. Data identifies the operation without duplicating its result payload.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "operation_ref": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project"
+          ],
+          "type": "object"
+        },
+        "name": "operation.failed",
+        "payloadSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "activity_sequence": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "operation_ref": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "result_available": {
+              "type": "boolean"
+            },
+            "result_via": {
+              "const": "manage_operation output"
+            },
+            "runner": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "status": {
+              "const": "failed"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project",
+            "operation_ref",
+            "session_id",
+            "activity_sequence",
+            "tool",
+            "status",
+            "result_available",
+            "result_via"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "delivery": [
+          "webhook"
+        ],
+        "description": "A Developer operation requires owner or model input before it can continue. The event is reserved in the Activity vocabulary; delivery occurs only when Activity records such a signal.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "operation_ref": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project"
+          ],
+          "type": "object"
+        },
+        "name": "operation.input_required",
+        "payloadSchema": {
+          "additionalProperties": true,
+          "properties": {
+            "operation_ref": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "runner": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project",
+            "operation_ref"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "delivery": [
+          "webhook"
+        ],
+        "description": "A persisted Developer watch condition became true. The event is reserved in the Activity vocabulary; delivery occurs only when a watch records the trigger in Activity.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "operation_ref": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project"
+          ],
+          "type": "object"
+        },
+        "name": "watch.triggered",
+        "payloadSchema": {
+          "additionalProperties": true,
+          "properties": {
+            "operation_ref": {
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "runner": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "runner",
+            "project"
+          ],
+          "type": "object"
+        }
+      }
+    ],
+    "delivery": "webhook",
+    "methods": [
+      "events/list",
+      "events/subscribe",
+      "events/unsubscribe"
+    ]
+  },
   "mcpRevision": "2026-07-28",
   "mcpTransport": {
     "bodyProcessorValidation": "Runner and SDK-backed Control MCP validate request bodies they own against standard MCP semantics. The Thin Edge Router does not parse Runner-bound JSON-RPC bodies; it routes only from authenticated standard MCP headers. HeaderMismatch remains a protocol-authority error, not a routing fallback signal.",
@@ -3312,7 +3732,7 @@
       "manage_skills",
       "gitnexus_readiness"
     ],
-    "shellOrchestrationGuidance": "Use shell for short bounded commands. Use manage_execution for indeterminate build/test/package/install/download/compiler work so independent work can continue concurrently. If completion matters to the current workflow, keep observing the exact durable job through its Task or status/output until terminal state; never treat silence as completion or start an equivalent duplicate because observation stopped. Serialize only jobs known to share an exclusive build/cache lock; otherwise preserve concurrency. Required host-native Octofs is the sole model-facing repository file authority: view, text_editor, batch_edit, extract_lines. Developer-native write/edit are absent. Octofs shell/workdir are not exposed. Interactive terminal is PTY-only: terminal_operate, terminal_list, terminal_get_info, terminal_close; normal commands remain Developer shell/manage_execution. Browser lifecycle belongs to Components/Capabilities.",
+    "shellOrchestrationGuidance": "Use shell for short bounded commands. Use manage_execution for indeterminate build/test/package/install/download/compiler work so independent work can continue concurrently. If completion matters to the current workflow, Tasks-capable clients follow the returned Task/subscription; non-Tasks clients use manage_execution wait on the exact durable job_id and only repeat a bounded wait when it explicitly remains running. status is for history/recovery and output is for persisted logs; never treat silence as completion or start an equivalent duplicate because observation stopped. Serialize only jobs known to share an exclusive build/cache lock; otherwise preserve concurrency. Required host-native Octofs is the sole model-facing repository file authority: view, text_editor, batch_edit, extract_lines. Developer-native write/edit are absent. Octofs shell/workdir are not exposed. Interactive terminal is PTY-only: terminal_operate, terminal_list, terminal_get_info, terminal_close; normal commands remain Developer shell/manage_execution. Browser lifecycle belongs to Components/Capabilities.",
     "skillTool": "load_skill reads packaged/project-consumed Developer skill resources from the instance skills directory",
     "sourceOfTruth": "Runner-owned tools plus each configured child MCP server's native tools/list at lease materialization"
   },
@@ -3372,6 +3792,9 @@
   "openRepositoryResult": {
     "additionalProperties": false,
     "properties": {
+      "continuity": {
+        "type": "object"
+      },
       "instructions": {
         "type": "string"
       },
@@ -3383,12 +3806,6 @@
       },
       "repository": {
         "type": "string"
-      },
-      "workspace": {
-        "type": "string"
-      },
-      "workspace_kind": {
-        "const": "repository"
       },
       "skills": {
         "items": {
@@ -3449,6 +3866,21 @@
           "type": "object"
         },
         "type": "array"
+      },
+      "work_objective": {
+        "type": "string"
+      },
+      "work_session": {
+        "type": "string"
+      },
+      "work_title": {
+        "type": "string"
+      },
+      "workspace": {
+        "type": "string"
+      },
+      "workspace_kind": {
+        "const": "repository"
       }
     },
     "required": [
@@ -3459,24 +3891,263 @@
       "workspace_kind",
       "instructions",
       "skills",
-      "tools"
+      "tools",
+      "work_session",
+      "continuity"
     ],
     "type": "object"
   },
   "publicTools": {
-    "manage_runners": {
-      "actionRules": {
-        "diagnose_runner": "runner is required and must be a registered slug. Edge reads official Cloudflare Tunnel state, performs exactly one authenticated MCP server/discover probe, and returns transport/protocol health with an explicit generic failure layer. No retry, repair, health registry or Runner state is created.",
-        "list": "Return registered RUNNERS entries as slug+origin; no Runner hop, Control state, database, or Cloudflare REST call."
+    "close_repository": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
       },
+      "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "lease": {
+            "type": "string",
+            "x-mcp-header": "Lease"
+          },
+          "outcome": {
+            "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
+            "enum": [
+              "completed",
+              "completed_open",
+              "cancelled",
+              "interrupted",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "work_session": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_state": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "continue_current"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "finding",
+                      "decision",
+                      "milestone",
+                      "verification",
+                      "blocker",
+                      "handoff"
+                    ],
+                    "type": "string"
+                  },
+                  "mode": {
+                    "const": "record_update"
+                  },
+                  "text": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "kind",
+                  "text"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "lease",
+          "work_state"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "closed": {
+            "const": true
+          }
+        },
+        "required": [
+          "closed"
+        ],
+        "type": "object"
+      }
+    },
+    "get_logs": {
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List setup-owned registered Runners or diagnose one Runner from the stateless Edge. This tool never selects a global active Runner and never mutates routing state.",
-      "edgeOnly": true,
+      "cloudflareHistoryOnly": true,
+      "description": "Read Cloudflare-owned Worker telemetry and current Tunnel state for an explicitly selected Runner. Public Edge requires runner; internal /r/<slug> derives it from the path. lookback_ms and limit are optional caller-selected Cloudflare query controls; omission adds no Developer time window or result ceiling.",
+      "failureRule": "Any Edge observability secret/API failure returns deterministic ObservabilityUnavailable. Public/managed get_logs performs no Runner hop, retry or stale fallback.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Optional caller-selected Cloudflare event limit. When omitted Developer sends no limit; Cloudflare's documented API behavior remains authoritative.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "lookback_ms": {
+            "description": "Optional caller-selected Cloudflare telemetry lookback window. When omitted Developer queries from Unix epoch to now, subject only to Cloudflare retention.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "runner": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "connections": {
+            "description": "Sanitized current Cloudflare Tunnel client diagnostics returned from the official dedicated connections API; client/session identifiers and IP details are omitted.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "tunnel": {
+            "description": "Sanitized current Cloudflare Tunnel diagnostics returned from the official Get Tunnel API; embedded client/session identifiers and IP details are omitted.",
+            "type": "object"
+          },
+          "worker_events": {
+            "description": "One sanitized diagnostic object per Cloudflare Worker invocation, grouped by Cloudflare request ID and combining the custom MCP route log with the official invocation outcome/timing event when both exist. Raw headers, Access assertions, client/session identifiers, IP details, and request query strings are never model-visible.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "worker_events",
+          "tunnel",
+          "connections"
+        ],
+        "type": "object"
+      },
+      "publicRunnerHeader": true,
+      "routingRule": "No lease is required. Public Edge requires runner and mirrors it into Mcp-Param-Runner; internal /r/<slug> derives the selected Runner from the path. get_logs remains Control-MCP-owned and performs no Runner hop."
+    },
+    "invoke": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
+      "description": "Invoke one tool from the immutable catalog of an open lease. Every call carries a required Task-level work_state decision. Use continue_current when the latest recorded semantic state remains accurate; it writes no Journal entry. Use record_update only when a meaningful finding, decision, milestone, verification, blocker, or handoff changed, and supply owner-safe text. Optional work_session selects the Work Session returned by open_repository; omission uses the lease default session. Mechanical invocation telemetry remains separate.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "type": "object"
+          },
+          "lease": {
+            "type": "string",
+            "x-mcp-header": "Lease"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "work_session": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_state": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "continue_current"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "finding",
+                      "decision",
+                      "milestone",
+                      "verification",
+                      "blocker",
+                      "handoff"
+                    ],
+                    "type": "string"
+                  },
+                  "mode": {
+                    "const": "record_update"
+                  },
+                  "text": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "kind",
+                  "text"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "lease",
+          "tool",
+          "arguments",
+          "work_state"
+        ],
+        "type": "object"
+      },
+      "resultContract": "Return the called tool's MCP result without semantic rewriting: preserve content, structuredContent, and isError exactly as returned. When the caller opts into the MCP Tasks extension and the selected leased tool is manage_execution run, Developer may project that durable host job as the standards-native task result; tasks/get then projects the same authoritative host-job terminal result. Developer adds no agent-control, continuation, recovery, retry, or success guidance to tool results."
+    },
+    "manage_mcp": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
       "inputSchema": {
         "oneOf": [
           {
@@ -3484,6 +4155,11 @@
             "properties": {
               "action": {
                 "const": "list"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
               }
             },
             "required": [
@@ -3495,17 +4171,486 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "const": "diagnose_runner"
+                "const": "install"
+              },
+              "args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "binding": {
+                "const": "host"
+              },
+              "entry": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "env": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "env_credentials": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "credential": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "credential"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "install_scripts": {
+                "type": "boolean"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "package": {
+                "minLength": 1,
+                "type": "string"
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "source": {
+                "const": "npm"
+              },
+              "tools": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "version": {
+                "minLength": 1,
                 "type": "string"
               }
             },
             "required": [
               "action",
-              "runner"
+              "source",
+              "name",
+              "package",
+              "version",
+              "entry",
+              "binding"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "register"
+              },
+              "args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "binding": {
+                "enum": [
+                  "repository",
+                  "host",
+                  "remote"
+                ],
+                "type": "string"
+              },
+              "command": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "env": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "env_credentials": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "credential": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "credential"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "http_header_credentials": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "credential": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "credential"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "http_headers": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "tools": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "enum": [
+                  "stdio",
+                  "http"
+                ],
+                "type": "string"
+              },
+              "url": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name",
+              "transport",
+              "binding"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "edit"
+              },
+              "args": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "binding": {
+                "enum": [
+                  "repository",
+                  "host",
+                  "remote"
+                ],
+                "type": "string"
+              },
+              "clear_tools": {
+                "type": "boolean"
+              },
+              "command": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "env": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "env_credentials": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "credential": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "credential"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "http_header_credentials": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "credential": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "credential"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "http_headers": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "tools": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "transport": {
+                "enum": [
+                  "stdio",
+                  "http"
+                ],
+                "type": "string"
+              },
+              "url": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "test"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "project": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name",
+              "project"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "enable"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "disable"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "remove"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
             ],
             "type": "object"
           }
@@ -3513,164 +4658,54 @@
         "type": "object"
       },
       "outputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "runners": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "origin": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "slug": {
-                      "minLength": 1,
-                      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "slug",
-                    "origin"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "runners"
-            ],
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "requires_lease_reopen": {
+            "type": "boolean"
+          },
+          "server": {
             "type": "object"
           },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "connections": {
-                "description": "Sanitized current Cloudflare Tunnel client diagnostics; client/session identifiers and IP details are omitted.",
-                "items": {
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "failure_layer": {
-                "enum": [
-                  "none",
-                  "transport",
-                  "runner_process"
-                ],
-                "type": "string"
-              },
-              "kind": {
-                "const": "runner_diagnosis"
-              },
-              "probe": {
-                "additionalProperties": false,
-                "properties": {
-                  "cause": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "http_status": {
-                    "anyOf": [
-                      {
-                        "maximum": 599,
-                        "minimum": 100,
-                        "type": "integer"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "ok": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "ok",
-                  "http_status",
-                  "cause"
-                ],
-                "type": "object"
-              },
-              "reachable": {
-                "type": "boolean"
-              },
-              "recovery_commands": {
-                "additionalProperties": false,
-                "properties": {
-                  "windows": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "minItems": 1,
-                    "type": "array"
-                  }
-                },
-                "required": [
-                  "windows"
-                ],
-                "type": "object"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-                "type": "string"
-              },
-              "summary": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "tunnel": {
-                "description": "Sanitized current Cloudflare Tunnel diagnostics for this Runner; embedded client/session identifiers and IP details are omitted.",
-                "type": "object"
-              }
+          "servers": {
+            "items": {
+              "type": "object"
             },
-            "required": [
-              "kind",
-              "runner",
-              "summary",
-              "reachable",
-              "probe",
-              "tunnel",
-              "connections",
-              "recovery_commands",
-              "failure_layer"
-            ],
+            "type": "array"
+          },
+          "test": {
             "type": "object"
           }
-        ],
+        },
         "type": "object"
       },
-      "routingRule": "Edge only. list reads RUNNERS only. diagnose_runner uses Cloudflare diagnostics plus one read-only MCP server/discover Runner probe. There is no set_active action or shared active Runner."
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. The Runner is the sole lifecycle/provisioning authority. Third-party npm artifacts live in isolated owner-managed Runner state, never the signed built-in component catalog."
     },
     "manage_projects": {
       "actionRules": {
-        "create": "project and working_dirs required; exactly one existing canonical Git worktree root is allowed. Reject non-Git directories and nested subdirectories; no mkdir or Git initialization.",
+        "clone_repository": "Explicitly clone one canonical owner/repository into the owner-selected Windows repository root with packaged/native Windows Git and the non-model-visible credential helper. Reuse a matching-origin existing clone, choose a collision-safe destination otherwise, and register the resulting canonical path.",
+        "create": "Normal safe repository onboarding authority. project and exactly one existing folder are required. Existing Git with canonical GitHub HTTPS origin is authenticated-fetch reconciled, upstream is established, clean-behind state is ff-only pulled, and committed-ahead state is pushed without force. Git without origin is published to a collision-checked private GitHub repository using the local Vault credential without rewriting history or auto-committing arbitrary existing WIP. A non-Git folder may be initialized here, with .gitignore respected, detected sensitive publication blocked, one minimal initial commit created, private GitHub origin/upstream established, then registration persisted. Dirty/diverged/ambiguous/credential/collision/unsafe states fail closed.",
         "delete": "project required; reject while any workingDir in Project has live lease; delete registration source file only, never working directories/files",
         "doctor": "Read-only pre-lease runtime doctor. It must work without constructing a repository lease or starting child MCPs and reports BOM/JSON/config validity plus dangling server and unavailable Skill references.",
+        "fetch_repository": "Explicit recovery/diagnostic fetch for one registered visible repository. Normal onboarding/synchronization is owned by create; this action remains available for blocked-state recovery and never changes worktree files.",
+        "initialize_repository": "Explicit recovery-only Git initialization primitive retained for exceptional owner workflows. Normal folder onboarding uses create and does not require a separate Initialize ceremony.",
+        "inspect_repository": "Read-only inspection of an owner-selected existing local folder. Resolve the canonical Git worktree root with host Git, reject non-Git folders, and return root/origin/current branch plus a collision-safe suggested Project name. Never initializes Git or mutates repository files.",
         "list": "project/working_dirs omitted; includes the owner-selected canonical host repository root and whether the local GitHub Vault credential is configured. The current Windows edition uses a local Windows drive/folder; a future Linux package uses a native Linux path.",
         "list_remote_repositories": "Read-only authenticated GitHub /user/repos catalog page from the local Runner Vault credential. Supports explicit page/per_page and optional case-insensitive filter. Never clones or mutates repositories.",
-        "inspect_repository": "Read-only inspection of an owner-selected existing local folder. Resolve the canonical Git worktree root with host Git, reject non-Git folders, and return root/origin/current branch plus a collision-safe suggested Project name. Never initializes Git or mutates repository files.",
-        "initialize_repository": "Explicit owner-only opt-in for a selected existing folder that is not already a Git worktree. Run host Git init in that exact canonical folder, then return the same canonical repository inspection metadata used by inspect_repository. Never initialize implicitly during browse/inspection.",
-        "clone_repository": "Explicitly clone one canonical owner/repository into the owner-selected Windows repository root with packaged/native Windows Git and the non-model-visible credential helper. Reuse a matching-origin existing clone, choose a collision-safe destination otherwise, and register the resulting canonical path.",
-        "fetch_repository": "Explicitly fetch origin for one registered visible repository using the non-model-visible local GitHub credential helper; never changes worktree files.",
-        "pull_repository": "Explicitly fast-forward pull one registered visible repository using the non-model-visible local GitHub credential helper; reject repositories held by a live lease.",
         "materialize": "project, github_repository, repository, git_ref and exact 40-hex sha required; repository must be a safe /content child. Reuse a clean canonical worktree only when origin matches the canonical GitHub remote; otherwise fail closed. Fetch git_ref through the Runner-owned non-model-visible GitHub credential, require FETCH_HEAD == sha, checkout detached sha, then create/update the runtime.json Project without persisting credentials.",
         "plan": "Read only the selected registered project configured Shrimp DATA_DIR current tasks or native memory archive. after waits for a different source revision; cancellation stops only observation. No state is written and no child MCP is started.",
+        "pull_repository": "Explicit recovery-only ff-only pull for one registered visible repository; normal safe synchronization is owned by create. Reject repositories held by a live lease and never merge/rebase/reset.",
+        "push_repository": "Safe lifecycle/handoff boundary publication primitive for one registered visible repository. Re-fetch origin, require canonical GitHub HTTPS origin, one tracked branch/upstream, clean worktree, no active/incompatible operations and non-diverged state. Push only committed-ahead/behind-zero HEAD with ordinary non-force Git push; synchronized state is an idempotent no-op. Dirty, behind, diverged, detached, missing-upstream, credential or transport failures block explicitly without rewriting/discarding/retrying work.",
         "repair": "Constrained pre-lease repair. Before mutation, copy runtime.json to a recovery backup. Remove only dangling server references, unavailable Skill memberships, invalid execution-target overrides, and unsupported top-level runtime keys that prevent validation; never delete repositories, credentials, Learning, or task history.",
+        "repository_sync_status": "Read-only Git handoff status. Supply exactly one of project (source) or github_repository (target lookup by canonical origin). Report branch/upstream, dirty/ahead/behind and incompatible operations without fetch or worktree mutation. Missing target may be cloned; existing unsafe or unregistered target is Blocked. Handoff: inspect/fetch/reinspect source; refuse dirty/diverged/no-upstream/conflicting operations; a clean committed-ahead source is published through push_repository, then re-inspected before source closure; end source session and confirm lease released; inspect target, clone if missing, fetch/prune and ff-only pull only clean behind matching branch/upstream; verify then start a new target session. Never rebind leases or automatically commit/force-push/reset/rebase/merge/discard. Source-unavailable is source-unverified and requires explicit owner/model continuation decision using previously observed canonical identity; never infer identity from path/name.",
         "reset_runtime": "Emergency pre-lease reset requiring confirm=reset_minimal. Back up runtime.json first, preserve every individually parseable Project registration, and replace server/Skill memberships with a minimal empty runtime. Never delete repository files, credentials, Learning, or task history.",
-        "set_working_dirs": "project and working_dirs required; replacement must be exactly one existing canonical Git worktree root. Reject non-Git directories and nested subdirectories; preserve Project body/instructions/unrelated properties; reject removal/reassignment of any path pinned by live lease",
-        "repository_sync_status": "Read-only Git handoff status. Supply exactly one of project (source) or github_repository (target lookup by canonical origin). Report branch/upstream, dirty/ahead/behind and incompatible operations without fetch or worktree mutation. Missing target may be cloned; existing unsafe or unregistered target is Blocked. Handoff: inspect/fetch/reinspect source; refuse dirty/ahead/diverged/no-upstream/conflicting operations; end source session and confirm lease released; inspect target, clone if missing, fetch/prune and ff-only pull only clean behind matching branch/upstream; verify then start a new target session. Never rebind leases or automatically commit/push/reset/rebase/merge/discard. Source-unavailable is source-unverified and requires explicit owner/model continuation decision using previously observed canonical identity; never infer identity from path/name."
+        "set_working_dirs": "project and working_dirs required; replacement must be exactly one existing canonical Git worktree root. Reject non-Git directories and nested subdirectories; preserve Project body/instructions/unrelated properties; reject removal/reassignment of any path pinned by live lease"
       },
       "annotations": {
         "destructiveHint": true,
@@ -3678,7 +4713,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "List, inspect and register repositories on an explicitly selected Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. list and plan inspect registered repositories and persisted Shrimp history without starting execution. list_remote_repositories reads the authenticated GitHub metadata catalog without cloning. inspect_repository validates an owner-selected local folder with host Git and returns canonical root/origin/branch metadata plus a suggested Project name without mutation. initialize_repository is the explicit owner opt-in that runs host Git init in a selected non-Git folder before returning inspection metadata. clone_repository explicitly materializes one selected GitHub repository into the owner-selected canonical host repository root with host-native Git and registers it; fetch_repository and pull_repository operate on that same clone. The current Windows edition keeps that root on a local Windows drive/folder even when execution uses WSL; a future Linux package uses a native Linux path. create and materialize preserve the existing local/exact-revision flows. delete removes registration only, preserving repository files. Browser lifecycle is managed through Components/Capabilities. doctor is read-only; repair and reset_runtime create a backup before recovery mutation. MCP providers are configured and enabled once for the whole Runner through owner Settings. repository_sync_status provides read-only Ready/Behind/Blocked/Missing Git continuity evidence; it does not itself synchronize or close/open sessions. Runner-bound leases are immutable; cross-machine continuation closes the source and opens a new target lease, with source-unverified requiring explicit decision.",
+      "description": "List, inspect and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. create is the normal lifecycle authority: it prepares one selected folder, establishes or validates canonical Git/GitHub state, performs only safe fetch/ff-only/push transitions, creates a private GitHub repository when a safe local repository has no origin, and registers only after readiness succeeds. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. clone_repository imports a selected GitHub repository and safely reuses/synchronizes a matching clone. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
       "inputSchema": {
         "oneOf": [
           {
@@ -3689,7 +4724,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3706,7 +4741,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3723,7 +4758,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3743,7 +4778,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3765,7 +4800,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               },
               "working_dirs": {
@@ -3797,7 +4832,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               },
               "working_dirs": {
@@ -3829,7 +4864,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3851,7 +4886,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3885,7 +4920,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               },
               "sha": {
@@ -3924,7 +4959,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3949,7 +4984,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3971,7 +5006,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -3993,7 +5028,29 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "project"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "push_repository"
+              },
+              "project": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -4015,7 +5072,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -4047,7 +5104,7 @@
               },
               "runner": {
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                 "type": "string"
               }
             },
@@ -4063,18 +5120,18 @@
               "action": {
                 "const": "repository_sync_status"
               },
-              "project": {
-                "type": "string",
-                "minLength": 1
-              },
               "github_repository": {
-                "type": "string",
-                "minLength": 1
+                "minLength": 1,
+                "type": "string"
+              },
+              "project": {
+                "minLength": 1,
+                "type": "string"
               },
               "runner": {
-                "type": "string",
                 "minLength": 1,
-                "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
               }
             },
             "required": [
@@ -4091,14 +5148,6 @@
             "additionalProperties": false,
             "properties": {
               "active_repository": {
-                "type": "string"
-              },
-              "github_credential_configured": {
-                "description": "Whether the local Runner Vault contains the owner GitHub credential. The secret value is never returned.",
-                "type": "boolean"
-              },
-              "repository_root": {
-                "description": "Owner-selected canonical host repository root. The current Windows edition requires a writable local Windows drive/folder; a future Linux package uses a native Linux path. Omitted until configured.",
                 "type": "string"
               },
               "browser": {
@@ -4119,6 +5168,10 @@
                   "enabled"
                 ],
                 "type": "object"
+              },
+              "github_credential_configured": {
+                "description": "Whether the local Runner Vault contains the owner GitHub credential. The secret value is never returned.",
+                "type": "boolean"
               },
               "kind": {
                 "const": "project_list"
@@ -4149,6 +5202,10 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "repository_root": {
+                "description": "Owner-selected canonical host repository root. The current Windows edition requires a writable local Windows drive/folder; a future Linux package uses a native Linux path. Omitted until configured.",
+                "type": "string"
               }
             },
             "required": [
@@ -4260,7 +5317,8 @@
                 "enum": [
                   "clone",
                   "fetch",
-                  "pull"
+                  "pull",
+                  "push"
                 ],
                 "type": "string"
               },
@@ -4407,72 +5465,7 @@
           {
             "additionalProperties": false,
             "properties": {
-              "kind": {
-                "const": "repository_sync_status"
-              },
-              "state": {
-                "enum": [
-                  "missing",
-                  "ready",
-                  "behind",
-                  "blocked"
-                ],
-                "type": "string"
-              },
-              "reason": {
-                "type": "string"
-              },
-              "canonical_origin": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "project": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "repository": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "branch": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "upstream": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "dirty": {
+              "active_operations": {
                 "type": "boolean"
               },
               "ahead": {
@@ -4495,11 +5488,76 @@
                   }
                 ]
               },
-              "active_operations": {
+              "branch": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "canonical_origin": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "dirty": {
                 "type": "boolean"
+              },
+              "kind": {
+                "const": "repository_sync_status"
               },
               "lease_held": {
                 "type": "boolean"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "repository": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "enum": [
+                  "missing",
+                  "ready",
+                  "behind",
+                  "blocked"
+                ],
+                "type": "string"
+              },
+              "upstream": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -4524,144 +5582,194 @@
       "publicRunnerHeader": true,
       "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. Internal managed Runner calls may omit runner. No global active Runner exists."
     },
-    "manage_mcp": {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
+    "manage_runners": {
+      "actionRules": {
+        "diagnose_runner": "runner is required and must be a registered slug. Edge reads official Cloudflare Tunnel state, performs exactly one authenticated MCP server/discover probe, and returns transport/protocol health with an explicit generic failure layer. No retry, repair, health registry or Runner state is created.",
+        "list": "Return registered RUNNERS entries as slug+origin; no Runner hop, Control state, database, or Cloudflare REST call."
       },
-      "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List setup-owned registered Runners or diagnose one Runner from the stateless Edge. This tool never selects a global active Runner and never mutates routing state.",
+      "edgeOnly": true,
       "inputSchema": {
-        "type": "object",
         "oneOf": [
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "list"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "list"
+              }
             },
-            "required": ["action"],
+            "required": [
+              "action"
+            ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "install"},
-              "source": {"const": "npm"},
-              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
-              "package": {"minLength": 1, "type": "string"},
-              "version": {"minLength": 1, "type": "string"},
-              "entry": {"minLength": 1, "type": "string"},
-              "binding": {"const": "host"},
-              "args": {"items": {"type": "string"}, "type": "array"},
-              "env": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
-              "env_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
-              "tools": {"items": {"minLength": 1, "type": "string"}, "type": "array"},
-              "install_scripts": {"type": "boolean"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "diagnose_runner"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
             },
-            "required": ["action", "source", "name", "package", "version", "entry", "binding"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "register"},
-              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
-              "transport": {"enum": ["stdio", "http"], "type": "string"},
-              "binding": {"enum": ["repository", "host", "remote"], "type": "string"},
-              "command": {"minLength": 1, "type": "string"},
-              "url": {"minLength": 1, "type": "string"},
-              "args": {"items": {"type": "string"}, "type": "array"},
-              "env": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
-              "env_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
-              "http_headers": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
-              "http_header_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
-              "tools": {"items": {"minLength": 1, "type": "string"}, "type": "array"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "name", "transport", "binding"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "edit"},
-              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
-              "transport": {"enum": ["stdio", "http"], "type": "string"},
-              "binding": {"enum": ["repository", "host", "remote"], "type": "string"},
-              "command": {"minLength": 1, "type": "string"},
-              "url": {"minLength": 1, "type": "string"},
-              "args": {"items": {"type": "string"}, "type": "array"},
-              "env": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
-              "env_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
-              "http_headers": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "value": {"type": "string"}}, "required": ["name", "value"], "type": "object"}, "type": "array"},
-              "http_header_credentials": {"items": {"additionalProperties": false, "properties": {"name": {"minLength": 1, "type": "string"}, "credential": {"minLength": 1, "type": "string"}}, "required": ["name", "credential"], "type": "object"}, "type": "array"},
-              "tools": {"items": {"minLength": 1, "type": "string"}, "type": "array"},
-              "clear_tools": {"type": "boolean"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "name"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "test"},
-              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
-              "project": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "name", "project"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "enable"},
-              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "name"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "disable"},
-              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "name"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "remove"},
-              "name": {"minLength": 1, "pattern": "^[A-Za-z0-9_-]+$", "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "name"],
+            "required": [
+              "action",
+              "runner"
+            ],
             "type": "object"
           }
-        ]
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {"type": "string"},
-          "changed": {"type": "boolean"},
-          "requires_lease_reopen": {"type": "boolean"},
-          "server": {"type": "object"},
-          "servers": {"items": {"type": "object"}, "type": "array"},
-          "test": {"type": "object"}
-        },
+        ],
         "type": "object"
       },
-      "publicRunnerHeader": true,
-      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. The Runner is the sole lifecycle/provisioning authority. Third-party npm artifacts live in isolated owner-managed Runner state, never the signed built-in component catalog."
+      "outputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "runners": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "origin": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "slug": {
+                      "minLength": 1,
+                      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "slug",
+                    "origin"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "runners"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "connections": {
+                "description": "Sanitized current Cloudflare Tunnel client diagnostics; client/session identifiers and IP details are omitted.",
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "failure_layer": {
+                "enum": [
+                  "none",
+                  "transport",
+                  "runner_process"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "const": "runner_diagnosis"
+              },
+              "probe": {
+                "additionalProperties": false,
+                "properties": {
+                  "cause": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "http_status": {
+                    "anyOf": [
+                      {
+                        "maximum": 599,
+                        "minimum": 100,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "ok",
+                  "http_status",
+                  "cause"
+                ],
+                "type": "object"
+              },
+              "reachable": {
+                "type": "boolean"
+              },
+              "recovery_commands": {
+                "additionalProperties": false,
+                "properties": {
+                  "windows": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "windows"
+                ],
+                "type": "object"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "summary": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "tunnel": {
+                "description": "Sanitized current Cloudflare Tunnel diagnostics for this Runner; embedded client/session identifiers and IP details are omitted.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "kind",
+              "runner",
+              "summary",
+              "reachable",
+              "probe",
+              "tunnel",
+              "connections",
+              "recovery_commands",
+              "failure_layer"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "routingRule": "Edge only. list reads RUNNERS only. diagnose_runner uses Cloudflare diagnostics plus one read-only MCP server/discover Runner probe. There is no set_active action or shared active Runner."
     },
     "manage_workspaces": {
       "annotations": {
@@ -4672,60 +5780,129 @@
       },
       "description": "List or explicitly archive, delete, or promote durable Workspaces on one Runner. Ephemeral Workspace lifecycle is independent from Project registration. Promotion never initializes Git and requires confirm_workspace to exactly match the selected workspace.",
       "inputSchema": {
-        "type": "object",
         "oneOf": [
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "list"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "list"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
             },
-            "required": ["action"],
+            "required": [
+              "action"
+            ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "archive"},
-              "workspace": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "archive"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "workspace": {
+                "minLength": 1,
+                "type": "string"
+              }
             },
-            "required": ["action", "workspace"],
+            "required": [
+              "action",
+              "workspace"
+            ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "delete"},
-              "workspace": {"minLength": 1, "type": "string"},
-              "confirm_workspace": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "delete"
+              },
+              "confirm_workspace": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "workspace": {
+                "minLength": 1,
+                "type": "string"
+              }
             },
-            "required": ["action", "workspace", "confirm_workspace"],
+            "required": [
+              "action",
+              "workspace",
+              "confirm_workspace"
+            ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "promote"},
-              "workspace": {"minLength": 1, "type": "string"},
-              "project": {"minLength": 1, "type": "string"},
-              "confirm_workspace": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "promote"
+              },
+              "confirm_workspace": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "project": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "workspace": {
+                "minLength": 1,
+                "type": "string"
+              }
             },
-            "required": ["action", "workspace", "project", "confirm_workspace"],
+            "required": [
+              "action",
+              "workspace",
+              "project",
+              "confirm_workspace"
+            ],
             "type": "object"
           }
-        ]
+        ],
+        "type": "object"
       },
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
-          "kind": {"type": "string"},
-          "workspace": {"type": "string"},
-          "project": {"type": "string"},
-          "repository": {"type": "string"},
-          "workspaces": {"type": "array", "items": {"type": "object"}}
+          "kind": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "workspaces": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
         },
         "type": "object"
       },
@@ -4743,25 +5920,59 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "workspace": {"minLength": 1, "type": "string"},
-          "title": {"type": "string"},
-          "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+          "runner": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
+          }
         },
         "type": "object"
       },
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
-          "instructions": {"type": "string"},
-          "lease": {"type": "string"},
-          "root": {"type": "string"},
-          "skills": {"type": "array"},
-          "title": {"type": "string"},
-          "tools": {"type": "array"},
-          "workspace": {"type": "string"},
-          "workspace_kind": {"const": "ephemeral"}
+          "instructions": {
+            "type": "string"
+          },
+          "lease": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "skills": {
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array"
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "workspace_kind": {
+            "const": "ephemeral"
+          }
         },
-        "required": ["lease", "workspace", "workspace_kind", "root", "title", "instructions", "skills", "tools"],
+        "required": [
+          "lease",
+          "workspace",
+          "workspace_kind",
+          "root",
+          "title",
+          "instructions",
+          "skills",
+          "tools"
+        ],
         "type": "object"
       },
       "publicRunnerHeader": true,
@@ -4774,7 +5985,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+      "description": "Open one repository on an explicitly selected Runner and return its immutable lease plus the current Work Session bootstrap/continuity. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4783,7 +5994,17 @@
           },
           "runner": {
             "minLength": 1,
-            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "type": "string"
+          },
+          "work_objective": {
+            "maxLength": 480,
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_title": {
+            "maxLength": 160,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -4795,6 +6016,9 @@
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
+          "continuity": {
+            "type": "object"
+          },
           "instructions": {
             "type": "string"
           },
@@ -4806,12 +6030,6 @@
           },
           "repository": {
             "type": "string"
-          },
-          "workspace": {
-            "type": "string"
-          },
-          "workspace_kind": {
-            "const": "repository"
           },
           "skills": {
             "items": {
@@ -4872,6 +6090,21 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "work_objective": {
+            "type": "string"
+          },
+          "work_session": {
+            "type": "string"
+          },
+          "work_title": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "workspace_kind": {
+            "const": "repository"
           }
         },
         "required": [
@@ -4882,158 +6115,20 @@
           "workspace_kind",
           "instructions",
           "skills",
-          "tools"
+          "tools",
+          "work_session",
+          "continuity"
         ],
         "type": "object"
       },
+      "publicRunnerHeader": true,
       "resultSemantics": {
         "instructions": "Lease-specific delta only. Stable workflow/discovery policy belongs to server instructions and engineering authority, not repeated per open.",
         "readiness": "Do not serialize mutable provider/readiness state as current truth from the immutable Runtime snapshot. Current mutable readiness is queried through dedicated status/readiness tools when needed.",
         "skills": "Do not eagerly embed optional Skill bodies or summaries; enabled Skill discovery remains on-demand through discover_tools/load_skill.",
         "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
       },
-      "publicRunnerHeader": true,
       "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the unchanged body to that Runner. Internal /r/<slug> calls may omit runner; when present Runner validates it equals self slug."
-    },
-    "get_logs": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "cloudflareHistoryOnly": true,
-      "description": "Read Cloudflare-owned Worker telemetry and current Tunnel state for an explicitly selected Runner. Public Edge requires runner; internal /r/<slug> derives it from the path. lookback_ms and limit are optional caller-selected Cloudflare query controls; omission adds no Developer time window or result ceiling.",
-      "failureRule": "Any Edge observability secret/API failure returns deterministic ObservabilityUnavailable. Public/managed get_logs performs no Runner hop, retry or stale fallback.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "limit": {
-            "description": "Optional caller-selected Cloudflare event limit. When omitted Developer sends no limit; Cloudflare's documented API behavior remains authoritative.",
-            "minimum": 1,
-            "type": "integer"
-          },
-          "lookback_ms": {
-            "description": "Optional caller-selected Cloudflare telemetry lookback window. When omitted Developer queries from Unix epoch to now, subject only to Cloudflare retention.",
-            "minimum": 1,
-            "type": "integer"
-          },
-          "runner": {
-            "minLength": 1,
-            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "connections": {
-            "description": "Sanitized current Cloudflare Tunnel client diagnostics returned from the official dedicated connections API; client/session identifiers and IP details are omitted.",
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "tunnel": {
-            "description": "Sanitized current Cloudflare Tunnel diagnostics returned from the official Get Tunnel API; embedded client/session identifiers and IP details are omitted.",
-            "type": "object"
-          },
-          "worker_events": {
-            "description": "One sanitized diagnostic object per Cloudflare Worker invocation, grouped by Cloudflare request ID and combining the custom MCP route log with the official invocation outcome/timing event when both exist. Raw headers, Access assertions, client/session identifiers, IP details, and request query strings are never model-visible.",
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "worker_events",
-          "tunnel",
-          "connections"
-        ],
-        "type": "object"
-      },
-      "publicRunnerHeader": true,
-      "routingRule": "No lease is required. Public Edge requires runner and mirrors it into Mcp-Param-Runner; internal /r/<slug> derives the selected Runner from the path. get_logs remains Control-MCP-owned and performs no Runner hop."
-    },
-    "invoke": {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
-      "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "arguments": {
-            "type": "object"
-          },
-          "lease": {
-            "type": "string",
-            "x-mcp-header": "Lease"
-          },
-          "tool": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "lease",
-          "tool",
-          "arguments"
-        ],
-        "type": "object"
-      },
-      "resultContract": "Return the called tool's MCP result without semantic rewriting: preserve content, structuredContent, and isError exactly as returned. When the caller opts into the MCP Tasks extension and the selected leased tool is manage_execution run, Developer may project that durable host job as the standards-native task result; tasks/get then projects the same authoritative host-job terminal result. Developer adds no agent-control, continuation, recovery, retry, or success guidance to tool results."
-    },
-    "close_repository": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Close only the referenced repository lease ownership. A final-owner close invalidates that old lease, concurrently performs bounded child-provider teardown, and returns an explicit success or error; it does not close the public MCP connection or imply that the caller's workflow is complete. The same caller may immediately open_repository again and continue with the refreshed immutable catalog.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "lease": {
-            "type": "string",
-            "x-mcp-header": "Lease"
-          },
-          "outcome": {
-            "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
-            "enum": [
-              "completed",
-              "completed_open",
-              "cancelled",
-              "interrupted",
-              "failed"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "lease"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "closed": {
-            "const": true
-          }
-        },
-        "required": [
-          "closed"
-        ],
-        "type": "object"
-      }
     }
   },
   "repositoryGit": {
@@ -5064,7 +6159,7 @@
     "foreground": "per-lease active invocation accounting only; no lease-wide execution mutex is held across tool execution",
     "leaseMap": "short synchronized lookup/insert/remove of live lease token -> canonical repository/runtime/catalog",
     "locking": "serialize only the exact shared-state transition that requires atomicity; no queue, semaphore, arbitrary concurrency count or repository-global managed-job slot",
-    "managedExecution": "durable per-job directories keyed by repository + job_id; multiple jobs may overlap and each owns state/result/cancel/host.log. UI inspection uses manage_execution directly.",
+    "managedExecution": "durable per-job directories keyed by repository + job_id; multiple jobs may overlap and each owns state/result/cancel/host.log. Model execution uses manage_execution; owner UI read-only Runs uses /r/<username>/runs over the same host_job and host.log authority without opening a lease or starting work.",
     "planning": "Shrimp task state and Developer learning are separate from execution lifecycle"
   },
   "runtimeOperations": {
@@ -5075,7 +6170,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Close only the referenced repository lease ownership. A final-owner close invalidates that old lease, concurrently performs bounded child-provider teardown, and returns an explicit success or error; it does not close the public MCP connection or imply that the caller's workflow is complete. The same caller may immediately open_repository again and continue with the refreshed immutable catalog.",
+      "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -5093,10 +6188,61 @@
               "failed"
             ],
             "type": "string"
+          },
+          "work_session": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_state": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "continue_current"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "finding",
+                      "decision",
+                      "milestone",
+                      "verification",
+                      "blocker",
+                      "handoff"
+                    ],
+                    "type": "string"
+                  },
+                  "mode": {
+                    "const": "record_update"
+                  },
+                  "text": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "kind",
+                  "text"
+                ],
+                "type": "object"
+              }
+            ]
           }
         },
         "required": [
-          "lease"
+          "lease",
+          "work_state"
         ],
         "type": "object"
       },
@@ -5121,7 +6267,7 @@
         "readOnlyHint": false
       },
       "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
-      "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
+      "description": "Invoke one tool from the immutable catalog of an open lease. Every call carries a required Task-level work_state decision. Use continue_current when the latest recorded semantic state remains accurate; it writes no Journal entry. Use record_update only when a meaningful finding, decision, milestone, verification, blocker, or handoff changed, and supply owner-safe text. Optional work_session selects the Work Session returned by open_repository; omission uses the lease default session. Mechanical invocation telemetry remains separate.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -5134,12 +6280,63 @@
           },
           "tool": {
             "type": "string"
+          },
+          "work_session": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_state": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "continue_current"
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "finding",
+                      "decision",
+                      "milestone",
+                      "verification",
+                      "blocker",
+                      "handoff"
+                    ],
+                    "type": "string"
+                  },
+                  "mode": {
+                    "const": "record_update"
+                  },
+                  "text": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "kind",
+                  "text"
+                ],
+                "type": "object"
+              }
+            ]
           }
         },
         "required": [
           "lease",
           "tool",
-          "arguments"
+          "arguments",
+          "work_state"
         ],
         "type": "object"
       },
@@ -5154,60 +6351,129 @@
       },
       "description": "List or explicitly archive, delete, or promote durable Workspaces on this Runner. Promotion never initializes Git and requires exact workspace confirmation.",
       "inputSchema": {
-        "type": "object",
         "oneOf": [
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "list"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "list"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
             },
-            "required": ["action"],
+            "required": [
+              "action"
+            ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "archive"},
-              "workspace": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "archive"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "workspace": {
+                "minLength": 1,
+                "type": "string"
+              }
             },
-            "required": ["action", "workspace"],
+            "required": [
+              "action",
+              "workspace"
+            ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "delete"},
-              "workspace": {"minLength": 1, "type": "string"},
-              "confirm_workspace": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "delete"
+              },
+              "confirm_workspace": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "workspace": {
+                "minLength": 1,
+                "type": "string"
+              }
             },
-            "required": ["action", "workspace", "confirm_workspace"],
+            "required": [
+              "action",
+              "workspace",
+              "confirm_workspace"
+            ],
             "type": "object"
           },
           {
             "additionalProperties": false,
             "properties": {
-              "action": {"const": "promote"},
-              "workspace": {"minLength": 1, "type": "string"},
-              "project": {"minLength": 1, "type": "string"},
-              "confirm_workspace": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
+              "action": {
+                "const": "promote"
+              },
+              "confirm_workspace": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "project": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "workspace": {
+                "minLength": 1,
+                "type": "string"
+              }
             },
-            "required": ["action", "workspace", "project", "confirm_workspace"],
+            "required": [
+              "action",
+              "workspace",
+              "project",
+              "confirm_workspace"
+            ],
             "type": "object"
           }
-        ]
+        ],
+        "type": "object"
       },
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
-          "kind": {"type": "string"},
-          "workspace": {"type": "string"},
-          "project": {"type": "string"},
-          "repository": {"type": "string"},
-          "workspaces": {"type": "array", "items": {"type": "object"}}
+          "kind": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "workspaces": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
         },
         "type": "object"
       }
@@ -5223,51 +6489,19 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "workspace": {"minLength": 1, "type": "string"},
-          "title": {"type": "string"},
-          "runner": {"minLength": 1, "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", "type": "string"}
-        },
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "instructions": {"type": "string"},
-          "lease": {"type": "string"},
-          "root": {"type": "string"},
-          "skills": {"type": "array"},
-          "title": {"type": "string"},
-          "tools": {"type": "array"},
-          "workspace": {"type": "string"},
-          "workspace_kind": {"const": "ephemeral"}
-        },
-        "required": ["lease", "workspace", "workspace_kind", "root", "title", "instructions", "skills", "tools"],
-        "type": "object"
-      }
-    },
-    "open_repository": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "repository": {
-            "type": "string"
-          },
           "runner": {
             "minLength": 1,
-            "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
             "type": "string"
           }
         },
-        "required": [
-          "repository"
-        ],
         "type": "object"
       },
       "outputSchema": {
@@ -5279,17 +6513,90 @@
           "lease": {
             "type": "string"
           },
-          "project": {
+          "root": {
             "type": "string"
           },
-          "repository": {
+          "skills": {
+            "type": "array"
+          },
+          "title": {
             "type": "string"
+          },
+          "tools": {
+            "type": "array"
           },
           "workspace": {
             "type": "string"
           },
           "workspace_kind": {
-            "const": "repository"
+            "const": "ephemeral"
+          }
+        },
+        "required": [
+          "lease",
+          "workspace",
+          "workspace_kind",
+          "root",
+          "title",
+          "instructions",
+          "skills",
+          "tools"
+        ],
+        "type": "object"
+      }
+    },
+    "open_repository": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Open one repository on an explicitly selected Runner and return its immutable lease plus the current Work Session bootstrap/continuity. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "repository": {
+            "type": "string"
+          },
+          "runner": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "type": "string"
+          },
+          "work_objective": {
+            "maxLength": 480,
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_title": {
+            "maxLength": 160,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "continuity": {
+            "type": "object"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "lease": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
           },
           "skills": {
             "items": {
@@ -5350,6 +6657,21 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "work_objective": {
+            "type": "string"
+          },
+          "work_session": {
+            "type": "string"
+          },
+          "work_title": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          },
+          "workspace_kind": {
+            "const": "repository"
           }
         },
         "required": [
@@ -5360,7 +6682,9 @@
           "workspace_kind",
           "instructions",
           "skills",
-          "tools"
+          "tools",
+          "work_session",
+          "continuity"
         ],
         "type": "object"
       },
@@ -5372,347 +6696,6 @@
       },
       "routingRule": "Public Edge requires runner only before open. Returned lease begins with the persisted Windows user as <windows-user>:<uuid-v4>; later lease-bound tools map that lease owner through RUNNERS.lease_owner to the Runner slug. Internal /r/<slug> calls still derive the Runner from the path and verify any supplied lease maps back to that slug."
     }
-  },
-  "mcpEvents": {
-    "methods": [
-      "events/list",
-      "events/subscribe",
-      "events/unsubscribe"
-    ],
-    "delivery": "webhook",
-    "authority": "Activity journal for deferred child operations; host_job state/result for managed_execution.finished; subscription metadata is delivery state only",
-    "definitions": [
-    {
-      "name": "managed_execution.finished",
-      "description": "A durable managed execution reached a terminal state. Data is a compact host_job reference; read command output through manage_execution output instead of embedding logs in the event.",
-      "delivery": [
-        "webhook"
-      ],
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "runner": {
-            "type": "string",
-            "minLength": 1
-          },
-          "project": {
-            "type": "string",
-            "minLength": 1
-          },
-          "operation_ref": {
-            "type": "string",
-            "pattern": "^job:[A-Za-z0-9_-]+$"
-          }
-        },
-        "required": [
-          "runner",
-          "project",
-          "operation_ref"
-        ]
-      },
-      "payloadSchema": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "runner": {
-            "type": "string"
-          },
-          "project": {
-            "type": "string"
-          },
-          "operation_ref": {
-            "type": "string"
-          },
-          "job_id": {
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "completed",
-              "failed",
-              "timed_out",
-              "cancelled",
-              "interrupted"
-            ],
-            "type": "string"
-          },
-          "exit_code": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "completed_at": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "result_available": {
-            "const": true
-          },
-          "result_via": {
-            "const": "manage_execution output"
-          }
-        },
-        "required": [
-          "runner",
-          "project",
-          "operation_ref",
-          "job_id",
-          "status",
-          "exit_code",
-          "completed_at",
-          "result_available",
-          "result_via"
-        ]
-      }
-    },
-      {
-        "name": "operation.completed",
-        "description": "A deferred Developer operation completed successfully. Data is a compact Activity reference; read the operation result through manage_operation instead of embedding it in the event.",
-        "delivery": [
-          "webhook"
-        ],
-        "inputSchema": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "runner": {
-              "type": "string",
-              "minLength": 1
-            },
-            "project": {
-              "type": "string",
-              "minLength": 1
-            },
-            "operation_ref": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "runner",
-            "project"
-          ]
-        },
-        "payloadSchema": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "runner": {
-              "type": "string"
-            },
-            "project": {
-              "type": "string"
-            },
-            "operation_ref": {
-              "type": "string"
-            },
-            "session_id": {
-              "type": "string"
-            },
-            "activity_sequence": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "tool": {
-              "type": "string"
-            },
-            "status": {
-              "const": "completed"
-            },
-            "result_available": {
-              "type": "boolean"
-            },
-            "result_via": {
-              "const": "manage_operation output"
-            }
-          },
-          "required": [
-            "runner",
-            "project",
-            "operation_ref",
-            "session_id",
-            "activity_sequence",
-            "tool",
-            "status",
-            "result_available",
-            "result_via"
-          ]
-        }
-      },
-      {
-        "name": "operation.failed",
-        "description": "A deferred Developer operation reached a failed terminal Activity state. Data identifies the operation without duplicating its result payload.",
-        "delivery": [
-          "webhook"
-        ],
-        "inputSchema": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "runner": {
-              "type": "string",
-              "minLength": 1
-            },
-            "project": {
-              "type": "string",
-              "minLength": 1
-            },
-            "operation_ref": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "runner",
-            "project"
-          ]
-        },
-        "payloadSchema": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "runner": {
-              "type": "string"
-            },
-            "project": {
-              "type": "string"
-            },
-            "operation_ref": {
-              "type": "string"
-            },
-            "session_id": {
-              "type": "string"
-            },
-            "activity_sequence": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "tool": {
-              "type": "string"
-            },
-            "status": {
-              "const": "failed"
-            },
-            "result_available": {
-              "type": "boolean"
-            },
-            "result_via": {
-              "const": "manage_operation output"
-            }
-          },
-          "required": [
-            "runner",
-            "project",
-            "operation_ref",
-            "session_id",
-            "activity_sequence",
-            "tool",
-            "status",
-            "result_available",
-            "result_via"
-          ]
-        }
-      },
-      {
-        "name": "operation.input_required",
-        "description": "A Developer operation requires owner or model input before it can continue. The event is reserved in the Activity vocabulary; delivery occurs only when Activity records such a signal.",
-        "delivery": [
-          "webhook"
-        ],
-        "inputSchema": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "runner": {
-              "type": "string",
-              "minLength": 1
-            },
-            "project": {
-              "type": "string",
-              "minLength": 1
-            },
-            "operation_ref": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "runner",
-            "project"
-          ]
-        },
-        "payloadSchema": {
-          "type": "object",
-          "additionalProperties": true,
-          "properties": {
-            "runner": {
-              "type": "string"
-            },
-            "project": {
-              "type": "string"
-            },
-            "operation_ref": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "runner",
-            "project",
-            "operation_ref"
-          ]
-        }
-      },
-      {
-        "name": "watch.triggered",
-        "description": "A persisted Developer watch condition became true. The event is reserved in the Activity vocabulary; delivery occurs only when a watch records the trigger in Activity.",
-        "delivery": [
-          "webhook"
-        ],
-        "inputSchema": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "runner": {
-              "type": "string",
-              "minLength": 1
-            },
-            "project": {
-              "type": "string",
-              "minLength": 1
-            },
-            "operation_ref": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "runner",
-            "project"
-          ]
-        },
-        "payloadSchema": {
-          "type": "object",
-          "additionalProperties": true,
-          "properties": {
-            "runner": {
-              "type": "string"
-            },
-            "project": {
-              "type": "string"
-            },
-            "operation_ref": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "runner",
-            "project"
-          ]
-        }
-      }
-    ]
   },
   "schemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "serverDiscover": {
@@ -5727,13 +6710,13 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "7.0.0"
+          "version": "8.0.0"
         }
       },
       "cacheScope": "private",
       "capabilities": {
-        "tools": {},
-        "events": {}
+        "events": {},
+        "tools": {}
       },
       "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_mcp for MCPs; manage_workspaces for Workspaces; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
       "resultType": "complete",
@@ -5749,8 +6732,8 @@
     }
   },
   "slug": {
-    "meaning": "Runner routing/inventory name only; never a credential. Pre-lease callers choose a registered slug explicitly; no global selection exists.",
-    "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
+    "meaning": "Exact host OS username used as the Runner routing/inventory name; never a credential. Legacy field name slug may remain on the wire, but its value equals the username exactly. No channel name, alias, hash or generated suffix is permitted.",
+    "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$"
   },
   "toolResultEncoding": {
     "invoke": "preserve child/Runner tool isError, structuredContent and content semantics without replacing the payload",
@@ -5800,7 +6783,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "7.0.0"
+          "version": "8.0.0"
         }
       },
       "cacheScope": "private",
@@ -5815,7 +6798,7 @@
       "publicMcp": 0
     }
   },
-  "version": "7.0.0",
+  "version": "8.0.0",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -5832,7 +6815,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "7.0.0"
+          "const": "8.0.0"
         }
       },
       "required": [

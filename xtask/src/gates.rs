@@ -232,6 +232,36 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
             );
         }
     }
+    let cargo_toml = read(root, "Cargo.toml")?;
+    let workspace_version = Regex::new(r#"(?m)^version\s*=\s*"([^"]+)"\r?$"#)
+        .expect("constant regex")
+        .captures(&cargo_toml)
+        .and_then(|captures| captures.get(1))
+        .map(|capture| capture.as_str());
+    if workspace_version != Some(pins.version.as_str()) {
+        fail(
+            &mut failures,
+            "release identity",
+            format!(
+                "Cargo workspace version expected {}, found {workspace_version:?}",
+                pins.version
+            ),
+        );
+    }
+    for package in ["package.json", "ui/package.json", "edge/package.json"] {
+        let value: Value = serde_json::from_str(&read(root, package)?)?;
+        let actual = value.get("version").and_then(Value::as_str);
+        if actual != Some(pins.version.as_str()) {
+            fail(
+                &mut failures,
+                "release identity",
+                format!(
+                    "{package} version expected {}, found {actual:?}",
+                    pins.version
+                ),
+            );
+        }
+    }
     let contract: Value = serde_json::from_str(&read(root, "CONTRACT.json")?)?;
     let expected = [
         (
@@ -1163,6 +1193,20 @@ pub fn verify_release_entrypoints(root: &Path) -> Result<()> {
             }
         }
     }
+    let packaging = read(root, "desktop/packaging/Build-WindowsRelease.ps1")?;
+    for required in [
+        "Run $cargo @(\"xtask\",\"edge-build\"",
+        "$onlineUi=Join-Path $Root \"setup/payload/assets\"",
+        "$desktopUi=Join-Path $publish \"wwwroot\"",
+        "Assert-SameTree $onlineUi $desktopUi \"Desktop and Online UI\"",
+        "$uiSurfaceSha=Directory-Digest $desktopUi",
+    ] {
+        if !packaging.contains(required) {
+            failures.push(format!(
+                "Windows packaging no longer proves one Desktop/Online UI release surface: missing {required}"
+            ));
+        }
+    }
     if !failures.is_empty() {
         bail!(
             "release entrypoint purification failed:\n  - {}",
@@ -1295,14 +1339,38 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .get("properties")
         .and_then(Value::as_object)
         .context("report_progress properties missing")?;
-    if progress_props.len() != 1
+    let progress_required = progress
+        .get("required")
+        .and_then(Value::as_array)
+        .context("report_progress required fields missing")?;
+    let kind_values = progress_props
+        .get("kind")
+        .and_then(|value| value.get("enum"))
+        .and_then(Value::as_array)
+        .context("report_progress kind enum missing")?;
+    let expected_kinds = [
+        "finding",
+        "decision",
+        "milestone",
+        "verification",
+        "blocker",
+        "handoff",
+    ];
+    if progress_props.len() != 2
+        || !progress_props.contains_key("kind")
         || !progress_props.contains_key("text")
-        || progress
-            .get("required")
-            .and_then(Value::as_array)
-            .is_none_or(|v| v.len() != 1 || v[0] != "text")
+        || progress_required.len() != 2
+        || !progress_required.iter().any(|value| value == "kind")
+        || !progress_required.iter().any(|value| value == "text")
+        || kind_values.len() != expected_kinds.len()
+        || expected_kinds
+            .iter()
+            .any(|expected| !kind_values.iter().any(|value| value == expected))
     {
-        failures.push("report_progress must expose exactly one required text field".into());
+        failures.push(
+            "report_progress must expose exactly required typed kind + owner-safe text fields"
+                .into(),
+        );
     }
     let engineering = read(root, "runner/src/engineering.rs")?;
     if ["atomic_json(", "fs::write(", "File::create("]
@@ -1500,13 +1568,17 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         }
     }
     let plan_api = read(root, "ui/src/api/plan.ts")?;
+    let execution_api = read(root, "ui/src/api/execution.ts")?;
     if !store.contains("readPlan(")
         || !plan_api.contains("manage_projects")
         || !plan_api.contains("action: 'plan'")
-        || !store.contains("manage_execution")
+        || !store.contains("readRuns(")
+        || !store.contains("readRunOutput(")
+        || !execution_api.contains("/runs?")
+        || store.contains("manage_execution")
     {
         failures.push(
-            "UI must read configured Shrimp snapshots through manage_projects plan and executions through manage_execution".into(),
+            "UI must read configured Shrimp snapshots through manage_projects plan and durable Runs through the read-only owner /runs API without a leased manage_execution path".into(),
         );
     }
 
@@ -1705,18 +1777,31 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
             .push("invoke Contract no longer guarantees exact native/child result fidelity".into());
     }
 
+    let managed_execution_semantics = contract
+        .pointer("/innerTools/manage_execution/executionSemantics")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     if !host_job.contains("fn state_dir(config_dir: &Path, repository: &Path, job_id: &str)")
         || !host_job.contains("pub fn statuses(config_dir: &Path, repository: &Path)")
         || !host_job.contains("resource_resolver::Resolver::new(config_dir)")
         || !host_job.contains(".jobs_state()?")
         || host_job.contains("AlreadyRunning")
         || native.contains("VecDeque")
-        || native.contains("ManageExecutionInput::Wait")
+        || !native.contains("ManageExecutionInput::Wait")
+        || !native.contains("managed_execution_wait(")
+        || !native.contains("JobEvents::new(")
+        || !native.contains("process_exited()")
+        || !native.contains("MANAGED_EXECUTION_WAIT_MAX_SECS: u64 = 10")
         || !native.contains("ManageExecutionInput::Output")
         || !native.contains("ManageExecutionInput::Stop")
+        || !managed_execution_semantics.contains("wait observes exactly one existing job_id")
+        || !managed_execution_semantics.contains("event/process-exit mechanism")
+        || !managed_execution_semantics.contains("No recurring polling loop")
         || contract.pointer("/innerTools/manage_operation").is_none()
     {
-        failures.push("managed execution is not the final per-job multi-handle design".into());
+        failures.push(
+            "managed execution must keep durable per-job multi-handle authority with only bounded event-driven wait observation".into(),
+        );
     }
 
     let server = read(root, "runner/src/server.rs")?;

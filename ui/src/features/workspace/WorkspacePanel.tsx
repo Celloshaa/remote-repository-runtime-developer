@@ -8,17 +8,23 @@ import { desktopAvailable, pickRepositoryFolder, pickRepositoryRoot } from '../.
 import type { AppStore } from '../../app/store';
 import {
   cloneRemoteRepository,
-  fetchRegisteredRepository,
-  initializeRepository,
   inspectRepository,
   listRemoteRepositories,
-  pullRegisteredRepository,
   writeRepositoryRoot,
 } from '../../api/projects';
 import type {
   ManageProjectsOutputRemoteRepositoryListRepositoriesItem,
   ManageProjectsOutputRepositoryInspection,
 } from '../../types/contract';
+
+function projectNameFromPath(repository: string): string {
+  const normalized = repository.replace(/[\\/]+$/, '');
+  const raw = normalized.split(/[\\/]/).pop() || 'repository';
+  const value = raw
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '');
+  return value || 'repository';
+}
 
 export function WorkspacePanel(props: {
   store: AppStore;
@@ -166,25 +172,6 @@ export function WorkspacePanel(props: {
     }
   };
 
-  const syncRegisteredRepository = async (project: string, operation: 'fetch' | 'pull'): Promise<void> => {
-    const selectedRunner = runner();
-    if (!selectedRunner || repositoryBusy()) return;
-    setRepositoryBusy(true);
-    setRepositoryError(null);
-    setRepositoryNotice(null);
-    try {
-      if (operation === 'fetch') {
-        await fetchRegisteredRepository(selectedRunner, project);
-      } else {
-        await pullRegisteredRepository(selectedRunner, project);
-      }
-      setRepositoryNotice(`${operation === 'fetch' ? 'Fetched' : 'Pulled'} ${project} using its existing canonical clone.`);
-    } catch (cause) {
-      setRepositoryError(cause instanceof Error ? cause.message : `Repository ${operation} failed.`);
-    } finally {
-      setRepositoryBusy(false);
-    }
-  };
 
   const inspectExistingRepository = async (
     candidate: string,
@@ -222,30 +209,30 @@ export function WorkspacePanel(props: {
       setLocalInspection(null);
       setNonGitCandidate(null);
       setPickedContext(null);
+      setRepositoryNotice(
+        `Prepared Git/GitHub safely and registered ${inspection.suggested_project}.`,
+      );
     }
   };
 
-  const initializeAndRegisterRepository = async (): Promise<void> => {
-    const selectedRunner = runner();
+  const prepareAndRegisterRepository = async (): Promise<void> => {
     const repository = nonGitCandidate()?.trim();
-    if (!selectedRunner || !repository || state.busy || repositoryBusy()) return;
+    if (!repository || state.busy || repositoryBusy()) return;
     setRepositoryBusy(true);
     setPickerError(null);
     try {
-      const inspection = await initializeRepository(selectedRunner, repository);
-      setPath(inspection.repository);
-      setLocalInspection(inspection);
-      setNonGitCandidate(null);
-      if (await props.store.createProject(inspection.suggested_project, [inspection.repository])) {
+      const project = projectNameFromPath(repository);
+      if (await props.store.createProject(project, [repository])) {
         setPath('');
         setLocalInspection(null);
+        setNonGitCandidate(null);
         setPickedContext(null);
-        setRepositoryNotice('Initialized Git and registered ' + inspection.suggested_project + '.');
-      } else {
-        setPickerError('Git was initialized, but registration did not complete. Review the repository and try Register repository.');
+        setRepositoryNotice(
+          `Initialized Git, created/reused the safe private GitHub lifecycle, and registered ${project}.`,
+        );
       }
     } catch (cause) {
-      setPickerError(cause instanceof Error ? cause.message : 'Git initialization failed.');
+      setPickerError(cause instanceof Error ? cause.message : 'Repository preparation failed.');
     } finally {
       setRepositoryBusy(false);
     }
@@ -564,22 +551,6 @@ export function WorkspacePanel(props: {
                     </div>
                     <div class="rr-item__actions">
                       <Button
-                        disabled={state.busy || repositoryBusy()}
-                        onClick={() => void syncRegisteredRepository(project.name, 'fetch')}
-                      >
-                        Fetch
-                      </Button>
-                      <Button
-                        disabled={
-                          state.busy
-                          || repositoryBusy()
-                          || project.working_dirs.some((dir) => dir === activePath())
-                        }
-                        onClick={() => void syncRegisteredRepository(project.name, 'pull')}
-                      >
-                        Pull
-                      </Button>
-                      <Button
                         variant="danger"
                         disabled={
                           state.busy ||
@@ -598,12 +569,11 @@ export function WorkspacePanel(props: {
         )}
       </Show>
 
-      <section class="rr-stack" aria-label="Add an existing Git repository" tabIndex={-1} ref={localSection} style={{ 'scroll-margin-block-start': 'var(--rr-topbar-height)' }}>
-        <h3 class="rr-panel__title">Add an existing Git repository</h3>
+      <section class="rr-stack" aria-label="Add repository" tabIndex={-1} ref={localSection} style={{ 'scroll-margin-block-start': 'var(--rr-topbar-height)' }}>
+        <h3 class="rr-panel__title">Add repository</h3>
         <div class="rr-stack">
           <p class="rr-item__detail">
-            Choose an existing Git worktree. Developer derives the project name from the folder and
-            refuses non-Git directories unless you explicitly choose Initialize Git; repository files are never copied or moved.
+            Choose a folder. Developer inspects it first, then the normal Register flow automatically establishes safe Git/GitHub readiness: canonical HTTPS origin, authenticated fetch, ff-only synchronization, committed-ahead push, or a new private GitHub repository when no origin exists.
           </p>
           <Show
             when={desktopAvailable()}
@@ -631,7 +601,7 @@ export function WorkspacePanel(props: {
             }
           >
             <Button disabled={state.busy || repositoryBusy()} onClick={() => void browseFolder()}>
-              Browse for Git repository…
+              Browse for repository…
             </Button>
           </Show>
           <Show when={localInspection()}>
@@ -650,27 +620,27 @@ export function WorkspacePanel(props: {
                   disabled={state.busy || repositoryBusy()}
                   onClick={() => void registerExistingRepository()}
                 >
-                  Register repository
+                  Prepare &amp; register
                 </Button>
               </section>
             )}
           </Show>
           <Show when={nonGitCandidate()}>
             {(candidate) => (
-              <section class="rr-item" aria-label="Initialize selected folder as Git repository">
+              <section class="rr-item" aria-label="Prepare selected folder as repository">
                 <div class="rr-item__main">
-                  <span class="rr-item__name">Not a Git repository</span>
+                  <span class="rr-item__name">New repository folder</span>
                   <span class="rr-item__detail rr-machine">{candidate()}</span>
                   <span class="rr-item__detail">
-                    Initialize only if you want Developer to run <code>git init</code> in this exact folder. Existing files are preserved; Git is never initialized during Browse or Inspect.
+                    Developer will initialize Git here, respect <code>.gitignore</code>, block detected sensitive publication, create a private GitHub repository, publish one safe initial commit, and then register it.
                   </span>
                 </div>
                 <Button
                   variant="primary"
                   disabled={state.busy || repositoryBusy()}
-                  onClick={() => void initializeAndRegisterRepository()}
+                  onClick={() => void prepareAndRegisterRepository()}
                 >
-                  Initialize Git &amp; register
+                  Prepare &amp; register
                 </Button>
               </section>
             )}

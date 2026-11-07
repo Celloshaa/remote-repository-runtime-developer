@@ -130,6 +130,7 @@ struct State {
     task: Option<String>,
     degraded: bool,
     running: usize,
+    authored_semantic: u64,
 }
 pub(crate) struct Session {
     pub id: String,
@@ -163,6 +164,10 @@ impl Session {
         self.state().running != 0
     }
 
+    pub(crate) fn has_checkpoint(&self) -> bool {
+        self.state().authored_semantic != 0
+    }
+
     pub(crate) fn mark_degraded(&self) {
         self.state().degraded = true;
         self.changed.notify_waiters();
@@ -178,6 +183,18 @@ fn current_session(lease: &Lease) -> Arc<Session> {
         .try_with(Arc::clone)
         .unwrap_or_else(|_| Arc::clone(&lease.activity))
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum JournalKind {
+    Finding,
+    Decision,
+    #[default]
+    Milestone,
+    Verification,
+    Blocker,
+    Handoff,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Status {
@@ -239,6 +256,8 @@ pub(crate) struct Checkpoint {
     /// Opaque non-secret identity; never the bearer lease token.
     lease: String,
     task_id: Option<String>,
+    #[serde(default)]
+    kind: JournalKind,
     text: String,
     created_at: u64,
     /// Compression hint only. Current task/runtime truth is always reconstructed mechanically.
@@ -739,8 +758,12 @@ pub(crate) fn record_checkpoint(
     config: &Path,
     runner: &str,
     lease: &Lease,
+    kind: JournalKind,
     text: &str,
 ) -> Result<()> {
+    if text.chars().count() > 480 {
+        bail!("progress text must be at most 480 characters");
+    }
     let text = safe_checkpoint(text).context(
         "progress text must be non-empty owner-safe prose without URLs, credentials, secrets, raw commands, or code",
     )?;
@@ -767,6 +790,7 @@ pub(crate) fn record_checkpoint(
         runner: runner.to_owned(),
         lease: hash(lease.token().as_bytes()),
         task_id: state.task.clone(),
+        kind,
         text,
         created_at: now(),
         covers_through: Some(state.sequence),
@@ -796,6 +820,8 @@ pub(crate) fn record_checkpoint(
     })();
     if result.is_err() {
         state.degraded = true;
+    } else {
+        state.authored_semantic += 1;
     }
     drop(state);
     session.changed.notify_waiters();
@@ -1233,6 +1259,7 @@ fn checkpoint_value(checkpoint: &Checkpoint) -> Value {
         "session_id": checkpoint.session_id,
         "sequence": checkpoint.sequence,
         "text": checkpoint.text,
+        "kind": checkpoint.kind,
         "created_at": checkpoint.created_at,
     });
     if let Some(task_id) = &checkpoint.task_id {
@@ -2114,6 +2141,7 @@ mod tests {
             lease: hash(b"private lease"),
             task_id: None,
             text: text.into(),
+            kind: JournalKind::Milestone,
             created_at,
             covers_through: None,
             source_revisions: None,
@@ -2602,6 +2630,7 @@ mod tests {
                     lease: hash(b"private lease"),
                     task_id: None,
                     text: "A requested milestone is now complete.".into(),
+                    kind: JournalKind::Milestone,
                     created_at: 42,
                     covers_through: None,
                     source_revisions: None,
@@ -2631,7 +2660,7 @@ mod tests {
         let root = fixture();
         let session = Arc::new(Session::new());
         let path = file(&root, &session.id).unwrap();
-        let input:InvokeInput=serde_json::from_value(json!({"lease":"secret bearer lease","tool":"manage_execution","arguments":{
+        let input:InvokeInput=serde_json::from_value(json!({"lease":"secret bearer lease","tool":"manage_execution","work_state":{"mode":"continue_current"},"arguments":{
             "action":"run","command":"PASSWORD_SECRET", "Authorization":"BEARER_SECRET", "access_token":"ACCESS_SECRET", "refresh_token":"REFRESH_SECRET",
             "api_key":"API_SECRET","password":"PASSWORD_SECRET","cookie":"COOKIE_SECRET","session_secret":"SESSION_SECRET","code":"OAUTH_SECRET","credentials":"CREDENTIAL_SECRET"}})).unwrap();
         assert_eq!(action(&input), Some("run".into()));
@@ -2947,7 +2976,7 @@ mod tests {
         );
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
         let input: InvokeInput = serde_json::from_value(
-            json!({"lease":"x","tool":"manage_execution","arguments":{"action":"secret"}}),
+            json!({"lease":"x","tool":"manage_execution","work_state":{"mode":"continue_current"},"arguments":{"action":"secret"}}),
         )
         .unwrap();
         assert_eq!(action(&input), None);
@@ -2962,7 +2991,7 @@ mod correlation_tests {
     async fn mcp_request_ids_are_isolated_and_old_journals_remain_readable() {
         let session = Session::new();
         let input: InvokeInput = serde_json::from_value(json!({
-            "lease": "fixture", "tool": "fixture", "arguments": {}
+            "lease": "fixture", "tool": "fixture", "work_state": {"mode":"continue_current"}, "arguments": {}
         }))
         .unwrap();
         let project = || {
@@ -3045,7 +3074,7 @@ mod correlation_tests {
     fn captured_task_and_unknown_tool_cannot_inherit_payload_secrets() {
         let session = Session::new();
         let task = Uuid::new_v4().to_string();
-        let input:InvokeInput=serde_json::from_value(json!({"lease":"bearer","tool":"SECRET_UNKNOWN_TOOL","arguments":{"action":"SECRET_ACTION"}})).unwrap();
+        let input:InvokeInput=serde_json::from_value(json!({"lease":"bearer","tool":"SECRET_UNKNOWN_TOOL","work_state":{"mode":"continue_current"},"arguments":{"action":"SECRET_ACTION"}})).unwrap();
         let span = projected_span(
             &session,
             Path::new("/fixture"),

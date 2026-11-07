@@ -7,7 +7,7 @@ members = ["runner", "setup", "xtask"]
 exclude = ["dist/goose"]
 
 [workspace.package]
-version = "7.0.0"
+version = "8.0.0"
 edition = "2024"
 rust-version = "1.96.1"
 publish = false

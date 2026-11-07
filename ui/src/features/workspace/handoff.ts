@@ -12,6 +12,7 @@ export interface HandoffPorts {
   inspect(runner: string, selector: { project: string } | { github_repository: string }): Promise<SyncStatus>;
   fetchRepository(runner: string, project: string): Promise<void>;
   clone(runner: string, githubRepository: string): Promise<{ project: string }>;
+  pushRepository(runner: string, project: string): Promise<void>;
   pull(runner: string, project: string): Promise<void>;
   closeSource(): Promise<void>;
   openTarget(runner: string, repository: string): Promise<OpenRepositoryOutput>;
@@ -19,7 +20,16 @@ export interface HandoffPorts {
 }
 
 export function syncBlock(status: SyncStatus, role: 'source' | 'target', identity?: SyncStatus): string | null {
-  if (status.state === 'blocked') return status.reason;
+  const publishableSourceAhead = role === 'source'
+    && status.ahead !== null
+    && status.ahead > 0
+    && status.behind === 0
+    && !status.dirty
+    && !status.active_operations
+    && Boolean(status.canonical_origin)
+    && Boolean(status.branch)
+    && Boolean(status.upstream);
+  if (status.state === 'blocked' && !publishableSourceAhead) return status.reason;
   if (status.state === 'missing') return role === 'target' ? null : 'Source repository is missing.';
   if (status.active_operations) return 'Finish active operations and other sessions first.';
   if (role === 'target' && status.lease_held) return 'Target has a live lease; close it explicitly before handoff.';
@@ -27,7 +37,10 @@ export function syncBlock(status: SyncStatus, role: 'source' | 'target', identit
   if (status.dirty) return 'Local changes or conflicts exist; resolve them explicitly.';
   if (!status.branch || !status.upstream) return 'A branch with an origin upstream is required.';
   if (status.ahead === null || status.behind === null) return 'Ahead/behind state is unverified.';
-  if (status.ahead > 0) return status.behind > 0 ? 'Branch diverged; resolve it explicitly.' : 'Branch is ahead; publish or resolve it explicitly.';
+  if (status.ahead > 0) {
+    if (status.behind > 0) return 'Branch diverged; resolve it explicitly.';
+    if (role === 'target') return 'Target branch is ahead; publish or resolve it explicitly.';
+  }
   if (identity && (status.canonical_origin !== identity.canonical_origin || status.branch !== identity.branch || status.upstream !== identity.upstream)) {
     return 'Canonical GitHub origin, active branch or upstream differs; select the matching branch explicitly.';
   }
@@ -63,6 +76,17 @@ export async function handoffWorkspace(input: {
       if (!input.allowSourceUnverified) return {
         state: 'source-unverified', reason: 'Source unavailable. Its lease and unpublished changes cannot be verified. Explicitly choose whether to continue from GitHub-visible latest.', sourceUnverified, identity,
       };
+    }
+    if (!sourceUnverified && identity && (identity.ahead ?? 0) > 0) {
+      ports.progress('Publishing committed source branch at safe handoff boundary');
+      await ports.pushRepository(input.source, input.project);
+      const published = await ports.inspect(input.source, { project: input.project });
+      const publishedReason = syncBlock(published, 'source', identity);
+      identity = published;
+      if (publishedReason) return blocked(`Source after publication: ${publishedReason}`);
+      if (published.ahead !== 0 || published.behind !== 0) {
+        return blocked('Source publication did not reach synchronized upstream state.');
+      }
     }
     if (!identity?.canonical_origin) return blocked('Canonical GitHub origin is unavailable.');
     if (!sourceUnverified) {

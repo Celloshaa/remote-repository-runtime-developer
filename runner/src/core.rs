@@ -1,5 +1,5 @@
 #[path = "projects.rs"]
-mod projects;
+pub(crate) mod projects;
 #[path = "runtime.rs"]
 mod runtime;
 #[path = "runtime_config.rs"]
@@ -136,6 +136,9 @@ pub async fn manage_projects(
         ManageProjectsInput::ListRemoteRepositories(input) => {
             projects::list_remote_repositories(config_dir, input).await
         }
+        ManageProjectsInput::Create(input) => {
+            projects::create_ready_repository(config_dir, input, leases).await
+        }
         ManageProjectsInput::CloneRepository(input) => {
             projects::clone_repository(config_dir, input, leases)
         }
@@ -144,6 +147,9 @@ pub async fn manage_projects(
         }
         ManageProjectsInput::PullRepository(input) => {
             projects::pull_repository(config_dir, input, leases)
+        }
+        ManageProjectsInput::PushRepository(input) => {
+            projects::push_repository(config_dir, input, leases)
         }
         input => projects::manage(config_dir, input, leases),
     };

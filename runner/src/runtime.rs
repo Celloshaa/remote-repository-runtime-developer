@@ -2620,15 +2620,21 @@ Start-Sleep -Seconds 600
             )
             .is_err()
         );
+        validate_native_arguments(
+            &managed.input_schema,
+            json!({"action":"wait","job_id":"fixture","timeout_secs":1})
+                .as_object()
+                .unwrap(),
+        )
+        .expect("bounded event-driven wait is model-facing");
         assert!(
             validate_native_arguments(
                 &managed.input_schema,
-                json!({"action":"wait","job_id":"fixture","timeout_secs":1})
+                json!({"action":"wait","job_id":"fixture","timeout_secs":11})
                     .as_object()
                     .unwrap(),
             )
-            .is_err(),
-            "retired wait action stays absent; durable operation handles own observation"
+            .is_err()
         );
     }
 
@@ -2648,7 +2654,8 @@ Start-Sleep -Seconds 600
             .unwrap();
         let managed_description = managed.description.as_deref().unwrap_or_default();
         assert!(managed_description.contains("broad validation/test"));
-        assert!(managed_description.contains("keep observing the same exact job_id"));
+        assert!(managed_description.contains("wait on the same exact job_id"));
+        assert!(managed_description.contains("bounded and event-driven"));
         assert!(managed_description.contains("duplicate job"));
 
         let instructions = crate::core::server_instructions();

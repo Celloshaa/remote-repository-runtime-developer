@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::contract::{
-    CloseRepositoryInput, CloseRepositoryOutput, InvokeInput, JsonObject, LiteralTrue,
+    CloseRepositoryInput, CloseRepositoryInputWorkState,
+    CloseRepositoryInputWorkStateRecordUpdateKind, CloseRepositoryOutput, InvokeInput,
+    InvokeInputWorkState, InvokeInputWorkStateRecordUpdateKind, JsonObject, LiteralTrue,
     ManageExecutionInput, ManageMcpInput, ManageProjectsInput, ManageWorkspacesInput,
     OpenEphemeralWorkspaceInput, OpenRepositoryInput, OpenRepositoryOutput,
     OpenRepositoryOutputWorkspaceKind, ToolErrorContentCode,
@@ -510,6 +512,9 @@ async fn open_repository(
         Ok(input) => input,
         Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
     };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
     if let Some(slug) = runner_slug
         && !lease::is_slug(slug)
     {
@@ -539,7 +544,14 @@ async fn open_repository(
     };
     if let Some(existing) = runner.leases.get_by_workspace(&workspace.id) {
         match existing.execution.retain_owner() {
-            Ok(()) => return open_repository_output(existing),
+            Ok(()) => {
+                return open_repository_output(
+                    runner,
+                    existing,
+                    input.work_title.as_deref(),
+                    input.work_objective.as_deref(),
+                );
+            }
             Err(conflict) => return Ok(execution_conflict(conflict, "open_repository")),
         }
     }
@@ -564,7 +576,12 @@ async fn open_repository(
         entry.runtime.close().await;
         if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
             return match existing.execution.retain_owner() {
-                Ok(()) => open_repository_output(existing),
+                Ok(()) => open_repository_output(
+                    runner,
+                    existing,
+                    input.work_title.as_deref(),
+                    input.work_objective.as_deref(),
+                ),
                 Err(conflict) => Ok(execution_conflict(conflict, "open_repository")),
             };
         }
@@ -574,31 +591,317 @@ async fn open_repository(
         ));
     }
 
-    open_repository_output(entry)
+    open_repository_output(
+        runner,
+        entry,
+        input.work_title.as_deref(),
+        input.work_objective.as_deref(),
+    )
 }
 
-fn open_repository_output(lease: Arc<Lease>) -> Result<Outcome> {
+fn running_jobs(lease: &Lease) -> Result<Vec<Value>> {
+    Ok(
+        crate::host_job::statuses(lease.runtime.config_dir(), &lease.canonical_repository)?
+            .into_iter()
+            .filter_map(|status| match status {
+                crate::host_job::Status::Running { job } => Some(json!({
+                    "operation_ref": format!("job:{}", job.job_id),
+                    "job_id": job.job_id,
+                    "status": "running",
+                    "started_at": job.started_at,
+                    "result_available": false,
+                    "output_via": "manage_execution output",
+                })),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
+    let plan = match crate::plan::continuity(&runner.config_dir, &lease.project_name) {
+        Ok(value) => value,
+        Err(_) => {
+            let plan_revision = crate::activity::revision(&json!({
+                "project": lease.project_name,
+                "shrimp": "unavailable",
+            }))?;
+            json!({
+                "plan_revision": plan_revision,
+                "objective": format!("Continue work on project {} from repository/runtime authorities.", lease.project_name),
+                "current_task": Value::Null,
+                "completed_tasks": [],
+                "constraints": [],
+                "decisions": [],
+                "do_not_repeat": [],
+                "unresolved_items": ["Shrimp task continuity is unavailable on this Runner; do not infer task completion from Activity."],
+                "ready_tasks": [],
+                "next_action": "Inspect available capabilities and resume authoritative task work when Shrimp is available."
+            })
+        }
+    };
+    let plan_revision = plan["plan_revision"]
+        .as_str()
+        .context("Shrimp continuity has no plan revision")?;
+    let material = crate::activity::continuity_material(&runner.config_dir, lease, plan_revision)?;
+    let source = json!({
+        "plan_revision": plan_revision,
+        "history_revision": material.history_revision,
+        "current_task": plan["current_task"],
+        "objective": plan["objective"],
+        "completed_tasks": plan["completed_tasks"],
+        "constraints": plan["constraints"],
+        "decisions": plan["decisions"],
+        "do_not_repeat": plan["do_not_repeat"],
+        "unresolved_items": plan["unresolved_items"],
+        "ready_tasks": plan["ready_tasks"],
+        "next_action": plan["next_action"],
+        "checkpoint_state": material.checkpoint_state,
+        "checkpoint_preview": material.checkpoint_preview,
+        "operations": material.operations,
+        "running_jobs": running_jobs(lease)?,
+        "model_activity_enabled": runner.activity_enabled(),
+        "execution_environment": lease.runtime.execution_target(),
+        "execution_label": lease.runtime.execution_target().display_name(),
+    });
+    let bootstrap_revision = crate::activity::revision(&source)?;
+    let suppressed = crate::activity::should_suppress_bootstrap(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        crate::activity::transport::current_host_session_hash().as_deref(),
+    )?;
+    if suppressed {
+        return Ok(json!({
+            "suppressed": true,
+            "bootstrap_revision": bootstrap_revision,
+            "next_action": source["next_action"],
+            "model_activity_enabled": source["model_activity_enabled"],
+            "execution_environment": source["execution_environment"],
+            "execution_label": source["execution_label"],
+        }));
+    }
+    let mut continuity = source;
+    continuity["suppressed"] = Value::Bool(false);
+    continuity["bootstrap_revision"] = Value::String(bootstrap_revision.clone());
+    if let Some(cursor) = crate::activity::continuity_cursor(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &bootstrap_revision,
+        &material,
+        material.checkpoint_preview.len(),
+    )? {
+        continuity["cursor"] = Value::String(cursor);
+    }
+    Ok(continuity)
+}
+
+fn resolve_work_session(
+    lease: &Arc<Lease>,
+    requested: Option<&str>,
+) -> std::result::Result<Arc<crate::activity::Session>, Outcome> {
+    let Some(id) = requested else {
+        return Ok(Arc::clone(&lease.activity));
+    };
+    if id == lease.activity.id {
+        return Ok(Arc::clone(&lease.activity));
+    }
+    lease
+        .sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(id)
+        .cloned()
+        .ok_or_else(|| {
+            tool_error(
+                ToolErrorContentCode::SessionMismatch,
+                "work_session is stale, unknown, or belongs to another repository lease; reopen the repository and use the returned work_session",
+            )
+        })
+}
+
+fn open_work_session(
+    runner: &Runner,
+    lease: &Arc<Lease>,
+    title: Option<&str>,
+) -> Result<(Arc<crate::activity::Session>, Value)> {
+    let continuity = work_continuity(runner, lease)?;
+    let Some(title) = title else {
+        return Ok((Arc::clone(&lease.activity), continuity));
+    };
+    let title = title.trim();
+    if title.is_empty() || title.chars().any(char::is_control) {
+        anyhow::bail!(
+            "work_title must be non-empty human-readable text without control characters"
+        );
+    }
+    let session = Arc::new(crate::activity::Session::titled(title.to_owned()));
+    if runner.activity_enabled()
+        && crate::activity::begin_session(&runner.config_dir, lease, &session).is_err()
+    {
+        session.mark_degraded();
+    }
+    lease
+        .sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(session.id.clone(), Arc::clone(&session));
+    lease.activity.changed.notify_waiters();
+    Ok((session, continuity))
+}
+
+fn open_repository_output(
+    runner: &Runner,
+    lease: Arc<Lease>,
+    work_title: Option<&str>,
+    work_objective: Option<&str>,
+) -> Result<Outcome> {
     let tools = match lease.runtime.catalog_output() {
         Ok(tools) => tools,
         Err(failure) => return core_failure(failure),
     };
+    let (session, continuity) = match open_work_session(runner, &lease, work_title) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let Value::Object(continuity) = continuity else {
+        return Ok(Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "continuity bootstrap must be a JSON object"
+        ))));
+    };
     let instructions = format!(
-        "{}\n\n{}.\n\nLease capabilities: {}.",
+        "{}\n\n{}.\n\nLease capabilities: {}. Work Session: {}. Every invoke and close_repository requires work_state; record_update only when meaningful semantic state changed, otherwise continue_current.",
         crate::engineering::bootstrap_instructions(&lease.project_instructions),
         lease.runtime.execution_instruction(),
-        lease.runtime.capability_summary()
+        lease.runtime.capability_summary(),
+        session.id,
     );
 
     structured(OpenRepositoryOutput {
-        lease: lease.token(),
-        repository: lease.canonical_repository.to_string_lossy().into_owned(),
-        project: lease.project_name.clone(),
-        workspace: lease.workspace.id.clone(),
-        workspace_kind: OpenRepositoryOutputWorkspaceKind::Repository,
+        continuity,
         instructions,
+        lease: lease.token(),
+        project: lease.project_name.clone(),
+        repository: lease.canonical_repository.to_string_lossy().into_owned(),
         skills: Vec::new(),
         tools,
+        work_objective: work_objective.map(str::to_owned),
+        work_session: session.id.clone(),
+        work_title: session.title.clone(),
+        workspace: lease.workspace.id.clone(),
+        workspace_kind: OpenRepositoryOutputWorkspaceKind::Repository,
     })
+}
+
+fn invoke_journal_kind(kind: InvokeInputWorkStateRecordUpdateKind) -> crate::activity::JournalKind {
+    match kind {
+        InvokeInputWorkStateRecordUpdateKind::Finding => crate::activity::JournalKind::Finding,
+        InvokeInputWorkStateRecordUpdateKind::Decision => crate::activity::JournalKind::Decision,
+        InvokeInputWorkStateRecordUpdateKind::Milestone => crate::activity::JournalKind::Milestone,
+        InvokeInputWorkStateRecordUpdateKind::Verification => {
+            crate::activity::JournalKind::Verification
+        }
+        InvokeInputWorkStateRecordUpdateKind::Blocker => crate::activity::JournalKind::Blocker,
+        InvokeInputWorkStateRecordUpdateKind::Handoff => crate::activity::JournalKind::Handoff,
+    }
+}
+
+fn close_journal_kind(
+    kind: CloseRepositoryInputWorkStateRecordUpdateKind,
+) -> crate::activity::JournalKind {
+    match kind {
+        CloseRepositoryInputWorkStateRecordUpdateKind::Finding => {
+            crate::activity::JournalKind::Finding
+        }
+        CloseRepositoryInputWorkStateRecordUpdateKind::Decision => {
+            crate::activity::JournalKind::Decision
+        }
+        CloseRepositoryInputWorkStateRecordUpdateKind::Milestone => {
+            crate::activity::JournalKind::Milestone
+        }
+        CloseRepositoryInputWorkStateRecordUpdateKind::Verification => {
+            crate::activity::JournalKind::Verification
+        }
+        CloseRepositoryInputWorkStateRecordUpdateKind::Blocker => {
+            crate::activity::JournalKind::Blocker
+        }
+        CloseRepositoryInputWorkStateRecordUpdateKind::Handoff => {
+            crate::activity::JournalKind::Handoff
+        }
+    }
+}
+
+fn apply_invoke_work_state(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    input: &InvokeInput,
+) -> std::result::Result<(), Outcome> {
+    if input.tool == "report_progress"
+        && matches!(input.work_state, InvokeInputWorkState::RecordUpdate(_))
+    {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "report_progress is itself the semantic update; use work_state mode continue_current to avoid duplicate Journal entries",
+        ));
+    }
+    if !runner.activity_enabled() {
+        return Ok(());
+    }
+    match &input.work_state {
+        InvokeInputWorkState::ContinueCurrent(_) => {
+            if input.tool != "report_progress" && !session.has_checkpoint() {
+                return Err(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "this Work Session has no semantic state yet; use work_state record_update once with a meaningful finding, decision, milestone, verification, blocker, or handoff",
+                ));
+            }
+        }
+        InvokeInputWorkState::RecordUpdate(update) => {
+            if let Err(error) = crate::activity::record_checkpoint(
+                &runner.config_dir,
+                &runner.slug,
+                lease,
+                invoke_journal_kind(update.kind),
+                &update.text,
+            ) {
+                return Err(Outcome::Tool(mcp::internal_tool_error(&error)));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_close_work_state(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    input: &CloseRepositoryInput,
+) -> std::result::Result<(), Outcome> {
+    if !runner.activity_enabled() {
+        return Ok(());
+    }
+    match &input.work_state {
+        CloseRepositoryInputWorkState::ContinueCurrent(_) => {
+            if !session.has_checkpoint() {
+                return Err(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "this Work Session has no semantic state to close; use work_state record_update with the final meaningful verification, blocker, handoff, or other current state",
+                ));
+            }
+        }
+        CloseRepositoryInputWorkState::RecordUpdate(update) => {
+            if let Err(error) = crate::activity::record_checkpoint(
+                &runner.config_dir,
+                &runner.slug,
+                lease,
+                close_journal_kind(update.kind),
+                &update.text,
+            ) {
+                return Err(Outcome::Tool(mcp::internal_tool_error(&error)));
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn invoke(
@@ -611,73 +914,90 @@ async fn invoke(
         Ok(input) => input,
         Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
     };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
     let Some(lease) = runner.leases.get(&input.lease) else {
         return Ok(lease_not_live());
     };
-
-    let activity_enabled = runner.activity_enabled();
-    let authored_progress = input.tool == "report_progress";
-    let observation = (activity_enabled && !authored_progress)
-        .then(|| {
-            crate::activity::start(
-                &runner.config_dir,
-                &runner.slug,
-                &lease,
-                &input,
-                cancellation,
-            )
-        })
-        .flatten();
-    let provider_request = json!({
-        "tool": &input.tool,
-        "arguments": &input.arguments,
-    });
-    crate::activity::transport::record(
-        crate::activity::transport::Phase::ProviderRunning,
-        Some(&provider_request),
-        Some(&input.tool),
-    );
-    let result = invoke_leased(runner, &lease, &input, colab_offload_enabled, cancellation).await;
-    let (transport_phase, provider_response) = match &result {
-        Ok(Outcome::Cancelled(value)) => (
-            crate::activity::transport::Phase::Cancelled,
-            Some(Value::Object(value.clone())),
-        ),
-        Ok(Outcome::Tool(value)) if value.get("isError").and_then(Value::as_bool) != Some(true) => {
-            (
-                crate::activity::transport::Phase::ProviderCompleted,
-                Some(Value::Object(value.clone())),
-            )
-        }
-        Ok(Outcome::Tool(value)) => (
-            crate::activity::transport::Phase::ProviderFailed,
-            Some(Value::Object(value.clone())),
-        ),
-        Err(_) => (crate::activity::transport::Phase::ProviderFailed, None),
+    let session = match resolve_work_session(&lease, input.work_session.as_deref()) {
+        Ok(session) => session,
+        Err(outcome) => return Ok(outcome),
     };
-    crate::activity::transport::record(
-        transport_phase,
-        provider_response.as_ref(),
-        Some(&input.tool),
-    );
-    if let Some(observation) = observation {
-        let status = match &result {
-            Ok(Outcome::Cancelled(_)) => crate::activity::Status::Cancelled,
-            Ok(Outcome::Tool(value))
-                if value.get("isError").and_then(Value::as_bool) != Some(true) =>
-            {
-                crate::activity::Status::Success
+
+    crate::activity::ACTIVE_SESSION
+        .scope(session.clone(), async {
+            if let Err(outcome) = apply_invoke_work_state(runner, &lease, &session, &input) {
+                return Ok(outcome);
             }
-            _ => crate::activity::Status::Failed,
-        };
-        observation.finish(status);
-    }
-    if activity_enabled
-        && matches!(&result, Ok(Outcome::Tool(value)) if value.get("isError").and_then(Value::as_bool) != Some(true))
-    {
-        crate::activity::reconcile_task(&runner.config_dir, &lease, &input);
-    }
-    result
+            let activity_enabled = runner.activity_enabled();
+            let authored_progress = input.tool == "report_progress";
+            let observation = (activity_enabled && !authored_progress)
+                .then(|| {
+                    crate::activity::start(
+                        &runner.config_dir,
+                        &runner.slug,
+                        &lease,
+                        &input,
+                        cancellation,
+                    )
+                })
+                .flatten();
+            let provider_request = json!({
+                "tool": &input.tool,
+                "arguments": &input.arguments,
+            });
+            crate::activity::transport::record(
+                crate::activity::transport::Phase::ProviderRunning,
+                Some(&provider_request),
+                Some(&input.tool),
+            );
+            let result =
+                invoke_leased(runner, &lease, &input, colab_offload_enabled, cancellation).await;
+            let (transport_phase, provider_response) = match &result {
+                Ok(Outcome::Cancelled(value)) => (
+                    crate::activity::transport::Phase::Cancelled,
+                    Some(Value::Object(value.clone())),
+                ),
+                Ok(Outcome::Tool(value))
+                    if value.get("isError").and_then(Value::as_bool) != Some(true) =>
+                {
+                    (
+                        crate::activity::transport::Phase::ProviderCompleted,
+                        Some(Value::Object(value.clone())),
+                    )
+                }
+                Ok(Outcome::Tool(value)) => (
+                    crate::activity::transport::Phase::ProviderFailed,
+                    Some(Value::Object(value.clone())),
+                ),
+                Err(_) => (crate::activity::transport::Phase::ProviderFailed, None),
+            };
+            crate::activity::transport::record(
+                transport_phase,
+                provider_response.as_ref(),
+                Some(&input.tool),
+            );
+            if let Some(observation) = observation {
+                let status = match &result {
+                    Ok(Outcome::Cancelled(_)) => crate::activity::Status::Cancelled,
+                    Ok(Outcome::Tool(value))
+                        if value.get("isError").and_then(Value::as_bool) != Some(true) =>
+                    {
+                        crate::activity::Status::Success
+                    }
+                    _ => crate::activity::Status::Failed,
+                };
+                observation.finish(status);
+            }
+            if activity_enabled
+                && matches!(&result, Ok(Outcome::Tool(value)) if value.get("isError").and_then(Value::as_bool) != Some(true))
+            {
+                crate::activity::reconcile_task(&runner.config_dir, &lease, &input);
+            }
+            result
+        })
+        .await
 }
 
 async fn invoke_leased(
@@ -732,22 +1052,36 @@ async fn invoke_leased(
 }
 
 fn report_progress(runner: &Runner, lease: &Lease, input: &InvokeInput) -> Result<Outcome> {
-    if input.arguments.len() != 1 {
+    if input.arguments.len() != 2 {
         return Ok(tool_error(
             ToolErrorContentCode::InvalidConfig,
-            "report_progress accepts exactly one field: text",
+            "report_progress accepts exactly two fields: kind and text",
         ));
     }
+    let kind = match input.arguments.get("kind").and_then(Value::as_str) {
+        Some("finding") => crate::activity::JournalKind::Finding,
+        Some("decision") => crate::activity::JournalKind::Decision,
+        Some("milestone") => crate::activity::JournalKind::Milestone,
+        Some("verification") => crate::activity::JournalKind::Verification,
+        Some("blocker") => crate::activity::JournalKind::Blocker,
+        Some("handoff") => crate::activity::JournalKind::Handoff,
+        _ => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "report_progress.kind must be finding, decision, milestone, verification, blocker, or handoff",
+            ));
+        }
+    };
     let Some(text) = input.arguments.get("text").and_then(Value::as_str) else {
         return Ok(tool_error(
             ToolErrorContentCode::InvalidConfig,
             "report_progress.text must be a non-empty string",
         ));
     };
-    if crate::activity::safe_checkpoint(text).is_none() {
+    if crate::activity::safe_checkpoint(text).is_none() || text.chars().count() > 480 {
         return Ok(tool_error(
             ToolErrorContentCode::InvalidConfig,
-            "report_progress.text must be non-empty owner-safe prose without URLs, credentials, secrets, raw commands, or code",
+            "report_progress.text must be 1-480 characters of owner-safe prose without URLs, credentials, secrets, raw commands, or code",
         ));
     }
     if !runner.activity_enabled() {
@@ -755,7 +1089,7 @@ fn report_progress(runner: &Runner, lease: &Lease, input: &InvokeInput) -> Resul
             serde_json::json!({"recorded": false}),
         )));
     }
-    match crate::activity::record_checkpoint(&runner.config_dir, &runner.slug, lease, text) {
+    match crate::activity::record_checkpoint(&runner.config_dir, &runner.slug, lease, kind, text) {
         Ok(()) => Ok(Outcome::Tool(mcp::structured_result(
             serde_json::json!({"recorded": true}),
         ))),
@@ -775,7 +1109,7 @@ async fn manage_execution(
     lease: Arc<Lease>,
     invoke: &InvokeInput,
     colab_offload_enabled: bool,
-    _cancellation: &CancellationToken,
+    cancellation: &CancellationToken,
 ) -> Result<Outcome> {
     let action: ManageExecutionInput =
         match serde_json::from_value(Value::Object(invoke.arguments.clone())) {
@@ -818,6 +1152,15 @@ async fn manage_execution(
                 None => 10,
             };
             managed_execution_status(lease.as_ref(), offset, limit)
+        }
+        ManageExecutionInput::Wait(wait) => {
+            let Some(timeout) = managed_execution_wait_timeout(wait.timeout_secs) else {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution wait timeout_secs must be between 1 and 10",
+                ));
+            };
+            managed_execution_wait(lease.as_ref(), &wait.job_id, timeout, cancellation).await
         }
         ManageExecutionInput::Output(output) => {
             let offset = match output.offset {
@@ -1108,8 +1451,15 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         Ok(input) => input,
         Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
     };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
     let Some(lease) = runner.leases.get(&input.lease) else {
         return Ok(lease_not_live());
+    };
+    let session = match resolve_work_session(&lease, input.work_session.as_deref()) {
+        Ok(session) => session,
+        Err(outcome) => return Ok(outcome),
     };
     let transition = match lease.execution.begin_repository_transition() {
         Ok(permit) => permit,
@@ -1131,20 +1481,40 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         Ok(false) => {}
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     }
-    if !transition.release_owner() {
+
+    if runner.activity_enabled() {
+        let semantic = crate::activity::ACTIVE_SESSION
+            .scope(session.clone(), async {
+                apply_close_work_state(runner, &lease, &session, &input)
+            })
+            .await;
+        if let Err(outcome) = semantic {
+            return Ok(outcome);
+        }
+    }
+
+    let final_owner = transition.release_owner();
+    let outcome = input
+        .outcome
+        .map(|value| serde_json::to_value(value).unwrap_or(Value::Null));
+    if runner.activity_enabled() && (final_owner || input.work_session.is_some()) {
+        crate::activity::ACTIVE_SESSION
+            .scope(session, async {
+                crate::activity::end(
+                    &runner.config_dir,
+                    &lease,
+                    outcome.as_ref().and_then(Value::as_str),
+                );
+            })
+            .await;
+    }
+    if !final_owner {
         return structured(CloseRepositoryOutput {
             closed: LiteralTrue,
         });
     }
+
     transition.mark_closing();
-    let outcome = input
-        .outcome
-        .map(|value| serde_json::to_value(value).unwrap_or(Value::Null));
-    crate::activity::end(
-        &runner.config_dir,
-        &lease,
-        outcome.as_ref().and_then(Value::as_str),
-    );
     lease.runtime.close().await;
     if runner.leases.remove(&input.lease).is_none() {
         return Ok(lease_not_live());
@@ -1209,6 +1579,22 @@ mod tests {
             serde_json::from_value::<ManageExecutionInput>(input).is_ok(),
             "a retried request needs a stable durable identity before it can safely resume"
         );
+    }
+    #[test]
+    fn managed_execution_wait_is_model_facing_and_bounded() {
+        let input = serde_json::json!({
+            "action": "wait",
+            "job_id": "job-1",
+            "timeout_secs": 10
+        });
+        let parsed = serde_json::from_value::<ManageExecutionInput>(input)
+            .expect("wait action should deserialize from the model-facing contract");
+        assert!(matches!(parsed, ManageExecutionInput::Wait(_)));
+        assert_eq!(
+            managed_execution_wait_timeout(10),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(managed_execution_wait_timeout(11), None);
     }
 
     fn outcome_value(outcome: Outcome) -> Value {
@@ -1312,7 +1698,20 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     }
 
     #[cfg(windows)]
-    async fn dispatch_fixture(runner: &Runner, name: &str, arguments: Value) -> Value {
+    async fn dispatch_fixture(runner: &Runner, name: &str, mut arguments: Value) -> Value {
+        if matches!(name, INVOKE | CLOSE_REPOSITORY)
+            && let Some(object) = arguments.as_object_mut()
+            && !object.contains_key("work_state")
+        {
+            object.insert(
+                "work_state".into(),
+                json!({
+                    "mode": "record_update",
+                    "kind": "milestone",
+                    "text": "Native regression fixture reached the requested operation."
+                }),
+            );
+        }
         outcome_value(
             dispatch_native(
                 runner,
@@ -1334,6 +1733,228 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         value
             .get("structuredContent")
             .expect("tool result must contain structuredContent")
+    }
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn work_state_records_sparse_typed_journal_and_close_handoff() {
+        let (root, repository, runner) = runner_fixture();
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Semantic repair",
+                "work_objective":"Verify sparse typed Activity continuity"
+            }),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)));
+        let opened = structured_content(&opened);
+        assert!(opened["continuity"].is_object());
+        let lease = opened["lease"].as_str().unwrap().to_string();
+        let work_session = opened["work_session"].as_str().unwrap().to_string();
+
+        let fresh_continue = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease,
+                "work_session":work_session,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"},
+                "work_state":{"mode":"continue_current"}
+            }),
+        )
+        .await;
+        assert_eq!(fresh_continue.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(
+            structured_content(&fresh_continue)["code"],
+            "InvalidConfig",
+            "a fresh Work Session must establish semantic state before routine calls"
+        );
+
+        let wrong_session = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease,
+                "work_session":uuid::Uuid::new_v4().to_string(),
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"},
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"finding",
+                    "text":"Repository evidence identified the active boundary."
+                }
+            }),
+        )
+        .await;
+        assert_eq!(wrong_session.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(
+            structured_content(&wrong_session)["code"],
+            "SessionMismatch"
+        );
+
+        let recorded = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease,
+                "work_session":work_session,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"},
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"verification",
+                    "text":"The requested Activity boundary is now verified."
+                }
+            }),
+        )
+        .await;
+        assert_ne!(recorded.get("isError"), Some(&Value::Bool(true)));
+
+        let snapshot =
+            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&work_session))
+                .unwrap();
+        let checkpoints = snapshot["checkpoints"].as_array().unwrap();
+        assert_eq!(checkpoints.len(), 1);
+        assert_eq!(checkpoints[0]["kind"], "verification");
+        assert_eq!(
+            checkpoints[0]["text"],
+            "The requested Activity boundary is now verified."
+        );
+
+        let continued = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease,
+                "work_session":work_session,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"},
+                "work_state":{"mode":"continue_current"}
+            }),
+        )
+        .await;
+        assert_ne!(continued.get("isError"), Some(&Value::Bool(true)));
+        let unchanged =
+            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&work_session))
+                .unwrap();
+        assert_eq!(
+            unchanged["checkpoints"].as_array().unwrap().len(),
+            1,
+            "continue_current must not create Journal spam"
+        );
+
+        let closed = dispatch_fixture(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":lease,
+                "work_session":work_session,
+                "outcome":"completed",
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"handoff",
+                    "text":"Activity continuity is ready for the next planned phase."
+                }
+            }),
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        let ended =
+            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&work_session))
+                .unwrap();
+        let checkpoints = ended["checkpoints"].as_array().unwrap();
+        assert_eq!(checkpoints.len(), 2);
+        assert_eq!(checkpoints[1]["kind"], "handoff");
+        assert_eq!(ended["ending"]["outcome"], "completed");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn report_progress_is_typed_first_state_and_rejects_duplicate_work_state() {
+        let (root, repository, runner) = runner_fixture();
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Progress reporting"
+            }),
+        )
+        .await;
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap().to_string();
+        let work_session = opened["work_session"].as_str().unwrap().to_string();
+
+        let report = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease,
+                "work_session":work_session,
+                "tool":"report_progress",
+                "arguments":{
+                    "kind":"finding",
+                    "text":"The selected source confirms the current implementation boundary."
+                },
+                "work_state":{"mode":"continue_current"}
+            }),
+        )
+        .await;
+        assert_ne!(report.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&report)["recorded"], true);
+
+        let snapshot =
+            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&work_session))
+                .unwrap();
+        let checkpoints = snapshot["checkpoints"].as_array().unwrap();
+        assert_eq!(checkpoints.len(), 1);
+        assert_eq!(checkpoints[0]["kind"], "finding");
+
+        let duplicate = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease,
+                "work_session":work_session,
+                "tool":"report_progress",
+                "arguments":{
+                    "kind":"milestone",
+                    "text":"This report must not create a duplicate semantic update."
+                },
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"milestone",
+                    "text":"This duplicate work state must be rejected."
+                }
+            }),
+        )
+        .await;
+        assert_eq!(duplicate.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&duplicate)["code"], "InvalidConfig");
+        let unchanged =
+            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&work_session))
+                .unwrap();
+        assert_eq!(unchanged["checkpoints"].as_array().unwrap().len(), 1);
+
+        let closed = dispatch_fixture(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":lease,
+                "work_session":work_session,
+                "outcome":"completed",
+                "work_state":{"mode":"continue_current"}
+            }),
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

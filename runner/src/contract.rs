@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 50ca61b42fb90de358f3f894f9a4f34e6edfcbd940a04849cca3eb4e49c044f2
+// sha256: 117226f812711677e1e91bd8c8f5d8001466a6461b5ec5a47f950079e4b82d5a
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,15 +52,15 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "50ca61b42fb90de358f3f894f9a4f34e6edfcbd940a04849cca3eb4e49c044f2";
-pub const RELEASE_VERSION: &str = "7.0.0";
+    "117226f812711677e1e91bd8c8f5d8001466a6461b5ec5a47f950079e4b82d5a";
+pub const RELEASE_VERSION: &str = "8.0.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
 pub const NODE_BUILD_VERSION: &str = "24.18.1";
 pub const RUST_BUILD_VERSION: &str = "1.96.1";
 pub const SERVER_NAME: &str = "repository-runtime";
 pub const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
-pub const SLUG_PATTERN: &str = "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$";
+pub const SLUG_PATTERN: &str = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 pub const RESULT_TYPE_COMPLETE: &str = "complete";
 pub const HEADER_ACCEPT: &str = "Accept";
 pub const HEADER_CONTENT_TYPE: &str = "Content-Type";
@@ -132,7 +132,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "7.0.0"
+      "version": "8.0.0"
     }
   },
   "cacheScope": "private",
@@ -488,7 +488,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List, inspect and register repositories on an explicitly selected Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. list and plan inspect registered repositories and persisted Shrimp history without starting execution. list_remote_repositories reads the authenticated GitHub metadata catalog without cloning. inspect_repository validates an owner-selected local folder with host Git and returns canonical root/origin/branch metadata plus a suggested Project name without mutation. initialize_repository is the explicit owner opt-in that runs host Git init in a selected non-Git folder before returning inspection metadata. clone_repository explicitly materializes one selected GitHub repository into the owner-selected canonical host repository root with host-native Git and registers it; fetch_repository and pull_repository operate on that same clone. The current Windows edition keeps that root on a local Windows drive/folder even when execution uses WSL; a future Linux package uses a native Linux path. create and materialize preserve the existing local/exact-revision flows. delete removes registration only, preserving repository files. Browser lifecycle is managed through Components/Capabilities. doctor is read-only; repair and reset_runtime create a backup before recovery mutation. MCP providers are configured and enabled once for the whole Runner through owner Settings. repository_sync_status provides read-only Ready/Behind/Blocked/Missing Git continuity evidence; it does not itself synchronize or close/open sessions. Runner-bound leases are immutable; cross-machine continuation closes the source and opens a new target lease, with source-unverified requiring explicit decision.",
+    "description": "List, inspect and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. create is the normal lifecycle authority: it prepares one selected folder, establishes or validates canonical Git/GitHub state, performs only safe fetch/ff-only/push transitions, creates a private GitHub repository when a safe local repository has no origin, and registers only after readiness succeeds. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. clone_repository imports a selected GitHub repository and safely reuses/synchronizes a matching clone. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
     "inputSchema": {
       "oneOf": [
         {
@@ -499,7 +499,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -516,7 +516,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -533,7 +533,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -553,7 +553,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -575,7 +575,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "working_dirs": {
@@ -607,7 +607,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "working_dirs": {
@@ -639,7 +639,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -661,7 +661,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -695,7 +695,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "sha": {
@@ -734,7 +734,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -759,7 +759,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -781,7 +781,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -803,7 +803,29 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "push_repository"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -825,7 +847,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -857,7 +879,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -883,7 +905,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1073,7 +1095,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                   "enum": [
                     "clone",
                     "fetch",
-                    "pull"
+                    "pull",
+                    "push"
                   ],
                   "type": "string"
                 },
@@ -1392,7 +1415,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1475,7 +1498,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "source": {
@@ -1617,7 +1640,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "tools": {
@@ -1763,7 +1786,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "tools": {
@@ -1808,7 +1831,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1832,7 +1855,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1855,7 +1878,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1878,7 +1901,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1979,7 +2002,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             }
           },
@@ -1996,7 +2019,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -2022,7 +2045,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -2053,7 +2076,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             },
             "runner": {
               "minLength": 1,
-              "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
               "type": "string"
             },
             "workspace": {
@@ -2146,7 +2169,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one repository on an explicitly selected Runner and return a Runner-bound lease. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one repository on an explicitly selected Runner and return its immutable lease plus the current Work Session bootstrap/continuity. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2155,7 +2178,17 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         },
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+          "type": "string"
+        },
+        "work_objective": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_title": {
+          "maxLength": 160,
+          "minLength": 1,
           "type": "string"
         }
       },
@@ -2170,6 +2203,9 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         {
           "additionalProperties": false,
           "properties": {
+            "continuity": {
+              "type": "object"
+            },
             "instructions": {
               "type": "string"
             },
@@ -2242,6 +2278,15 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               },
               "type": "array"
             },
+            "work_objective": {
+              "type": "string"
+            },
+            "work_session": {
+              "type": "string"
+            },
+            "work_title": {
+              "type": "string"
+            },
             "workspace": {
               "type": "string"
             },
@@ -2257,7 +2302,9 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "workspace_kind",
             "instructions",
             "skills",
-            "tools"
+            "tools",
+            "work_session",
+            "continuity"
           ],
           "type": "object"
         },
@@ -2314,7 +2361,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "properties": {
         "runner": {
           "minLength": 1,
-          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string"
         },
         "title": {
@@ -2417,7 +2464,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one tool from the immutable catalog of an open lease. Independent invokes may overlap; cancellation remains request-scoped. May execute shell commands, write/overwrite/delete files or invoke external services; side effects are determined by the selected leased tool and arguments. Inspect its descriptor before use. Authored task progress is independent from invocation telemetry and is reported only through the leased report_progress tool.",
+    "description": "Invoke one tool from the immutable catalog of an open lease. Every call carries a required Task-level work_state decision. Use continue_current when the latest recorded semantic state remains accurate; it writes no Journal entry. Use record_update only when a meaningful finding, decision, milestone, verification, blocker, or handoff changed, and supply owner-safe text. Optional work_session selects the Work Session returned by open_repository; omission uses the lease default session. Mechanical invocation telemetry remains separate.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2430,12 +2477,63 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         },
         "tool": {
           "type": "string"
+        },
+        "work_session": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_state": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "continue_current"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "finding",
+                    "decision",
+                    "milestone",
+                    "verification",
+                    "blocker",
+                    "handoff"
+                  ],
+                  "type": "string"
+                },
+                "mode": {
+                  "const": "record_update"
+                },
+                "text": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "kind",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
         }
       },
       "required": [
         "lease",
         "tool",
-        "arguments"
+        "arguments",
+        "work_state"
       ],
       "type": "object"
     },
@@ -2448,7 +2546,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. A final-owner close invalidates that old lease, concurrently performs bounded child-provider teardown, and returns an explicit success or error; it does not close the public MCP connection or imply that the caller's workflow is complete. The same caller may immediately open_repository again and continue with the refreshed immutable catalog.",
+    "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2466,10 +2564,61 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "failed"
           ],
           "type": "string"
+        },
+        "work_session": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_state": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "continue_current"
+                }
+              },
+              "required": [
+                "mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "finding",
+                    "decision",
+                    "milestone",
+                    "verification",
+                    "blocker",
+                    "handoff"
+                  ],
+                  "type": "string"
+                },
+                "mode": {
+                  "const": "record_update"
+                },
+                "text": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "kind",
+                "text"
+              ],
+              "type": "object"
+            }
+          ]
         }
       },
       "required": [
-        "lease"
+        "lease",
+        "work_state"
       ],
       "type": "object"
     },
@@ -2545,12 +2694,100 @@ pub enum CloseRepositoryInputOutcome {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseRepositoryInputWorkStateContinueCurrentMode {
+    #[default]
+    #[serde(rename = "continue_current")]
+    ContinueCurrent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseRepositoryInputWorkStateContinueCurrent {
+    pub mode: CloseRepositoryInputWorkStateContinueCurrentMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseRepositoryInputWorkStateRecordUpdateKind {
+    #[default]
+    #[serde(rename = "finding")]
+    Finding,
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(rename = "milestone")]
+    Milestone,
+    #[serde(rename = "verification")]
+    Verification,
+    #[serde(rename = "blocker")]
+    Blocker,
+    #[serde(rename = "handoff")]
+    Handoff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseRepositoryInputWorkStateRecordUpdateMode {
+    #[default]
+    #[serde(rename = "record_update")]
+    RecordUpdate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseRepositoryInputWorkStateRecordUpdate {
+    pub kind: CloseRepositoryInputWorkStateRecordUpdateKind,
+    pub mode: CloseRepositoryInputWorkStateRecordUpdateMode,
+    pub text: String,
+}
+
+impl CloseRepositoryInputWorkStateRecordUpdate {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.text.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "text"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CloseRepositoryInputWorkState {
+    ContinueCurrent(CloseRepositoryInputWorkStateContinueCurrent),
+    RecordUpdate(CloseRepositoryInputWorkStateRecordUpdate),
+}
+
+impl CloseRepositoryInputWorkState {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            CloseRepositoryInputWorkState::ContinueCurrent(_) => Ok(()),
+            CloseRepositoryInputWorkState::RecordUpdate(inner) => inner.validate(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseRepositoryInput {
     pub lease: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<CloseRepositoryInputOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_session: Option<String>,
+    pub work_state: CloseRepositoryInputWorkState,
+}
+
+impl CloseRepositoryInput {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.work_session.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "work_session"
+            ));
+        }
+        self.work_state.validate()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2589,12 +2826,100 @@ pub struct GetLogsOutput {
     pub worker_events: Vec<JsonObject>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InvokeInputWorkStateContinueCurrentMode {
+    #[default]
+    #[serde(rename = "continue_current")]
+    ContinueCurrent,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeInputWorkStateContinueCurrent {
+    pub mode: InvokeInputWorkStateContinueCurrentMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InvokeInputWorkStateRecordUpdateKind {
+    #[default]
+    #[serde(rename = "finding")]
+    Finding,
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(rename = "milestone")]
+    Milestone,
+    #[serde(rename = "verification")]
+    Verification,
+    #[serde(rename = "blocker")]
+    Blocker,
+    #[serde(rename = "handoff")]
+    Handoff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InvokeInputWorkStateRecordUpdateMode {
+    #[default]
+    #[serde(rename = "record_update")]
+    RecordUpdate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeInputWorkStateRecordUpdate {
+    pub kind: InvokeInputWorkStateRecordUpdateKind,
+    pub mode: InvokeInputWorkStateRecordUpdateMode,
+    pub text: String,
+}
+
+impl InvokeInputWorkStateRecordUpdate {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.text.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "text"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InvokeInputWorkState {
+    ContinueCurrent(InvokeInputWorkStateContinueCurrent),
+    RecordUpdate(InvokeInputWorkStateRecordUpdate),
+}
+
+impl InvokeInputWorkState {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            InvokeInputWorkState::ContinueCurrent(_) => Ok(()),
+            InvokeInputWorkState::RecordUpdate(inner) => inner.validate(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvokeInput {
     pub arguments: JsonObject,
     pub lease: String,
     pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_session: Option<String>,
+    pub work_state: InvokeInputWorkState,
+}
+
+impl InvokeInput {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.work_session.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "work_session"
+            ));
+        }
+        self.work_state.validate()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -3691,6 +4016,36 @@ impl ManageProjectsInputPullRepository {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageProjectsInputPushRepositoryAction {
+    #[default]
+    #[serde(rename = "push_repository")]
+    PushRepository,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsInputPushRepository {
+    pub action: ManageProjectsInputPushRepositoryAction,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageProjectsInputPushRepository {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.project.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "project"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageProjectsInputDeleteAction {
     #[default]
     #[serde(rename = "delete")]
@@ -3823,6 +4178,7 @@ pub enum ManageProjectsInput {
     CloneRepository(ManageProjectsInputCloneRepository),
     FetchRepository(ManageProjectsInputFetchRepository),
     PullRepository(ManageProjectsInputPullRepository),
+    PushRepository(ManageProjectsInputPushRepository),
     Delete(ManageProjectsInputDelete),
     Plan(ManageProjectsInputPlan),
     RepositorySyncStatus(ManageProjectsInputRepositorySyncStatus),
@@ -3844,6 +4200,7 @@ impl ManageProjectsInput {
             ManageProjectsInput::CloneRepository(inner) => inner.validate(),
             ManageProjectsInput::FetchRepository(inner) => inner.validate(),
             ManageProjectsInput::PullRepository(inner) => inner.validate(),
+            ManageProjectsInput::PushRepository(inner) => inner.validate(),
             ManageProjectsInput::Delete(inner) => inner.validate(),
             ManageProjectsInput::Plan(inner) => inner.validate(),
             ManageProjectsInput::RepositorySyncStatus(inner) => inner.validate(),
@@ -3952,6 +4309,8 @@ pub enum ManageProjectsOutputRepositoryOperationOperation {
     Fetch,
     #[serde(rename = "pull")]
     Pull,
+    #[serde(rename = "push")]
+    Push,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4471,6 +4830,10 @@ pub struct OpenRepositoryInput {
     pub repository: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_objective: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_title: Option<String>,
 }
 
 impl OpenRepositoryInput {
@@ -4479,6 +4842,22 @@ impl OpenRepositoryInput {
             && value0.chars().count() < 1
         {
             return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if let Some(value0) = self.work_objective.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "work_objective"
+            ));
+        }
+        if let Some(value0) = self.work_title.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "work_title"
+            ));
         }
         Ok(())
     }
@@ -4524,12 +4903,18 @@ pub enum OpenRepositoryOutputWorkspaceKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryOutput {
+    pub continuity: JsonObject,
     pub instructions: String,
     pub lease: String,
     pub project: String,
     pub repository: String,
     pub skills: Vec<OpenRepositoryOutputSkillsItem>,
     pub tools: Vec<OpenRepositoryOutputToolsItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_objective: Option<String>,
+    pub work_session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_title: Option<String>,
     pub workspace: String,
     pub workspace_kind: OpenRepositoryOutputWorkspaceKind,
 }
@@ -4587,6 +4972,30 @@ pub struct ManageExecutionInputStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageExecutionInputWaitAction {
+    #[default]
+    #[serde(rename = "wait")]
+    Wait,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageExecutionInputWait {
+    pub action: ManageExecutionInputWaitAction,
+    pub job_id: String,
+    pub timeout_secs: i64,
+}
+
+impl ManageExecutionInputWait {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.job_id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "job_id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageExecutionInputOutputAction {
     #[default]
     #[serde(rename = "output")]
@@ -4641,6 +5050,7 @@ impl ManageExecutionInputStop {
 pub enum ManageExecutionInput {
     Run(ManageExecutionInputRun),
     Status(ManageExecutionInputStatus),
+    Wait(ManageExecutionInputWait),
     Output(ManageExecutionInputOutput),
     Stop(ManageExecutionInputStop),
 }
@@ -4650,6 +5060,7 @@ impl ManageExecutionInput {
         match self {
             ManageExecutionInput::Run(inner) => inner.validate(),
             ManageExecutionInput::Status(_) => Ok(()),
+            ManageExecutionInput::Wait(inner) => inner.validate(),
             ManageExecutionInput::Output(inner) => inner.validate(),
             ManageExecutionInput::Stop(inner) => inner.validate(),
         }
@@ -6775,8 +7186,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "7.0.0")]
-    V700,
+    #[serde(rename = "8.0.0")]
+    V800,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
