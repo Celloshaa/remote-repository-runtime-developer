@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 117226f812711677e1e91bd8c8f5d8001466a6461b5ec5a47f950079e4b82d5a
+// sha256: 93cab01c7b3d69c3a1e1b855c00d0f90f1b5bf642e11027479e3692837dfe7e0
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "117226f812711677e1e91bd8c8f5d8001466a6461b5ec5a47f950079e4b82d5a";
+export const CONTRACT_SHA256 = "93cab01c7b3d69c3a1e1b855c00d0f90f1b5bf642e11027479e3692837dfe7e0";
 export const RELEASE_VERSION = "8.0.0";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";

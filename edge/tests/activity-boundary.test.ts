@@ -15,7 +15,7 @@ test('owner Activity never accepts a public OAuth bearer in place of browser Acc
 });
 test('Activity PUT forwards its owner setting body through the existing tunnel boundary', async () => {
   const original=globalThis.fetch;
-  const runtime={...env,RUNNERS:JSON.stringify([{slug:'runner',lease_owner:'fixture-user',origin:'https://runner.example.test',tunnel_id:'fixture-tunnel'}]),RUNNER_ACCESS_CLIENT_ID:'service-id',RUNNER_ACCESS_CLIENT_SECRET:'service-secret'} as Environment;
+  const runtime={...env,RUNNERS:JSON.stringify([{slug:'runner',lease_owner:'runner',origin:'https://runner.example.test',tunnel_id:'fixture-tunnel'}]),RUNNER_ACCESS_CLIENT_ID:'service-id',RUNNER_ACCESS_CLIENT_SECRET:'service-secret'} as Environment;
   globalThis.fetch=async (input,options)=>{
     assert.equal(String(input),'https://runner.example.test/r/runner/activity?project=project');
     assert.equal(options?.method,'PUT');assert.equal(options?.redirect,'manual');
@@ -30,7 +30,7 @@ test('Activity PUT forwards its owner setting body through the existing tunnel b
 });
 test('Activity forwarding uses the existing tunnel service credential and strips provider cookies/redirects', async () => {
   const original=globalThis.fetch;
-  const runtime={...env,RUNNERS:JSON.stringify([{slug:'runner',lease_owner:'fixture-user',origin:'https://runner.example.test',tunnel_id:'fixture-tunnel'}]),RUNNER_ACCESS_CLIENT_ID:'service-id',RUNNER_ACCESS_CLIENT_SECRET:'service-secret'} as Environment;
+  const runtime={...env,RUNNERS:JSON.stringify([{slug:'runner',lease_owner:'runner',origin:'https://runner.example.test',tunnel_id:'fixture-tunnel'}]),RUNNER_ACCESS_CLIENT_ID:'service-id',RUNNER_ACCESS_CLIENT_SECRET:'service-secret'} as Environment;
   let seen=false;
   globalThis.fetch=async (input,options)=>{
     assert.equal(String(input),'https://runner.example.test/r/runner/activity?project=%2Fprivate');

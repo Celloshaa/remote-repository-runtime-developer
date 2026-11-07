@@ -71,6 +71,9 @@ export function runnerMappings(env: RunnerEnvironment): RunnerBinding[] {
     ) {
       throw new Error('RUNNERS contains an invalid slug, lease_owner, origin or tunnel_id');
     }
+    if (candidate.slug !== candidate.lease_owner) {
+      throw new Error('RUNNERS slug and lease_owner must both equal the exact OS username');
+    }
     if (
       slugs.has(candidate.slug)
       || leaseOwners.has(candidate.lease_owner)

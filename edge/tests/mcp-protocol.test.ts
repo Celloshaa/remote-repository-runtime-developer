@@ -11,7 +11,7 @@ import { routePublicMcp, type RoutingEnvironment } from '../src/routing';
 
 const env = {
   RUNNERS: JSON.stringify([
-    { slug: 'runner', lease_owner: 'fixture-user', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' },
+    { slug: 'runner', lease_owner: 'runner', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' },
   ]),
   RUNNER_ACCESS_CLIENT_ID: 'service-id',
   RUNNER_ACCESS_CLIENT_SECRET: 'service-secret',
@@ -156,7 +156,7 @@ test('lease-bound and task calls route only from standard mirrored headers', asy
   try {
     await routePublicMcp(request('tools/call', payload('tools/call', 2, 'invoke'), {
       'Mcp-Name': 'invoke',
-      'Mcp-Param-Lease': 'fixture-user:00000000-0000-4000-8000-000000000001',
+      'Mcp-Param-Lease': 'runner:00000000-0000-4000-8000-000000000001',
     }), env);
     await routePublicMcp(request('tasks/get', '{', {
       'Mcp-Name': 'runner:runner:task-123',

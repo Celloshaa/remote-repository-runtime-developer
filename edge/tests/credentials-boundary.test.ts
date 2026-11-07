@@ -5,7 +5,7 @@ import { routeOwnerCredentials } from '../src/routing';
 
 const env = {
   PUBLIC_ORIGIN:'https://owner.test', ACCESS_TEAM_DOMAIN:'https://team.test', ACCESS_AUD_BROWSER:'owner-aud',
-  RUNNERS:JSON.stringify([{slug:'runner',lease_owner:'fixture-user',origin:'https://runner.test',tunnel_id:'fixture'}]),
+  RUNNERS:JSON.stringify([{slug:'runner',lease_owner:'runner',origin:'https://runner.test',tunnel_id:'fixture'}]),
   RUNNER_ACCESS_CLIENT_ID:'service-id',RUNNER_ACCESS_CLIENT_SECRET:'service-secret',
 } as Environment;
 const ctx={} as ExecutionContext;

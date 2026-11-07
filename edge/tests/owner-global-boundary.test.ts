@@ -5,7 +5,7 @@ import type { Environment } from '../src/worker';
 
 const env = {
   PUBLIC_ORIGIN: 'https://example.test',
-  RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'fixture-user', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
+  RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'runner', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
   RUNNER_ACCESS_CLIENT_ID: 'service-id',
   RUNNER_ACCESS_CLIENT_SECRET: 'service-secret',
 } as Environment;

@@ -46,9 +46,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
   const [discovery, setDiscovery] = createSignal<CloudflareDiscovery | null>(null);
   const [zoneId, setZoneId] = createSignal('');
   const [preview, setPreview] = createSignal<CloudflarePreview | null>(null);
-  const [publicOrigin, setPublicOrigin] = createSignal('');
   const [runnerOrigin, setRunnerOrigin] = createSignal('');
-  const [workerScript, setWorkerScript] = createSignal('');
   const [tunnelName, setTunnelName] = createSignal('');
   const [tunnelId, setTunnelId] = createSignal('');
   const [profiles, setProfiles] = createSignal<CloudflareProfileSummary[]>([]);
@@ -70,9 +68,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
   });
 
   const candidate = (): CloudflareCandidate => ({
-    ...(publicOrigin().trim() ? { public_origin: publicOrigin().trim() } : {}),
     ...(runnerOrigin().trim() ? { runner_origin: runnerOrigin().trim() } : {}),
-    ...(workerScript().trim() ? { worker_script: workerScript().trim() } : {}),
     ...(tunnelName().trim() ? { tunnel_name: tunnelName().trim() } : {}),
     ...(tunnelId().trim() ? { tunnel_id: tunnelId().trim() } : {}),
   });
@@ -187,9 +183,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
     try {
       const result = await previewCloudflareOnboarding(credentials(), zoneId(), candidate());
       setPreview(result);
-      setPublicOrigin(result.plan.public_origin);
       setRunnerOrigin(result.plan.runner_origin);
-      setWorkerScript(result.plan.worker_script);
       setTunnelName(result.plan.tunnel_name);
     } catch (cause) {
       setPreview(null);
@@ -423,9 +417,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
                   onChange={(event) => {
                     setZoneId(event.currentTarget.value);
                     setPreview(null);
-                    setPublicOrigin('');
                     setRunnerOrigin('');
-                    setWorkerScript('');
                     setTunnelName('');
                     setTunnelId('');
                   }}
@@ -472,12 +464,12 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
               </label>
 
               <details class="rr-disclosure">
-                <summary>Advanced provider identities</summary>
+                <summary>Machine provider identities</summary>
                 <div class="rr-disclosure__body rr-stack">
-                  <p class="rr-empty">Leave these blank to use Developer's safe suggestions for the selected domain. Review them before apply.</p>
-                  <TextInput label="Public origin" value={publicOrigin()} onValue={(value) => { setPublicOrigin(value); setPreview(null); }} direction="ltr" placeholder="https://developer.example.com" disabled={busy()} />
-                  <TextInput label="Runner origin" value={runnerOrigin()} onValue={(value) => { setRunnerOrigin(value); setPreview(null); }} direction="ltr" placeholder="https://runner-developer.example.com" disabled={busy()} />
-                  <TextInput label="Worker script name" value={workerScript()} onValue={(value) => { setWorkerScript(value); setPreview(null); }} direction="ltr" disabled={busy()} />
+                  <p class="rr-empty">
+                    The public Developer endpoint and Worker are fixed by this Developer release line. Only this machine&apos;s Runner origin and Tunnel identity can be adjusted here.
+                  </p>
+                  <TextInput label="Runner origin" value={runnerOrigin()} onValue={(value) => { setRunnerOrigin(value); setPreview(null); }} direction="ltr" placeholder="https://runner-username.example.com" disabled={busy()} />
                   <TextInput
                     label="Tunnel name"
                     value={tunnelName()}
@@ -489,7 +481,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
                     direction="ltr"
                     hint={tunnelId()
                       ? 'The selected existing Tunnel name is fixed.'
-                      : 'Leave blank for Developer’s collision-resistant suggested name.'}
+                      : 'Leave blank for Developer’s machine-specific suggested name.'}
                     disabled={busy() || Boolean(tunnelId())}
                   />
                 </div>

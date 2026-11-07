@@ -65,24 +65,25 @@
   },
   "contract": "remote-repository-runtime",
   "deploymentAddressing": {
-    "authority": "all concrete deployment identity is owner-confirmed installation state persisted before the first remote mutation; release/build artifacts contain no authoritative domain, Worker, Tunnel, Runner hostname, listener or service-instance identity",
+    "authority": "Cloudflare account/zone selection is owner-confirmed installation state. Within a selected zone, the Developer release major owns the shared Worker/public endpoint identity; each machine owns only its exact-username Runner origin/Tunnel/listener identity. Build artifacts carry no account, zone, Tunnel, listener or machine identity.",
     "edgeForwardUpdate": "An owner-directed Edge-only forward update may update the stateless Worker/UI when the Runner-facing MCP contract is unchanged. RUNNERS, Access, Tunnel/DNS and local Runner identity are preserved.",
     "instance": "exact host OS username; the same canonical value is persisted as instance, Runner routing name/legacy slug and lease_owner. No alias, channel slug, hash or generated suffix is a Machine/Runner identity.",
     "leaseOwner": "exact host OS username captured by desktop-bootstrap; identical to the Runner routing name. Lease/session tokens may add opaque per-session uniqueness, but that uniqueness is never Machine/Runner identity.",
+    "releaseLine": "derived only from RELEASE_VERSION major as d<major>. All releases in one major line share one Worker/public endpoint namespace in a selected Cloudflare zone; 8.x uses d8, 9.x uses d9. Patch/minor upgrades never create another Worker.",
     "listen": "exact owner-confirmed 127.0.0.1:<port> loopback socket; instance-local and never a build constant",
     "ownerUi": "<public_origin>; the one online Developer UI and the MCP endpoint share the exact same public URL. Runner choice is browser-tab-local and is sent explicitly on pre-lease calls; no server-side active Runner exists.",
     "publicMcp": "exact <public_origin>; POST / is fixed for that deployment and never Runner-specific; this is the same URL used for the owner UI.",
-    "publicOrigin": "exact owner-confirmed HTTPS origin with no path/query/fragment; Worker custom-domain hostname and the interactive upstream Access application are derived only by parsing this exact value. The exact /r/<slug>/connection-machine path may have a narrower machine-only Access application; the Worker still validates the installed machine credential before returning health.",
-    "runnerOrigin": "exact owner-confirmed HTTPS origin for this Runner; Edge routing uses the stored RUNNERS entry and never reconstructs a hostname from zone/slug",
-    "tunnelName": "exact owner-confirmed account-scoped Tunnel name; tunnel_id is recorded after creation",
-    "workerScript": "exact owner-confirmed account-scoped Worker script identity",
+    "publicOrigin": "version-line authority: exactly https://d<major>.<selected-zone>. It is shared by every machine on that Developer major and is not a per-machine/UI override. The interactive upstream Access application is attached to this exact origin.",
+    "runnerOrigin": "per-machine exact HTTPS origin. New machines default to https://runner-<exact-username>.<selected-zone>; existing owned machine origins may be preserved. Edge routing uses only the stored RUNNERS entry and never reconstructs a Runner origin at runtime.",
+    "tunnelName": "per-machine account-scoped Tunnel name; new machines default to repository-runtime-<zone-prefix>-<exact-username>, and tunnel_id is recorded after creation.",
+    "workerScript": "version-line authority: repository-runtime-edge-<zone-id-prefix>-d<major>. Every machine on the same Developer major and zone discovers/reconciles this same Worker; the name is not a per-machine/UI override.",
     "zone": "selected interactively from active zones in the supplied Cloudflare account; retained for Cloudflare API ownership/context, never used by runtime to reconstruct hostnames"
   },
   "edgeState": {
     "database": "none; no Durable Object, D1, KV, R2, registry, queue, or server-side session store is used for routing",
     "oauthState": "Cloudflare Access Managed OAuth is the sole public OAuth authority; Developer Worker stores no OAuth clients, grants, refresh tokens, or OAUTH_KV state.",
     "routingState": "none; pre-lease routing uses the explicit exact-username Runner name and post-open routing maps the lease owner through the exact RUNNERS inventory; no global active Runner exists",
-    "runnerInventory": "RUNNERS is setup-owned deployment configuration read by the Worker; every entry binds one exact OS username as both routing slug and lease_owner plus one exact origin and tunnel_id. Duplicate active usernames fail closed; no suffix/hash is generated."
+    "runnerInventory": "One shared version-line Worker owns one setup-managed RUNNERS array containing all active machines on that release line. Every canonical entry binds one exact OS username as both slug and lease_owner plus one exact origin and tunnel_id. Same-machine reconciliation is idempotent; legacy alias on the same origin+tunnel migrates to the username; demonstrably inactive Tunnels may be pruned; an active duplicate username on different resources fails closed with no suffix/hash or silent retarget."
   },
   "endpoints": {
     "managedRunnerMcp": {
@@ -6151,9 +6152,9 @@
       "lease-owner downstream routing",
       "diagnose_runner"
     ],
-    "runtimeOwner": "stateless Edge Worker configuration; read-only at runtime",
+    "runtimeOwner": "one stateless Edge Worker per Developer release major within the selected Cloudflare zone; RUNNERS is deployment configuration and read-only at runtime",
     "selection": "no shared selection exists; each browser tab or MCP pre-lease request chooses its Runner independently",
-    "sourceOfTruth": "setup-owned exact slug/lease_owner/origin/tunnel_id entries; slug and lease_owner are independently unique"
+    "sourceOfTruth": "setup-owned exact username/origin/tunnel_id entries; canonical slug == lease_owner == exact OS username. Reconciliation preserves all other active usernames, prunes only inactive Tunnels, and fails closed on active username collisions."
   },
   "runnerState": {
     "foreground": "per-lease active invocation accounting only; no lease-wide execution mutex is held across tool execution",

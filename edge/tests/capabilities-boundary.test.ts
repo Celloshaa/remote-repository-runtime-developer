@@ -7,7 +7,7 @@ test('capability owner forwarding uses the existing service tunnel and strips do
   const original = globalThis.fetch;
   const env = {
     PUBLIC_ORIGIN: 'https://example.test',
-    RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'fixture-user', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
+    RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'runner', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
     RUNNER_ACCESS_CLIENT_ID: 'service-id',
     RUNNER_ACCESS_CLIENT_SECRET: 'service-secret',
   } as Environment;
@@ -71,7 +71,7 @@ test('capability owner forwarding rejects an oversized mutation before the servi
   const original = globalThis.fetch;
   const env = {
     PUBLIC_ORIGIN: 'https://example.test',
-    RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'fixture-user', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
+    RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'runner', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
     RUNNER_ACCESS_CLIENT_ID: 'service-id',
     RUNNER_ACCESS_CLIENT_SECRET: 'service-secret',
   } as Environment;
@@ -104,7 +104,7 @@ test('capability owner forwarding rejects non-JSON/downstream failures as unavai
   const original = globalThis.fetch;
   const env = {
     PUBLIC_ORIGIN: 'https://example.test',
-    RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'fixture-user', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
+    RUNNERS: JSON.stringify([{ slug: 'runner', lease_owner: 'runner', origin: 'https://runner.example.test', tunnel_id: 'fixture-tunnel' }]),
     RUNNER_ACCESS_CLIENT_ID: 'service-id',
     RUNNER_ACCESS_CLIENT_SECRET: 'service-secret',
   } as Environment;

@@ -47,6 +47,14 @@ struct RunnerBinding {
     tunnel_id: String,
 }
 
+#[derive(Debug, Clone)]
+struct RunnerReconciliation {
+    configured: Vec<RunnerBinding>,
+    desired: Vec<RunnerBinding>,
+    developer_colab_bundle: Option<String>,
+    release_digest: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct WorkerSettings {
     #[serde(default)]
@@ -199,22 +207,17 @@ pub async fn guard_release(api: &Cloudflare, account_id: &str, plan: &Plan) -> R
     Ok(true)
 }
 
-pub async fn release_current(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<bool> {
-    let settings: Option<WorkerSettings> = api
-        .get_optional(
-            &format!(
-                "/accounts/{account_id}/workers/scripts/{}/settings",
-                plan.worker_script
-            ),
-            "Worker release discovery",
-        )
-        .await?;
-    let Some(settings) = settings else {
-        return Ok(false);
-    };
+pub async fn release_current(
+    api: &Cloudflare,
+    account_id: &str,
+    plan: &Plan,
+    current_tunnel_id: &str,
+) -> Result<bool> {
+    let reconciliation = reconcile_runners(api, account_id, plan, current_tunnel_id).await?;
     Ok(
-        optional_text_binding(&settings, DEVELOPER_RELEASE_DIGEST_BINDING)?
-            .is_some_and(|digest| digest == embedded::online_surface_digest()),
+        reconciliation.release_digest.as_deref()
+            == Some(embedded::online_surface_digest().as_str())
+            && reconciliation.configured == reconciliation.desired,
     )
 }
 
@@ -274,49 +277,69 @@ async fn upload_assets(
     Ok(completion)
 }
 
+fn validate_runner_binding(entry: &RunnerBinding) -> Result<()> {
+    if !valid_slug(&entry.slug) {
+        bail!("Worker RUNNERS contains invalid slug {:?}", entry.slug);
+    }
+    if !crate::plan::valid_lease_owner(&entry.lease_owner) {
+        bail!(
+            "Worker RUNNERS contains invalid lease_owner {:?} for {}",
+            entry.lease_owner,
+            entry.slug
+        );
+    }
+    if entry.tunnel_id.is_empty() {
+        bail!(
+            "Worker RUNNERS contains an empty tunnel_id for {}",
+            entry.slug
+        );
+    }
+    if exact_https_origin(&entry.origin)? != entry.origin {
+        bail!(
+            "Worker RUNNERS contains a non-canonical origin for {}",
+            entry.slug
+        );
+    }
+    Ok(())
+}
+
+fn canonicalize_configured_runner(mut entry: RunnerBinding) -> Result<RunnerBinding> {
+    validate_runner_binding(&entry)?;
+    if entry.slug != entry.lease_owner {
+        entry.slug = entry.lease_owner.clone();
+    }
+    Ok(entry)
+}
+
 fn merge_runners(
     configured: Vec<RunnerBinding>,
     active_ids: &std::collections::HashSet<String>,
     current: RunnerBinding,
 ) -> Result<Vec<RunnerBinding>> {
+    validate_runner_binding(&current)?;
+    if current.slug != current.lease_owner {
+        bail!(
+            "current Runner identity must use the exact OS username for both slug and lease_owner"
+        );
+    }
+
     let mut runners = Vec::new();
-    for entry in configured {
-        if !valid_slug(&entry.slug) {
-            bail!("Worker RUNNERS contains invalid slug {:?}", entry.slug);
-        }
-        if entry.slug == current.slug
-            && entry.origin == current.origin
-            && entry.tunnel_id == current.tunnel_id
-        {
-            // The slug + origin + Tunnel identify the same physical Runner. Refresh only
-            // its lease-routing owner so upgrades from slug-owned leases to the current
-            // Windows-user lease owner do not strand newly minted leases at the Edge.
+    for raw in configured {
+        let entry = canonicalize_configured_runner(raw)?;
+
+        if entry.origin == current.origin && entry.tunnel_id == current.tunnel_id {
+            // Same per-machine Cloudflare resources: replace any legacy alias/lease owner with
+            // the exact username identity from the current installation.
             continue;
         }
-        if !crate::plan::valid_lease_owner(&entry.lease_owner) {
-            bail!(
-                "Worker RUNNERS contains invalid lease_owner {:?} for {}",
-                entry.lease_owner,
-                entry.slug
-            );
-        }
-        if entry.tunnel_id.is_empty() {
-            bail!(
-                "Worker RUNNERS contains an empty tunnel_id for {}",
-                entry.slug
-            );
-        }
-        if exact_https_origin(&entry.origin)? != entry.origin {
-            bail!(
-                "Worker RUNNERS contains a non-canonical origin for {}",
-                entry.slug
-            );
+        if !active_ids.contains(&entry.tunnel_id) {
+            continue;
         }
         if runners
             .iter()
             .any(|known: &RunnerBinding| known.slug == entry.slug)
         {
-            bail!("Worker RUNNERS contains duplicate slug {}", entry.slug);
+            bail!("Worker RUNNERS contains duplicate username {}", entry.slug);
         }
         if runners
             .iter()
@@ -327,52 +350,29 @@ fn merge_runners(
                 entry.tunnel_id
             );
         }
-        if runners
-            .iter()
-            .any(|known: &RunnerBinding| known.lease_owner == entry.lease_owner)
-        {
-            bail!(
-                "Worker RUNNERS contains duplicate lease_owner {}",
-                entry.lease_owner
-            );
-        }
-        if active_ids.contains(&entry.tunnel_id) {
-            runners.push(entry);
-        }
+        runners.push(entry);
     }
 
     if let Some(existing) = runners.iter().find(|entry| entry.slug == current.slug) {
-        if existing != &current {
-            bail!(
-                "Runner mapping collision: slug {} already maps to {} / {}; setup will not retarget it",
-                existing.slug,
-                existing.origin,
-                existing.tunnel_id
-            );
-        }
-    } else {
-        if let Some(existing) = runners
-            .iter()
-            .find(|entry| entry.lease_owner == current.lease_owner)
-        {
-            bail!(
-                "Runner mapping collision: lease owner {} already belongs to slug {}",
-                current.lease_owner,
-                existing.slug
-            );
-        }
-        if let Some(existing) = runners
-            .iter()
-            .find(|entry| entry.tunnel_id == current.tunnel_id)
-        {
-            bail!(
-                "Runner mapping collision: Tunnel {} already belongs to slug {}",
-                current.tunnel_id,
-                existing.slug
-            );
-        }
-        runners.push(current);
+        bail!(
+            "Runner mapping collision: username {} already maps to {} / {}; setup will not retarget it",
+            existing.slug,
+            existing.origin,
+            existing.tunnel_id
+        );
     }
+    if let Some(existing) = runners
+        .iter()
+        .find(|entry| entry.tunnel_id == current.tunnel_id)
+    {
+        bail!(
+            "Runner mapping collision: Tunnel {} already belongs to username {}",
+            current.tunnel_id,
+            existing.slug
+        );
+    }
+
+    runners.push(current);
     Ok(runners)
 }
 
@@ -381,7 +381,7 @@ async fn reconcile_runners(
     account_id: &str,
     plan: &Plan,
     current_tunnel_id: &str,
-) -> Result<(Vec<RunnerBinding>, Option<String>)> {
+) -> Result<RunnerReconciliation> {
     let settings: Option<WorkerSettings> = api
         .get_optional(
             &format!(
@@ -394,8 +394,10 @@ async fn reconcile_runners(
 
     let mut configured = Vec::new();
     let mut developer_colab_bundle = None;
+    let mut release_digest = None;
     if let Some(settings) = settings {
         developer_colab_bundle = optional_text_binding(&settings, DEVELOPER_COLAB_BUNDLE_BINDING)?;
+        release_digest = optional_text_binding(&settings, DEVELOPER_RELEASE_DIGEST_BINDING)?;
         if let Some(binding) = settings
             .bindings
             .iter()
@@ -415,8 +417,8 @@ async fn reconcile_runners(
         )
         .await?;
     let active_ids = active.into_iter().map(|tunnel| tunnel.id).collect();
-    let runners = merge_runners(
-        configured,
+    let desired = merge_runners(
+        configured.clone(),
         &active_ids,
         RunnerBinding {
             slug: plan.slug.clone(),
@@ -425,7 +427,12 @@ async fn reconcile_runners(
             tunnel_id: current_tunnel_id.to_string(),
         },
     )?;
-    Ok((runners, developer_colab_bundle))
+    Ok(RunnerReconciliation {
+        configured,
+        desired,
+        developer_colab_bundle,
+        release_digest,
+    })
 }
 
 fn optional_text_binding(settings: &WorkerSettings, name: &str) -> Result<Option<String>> {
@@ -635,8 +642,7 @@ pub async fn ensure(
     ensure_protocol_browser_check(api, plan).await?;
     let script = &plan.worker_script;
     let edge = embedded::edge()?;
-    let (runners, developer_colab_bundle) =
-        reconcile_runners(api, account_id, plan, current_tunnel_id).await?;
+    let reconciliation = reconcile_runners(api, account_id, plan, current_tunnel_id).await?;
 
     let assets = prepare();
     if assets.is_empty() {
@@ -650,8 +656,8 @@ pub async fn ensure(
         cloudflare_token,
         plan,
         &access,
-        &runners,
-        developer_colab_bundle.as_deref(),
+        &reconciliation.desired,
+        reconciliation.developer_colab_bundle.as_deref(),
         &assets_jwt,
         &edge.compatibility_date,
     );
@@ -691,7 +697,7 @@ mod tests {
     fn runner(slug: &str, origin: &str, tunnel_id: &str) -> RunnerBinding {
         RunnerBinding {
             slug: slug.into(),
-            lease_owner: format!("{slug}-owner"),
+            lease_owner: slug.into(),
             origin: origin.into(),
             tunnel_id: tunnel_id.into(),
         }
@@ -699,17 +705,17 @@ mod tests {
 
     fn plan() -> Plan {
         Plan {
-            instance: "developer-mobile".into(),
+            instance: "arsha".into(),
             zone: crate::cloudflare::Zone {
-                id: "zone".into(),
-                name: "example.com".into(),
+                id: "8db45476c51478c4790bc3ff8b372a93".into(),
+                name: "7x0.ir".into(),
             },
-            slug: "mcp-mobile".into(),
+            slug: "arsha".into(),
             lease_owner: "arsha".into(),
-            public_origin: "https://mcp.example.com".into(),
-            worker_script: "repository-runtime-edge".into(),
-            runner_origin: "https://runner.example.com".into(),
-            tunnel_name: "tunnel".into(),
+            public_origin: "https://d8.7x0.ir".into(),
+            worker_script: "repository-runtime-edge-8db45476-d8".into(),
+            runner_origin: "https://runner-arsha.7x0.ir".into(),
+            tunnel_name: "repository-runtime-8db45476-arsha".into(),
             listen: "127.0.0.1:37600".into(),
         }
     }
@@ -732,7 +738,7 @@ mod tests {
             "fake-observability-token",
             &plan(),
             &WorkerAccess::from(&access()),
-            &[runner("mcp-mobile", "https://runner.example.com", "t1")],
+            &[runner("arsha", "https://runner-arsha.7x0.ir", "t1")],
             None,
             "assets-jwt",
             "2026-08-13",
@@ -749,7 +755,10 @@ mod tests {
         let bindings = metadata["bindings"].as_array().unwrap();
         let binding = |name: &str| bindings.iter().find(|entry| entry["name"] == name).unwrap();
         assert_eq!(binding("CLOUDFLARE_ACCOUNT_ID")["text"], "account");
-        assert_eq!(binding("WORKER_SCRIPT")["text"], "repository-runtime-edge");
+        assert_eq!(
+            binding("WORKER_SCRIPT")["text"],
+            "repository-runtime-edge-8db45476-d8"
+        );
         assert_eq!(
             binding(DEVELOPER_RELEASE_DIGEST_BINDING)["text"],
             embedded::online_surface_digest()
@@ -768,7 +777,7 @@ mod tests {
             "fake-observability-token",
             &plan(),
             &WorkerAccess::from(&access()),
-            &[runner("mcp-mobile", "https://runner.example.com", "t1")],
+            &[runner("arsha", "https://runner-arsha.7x0.ir", "t1")],
             None,
             "assets-jwt",
             "2026-08-13",
@@ -789,7 +798,7 @@ mod tests {
             "fake-observability-token",
             &plan(),
             &WorkerAccess::from(&access()),
-            &[runner("mcp-mobile", "https://runner.example.com", "t1")],
+            &[runner("arsha", "https://runner-arsha.7x0.ir", "t1")],
             Some(bundle),
             "assets-jwt",
             "2026-08-13",
@@ -836,15 +845,40 @@ mod tests {
     }
 
     #[test]
-    fn same_runner_refreshes_lease_owner() {
+    fn same_physical_legacy_alias_migrates_to_exact_username() {
         let active = HashSet::from(["t1".to_string()]);
-        let mut configured = runner("dev", "https://arbitrary.example.com", "t1");
-        configured.lease_owner = "d8".into();
-        let mut current = configured.clone();
-        current.lease_owner = "arsha".into();
+        let configured = RunnerBinding {
+            slug: "d8".into(),
+            lease_owner: "arsha".into(),
+            origin: "https://runner-d8.7x0.ir".into(),
+            tunnel_id: "t1".into(),
+        };
+        let current = runner("arsha", "https://runner-d8.7x0.ir", "t1");
 
         assert_eq!(
             merge_runners(vec![configured], &active, current.clone()).unwrap(),
+            vec![current]
+        );
+    }
+
+    #[test]
+    fn distinct_username_runners_share_one_worker_inventory() {
+        let active = HashSet::from(["t1".to_string(), "t2".to_string()]);
+        let alice = runner("alice", "https://runner-alice.example.com", "t1");
+        let bob = runner("bob", "https://runner-bob.example.com", "t2");
+        assert_eq!(
+            merge_runners(vec![alice.clone()], &active, bob.clone()).unwrap(),
+            vec![alice, bob]
+        );
+    }
+
+    #[test]
+    fn inactive_duplicate_username_is_pruned_before_current_registration() {
+        let active = HashSet::from(["t2".to_string()]);
+        let stale = runner("arsha", "https://old.example.com", "t1");
+        let current = runner("arsha", "https://new.example.com", "t2");
+        assert_eq!(
+            merge_runners(vec![stale], &active, current.clone()).unwrap(),
             vec![current]
         );
     }
@@ -858,6 +892,19 @@ mod tests {
             runner("dev", "https://new.example.com", "t2"),
         )
         .unwrap_err();
+        assert!(error.to_string().contains("will not retarget"));
+    }
+
+    #[test]
+    fn active_duplicate_username_on_different_tunnel_is_rejected() {
+        let active = HashSet::from(["t1".to_string(), "t2".to_string()]);
+        let error = merge_runners(
+            vec![runner("arsha", "https://old.example.com", "t1")],
+            &active,
+            runner("arsha", "https://new.example.com", "t2"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("username arsha"));
         assert!(error.to_string().contains("will not retarget"));
     }
 }

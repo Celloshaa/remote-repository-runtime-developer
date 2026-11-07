@@ -385,9 +385,7 @@ export interface CloudflareCredentials {
 }
 
 export interface CloudflareCandidate {
-  public_origin?: string;
   runner_origin?: string;
-  worker_script?: string;
   tunnel_name?: string;
   tunnel_id?: string;
 }

@@ -856,6 +856,76 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
             "routing does not use exact RUNNERS origin",
         );
     }
+
+    let onboarding = read(root, "setup/src/onboarding.rs")?;
+    let worker_setup = read(root, "setup/src/worker.rs")?;
+    let onboarding_ui = read(
+        root,
+        "ui/src/features/machine/CloudflareOnboardingPanel.tsx",
+    )?;
+    for required in [
+        "fn release_line_for(",
+        "fn version_worker_identity(",
+        "enforce_version_worker_identity(&zone, &public_origin, &worker_script)?",
+        "release_current(&api, &account_id, &plan, &tunnel_id)",
+    ] {
+        if !onboarding.contains(required) {
+            fail(
+                &mut failures,
+                "version Worker authority",
+                format!("Cloudflare onboarding is missing {required}"),
+            );
+        }
+    }
+    for forbidden in [
+        "candidate.public_origin",
+        "candidate.worker_script",
+        "setPublicOrigin(",
+        "setWorkerScript(",
+    ] {
+        if onboarding.contains(forbidden) || onboarding_ui.contains(forbidden) {
+            fail(
+                &mut failures,
+                "version Worker authority",
+                format!("per-machine Worker/public identity override returned: {forbidden}"),
+            );
+        }
+    }
+    for required in [
+        "current.slug != current.lease_owner",
+        "reconciliation.configured == reconciliation.desired",
+        "entry.slug = entry.lease_owner.clone()",
+        "active_ids.contains(&entry.tunnel_id)",
+    ] {
+        if !worker_setup.contains(required) {
+            fail(
+                &mut failures,
+                "multi-machine Worker inventory",
+                format!("Worker reconciliation is missing {required}"),
+            );
+        }
+    }
+    if !runners.contains("candidate.slug !== candidate.lease_owner") {
+        fail(
+            &mut failures,
+            "multi-machine Worker inventory",
+            "Edge RUNNERS runtime no longer enforces exact username identity",
+        );
+    }
+    let contract = read(root, "CONTRACT.json")?;
+    for required in [
+        "\"releaseLine\"",
+        "one stateless Edge Worker per Developer release major",
+        "canonical slug == lease_owner == exact OS username",
+    ] {
+        if !contract.contains(required) {
+            fail(
+                &mut failures,
+                "version Worker contract",
+                format!("CONTRACT.json is missing {required}"),
+            );
+        }
+    }
     if !read(root, "runner/src/main.rs")?.contains("--config-dir") {
         fail(
             &mut failures,

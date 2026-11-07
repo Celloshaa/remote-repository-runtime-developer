@@ -53,11 +53,7 @@ struct Credentials {
 #[serde(deny_unknown_fields)]
 struct CandidateOverrides {
     #[serde(default)]
-    public_origin: Option<String>,
-    #[serde(default)]
     runner_origin: Option<String>,
-    #[serde(default)]
-    worker_script: Option<String>,
     #[serde(default)]
     tunnel_name: Option<String>,
     #[serde(default)]
@@ -307,6 +303,7 @@ fn configured_plan(identity: &InstanceIdentity) -> Result<(String, String, Plan,
             .context("Developer remote access has no Worker script")?,
         "Worker script name",
     )?;
+    enforce_version_worker_identity(&zone, &public_origin, &worker_script)?;
     let tunnel_name = safe_provider_name(
         identity
             .tunnel_name
@@ -355,6 +352,48 @@ fn origin_in_zone(origin: &str, zone: &str, label: &str) -> Result<String> {
 fn default_name(prefix: &str, zone: &Zone, slug: &str) -> String {
     let zone_prefix: String = zone.id.chars().take(8).collect();
     format!("{prefix}-{zone_prefix}-{slug}")
+}
+
+fn release_line_for(release: &str) -> Result<String> {
+    let major = release
+        .split('.')
+        .next()
+        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .context("Developer release identity must begin with a numeric major version")?;
+    Ok(format!("d{major}"))
+}
+
+fn version_worker_identity(zone: &Zone) -> Result<(String, String)> {
+    let release_line = release_line_for(crate::embedded::RELEASE)?;
+    let public_origin = origin_in_zone(
+        &format!("https://{release_line}.{}", zone.name),
+        &zone.name,
+        "Version public origin",
+    )?;
+    let worker_script = safe_provider_name(
+        &default_name("repository-runtime-edge", zone, &release_line),
+        "Worker script name",
+    )?;
+    Ok((public_origin, worker_script))
+}
+
+fn enforce_version_worker_identity(
+    zone: &Zone,
+    public_origin: &str,
+    worker_script: &str,
+) -> Result<()> {
+    let (expected_origin, expected_worker) = version_worker_identity(zone)?;
+    if public_origin != expected_origin || worker_script != expected_worker {
+        bail!(
+            "configured remote access does not belong to Developer release line {}: expected {} / {}, found {} / {}",
+            release_line_for(crate::embedded::RELEASE)?,
+            expected_origin,
+            expected_worker,
+            public_origin,
+            worker_script
+        );
+    }
+    Ok(())
 }
 
 fn value_or_default(value: Option<String>, fallback: impl FnOnce() -> String) -> String {
@@ -418,16 +457,15 @@ async fn candidate_plan(
             .as_deref()
             .is_some_and(|current| current.eq_ignore_ascii_case(&zone.id));
 
-    let public_origin = value_or_default(candidate.public_origin, || {
-        if same_scope {
-            identity
-                .public_origin
-                .clone()
-                .unwrap_or_else(|| format!("https://{}.{}", identity.slug, zone.name))
-        } else {
-            format!("https://{}.{}", identity.slug, zone.name)
-        }
-    });
+    let (public_origin, worker_script) = version_worker_identity(&zone)?;
+    if same_scope
+        && let (Some(existing_origin), Some(existing_worker)) = (
+            identity.public_origin.as_deref(),
+            identity.worker_script.as_deref(),
+        )
+    {
+        enforce_version_worker_identity(&zone, existing_origin, existing_worker)?;
+    }
     let runner_origin = value_or_default(candidate.runner_origin, || {
         if same_scope {
             identity
@@ -444,18 +482,6 @@ async fn candidate_plan(
         bail!("Public origin and Runner origin must be different hostnames");
     }
 
-    let worker_script = safe_provider_name(
-        &value_or_default(candidate.worker_script, || {
-            if same_scope {
-                identity.worker_script.clone().unwrap_or_else(|| {
-                    default_name("repository-runtime-edge", &zone, &identity.slug)
-                })
-            } else {
-                default_name("repository-runtime-edge", &zone, &identity.slug)
-            }
-        }),
-        "Worker script name",
-    )?;
     let tunnel_name = safe_provider_name(
         &value_or_default(candidate.tunnel_name, || {
             if same_scope {
@@ -560,13 +586,14 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
             // Access policy can drift independently of Worker assets. Reconcile it even when
             // the installed Online release digest is already current.
             let access = crate::access::ensure(&api, &account_id, &plan).await?;
-            let changed = if crate::worker::release_current(&api, &account_id, &plan).await? {
-                false
-            } else {
-                crate::worker::ensure(&api, &account_id, &token, &plan, &access, &tunnel_id)
-                    .await?;
-                true
-            };
+            let changed =
+                if crate::worker::release_current(&api, &account_id, &plan, &tunnel_id).await? {
+                    false
+                } else {
+                    crate::worker::ensure(&api, &account_id, &token, &plan, &access, &tunnel_id)
+                        .await?;
+                    true
+                };
             Ok(Response::Reconciled {
                 changed,
                 release_digest: crate::embedded::online_surface_digest(),
@@ -719,5 +746,25 @@ mod tests {
         );
         assert!(origin_in_zone("https://example.net", "example.com", "origin").is_err());
         assert!(origin_in_zone("http://developer.example.com", "example.com", "origin").is_err());
+    }
+
+    #[test]
+    fn release_line_is_stable_within_major_and_separate_across_majors() {
+        assert_eq!(release_line_for("8.0.0").unwrap(), "d8");
+        assert_eq!(release_line_for("8.17.4").unwrap(), "d8");
+        assert_eq!(release_line_for("9.0.0").unwrap(), "d9");
+        assert!(release_line_for("release-eight").is_err());
+    }
+
+    #[test]
+    fn current_v8_worker_identity_reuses_the_existing_v8_namespace() {
+        let zone = Zone {
+            id: "8db45476c51478c4790bc3ff8b372a93".into(),
+            name: "7x0.ir".into(),
+        };
+        let (origin, worker) = version_worker_identity(&zone).unwrap();
+        assert_eq!(crate::embedded::RELEASE, "8.0.0");
+        assert_eq!(origin, "https://d8.7x0.ir");
+        assert_eq!(worker, "repository-runtime-edge-8db45476-d8");
     }
 }
