@@ -522,6 +522,7 @@ test('public task subscriptions route to the owning Runner and preserve the stre
         Accept: 'application/json, text/event-stream',
         'MCP-Protocol-Version': MCP_REVISION,
         'Mcp-Method': 'subscriptions/listen',
+        'Mcp-Param-Runner': 'runner',
       },
     }), env);
     const returnedBeforeClose = await Promise.race([
@@ -544,12 +545,13 @@ test('public task subscriptions route to the owning Runner and preserve the stre
   }
 });
 
-test('public task subscriptions reject mixed Runner task IDs', async () => {
+test('public task subscription routing is header-driven and never parses mixed taskIds', async () => {
   const original = globalThis.fetch;
   let forwards = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (input) => {
+    assert.equal(String(input), 'https://runner.example.test/r/runner');
     forwards += 1;
-    throw new Error('mixed Runner subscription must not be forwarded');
+    return Response.json({ error: 'HeaderMismatch' }, { status: 400 });
   };
   try {
     const payload = JSON.stringify({
@@ -573,11 +575,12 @@ test('public task subscriptions reject mixed Runner task IDs', async () => {
         Accept: 'application/json, text/event-stream',
         'MCP-Protocol-Version': MCP_REVISION,
         'Mcp-Method': 'subscriptions/listen',
+        'Mcp-Param-Runner': 'runner',
       },
     }), env);
     assert.equal(response.status, 400);
-    assert.equal((await response.json() as { error?: string }).error, 'InvalidTaskRoute');
-    assert.equal(forwards, 0);
+    assert.equal((await response.json() as { error?: string }).error, 'HeaderMismatch');
+    assert.equal(forwards, 1);
   } finally {
     globalThis.fetch = original;
   }

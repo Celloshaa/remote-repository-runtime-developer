@@ -155,6 +155,21 @@ impl DeveloperServer {
         Ok(Some(CreateTaskResult::new(task)))
     }
 
+    fn running_managed_job_id(result: &CallToolResult) -> Option<&str> {
+        let structured = result.structured_content.as_ref()?.as_object()?;
+        if !matches!(
+            structured.get("state").and_then(serde_json::Value::as_str),
+            Some("running" | "working")
+        ) {
+            return None;
+        }
+        structured
+            .get("operation_ref")
+            .and_then(serde_json::Value::as_str)?
+            .strip_prefix("job:")
+            .filter(|job_id| !job_id.is_empty())
+    }
+
     fn project_call_result(
         result: CallToolResult,
         tasks_supported: bool,
@@ -219,6 +234,24 @@ impl DeveloperServer {
             "managed execution task id is unknown",
             None,
         ))
+    }
+
+    fn mark_terminal_task_delivered(&self, task_id: &str) -> Result<(), rmcp::ErrorData> {
+        let operation_ref = self.operation_ref(task_id)?;
+        let Some(job_id) = operation_ref.strip_prefix("job:") else {
+            return Ok(());
+        };
+        let (repository, status) = self.managed_job(task_id)?;
+        if matches!(status, crate::host_job::Status::Complete { .. }) {
+            crate::host_job::mark_terminal_delivered(&self.runner.config_dir, &repository, job_id)
+                .map_err(|error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("managed task delivery acknowledgement failed: {error:#}"),
+                        None,
+                    )
+                })?;
+        }
+        Ok(())
     }
 
     fn child_operation(
@@ -497,9 +530,11 @@ impl ServerHandler for DeveloperServer {
         request: GetTaskParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, rmcp::ErrorData> {
-        Ok(GetTaskResult::new(
-            self.detailed_task_by_id(&request.task_id)?,
-        ))
+        let task = self.detailed_task_by_id(&request.task_id)?;
+        if task.status().is_terminal() {
+            self.mark_terminal_task_delivered(&request.task_id)?;
+        }
+        Ok(GetTaskResult::new(task))
     }
 
     async fn update_task(
@@ -596,6 +631,7 @@ impl ServerHandler for DeveloperServer {
                             )
                         })?;
                         if terminal {
+                            server.mark_terminal_task_delivered(&task_id)?;
                             return Ok::<(), rmcp::ErrorData>(());
                         }
                         server.wait_task_change(&task_id).await?;
@@ -662,13 +698,50 @@ impl ServerHandler for DeveloperServer {
                 rmcp::ErrorData::internal_error(format!("Developer tool failed: {error:#}"), None)
             })?;
         let (Outcome::Tool(result) | Outcome::Cancelled(result)) = result;
-        let result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
+        let mut result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
             .map_err(|error| {
                 rmcp::ErrorData::internal_error(
                     format!("Developer tool result is invalid MCP: {error}"),
                     None,
                 )
             })?;
+        if !tasks_supported
+            && let Some(job_id) = Self::running_managed_job_id(&result).map(str::to_owned)
+        {
+            let lease_token = call
+                .arguments
+                .get("lease")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    rmcp::ErrorData::internal_error(
+                        "managed execution fallback has no repository lease",
+                        None,
+                    )
+                })?;
+            let lease = self.runner.leases.get(lease_token).ok_or_else(|| {
+                rmcp::ErrorData::internal_error(
+                    "managed execution fallback repository lease is no longer live",
+                    None,
+                )
+            })?;
+            let awaited =
+                native::managed_execution_wait_terminal(lease.as_ref(), &job_id, &cancellation)
+                    .await
+                    .map_err(|error| {
+                        rmcp::ErrorData::internal_error(
+                            format!("managed execution fallback failed: {error:#}"),
+                            None,
+                        )
+                    })?;
+            let (Outcome::Tool(awaited) | Outcome::Cancelled(awaited)) = awaited;
+            result =
+                serde_json::from_value(serde_json::Value::Object(awaited)).map_err(|error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("managed execution terminal result is invalid MCP: {error}"),
+                        None,
+                    )
+                })?;
+        }
         Self::project_call_result(result, tasks_supported, &self.runner.slug)
     }
 }
@@ -702,6 +775,78 @@ mod tests {
                 .is_err()
         );
         drop(job);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_task_delivery_acknowledges_awareness_without_changing_job_truth() {
+        let root =
+            std::env::temp_dir().join(format!("developer-task-delivery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        std::fs::write(
+            root.join("install.json"),
+            br#"{"slug":"fixture","lease_owner":"fixture-user","listen":"127.0.0.1:57123"}"#,
+        )
+        .unwrap();
+        let running = crate::host_job::test_running_job(&root, &root).unwrap();
+        let job_id = running.job_id().to_string();
+        let task_id = format!("runner:fixture:job:{job_id}");
+        crate::host_job::request_stop(&root, &root, &job_id)
+            .unwrap()
+            .expect("fixture job should exist");
+        let mut terminal = false;
+        for _ in 0..40 {
+            if matches!(
+                crate::host_job::status(&root, &root, &job_id)
+                    .unwrap()
+                    .unwrap(),
+                crate::host_job::Status::Complete { .. }
+            ) {
+                terminal = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(terminal);
+        let before = crate::host_job::status(&root, &root, &job_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            crate::host_job::pending_terminal_jobs(&root, &root)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let server = DeveloperServer::new(Arc::new(Runner::load(root.clone()).unwrap()), false);
+        server.mark_terminal_task_delivered(&task_id).unwrap();
+        assert!(
+            crate::host_job::pending_terminal_jobs(&root, &root)
+                .unwrap()
+                .is_empty()
+        );
+        let after = crate::host_job::status(&root, &root, &job_id)
+            .unwrap()
+            .unwrap();
+        match (before, after) {
+            (
+                crate::host_job::Status::Complete {
+                    job: before,
+                    result: before_result,
+                },
+                crate::host_job::Status::Complete {
+                    job: after,
+                    result: after_result,
+                },
+            ) => {
+                assert_eq!(before.job_id, after.job_id);
+                assert_eq!(before.state, after.state);
+                assert_eq!(before_result, after_result);
+            }
+            _ => panic!("delivery acknowledgement must not mutate terminal job truth"),
+        }
+        drop(running);
         std::fs::remove_dir_all(root).unwrap();
     }
 

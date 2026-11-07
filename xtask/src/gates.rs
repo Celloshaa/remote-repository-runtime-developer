@@ -418,6 +418,9 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         "validateEnvelope(",
         "structuredToolResponse(",
         "toolErrorResponse(",
+        "taskSubscriptionRoute",
+        "rejectUnsupportedTaskSubscription",
+        "request.clone().json()",
     ] {
         if routing.contains(forbidden) {
             fail(
@@ -1857,6 +1860,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         );
     }
     let native = read(root, "runner/src/native.rs")?;
+    let mcp_server = read(root, "runner/src/mcp_server.rs")?;
     for forbidden in [
         "developerNativeIsError",
         "developerFailureClassification",
@@ -1892,24 +1896,30 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .unwrap_or_default();
     if !host_job.contains("fn state_dir(config_dir: &Path, repository: &Path, job_id: &str)")
         || !host_job.contains("pub fn statuses(config_dir: &Path, repository: &Path)")
+        || !host_job.contains("pub fn pending_terminal_jobs(")
+        || !host_job.contains("pub fn mark_terminal_delivered(")
+        || !host_job.contains("AWARENESS_PENDING_FILE")
         || !host_job.contains("resource_resolver::Resolver::new(config_dir)")
         || !host_job.contains(".jobs_state()?")
         || host_job.contains("AlreadyRunning")
         || native.contains("VecDeque")
+        || native.contains("MANAGED_EXECUTION_WAIT_MAX_SECS")
         || !native.contains("ManageExecutionInput::Wait")
         || !native.contains("managed_execution_wait(")
+        || !native.contains("managed_execution_wait_terminal(")
         || !native.contains("JobEvents::new(")
-        || !native.contains("process_exited()")
-        || !native.contains("MANAGED_EXECUTION_WAIT_MAX_SECS: u64 = 10")
-        || !native.contains("ManageExecutionInput::Output")
-        || !native.contains("ManageExecutionInput::Stop")
-        || !managed_execution_semantics.contains("wait observes exactly one existing job_id")
-        || !managed_execution_semantics.contains("event/process-exit mechanism")
-        || !managed_execution_semantics.contains("No recurring polling loop")
+        || !mcp_server.contains("if !tasks_supported")
+        || !mcp_server.contains("managed_execution_wait_terminal")
+        || !mcp_server.contains("mark_terminal_task_delivered")
+        || !managed_execution_semantics.contains("awareness.pending")
+        || !managed_execution_semantics
+            .contains("Non-Tasks callers never receive a detached running result")
+        || !managed_execution_semantics.contains("wait is optional diagnostics")
+        || managed_execution_semantics.contains("1-10 second")
         || contract.pointer("/innerTools/manage_operation").is_none()
     {
         failures.push(
-            "managed execution must keep durable per-job multi-handle authority with only bounded event-driven wait observation".into(),
+            "managed execution must provide model-unaware terminal delivery: Tasks notification or attached non-Tasks observation, plus durable reconnect debt, without polling correctness or an arbitrary wait ceiling".into(),
         );
     }
 

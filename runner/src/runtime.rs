@@ -2626,16 +2626,14 @@ Start-Sleep -Seconds 600
                 .as_object()
                 .unwrap(),
         )
-        .expect("bounded event-driven wait is model-facing");
-        assert!(
-            validate_native_arguments(
-                &managed.input_schema,
-                json!({"action":"wait","job_id":"fixture","timeout_secs":11})
-                    .as_object()
-                    .unwrap(),
-            )
-            .is_err()
-        );
+        .expect("diagnostic event-driven wait accepts a positive window");
+        validate_native_arguments(
+            &managed.input_schema,
+            json!({"action":"wait","job_id":"fixture","timeout_secs":11})
+                .as_object()
+                .unwrap(),
+        )
+        .expect("diagnostic wait is not capped at the retired 10-second ceiling");
     }
 
     #[test]
@@ -2654,9 +2652,11 @@ Start-Sleep -Seconds 600
             .unwrap();
         let managed_description = managed.description.as_deref().unwrap_or_default();
         assert!(managed_description.contains("broad validation/test"));
-        assert!(managed_description.contains("wait on the same exact job_id"));
-        assert!(managed_description.contains("bounded and event-driven"));
-        assert!(managed_description.contains("duplicate job"));
+        assert!(managed_description.contains("Non-Tasks clients are kept attached"));
+        assert!(
+            managed_description.contains("wait remains an optional caller-selected diagnostic")
+        );
+        assert!(managed_description.contains("without replay"));
 
         let instructions = crate::core::server_instructions();
         assert!(instructions.contains("Use shell only for short bounded commands"));

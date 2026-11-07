@@ -32,6 +32,8 @@ const RESULT_FILE: &str = "result.json";
 const CANCEL_FILE: &str = "cancel";
 const LOCK_FILE: &str = "lock";
 const LOG_FILE: &str = "host.log";
+
+const AWARENESS_PENDING_FILE: &str = "awareness.pending";
 const EXECUTOR_FILE: &str = "executor";
 
 pub struct JobEvents {
@@ -544,6 +546,42 @@ pub fn statuses(config_dir: &Path, repository: &Path) -> Result<Vec<Status>> {
     Ok(statuses)
 }
 
+pub fn pending_terminal_jobs(config_dir: &Path, repository: &Path) -> Result<Vec<Job>> {
+    let mut pending = Vec::new();
+    for status in statuses(config_dir, repository)? {
+        let Status::Complete { job, .. } = status else {
+            continue;
+        };
+        if state_dir(config_dir, repository, &job.job_id)?
+            .join(AWARENESS_PENDING_FILE)
+            .is_file()
+        {
+            pending.push(job);
+        }
+    }
+    Ok(pending)
+}
+
+pub fn mark_terminal_delivered(config_dir: &Path, repository: &Path, job_id: &str) -> Result<bool> {
+    let directory = state_dir(config_dir, repository, job_id)?;
+    if !directory.is_dir() {
+        return Ok(false);
+    }
+    let _lock = lock(&directory)?;
+    if !matches!(
+        status_unlocked(&directory, repository)?,
+        Status::Complete { .. }
+    ) {
+        return Ok(false);
+    }
+    let pending = directory.join(AWARENESS_PENDING_FILE);
+    match fs::remove_file(pending) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn has_running(config_dir: &Path, repository: &Path) -> Result<bool> {
     Ok(statuses(config_dir, repository)?
         .iter()
@@ -606,6 +644,7 @@ pub fn start(
             status: status_unlocked(&directory, repository)?,
         });
     }
+    atomic_write(&directory.join(AWARENESS_PENDING_FILE), b"pending\n")?;
     let executor = prepare_executor(&directory)?;
     let log = open_private(&directory.join(LOG_FILE), true)?;
     let log_stderr = log.try_clone()?;
@@ -754,6 +793,7 @@ pub(crate) fn test_running_job(config_dir: &Path, repository: &Path) -> Result<T
         .context("cannot launch managed execution test host process")?;
     let pid = child.id();
     managed_process.assign_for_test(pid)?;
+    atomic_write(&directory.join(AWARENESS_PENDING_FILE), b"pending\n")?;
     write_state(
         &directory,
         &State {
@@ -1556,5 +1596,79 @@ mod tests {
             _ => panic!("stale running state must become a terminal error"),
         }
         fs::remove_dir_all(repository).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod awareness_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_awareness_is_separate_from_durable_job_truth() {
+        let root =
+            std::env::temp_dir().join(format!("developer-awareness-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let repository = fs::canonicalize(&root).unwrap();
+        ensure_test_workspace_registration(&repository, &repository).unwrap();
+        let job_id = "awareness-terminal";
+        let directory = state_dir(&repository, &repository, job_id).unwrap();
+        let _lock = lock(&directory).unwrap();
+        let state = State {
+            version: VERSION,
+            repository: repository_text(&repository),
+            nonce: job_id.to_string(),
+            pid: u32::MAX,
+            state: "running".to_string(),
+            command: "fixture".to_string(),
+            started_at: now_millis(),
+            completed_at: None,
+            exit_code: None,
+            terminal_state: None,
+            result_sha256: None,
+            execution: crate::execution_target::ExecutionTarget::Native,
+            request_fingerprint: None,
+        };
+        write_state(&directory, &state).unwrap();
+        atomic_write(&directory.join(AWARENESS_PENDING_FILE), b"pending\n").unwrap();
+        let result = serde_json::from_value(json!({
+            "content":[{"type":"text","text":"done"}],
+            "isError":false
+        }))
+        .unwrap();
+        complete_state(&directory, state, &result, "completed").unwrap();
+        drop(_lock);
+
+        let pending = pending_terminal_jobs(&repository, &repository).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].job_id, job_id);
+        let before = status(&repository, &repository, job_id).unwrap().unwrap();
+
+        assert!(mark_terminal_delivered(&repository, &repository, job_id).unwrap());
+        assert!(
+            pending_terminal_jobs(&repository, &repository)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!mark_terminal_delivered(&repository, &repository, job_id).unwrap());
+
+        let after = status(&repository, &repository, job_id).unwrap().unwrap();
+        match (before, after) {
+            (
+                Status::Complete {
+                    job: before,
+                    result: before_result,
+                },
+                Status::Complete {
+                    job: after,
+                    result: after_result,
+                },
+            ) => {
+                assert_eq!(before.job_id, after.job_id);
+                assert_eq!(before.state, after.state);
+                assert_eq!(before_result, after_result);
+            }
+            _ => panic!("terminal job truth must remain complete"),
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -374,44 +374,12 @@ function createControlServer(
   return server;
 }
 
-async function rejectUnsupportedTaskSubscription(request: Request): Promise<Response | null> {
-  if (request.headers.get('Mcp-Method') !== 'subscriptions/listen') return null;
-  let body: unknown;
-  try {
-    body = JSON.parse(await request.clone().text());
-  } catch {
-    return null;
-  }
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
-  const record = body as Record<string, unknown>;
-  const params = typeof record.params === 'object' && record.params !== null && !Array.isArray(record.params)
-    ? record.params as Record<string, unknown>
-    : null;
-  const notifications = params
-    && typeof params.notifications === 'object'
-    && params.notifications !== null
-    && !Array.isArray(params.notifications)
-    ? params.notifications as Record<string, unknown>
-    : null;
-  const taskIds = notifications?.taskIds;
-  if (!Array.isArray(taskIds) || taskIds.length === 0) return null;
-  return Response.json({
-    jsonrpc: '2.0',
-    id: record.id ?? null,
-    error: {
-      code: -32602,
-      message: 'Public task subscriptions are not supported by this Control MCP; use task polling until SDK taskIds subscription support is available.',
-    },
-  }, { status: 200, headers: { 'Cache-Control': 'no-store' } });
-}
 
 export async function routeControlMcp(
   request: Request,
   env: ControlEnvironment,
   auth?: ControlAuthContext,
 ): Promise<Response> {
-  const taskSubscriptionRejection = await rejectUnsupportedTaskSubscription(request);
-  if (taskSubscriptionRejection) return taskSubscriptionRejection;
   const handler = createMcpHandler(
     () => createControlServer(env, auth),
     {

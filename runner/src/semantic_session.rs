@@ -75,6 +75,30 @@ fn running_jobs(lease: &Lease) -> Result<Vec<Value>> {
         .collect())
 }
 
+fn terminal_completion_debts(lease: &Lease) -> Result<Vec<Value>> {
+    Ok(crate::host_job::pending_terminal_jobs(
+        lease.runtime.config_dir(),
+        &lease.canonical_repository,
+    )?
+    .into_iter()
+    .map(|job| {
+        json!({
+            "operation_ref": format!("job:{}", job.job_id),
+            "job_id": job.job_id,
+            "status": job.state,
+            "classification": crate::native::managed_execution_classification(&job.state),
+            "started_at": job.started_at,
+            "completed_at": job.completed_at,
+            "exit_code": job.exit_code,
+            "result_available": true,
+            "result_via": "manage_operation status",
+            "output_via": "manage_operation output",
+            "acknowledgement": "pending"
+        })
+    })
+    .collect())
+}
+
 fn compact_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
     let plan = match crate::plan::continuity(&runner.config_dir, &lease.project_name) {
         Ok(value) => value,
@@ -104,6 +128,7 @@ fn compact_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         .context("Shrimp continuity has no plan revision")?;
     let material = crate::activity::continuity_material(&runner.config_dir, lease, plan_revision)?;
     let jobs = running_jobs(lease)?;
+    let terminal_completions = terminal_completion_debts(lease)?;
     let capabilities = capability_directory(lease);
 
     let completed_tasks = plan["completed_tasks"]
@@ -130,6 +155,22 @@ fn compact_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         .into_iter()
         .filter_map(|value| value.as_str().map(str::to_owned))
         .collect::<Vec<_>>();
+
+    let mut unresolved_items = plan["unresolved_items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for completion in &terminal_completions {
+        if let Some(operation_ref) = completion["operation_ref"].as_str() {
+            do_not_repeat.push(format!(
+                "Do not restart {operation_ref}; its durable terminal result already exists."
+            ));
+            unresolved_items.push(Value::String(format!(
+                "Managed execution {operation_ref} reached terminal state {}; inspect its existing result before continuing.",
+                completion["status"].as_str().unwrap_or("unknown")
+            )));
+        }
+    }
     for job in &jobs {
         if let Some(operation_ref) = job["operation_ref"].as_str() {
             do_not_repeat.push(format!(
@@ -158,6 +199,16 @@ fn compact_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
             }))
         })
         .collect::<Vec<_>>();
+
+    artifact_refs.extend(terminal_completions.iter().filter_map(|completion| {
+        Some(json!({
+            "kind": "host_job_terminal",
+            "operation_ref": completion["operation_ref"].as_str()?,
+            "result_available": true,
+            "result_via": "manage_operation status",
+            "output_via": "manage_operation output"
+        }))
+    }));
     artifact_refs.extend(material.operations.iter().filter_map(|operation| {
         (operation["result_available"].as_bool() == Some(true)).then(|| {
             json!({
@@ -178,9 +229,10 @@ fn compact_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         "constraints": plan["constraints"],
         "decisions": plan["decisions"],
         "do_not_repeat": do_not_repeat,
-        "unresolved_items": plan["unresolved_items"],
+        "unresolved_items": unresolved_items,
         "next_action": plan["next_action"],
         "running_jobs": jobs.clone(),
+        "terminal_completions": terminal_completions.clone(),
         "operations": material.operations.clone(),
         "artifact_refs": artifact_refs.clone(),
         "checkpoint_state": material.checkpoint_state,
@@ -195,7 +247,7 @@ fn compact_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         host_session_hash.as_deref(),
     )?;
 
-    if suppressed {
+    if suppressed && terminal_completions.is_empty() {
         return Ok(json!({
             "suppressed": true,
             "bootstrap_revision": bootstrap_revision,
@@ -213,6 +265,7 @@ fn compact_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         "do_not_repeat": source["do_not_repeat"],
         "unresolved_items": source["unresolved_items"],
         "running_jobs": source["running_jobs"],
+        "terminal_completions": source["terminal_completions"],
         "operations": source["operations"],
         "artifact_refs": source["artifact_refs"],
         "checkpoint_state": source["checkpoint_state"],
@@ -549,10 +602,22 @@ fn manage_operation(
         }
         return match input.action {
             ManageOperationInputAction::Status => {
-                match crate::host_job::status(lease.runtime.config_dir(), &lease.canonical_repository, job_id) {
-                    Ok(Some(status @ crate::host_job::Status::Running { .. }))
-                    | Ok(Some(status @ crate::host_job::Status::Complete { .. })) => {
+                match crate::host_job::status(
+                    lease.runtime.config_dir(),
+                    &lease.canonical_repository,
+                    job_id,
+                ) {
+                    Ok(Some(status @ crate::host_job::Status::Running { .. })) => {
                         super::managed_execution_outcome(status)
+                    }
+                    Ok(Some(status @ crate::host_job::Status::Complete { .. })) => {
+                        let outcome = super::managed_execution_outcome(status)?;
+                        crate::host_job::mark_terminal_delivered(
+                            lease.runtime.config_dir(),
+                            &lease.canonical_repository,
+                            job_id,
+                        )?;
+                        Ok(outcome)
                     }
                     Ok(None) | Ok(Some(crate::host_job::Status::Idle)) => Ok(tool_error(
                         ToolErrorContentCode::InvalidConfig,
@@ -1231,6 +1296,59 @@ mod tests {
                     .as_str()
                     .is_some_and(|text| text.contains("Shrimp task continuity is unavailable")))
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pending_terminal_completion_bypasses_same_host_bootstrap_suppression() {
+        let (root, runner) = fixture();
+        let first = dispatch_with_host(
+            &runner,
+            "start_session",
+            json!({"project":"Alpha","title":"Completion debt source"}),
+            "same-chat-terminal",
+        )
+        .await;
+        assert_ne!(first["isError"], true, "{first}");
+
+        let repository = std::fs::canonicalize(root.join("repo-a")).unwrap();
+        let running = crate::host_job::test_running_job(&root, &repository).unwrap();
+        let job_id = running.job_id().to_string();
+        crate::host_job::request_stop(&root, &repository, &job_id)
+            .unwrap()
+            .expect("fixture job should exist");
+        assert!(matches!(
+            crate::host_job::status(&root, &repository, &job_id)
+                .unwrap()
+                .unwrap(),
+            crate::host_job::Status::Complete { .. }
+        ));
+
+        let resumed_response = dispatch_with_host(
+            &runner,
+            "start_session",
+            json!({"project":"Alpha","title":"Completion debt reader"}),
+            "same-chat-terminal",
+        )
+        .await;
+        let resumed = resumed_response["structuredContent"].clone();
+        assert_eq!(resumed["continuity"]["suppressed"], false);
+        let completions = resumed["continuity"]["terminal_completions"]
+            .as_array()
+            .expect("terminal completions must be surfaced");
+        assert!(completions.iter().any(|completion| {
+            completion["job_id"].as_str() == Some(job_id.as_str())
+                && completion["acknowledgement"] == "pending"
+                && completion["result_available"] == true
+        }));
+        assert!(resumed["continuity"]["do_not_repeat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|text| text.contains(&format!("job:{job_id}"))));
+
+        drop(running);
         std::fs::remove_dir_all(root).unwrap();
     }
 

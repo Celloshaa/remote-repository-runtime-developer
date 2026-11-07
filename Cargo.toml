@@ -1,10 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["runner", "setup", "xtask"]
-# The materialised Goose pin the Runner links against carries its own workspace
-# (`dist/goose/Cargo.toml`) and inherits its package fields from it. It is a path
-# dependency, never a member of this workspace.
-exclude = ["dist/goose"]
+# Materialised source patches remain path dependencies, never workspace members.
+# Keeping them explicitly excluded makes their own focused Cargo tests runnable.
+exclude = ["dist/goose", "patches/rmcp-3.5.0"]
 
 [workspace.package]
 version = "8.0.0"

@@ -1,8 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-const MANAGED_EXECUTION_WAIT_MAX_SECS: u64 = 10;
-
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -618,6 +616,30 @@ fn running_jobs(lease: &Lease) -> Result<Vec<Value>> {
     )
 }
 
+fn terminal_completion_debts(lease: &Lease) -> Result<Vec<Value>> {
+    Ok(crate::host_job::pending_terminal_jobs(
+        lease.runtime.config_dir(),
+        &lease.canonical_repository,
+    )?
+    .into_iter()
+    .map(|job| {
+        json!({
+            "operation_ref": format!("job:{}", job.job_id),
+            "job_id": job.job_id,
+            "status": job.state,
+            "classification": managed_execution_classification(&job.state),
+            "started_at": job.started_at,
+            "completed_at": job.completed_at,
+            "exit_code": job.exit_code,
+            "result_available": true,
+            "result_via": "manage_operation status",
+            "output_via": "manage_operation output",
+            "acknowledgement": "pending"
+        })
+    })
+    .collect())
+}
+
 fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
     let plan = match crate::plan::continuity(&runner.config_dir, &lease.project_name) {
         Ok(value) => value,
@@ -644,6 +666,27 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         .as_str()
         .context("Shrimp continuity has no plan revision")?;
     let material = crate::activity::continuity_material(&runner.config_dir, lease, plan_revision)?;
+
+    let terminal_completions = terminal_completion_debts(lease)?;
+    let mut do_not_repeat = plan["do_not_repeat"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut unresolved_items = plan["unresolved_items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for completion in &terminal_completions {
+        if let Some(operation_ref) = completion["operation_ref"].as_str() {
+            do_not_repeat.push(Value::String(format!(
+                "Do not restart {operation_ref}; its durable terminal result already exists."
+            )));
+            unresolved_items.push(Value::String(format!(
+                "Managed execution {operation_ref} reached terminal state {}; inspect its existing result before continuing.",
+                completion["status"].as_str().unwrap_or("unknown")
+            )));
+        }
+    }
     let source = json!({
         "plan_revision": plan_revision,
         "history_revision": material.history_revision,
@@ -652,14 +695,15 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         "completed_tasks": plan["completed_tasks"],
         "constraints": plan["constraints"],
         "decisions": plan["decisions"],
-        "do_not_repeat": plan["do_not_repeat"],
-        "unresolved_items": plan["unresolved_items"],
+        "do_not_repeat": do_not_repeat,
+        "unresolved_items": unresolved_items,
         "ready_tasks": plan["ready_tasks"],
         "next_action": plan["next_action"],
         "checkpoint_state": material.checkpoint_state,
         "checkpoint_preview": material.checkpoint_preview,
         "operations": material.operations,
         "running_jobs": running_jobs(lease)?,
+        "terminal_completions": terminal_completions.clone(),
         "model_activity_enabled": runner.activity_enabled(),
         "execution_environment": lease.runtime.execution_target(),
         "execution_label": lease.runtime.execution_target().display_name(),
@@ -670,7 +714,7 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         &lease.canonical_repository,
         crate::activity::transport::current_host_session_hash().as_deref(),
     )?;
-    if suppressed {
+    if suppressed && terminal_completions.is_empty() {
         return Ok(json!({
             "suppressed": true,
             "bootstrap_revision": bootstrap_revision,
@@ -1100,7 +1144,7 @@ fn report_progress(runner: &Runner, lease: &Lease, input: &InvokeInput) -> Resul
 fn managed_execution_wait_timeout(timeout_secs: i64) -> Option<Duration> {
     u64::try_from(timeout_secs)
         .ok()
-        .filter(|value| (1..=MANAGED_EXECUTION_WAIT_MAX_SECS).contains(value))
+        .filter(|value| *value > 0)
         .map(Duration::from_secs)
 }
 
@@ -1157,7 +1201,7 @@ async fn manage_execution(
             let Some(timeout) = managed_execution_wait_timeout(wait.timeout_secs) else {
                 return Ok(tool_error(
                     ToolErrorContentCode::InvalidConfig,
-                    "manage_execution wait timeout_secs must be between 1 and 10",
+                    "manage_execution wait timeout_secs must be positive",
                 ));
             };
             managed_execution_wait(lease.as_ref(), &wait.job_id, timeout, cancellation).await
@@ -1276,6 +1320,16 @@ async fn manage_execution(
     }
 }
 
+pub(crate) fn managed_execution_classification(state: &str) -> &'static str {
+    match state {
+        "completed" => "managed_execution_success",
+        "failed" => "source_build_failure",
+        "cancelled" => "managed_execution_cancelled",
+        "timed_out" => "managed_execution_timed_out",
+        "interrupted" => "managed_execution_interrupted",
+        _ => "managed_execution_unknown",
+    }
+}
 pub(crate) fn managed_execution_outcome(status: crate::host_job::Status) -> Result<Outcome> {
     match status {
         crate::host_job::Status::Idle => Ok(tool_error(
@@ -1291,14 +1345,7 @@ pub(crate) fn managed_execution_outcome(status: crate::host_job::Status) -> Resu
             }))
         }
         crate::host_job::Status::Complete { job, result } => {
-            let classification = match job.state.as_str() {
-                "completed" => "managed_execution_success",
-                "failed" => "source_build_failure",
-                "cancelled" => "managed_execution_cancelled",
-                "timed_out" => "managed_execution_timed_out",
-                "interrupted" => "managed_execution_interrupted",
-                _ => "managed_execution_unknown",
-            };
+            let classification = managed_execution_classification(&job.state);
             let failed = job.state != "completed"
                 || result.get("isError").and_then(Value::as_bool) == Some(true);
             let mut outcome = mcp::structured_result(serde_json::json!({
@@ -1389,11 +1436,67 @@ async fn managed_execution_wait(
             continue;
         }
         tokio::select! {
-            result = events.as_ref().unwrap().process_exited() => {
+            result = events.as_ref().unwrap().changed() => {
                 if let Err(error) = result { return Ok(Outcome::Tool(mcp::internal_tool_error(&error))); }
             }
             _ = tokio::time::sleep_until(deadline) => return managed_execution_outcome(status),
             _ = cancellation.cancelled() => return Ok(cancelled("manage_execution wait was cancelled; durable job continues")),
+        }
+    }
+}
+
+pub(crate) async fn managed_execution_wait_terminal(
+    lease: &Lease,
+    job_id: &str,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let mut events = None;
+    loop {
+        let status = match crate::host_job::status(
+            lease.runtime.config_dir(),
+            &lease.canonical_repository,
+            job_id,
+        ) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "managed execution job_id is unknown",
+                ));
+            }
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        };
+        if !matches!(&status, crate::host_job::Status::Running { .. }) {
+            return managed_execution_outcome(status);
+        }
+        let crate::host_job::Status::Running { job } = &status else {
+            unreachable!()
+        };
+        if events.is_none() {
+            events = Some(
+                match crate::host_job::JobEvents::new(
+                    lease.runtime.config_dir(),
+                    &lease.canonical_repository,
+                    job_id,
+                    job.pid,
+                ) {
+                    Ok(events) => events,
+                    Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+                },
+            );
+            continue;
+        }
+        tokio::select! {
+            result = events.as_ref().unwrap().changed() => {
+                if let Err(error) = result {
+                    return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+                }
+            }
+            _ = cancellation.cancelled() => {
+                return Ok(cancelled(
+                    "managed execution observation was cancelled; durable job continues and its terminal outcome remains pending for continuity",
+                ));
+            }
         }
     }
 }
@@ -1581,20 +1684,27 @@ mod tests {
         );
     }
     #[test]
-    fn managed_execution_wait_is_model_facing_and_bounded() {
+    fn managed_execution_wait_is_diagnostic_and_not_capped_at_ten_seconds() {
         let input = serde_json::json!({
             "action": "wait",
             "job_id": "job-1",
             "timeout_secs": 10
         });
         let parsed = serde_json::from_value::<ManageExecutionInput>(input)
-            .expect("wait action should deserialize from the model-facing contract");
+            .expect("diagnostic wait action should deserialize from the contract");
         assert!(matches!(parsed, ManageExecutionInput::Wait(_)));
         assert_eq!(
             managed_execution_wait_timeout(10),
             Some(Duration::from_secs(10))
         );
-        assert_eq!(managed_execution_wait_timeout(11), None);
+        assert_eq!(
+            managed_execution_wait_timeout(11),
+            Some(Duration::from_secs(11))
+        );
+        assert_eq!(
+            managed_execution_wait_timeout(3_600),
+            Some(Duration::from_secs(3_600))
+        );
     }
 
     fn outcome_value(outcome: Outcome) -> Value {
@@ -1734,6 +1844,71 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .get("structuredContent")
             .expect("tool result must contain structuredContent")
     }
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn open_repository_surfaces_pending_terminal_completion_without_replay() {
+        let (root, repository, runner) = runner_fixture();
+        let running = crate::host_job::test_running_job(&root, &repository).unwrap();
+        let job_id = running.job_id().to_string();
+        crate::host_job::request_stop(&root, &repository, &job_id)
+            .unwrap()
+            .expect("fixture job should exist");
+        let mut terminal = false;
+        for _ in 0..40 {
+            if matches!(
+                crate::host_job::status(&root, &repository, &job_id)
+                    .unwrap()
+                    .unwrap(),
+                crate::host_job::Status::Complete { .. }
+            ) {
+                terminal = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(terminal, "fixture job must reach terminal state");
+
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let continuity = &structured_content(&opened)["continuity"];
+        assert!(
+            continuity["terminal_completions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|completion| completion["job_id"].as_str() == Some(job_id.as_str()))
+        );
+        assert!(
+            continuity["do_not_repeat"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|text| text.contains(&format!("job:{job_id}")))
+        );
+        assert_eq!(
+            crate::host_job::statuses(&root, &repository)
+                .unwrap()
+                .into_iter()
+                .filter(|status| match status {
+                    crate::host_job::Status::Running { job }
+                    | crate::host_job::Status::Complete { job, .. } => job.job_id == job_id,
+                    crate::host_job::Status::Idle => false,
+                })
+                .count(),
+            1,
+            "continuity must never replay terminal work"
+        );
+
+        drop(running);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     #[cfg(windows)]
     async fn work_state_records_sparse_typed_journal_and_close_handoff() {
@@ -2380,20 +2555,20 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
     }
     #[test]
-    fn interactive_execution_wait_is_bounded() {
+    fn diagnostic_execution_wait_accepts_any_positive_duration() {
         assert_eq!(
             managed_execution_wait_timeout(1),
             Some(Duration::from_secs(1))
         );
         assert_eq!(
-            managed_execution_wait_timeout(MANAGED_EXECUTION_WAIT_MAX_SECS as i64),
-            Some(Duration::from_secs(MANAGED_EXECUTION_WAIT_MAX_SECS))
+            managed_execution_wait_timeout(11),
+            Some(Duration::from_secs(11))
+        );
+        assert_eq!(
+            managed_execution_wait_timeout(3_600),
+            Some(Duration::from_secs(3_600))
         );
         assert_eq!(managed_execution_wait_timeout(0), None);
-        assert_eq!(
-            managed_execution_wait_timeout(MANAGED_EXECUTION_WAIT_MAX_SECS as i64 + 1),
-            None
-        );
         assert_eq!(managed_execution_wait_timeout(-1), None);
     }
 
@@ -2523,6 +2698,44 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 .pointer("/structuredContent/job/job_id")
                 .and_then(Value::as_str),
             Some(job_id.as_str())
+        );
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+    #[tokio::test]
+    async fn attached_terminal_observation_has_no_product_timeout() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let job_id = running.job_id().to_string();
+        crate::host_job::request_stop(&repository, &repository, &job_id)
+            .unwrap()
+            .expect("fixture job should exist");
+
+        let observed = outcome_value(
+            managed_execution_wait_terminal(&lease, &job_id, &CancellationToken::new())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/state")
+                .and_then(Value::as_str),
+            Some("complete")
+        );
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/job/job_id")
+                .and_then(Value::as_str),
+            Some(job_id.as_str())
+        );
+        assert_eq!(
+            crate::host_job::pending_terminal_jobs(&repository, &repository)
+                .unwrap()
+                .iter()
+                .filter(|job| job.job_id == job_id)
+                .count(),
+            1,
+            "attached completion does not erase reconnect debt before transport acknowledgement"
         );
 
         drop(running);
