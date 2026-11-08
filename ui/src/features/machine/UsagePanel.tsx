@@ -162,7 +162,7 @@ export function UsagePanel(props: { store: AppStore }): JSX.Element {
         <h2>Provider usage</h2>
         <p>Provider-backed operational usage for the selected Runner. Identity, REST API quota and Workers AI consumption are shown as separate concepts.</p>
       </div>
-      <div class="rr-item__actions"><Button disabled={busy() || !props.store.state.selectedRunner} onClick={() => void refresh()}>{busy() ? 'Refreshing…' : 'Refresh usage'}</Button><Button onClick={() => props.store.openCredentials()}>Manage owner credentials</Button></div>
+      <div class="rr-item__actions"><Button disabled={busy() || !props.store.state.selectedRunner} onClick={() => void refresh()}>{busy() ? 'Querying…' : 'Query provider usage'}</Button><Button onClick={() => props.store.openCredentials()}>Tokens & proxy</Button></div>
     </div>
 
     <Show when={error()}><p role="alert">{error()}<Show when={snapshot()}> Last successful snapshot retained; current provider values could not be refreshed.</Show></p></Show>

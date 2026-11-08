@@ -101,7 +101,7 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
     <div class="rr-stack" aria-label="Developer components">
       <div class="rr-item__actions">
         <Button disabled={busy()} onClick={() => void props.store.changeComponent('refresh')}>
-          Refresh marketplace
+          Check marketplace
         </Button>
         <Button
           disabled={busy() || !state.components}

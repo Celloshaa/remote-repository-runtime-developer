@@ -293,9 +293,6 @@ export function WorkspacePanel(props: {
             Clone from GitHub
           </Button>
         </Show>
-        <Button disabled={state.busy} onClick={() => void props.store.listProjects()}>
-          Refresh
-        </Button>
         </>
       }
     >

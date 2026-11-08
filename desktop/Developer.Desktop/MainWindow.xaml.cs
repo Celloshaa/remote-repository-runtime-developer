@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -13,7 +14,9 @@ public sealed partial class MainWindow : Window
     private readonly AgentControlClient _agent;
     private readonly LocalOwnerTransport _transport;
     private readonly DesktopBridge _bridge;
+    private readonly CancellationTokenSource _titleStatusCancellation = new();
     private bool _webViewInitialized;
+    private bool _titleStatusStarted;
 
     public MainWindow(DesktopConfiguration configuration)
     {
@@ -31,6 +34,7 @@ public sealed partial class MainWindow : Window
         // The previous custom AppWindow/titlebar path could trigger a native Unknown Hard Error
         // during activation/deactivation before WinUI could surface a managed exception.
         SystemBackdrop = null;
+        Title = WindowTitle(online: false);
         DesktopDiagnostics.Mark("main-window-standard-chrome");
 
         Closed += MainWindow_Closed;
@@ -88,6 +92,7 @@ public sealed partial class MainWindow : Window
             {
                 await new AgentBootstrapper(_configuration, _agent).EnsureReadyAsync();
                 DesktopDiagnostics.Mark("agent-ready-after-webview");
+                StartTitleStatusLoop();
                 _ = ReconcileRemoteReleaseAsync();
             }
             catch (Exception error)
@@ -174,8 +179,73 @@ public sealed partial class MainWindow : Window
         await InitializeWebViewAsync();
     }
 
+
+    private string WindowTitle(bool online) =>
+        $"Developer {_configuration.Release} · {(online ? "● Online" : "○ Offline")}";
+
+    private static bool StableOnline(JsonElement health)
+    {
+        if (!health.TryGetProperty("remote_configured", out var configured)
+            || configured.ValueKind != JsonValueKind.True
+            || !health.TryGetProperty("state", out var state)
+            || !string.Equals(state.GetString(), "online", StringComparison.Ordinal)
+            || !health.TryGetProperty("layers", out var layers)
+            || layers.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        foreach (var layer in new[] { "agent", "runner", "edge", "tunnel", "auth", "mcp", "network", "runtime" })
+        {
+            if (!layers.TryGetProperty(layer, out var value)
+                || !value.TryGetProperty("state", out var layerState)
+                || !string.Equals(layerState.GetString(), "ready", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void StartTitleStatusLoop()
+    {
+        if (_titleStatusStarted)
+            return;
+        _titleStatusStarted = true;
+        _ = MonitorTitleStatusAsync(_titleStatusCancellation.Token);
+    }
+
+    private async Task MonitorTitleStatusAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var online = false;
+            try
+            {
+                var response = await _agent.SendAsync("connection_health");
+                online = response.TryGetProperty("connection_health", out var health)
+                    && StableOnline(health);
+            }
+            catch (Exception error)
+            {
+                DesktopDiagnostics.Recoverable("title-connection-health", error);
+            }
+
+            DispatcherQueue.TryEnqueue(() => Title = WindowTitle(online));
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(8), cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    }
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        _titleStatusCancellation.Cancel();
+        _titleStatusCancellation.Dispose();
         AgentProcessHost.ShutdownOwned(_configuration);
         _bridge.Dispose();
         _transport.Dispose();

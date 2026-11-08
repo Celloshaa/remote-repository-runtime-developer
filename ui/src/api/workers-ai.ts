@@ -3,7 +3,7 @@ import { managedPath } from '../app/environment';
 export type WorkersAiAccount = { account_id: string };
 export type WorkersAiSettings = {
   primary: WorkersAiAccount;
-  backup: WorkersAiAccount | null;
+  backups: WorkersAiAccount[];
   state: 'draft' | 'active_primary_only' | 'active_with_backup';
 };
 
@@ -26,7 +26,7 @@ export async function workersAiSettings(runner: string, save?: WorkersAiSettings
   try {
     body = await response.json() as WorkersAiResponse;
   } catch {
-    throw new Error('Workers AI settings unavailable. Refresh before saving again.');
+    throw new Error('Workers AI settings are temporarily unavailable. Try saving again.');
   }
   if (!response.ok || !body.settings) {
     throw new Error(body.error ?? 'Workers AI settings unavailable');

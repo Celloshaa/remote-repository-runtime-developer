@@ -1490,6 +1490,77 @@ select {
   margin-top: 16px;
 }
 
+
+.rr-token-list {
+  gap: 12px;
+}
+
+.rr-token-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+.rr-token-card__heading p {
+  max-width: 72ch;
+  margin: 4px 0 0;
+  color: var(--rr-text-dim);
+  font-size: 12.5px;
+}
+
+.rr-token-card__editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.rr-token-add {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.rr-repo-management-summary {
+  display: grid;
+  gap: 10px;
+}
+
+.rr-repository-branch-field {
+  min-width: min(420px, 100%);
+  flex: 1;
+}
+
+.rr-repository-change-list {
+  display: grid;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--rr-border);
+  border-radius: var(--rr-radius-md);
+}
+
+.rr-repository-change {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rr-border);
+}
+
+.rr-repository-change:last-child {
+  border-bottom: 0;
+}
+
+.rr-repository-change > .rr-machine {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .rr-token-card__editor {
+    grid-template-columns: 1fr;
+  }
+}
 .rr-help-links {
   overflow: clip;
   margin-bottom: 20px;

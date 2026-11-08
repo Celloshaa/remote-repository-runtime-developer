@@ -264,6 +264,27 @@ async fn route(
     let path = request.uri().path().to_string();
     let mcp_path = runner.mcp_path();
 
+    if path == format!("{mcp_path}/observe") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        if !accepts_event_stream(&request) {
+            return json_response(
+                StatusCode::NOT_ACCEPTABLE,
+                &json!({"error":"Accept must include text/event-stream"}),
+            );
+        }
+        return owner_stream_route(Arc::clone(&runner), cancellation.clone());
+    }
+
     if path == format!("{mcp_path}/usage") {
         if method != Method::GET {
             return not_allowed("GET");
@@ -485,19 +506,35 @@ async fn route(
                     );
                 }
             };
-            // Settings own account/activation metadata; token edits belong to /credentials.
-            for (role, id) in [
-                ("primary", crate::retrieval::PRIMARY_CREDENTIAL),
-                ("backup", crate::retrieval::BACKUP_CREDENTIAL),
-            ] {
-                if let Some(account) = value.get_mut(role).and_then(Value::as_object_mut) {
+            // Settings own account/activation metadata; token edits belong to Tokens & proxy.
+            if let Some(account) = value.get_mut("primary").and_then(Value::as_object_mut) {
+                if account.contains_key("api_token") {
+                    return json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({"error":"Edit tokens in Tokens & proxy"}),
+                    );
+                }
+                let token =
+                    crate::vault::read(&runner.config_dir, crate::retrieval::PRIMARY_CREDENTIAL)
+                        .unwrap_or_default();
+                account.insert("api_token".into(), json!(token));
+            }
+            if let Some(backups) = value.get_mut("backups").and_then(Value::as_array_mut) {
+                for (index, backup) in backups.iter_mut().enumerate() {
+                    let Some(account) = backup.as_object_mut() else {
+                        return json_response(
+                            StatusCode::BAD_REQUEST,
+                            &json!({"error":"Invalid backup settings"}),
+                        );
+                    };
                     if account.contains_key("api_token") {
                         return json_response(
                             StatusCode::BAD_REQUEST,
-                            &json!({"error":"Edit tokens in Owner credentials"}),
+                            &json!({"error":"Edit tokens in Tokens & proxy"}),
                         );
                     }
-                    let token = crate::vault::read(&runner.config_dir, id).unwrap_or_default();
+                    let id = crate::retrieval::backup_credential_id(index);
+                    let token = crate::vault::read(&runner.config_dir, &id).unwrap_or_default();
                     account.insert("api_token".into(), json!(token));
                 }
             }
@@ -517,8 +554,11 @@ async fn route(
         return match crate::retrieval::load(&runner.config_dir) {
             Ok(settings) => json_response(
                 StatusCode::OK,
-                &json!({"settings":{"primary":{"account_id":settings.primary.account_id},
-                    "backup":settings.backup.map(|account|json!({"account_id":account.account_id})),"state":settings.state},"model":crate::retrieval::MODEL}),
+                &json!({"settings":{
+                    "primary":{"account_id":settings.primary.account_id},
+                    "backups":settings.backups.into_iter().map(|account|json!({"account_id":account.account_id})).collect::<Vec<_>>(),
+                    "state":settings.state
+                },"model":crate::retrieval::MODEL}),
             ),
             Err(_) => json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1598,6 +1638,48 @@ async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Re
         };
     }
 
+    if let Some(action) = payload.get("action").and_then(Value::as_str)
+        && matches!(
+            action,
+            "repository_status" | "switch_branch" | "create_zip" | "create_backup"
+        )
+    {
+        let Some(project) = payload.get("project").and_then(Value::as_str) else {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"project is required"}),
+            );
+        };
+        let branch = payload.get("branch").and_then(Value::as_str);
+        let _transition = if action == "repository_status" {
+            None
+        } else {
+            Some(runner.project_transition.write().await)
+        };
+        return match crate::core::projects::owner_repository_management(
+            &runner.config_dir,
+            project,
+            action,
+            branch,
+            &runner.leases,
+        ) {
+            Ok(value) => json_response(StatusCode::OK, &value),
+            Err(crate::core::projects::ProjectFailure::InvalidConfig(message)) => {
+                json_response(StatusCode::BAD_REQUEST, &json!({"error":message}))
+            }
+            Err(crate::core::projects::ProjectFailure::ProjectNotFound) => {
+                json_response(StatusCode::NOT_FOUND, &json!({"error":"Project not found"}))
+            }
+            Err(crate::core::projects::ProjectFailure::RepositoryNotFound) => json_response(
+                StatusCode::NOT_FOUND,
+                &json!({"error":"Repository not found"}),
+            ),
+            Err(_) => json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Repository management action failed"}),
+            ),
+        };
+    }
     let input: ManageProjectsInput = match serde_json::from_value(payload) {
         Ok(input) => input,
         Err(_) => {
@@ -2217,6 +2299,118 @@ async fn activity_receipt_route(runner: &Runner, request: Request<Incoming>) -> 
         hyper::header::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+async fn any_owner_activity_changed(leases: &LeaseMap) {
+    let mut watchers = tokio::task::JoinSet::new();
+    for lease in leases.live_leases() {
+        let activity = Arc::clone(&lease.activity);
+        watchers.spawn(async move {
+            activity.changed.notified().await;
+        });
+        let sessions = lease
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for session in sessions {
+            watchers.spawn(async move {
+                session.changed.notified().await;
+            });
+        }
+    }
+    if watchers.is_empty() {
+        std::future::pending::<()>().await;
+    }
+    let _ = watchers.join_next().await;
+    watchers.abort_all();
+}
+
+async fn any_owner_job_changed(config: &std::path::Path, leases: &LeaseMap) -> Result<()> {
+    let mut watchers = tokio::task::JoinSet::new();
+    for lease in leases.live_leases() {
+        for status in crate::host_job::statuses(config, &lease.canonical_repository)? {
+            let crate::host_job::Status::Running { job } = status else {
+                continue;
+            };
+            let events = crate::host_job::JobEvents::new(
+                config,
+                &lease.canonical_repository,
+                &job.job_id,
+                job.pid,
+            )?;
+            watchers.spawn(async move { events.changed().await });
+        }
+    }
+    if watchers.is_empty() {
+        std::future::pending::<()>().await;
+    }
+    let result = match watchers.join_next().await {
+        Some(Ok(result)) => result,
+        Some(Err(error)) => Err(anyhow::anyhow!("owner job observer failed: {error}")),
+        None => Ok(()),
+    };
+    watchers.abort_all();
+    result
+}
+
+async fn wait_for_owner_change(runner: &Runner, cancellation: &CancellationToken) -> Result<()> {
+    let configuration = crate::host_job::DirectoryEvents::new(&runner.config_dir)?;
+    tokio::select! {
+        result = configuration.changed() => result,
+        _ = any_owner_activity_changed(&runner.leases) => Ok(()),
+        result = any_owner_job_changed(&runner.config_dir, &runner.leases) => result,
+        _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => Ok(()),
+        _ = cancellation.cancelled() => anyhow::bail!("Owner observation cancelled"),
+    }
+}
+
+fn owner_change_sse() -> Bytes {
+    let revision = uuid::Uuid::new_v4().to_string();
+    let data = json!({
+        "revision": revision,
+        "domains": [
+            "projects",
+            "active_work",
+            "runs",
+            "connection",
+            "execution",
+            "capabilities",
+            "components",
+            "network"
+        ],
+        "release_version": RELEASE_VERSION
+    });
+    Bytes::from(format!(
+        "id: {revision}\nevent: owner.changed\ndata: {}\n\n",
+        serde_json::to_string(&data).expect("owner change payload is serializable")
+    ))
+}
+
+fn owner_stream_route(runner: Arc<Runner>, cancellation: CancellationToken) -> Response<HttpBody> {
+    let stream = stream::unfold(
+        (runner, true, cancellation),
+        |(runner, initial, cancellation)| async move {
+            if !initial && wait_for_owner_change(&runner, &cancellation).await.is_err() {
+                return None;
+            }
+            Some((
+                Ok::<Frame<Bytes>, Infallible>(Frame::data(owner_change_sse())),
+                (runner, false, cancellation),
+            ))
+        },
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, EVENT_STREAM)
+        .header(
+            hyper::header::CACHE_CONTROL,
+            "no-store, no-cache, no-transform",
+        )
+        .body(StreamBody::new(stream).boxed_unsync())
+        .expect("an owner event stream response is always constructible")
 }
 
 #[derive(Debug)]

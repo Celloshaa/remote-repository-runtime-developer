@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, createEffect, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
-import { ownerCredentials, type OwnerCredential } from '../../api/credentials';
+import { ownerCredentials } from '../../api/credentials';
 import {
   activateCloudflareProfile,
   desktopAvailable,
@@ -27,21 +27,19 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
   const [current, setCurrent] = createSignal<CloudflareCurrentRemote | null>(null);
   const [accounts, setAccounts] = createSignal<CloudflareAccountSummary[]>([]);
   const [accountId, setAccountId] = createSignal('');
-  const [savedCredentials,setSavedCredentials]=createSignal<OwnerCredential[]>([]);
-  const [credentialId,setCredentialId]=createSignal('');
-  const apiToken=()=>savedCredentials().find(entry=>entry.id===credentialId())?.value??'';
-  let credentialGeneration=0;
-  createEffect(()=>{
-    const runner=props.store.state.selectedRunner;
+  const [apiToken, setApiToken] = createSignal('');
+  let credentialGeneration = 0;
+  createEffect(() => {
+    const runner = props.store.state.selectedRunner;
     void props.store.state.credentialsVersion;
-    const generation=++credentialGeneration;
-    setSavedCredentials([]);setCredentialId('');
-    if(runner) void ownerCredentials(runner).then(snapshot=>{
-      if(generation!==credentialGeneration)return;
-      const entries=snapshot.entries.filter(entry=>entry.provider==='cloudflare'&&entry.value&& !entry.id.endsWith('.tunnel'));
-      setSavedCredentials(entries);
-      if(entries.length===1)setCredentialId(entries[0].id);
-    }).catch(()=>{if(generation===credentialGeneration)setError('Saved credentials unavailable. Open Owner credentials to review them.');});
+    const generation = ++credentialGeneration;
+    setApiToken('');
+    if (runner) void ownerCredentials(runner).then(snapshot => {
+      if (generation !== credentialGeneration) return;
+      setApiToken(snapshot.entries.find(entry => entry.id === 'cloudflare.owner')?.value ?? '');
+    }).catch(() => {
+      if (generation === credentialGeneration) setError('Cloudflare main token unavailable. Open Tokens & proxy to review it.');
+    });
   });
   const [discovery, setDiscovery] = createSignal<CloudflareDiscovery | null>(null);
   const [zoneId, setZoneId] = createSignal('');
@@ -114,7 +112,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
   const discoverAccounts = async (): Promise<void> => {
     if (busy()) return;
     if (!apiToken()) {
-      setError('Choose a saved Cloudflare API token first.');
+      setError('Set the Cloudflare main token in Tokens & proxy first.');
       return;
     }
     setBusy(true);
@@ -214,7 +212,6 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
           account_name: discovery()?.account.name ?? label,
         },
       );
-      setCredentialId('');
       setPreview(null);
       setDiscovery(null);
       setCurrent({
@@ -352,15 +349,13 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
             hint="A local label only. It is stored without the token and can be switched later."
             disabled={busy()}
           />
-          <label class="rr-field">
-            <span class="rr-field__label">Saved Cloudflare credential</span>
-            <select class="rr-select" value={credentialId()} disabled={busy()}
-              onChange={event=>{setCredentialId(event.currentTarget.value);setAccounts([]);setDiscovery(null);setPreview(null);}}>
-              <option value="">Choose a saved API token</option>
-              <For each={savedCredentials()}>{entry=><option value={entry.id}>{entry.label}</option>}</For>
-            </select>
-          </label>
-          <Button onClick={()=>props.store.openCredentials()}>Manage owner credentials</Button>
+          <div class="rr-context-callout rr-context-callout--compact">
+            <div>
+              <strong>{apiToken() ? 'Cloudflare main token ready' : 'Cloudflare main token required'}</strong>
+              <p>Token values are managed only in Tokens & proxy. Remote access uses that main credential for account and Worker operations while the Tunnel keeps its internal tunnel token.</p>
+            </div>
+            <Button onClick={() => props.store.openCredentials()}>Open Tokens & proxy</Button>
+          </div>
           <Show when={accounts().length > 0}>
             <label class="rr-field">
               <span class="rr-field__label">Accessible Cloudflare account</span>
@@ -519,7 +514,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
                 <Show when={changingAccount()}>
                   <p class="rr-empty">
                     You are moving to a different Cloudflare account. The central GitHub token cannot be copied out of the old Worker secret;
-                    set it again from the protected Online Settings after the new remote surface is reachable.
+                    set it again from Tokens & proxy after the new remote surface is reachable.
                   </p>
                 </Show>
                 <div class="rr-item__actions">

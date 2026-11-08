@@ -202,21 +202,6 @@ export async function readConnectionHealth(runner: string): Promise<ConnectionHe
   return body;
 }
 
-// One observer, moved from ConnectionHealthPanel; this retains its existing cadence.
-export function observeConnectionHealth(refresh: () => void): () => void {
-  const visibleRefresh = (): void => { if (document.visibilityState === 'visible') refresh(); };
-  const interval = window.setInterval(visibleRefresh, 30_000);
-  window.addEventListener('online', visibleRefresh);
-  window.addEventListener('focus', visibleRefresh);
-  document.addEventListener('visibilitychange', visibleRefresh);
-  return () => {
-    window.clearInterval(interval);
-    window.removeEventListener('online', visibleRefresh);
-    window.removeEventListener('focus', visibleRefresh);
-    document.removeEventListener('visibilitychange', visibleRefresh);
-  };
-}
-
 export function operationalHealth(health: ConnectionHealthSnapshot | null, error: string | null,
   loading: boolean, network: import('./network').NetworkTestResult | null): { label: string; tone: 'ok' | 'warn' | 'neutral'; detail: string } {
   if (network?.application_http.state === 'failed') return { label: 'Degraded', tone: 'warn', detail: `Application HTTP / ${network.mode} proxy mode: ${network.application_http.message}` };

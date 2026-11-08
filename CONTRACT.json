@@ -60,7 +60,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.1",
+    "serverVersion": "8.0.2",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -4141,6 +4141,101 @@
       },
       "resultContract": "Return the called tool's MCP result without semantic rewriting: preserve content, structuredContent, and isError exactly as returned. When the caller opts into the MCP Tasks extension and the selected leased tool is manage_execution run, Developer may project that durable host job as the standards-native task result; tasks/get then projects the same authoritative host-job terminal result. Developer adds no agent-control, continuation, recovery, retry, or success guidance to tool results."
     },
+    "manage_artifacts": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Machine-scoped portable Artifact Inventory. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder; remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "search",
+              "register",
+              "remove",
+              "index-root",
+              "consolidate-export",
+              "rebase",
+              "rebase-relocate"
+            ],
+            "type": "string"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "package_type": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "runner": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "artifacts": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "manifest": {
+            "type": "string"
+          },
+          "roots": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and forwards the request to that Runner. The Runner owns one machine-local inventory and only checks explicit registrations, known default media locations, selected roots, and Developer cache; it does not crawl the disk."
+    },
     "manage_mcp": {
       "annotations": {
         "destructiveHint": true,
@@ -4687,101 +4782,6 @@
       },
       "publicRunnerHeader": true,
       "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. The Runner is the sole lifecycle/provisioning authority. Third-party npm artifacts live in isolated owner-managed Runner state, never the signed built-in component catalog."
-    },
-    "manage_artifacts": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Machine-scoped portable Artifact Inventory. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder; remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "list",
-              "search",
-              "register",
-              "remove",
-              "index-root",
-              "consolidate-export",
-              "rebase",
-              "rebase-relocate"
-            ],
-            "type": "string"
-          },
-          "destination": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "package_type": {
-            "type": "string"
-          },
-          "path": {
-            "type": "string"
-          },
-          "provenance": {
-            "type": "string"
-          },
-          "query": {
-            "type": "string"
-          },
-          "root": {
-            "type": "string"
-          },
-          "runner": {
-            "minLength": 1,
-            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-            "type": "string"
-          },
-          "sha256": {
-            "type": "string"
-          },
-          "version": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": true,
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "artifacts": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "changed": {
-            "type": "boolean"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "manifest": {
-            "type": "string"
-          },
-          "roots": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "type": "object"
-      },
-      "publicRunnerHeader": true,
-      "routingRule": "Public Edge requires runner and forwards the request to that Runner. The Runner owns one machine-local inventory and only checks explicit registrations, known default media locations, selected roots, and Developer cache; it does not crawl the disk."
     },
     "manage_projects": {
       "actionRules": {
@@ -6806,7 +6806,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.1"
+          "version": "8.0.2"
         }
       },
       "cacheScope": "private",
@@ -6881,7 +6881,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.1"
+          "version": "8.0.2"
         }
       },
       "cacheScope": "private",
@@ -6896,7 +6896,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.1",
+  "version": "8.0.2",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -6913,7 +6913,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.1"
+          "const": "8.0.2"
         }
       },
       "required": [

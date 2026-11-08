@@ -683,7 +683,8 @@ $toolingManifest=Get-Content -Raw (Join-Path $Root "setup/tooling/package.json")
 $toolingOverrides=$toolingManifest.overrides
 
 Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force $MsbuildRoot -ErrorAction SilentlyContinue
+# Keep MSBuild intermediates across release attempts. MSBuild's own incremental graph invalidates
+# changed inputs, while the disposable release staging tree above is still recreated from scratch.
 New-Item -ItemType Directory -Force $Work,$Dist,$MsbuildRoot|Out-Null
 Run $pnpm @("--dir",(Join-Path $Root "ui"),"exec","tsc","-p","tsconfig.json","--noEmit")
 
@@ -789,8 +790,11 @@ foreach($row in $rows){
   # Rust language support is a managed language pack. Materialize rust-analyzer from the exact
   # official Rust toolchain at build time so a fresh Windows machine never needs rustup/PATH.
   $rustAnalyzerToolchain="$RustToolchainVersion-$rustTarget"
-  Run $rustup @("toolchain","install",$rustAnalyzerToolchain,"--profile","minimal","--component","rust-analyzer","--no-self-update")
-  $rustAnalyzer=& $rustup which --toolchain $rustAnalyzerToolchain rust-analyzer
+  $rustAnalyzer=& $rustup which --toolchain $rustAnalyzerToolchain rust-analyzer 2>$null
+  if($LASTEXITCODE -ne 0 -or -not $rustAnalyzer -or -not(Test-Path -LiteralPath $rustAnalyzer.Trim())) {
+    Run $rustup @("toolchain","install",$rustAnalyzerToolchain,"--profile","minimal","--component","rust-analyzer","--no-self-update")
+    $rustAnalyzer=& $rustup which --toolchain $rustAnalyzerToolchain rust-analyzer
+  }
   if($LASTEXITCODE -ne 0 -or -not $rustAnalyzer){
     throw "Official rust-analyzer is unavailable for $rustAnalyzerToolchain"
   }

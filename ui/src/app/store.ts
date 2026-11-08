@@ -81,6 +81,7 @@ export interface AppState {
   busy: boolean;
   credentialsOpen: boolean;
   credentialsVersion: number;
+  liveRevision: number;
   error: string | null;
   notice: string | null;
   projects: ManageProjectsOutputProjectListProjectsItem[] | null;
@@ -145,6 +146,7 @@ export function createAppStore() {
     busy: false,
     credentialsOpen: false,
     credentialsVersion: 0,
+    liveRevision: 0,
     error: null,
     notice: null,
     projects: null,
@@ -209,6 +211,7 @@ export function createAppStore() {
   let restoredUrl = '';
 
   function navigate(view: string, repository = state.workspacePath, push = true, context: Record<string, string> = {}): void {
+    if (view === 'settings') view = 'environment';
     const previousView = state.view;
     const previousRepository = state.workspacePath;
     const scoped = ['overview', 'plan', 'activity', 'executions', 'repository-settings'].includes(view);
@@ -256,12 +259,9 @@ export function createAppStore() {
       void loadComponents();
       void loadOnboarding();
     }
-    if (view === 'home' || view === 'settings' || view === 'overview' || view === 'repository-settings') void loadExecutionEnvironment();
-    if (view === 'home' || view === 'connection' || view === 'help' || view === 'settings' || view === 'overview' || view === 'deployment') void loadConnectionHealth();
-    if (view === 'settings') {
-      void loadNetworkSettings();
-      void loadComponents();
-    }
+    if (view === 'home' || view === 'environment' || view === 'overview' || view === 'repository-settings') void loadExecutionEnvironment();
+    if (view === 'home' || view === 'connection' || view === 'help' || view === 'overview' || view === 'deployment') void loadConnectionHealth();
+    if (view === 'access') void loadNetworkSettings();
     if (!desktopAvailable() && (view === 'help' || view === 'deployment')) void getLogs();
   }
 
@@ -294,7 +294,7 @@ export function createAppStore() {
     const path = params.get('repository') ?? oldProject?.working_dirs[0] ?? null;
     const view = params.get('view') ?? (location.hash.startsWith('#plan') ? 'plan' : 'home');
     restoredUrl = location.href;
-    navigate(['home','repositories','connection','settings','help','usage','deployment','overview','plan','activity','executions','repository-settings','learnings','capabilities'].includes(view) ? view : 'home', path, false);
+    navigate(['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','activity','executions','repository-settings','learnings','capabilities'].includes(view) ? view : 'home', path, false);
   }
 
   function clearRunnerContext(): void {
@@ -449,7 +449,7 @@ export function createAppStore() {
     if (slug === state.selectedRunner) return true;
     clearRunnerContext();
     setState({ selectedRunner: slug, error: null, notice: `Selected ${slug} in this tab.` });
-    navigate(['home', 'settings', 'connection', 'help', 'deployment', 'usage', 'repositories', 'learnings', 'capabilities'].includes(state.view) ? state.view : 'home', null);
+    navigate(['home', 'environment', 'access', 'preferences', 'connection', 'help', 'deployment', 'usage', 'repositories', 'learnings', 'capabilities'].includes(state.view) ? state.view : 'home', null);
     const [projectsLoaded, onboardingLoaded] = await Promise.all([
       listProjects(),
       loadOnboarding(),
@@ -567,6 +567,46 @@ export function createAppStore() {
       setState({ error: cause instanceof Error ? cause.message : 'Repository directory unavailable.' });
       return false;
     }
+  }
+
+
+  let liveRefreshScheduled = false;
+  function refreshLiveState(domains: string[] = []): void {
+    setState('liveRevision', value => value + 1);
+    if (liveRefreshScheduled) return;
+    liveRefreshScheduled = true;
+    queueMicrotask(() => {
+      liveRefreshScheduled = false;
+      const requested = new Set(domains);
+      const all = requested.size === 0;
+      const tasks: Promise<unknown>[] = [];
+
+      if (all || requested.has('projects') || requested.has('active_work')) {
+        tasks.push(listProjects());
+      }
+      if (all || requested.has('connection')) {
+        tasks.push(loadConnectionHealth(true));
+      }
+      if (state.view === 'executions' && state.workspacePath && (all || requested.has('runs'))) {
+        tasks.push(loadExecutions());
+      }
+      if (
+        (state.view === 'environment' || state.view === 'repository-settings')
+        && (all || requested.has('execution'))
+      ) {
+        tasks.push(loadExecutionEnvironment());
+      }
+      if (state.view === 'access' && (all || requested.has('network'))) {
+        tasks.push(loadNetworkSettings());
+      }
+      if (state.view === 'capabilities' && (all || requested.has('capabilities'))) {
+        tasks.push(loadCapabilities(), loadComponents());
+      }
+      if (state.view === 'learnings') {
+        tasks.push(loadLearnings());
+      }
+      void Promise.allSettled(tasks);
+    });
   }
 
   async function setProjectVisibility(project: string, visible: boolean): Promise<boolean> {
@@ -892,7 +932,7 @@ export function createAppStore() {
       return;
     }
     setState({
-      notice: `${successNotice} The authoritative Learning refresh failed, so the visible list may be stale until Refresh succeeds.`,
+      notice: `${successNotice} The authoritative Learning reload failed; Developer will retry automatically on the next live state update.`,
     });
   }
 
@@ -1401,8 +1441,9 @@ export function createAppStore() {
     workspaceLease,
     loadRunners,
     credentialsChanged: () => setState('credentialsVersion', version => version + 1),
-    openCredentials: () => setState({ credentialsOpen: true }),
-    closeCredentials: () => setState({ credentialsOpen: false }),
+    refreshLiveState,
+    openCredentials: () => navigate('access', null),
+    closeCredentials: () => undefined,
     selectRunner,
     switchWorkspaceMachine,
     listProjects, refreshProjects, setProjectVisibility,

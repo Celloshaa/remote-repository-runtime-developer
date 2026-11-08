@@ -146,12 +146,7 @@ export function CapabilitiesPanel(props: { store: AppStore }): JSX.Element {
 
       <Panel
         title="Skills"
-        hint="Every known Skill remains visible in one Runner-global inventory. Colored scope chips show Global or the exact repositories where each Skill applies."
-        actions={
-          <Button disabled={capabilitiesBusy()} onClick={() => void props.store.loadCapabilities()}>
-            Refresh
-          </Button>
-        }
+        hint="Every known Skill remains visible in one Runner-global inventory. Colored scope chips show Global or the exact repositories where each Skill applies. State updates automatically."
       >
         <Show when={state.capabilities}>
           {(snapshot) => (

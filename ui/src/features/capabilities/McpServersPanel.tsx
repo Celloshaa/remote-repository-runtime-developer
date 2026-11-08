@@ -220,12 +220,7 @@ export function McpServersPanel(props: {
     <Panel
       title="MCP servers"
       hint="Configure providers once for every repository on this Runner. Providers start when needed. Secrets remain Vault references."
-      actions={
-        <>
-          <Button disabled={busy()} onClick={beginAdd}>Add MCP server</Button>
-          <Button disabled={busy()} onClick={() => void props.store.loadCapabilities()}>Refresh</Button>
-        </>
-      }
+      actions={<Button disabled={busy()} onClick={beginAdd}>Add MCP server</Button>}
     >
       <Show when={state.capabilitiesError}>
         {(error) => <p class="rr-empty" role="alert">{error()}</p>}

@@ -46,6 +46,7 @@ pub(crate) async fn component_fixture_runtime(
 }
 
 pub const EXECUTION_TOOL_NAME: &str = "manage_execution";
+pub const CLOUDFLARE_CREDENTIAL_ID: &str = projects::CLOUDFLARE_CREDENTIAL_ID;
 pub const GITHUB_CREDENTIAL_ID: &str = projects::GITHUB_CREDENTIAL_ID;
 
 pub(crate) async fn test_mcp_server(

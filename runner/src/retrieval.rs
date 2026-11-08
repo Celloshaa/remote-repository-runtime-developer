@@ -54,31 +54,52 @@ pub enum State {
     ActivePrimaryOnly,
     ActiveWithBackup,
 }
+fn deserialize_backups<'de, D>(deserializer: D) -> std::result::Result<Vec<Account>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(values)) => values
+            .into_iter()
+            .map(|value| serde_json::from_value(value).map_err(serde::de::Error::custom))
+            .collect(),
+        Some(value) => serde_json::from_value(value)
+            .map(|account| vec![account])
+            .map_err(serde::de::Error::custom),
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub primary: Account,
-    pub backup: Option<Account>,
+    #[serde(default, alias = "backup", deserialize_with = "deserialize_backups")]
+    pub backups: Vec<Account>,
     pub state: State,
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
         self.primary.validate()?;
-        if let Some(b) = &self.backup {
-            b.validate()?;
-            if !b.account_id.is_empty()
-                && b.account_id.eq_ignore_ascii_case(&self.primary.account_id)
+        let mut seen = std::collections::BTreeSet::new();
+        if !self.primary.account_id.is_empty() {
+            seen.insert(self.primary.account_id.to_ascii_lowercase());
+        }
+        for backup in &self.backups {
+            backup.validate()?;
+            if !backup.account_id.is_empty() && !seen.insert(backup.account_id.to_ascii_lowercase())
             {
-                bail!("Workers AI backup must use a distinct account");
+                bail!("Workers AI primary and backup accounts must be distinct");
             }
         }
         if self.state != State::Draft && !self.primary.complete() {
             bail!("Complete primary account/token required");
         }
         if self.state == State::ActiveWithBackup
-            && !self.backup.as_ref().is_some_and(Account::complete)
+            && (self.backups.is_empty() || self.backups.iter().any(|backup| !backup.complete()))
         {
-            bail!("Complete distinct backup account/token required");
+            bail!("Every Workers AI backup requires a complete distinct account/token");
         }
         Ok(())
     }
@@ -206,12 +227,39 @@ async fn record_usage(
     Ok(())
 }
 
-pub const PRIMARY_CREDENTIAL: &str = "workers_ai.primary";
+pub const PRIMARY_CREDENTIAL: &str = crate::core::CLOUDFLARE_CREDENTIAL_ID;
 pub const BACKUP_CREDENTIAL: &str = "workers_ai.backup";
+pub const BACKUP_CREDENTIAL_PREFIX: &str = "workers_ai.backup.";
+const LEGACY_PRIMARY_CREDENTIAL: &str = "workers_ai.primary";
+
+pub fn backup_credential_id(index: usize) -> String {
+    if index == 0 {
+        BACKUP_CREDENTIAL.into()
+    } else {
+        format!("{BACKUP_CREDENTIAL_PREFIX}{}", index + 1)
+    }
+}
+
+fn migrate_primary_credential(config: &Path) -> Result<()> {
+    if !crate::vault::contains(config, PRIMARY_CREDENTIAL)?
+        && crate::vault::contains(config, LEGACY_PRIMARY_CREDENTIAL)?
+    {
+        let token = crate::vault::read(config, LEGACY_PRIMARY_CREDENTIAL)?;
+        crate::vault::set_owner_value(
+            config,
+            PRIMARY_CREDENTIAL,
+            "cloudflare",
+            "Cloudflare main API token",
+            token.as_bytes(),
+        )?;
+    }
+    Ok(())
+}
 
 /// Upgrade legacy literal tokens without provider calls or token rotation.
 /// Conflicts are retained for explicit owner resolution; the source is never overwritten first.
 pub fn migrate_credentials(config: &Path) -> Result<()> {
+    migrate_primary_credential(config)?;
     let path = config.join(FILE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -219,7 +267,7 @@ pub fn migrate_credentials(config: &Path) -> Result<()> {
         Err(_) => bail!("Workers AI settings unavailable"),
     };
     let value: Value = serde_json::from_slice(&bytes).context("Invalid Workers AI settings")?;
-    if value.get("schema") == Some(&json!(2)) {
+    if matches!(value.get("schema"), Some(schema) if schema == &json!(2) || schema == &json!(3)) {
         return Ok(());
     }
     let settings: Settings =
@@ -232,10 +280,19 @@ pub fn migrate_credentials(config: &Path) -> Result<()> {
 pub fn check_credential_import(config: &Path, settings: &Settings) -> Result<()> {
     if config.join(FILE).exists() {
         let current = load(config)?;
-        if (!current.primary.account_id.is_empty() || current.backup.is_some())
+        let current_backups = current
+            .backups
+            .iter()
+            .map(|account| &account.account_id)
+            .collect::<Vec<_>>();
+        let incoming_backups = settings
+            .backups
+            .iter()
+            .map(|account| &account.account_id)
+            .collect::<Vec<_>>();
+        if (!current.primary.account_id.is_empty() || !current.backups.is_empty())
             && (current.primary.account_id != settings.primary.account_id
-                || current.backup.as_ref().map(|account| &account.account_id)
-                    != settings.backup.as_ref().map(|account| &account.account_id)
+                || current_backups != incoming_backups
                 || current.state != settings.state)
         {
             bail!(
@@ -243,13 +300,19 @@ pub fn check_credential_import(config: &Path, settings: &Settings) -> Result<()>
             );
         }
     }
-    for (id, account) in [
-        (PRIMARY_CREDENTIAL, Some(&settings.primary)),
-        (BACKUP_CREDENTIAL, settings.backup.as_ref()),
-    ] {
-        if let Some(account) = account.filter(|account| !account.api_token.is_empty())
-            && crate::vault::contains(config, id)?
-            && crate::vault::read(config, id)? != account.api_token
+    if !settings.primary.api_token.is_empty()
+        && crate::vault::contains(config, PRIMARY_CREDENTIAL)?
+        && crate::vault::read(config, PRIMARY_CREDENTIAL)? != settings.primary.api_token
+    {
+        bail!(
+            "Legacy Workers AI credential conflicts with the protected Vault; resolve it explicitly"
+        );
+    }
+    for (index, account) in settings.backups.iter().enumerate() {
+        let id = backup_credential_id(index);
+        if !account.api_token.is_empty()
+            && crate::vault::contains(config, &id)?
+            && crate::vault::read(config, &id)? != account.api_token
         {
             bail!(
                 "Legacy Workers AI credential conflicts with the protected Vault; resolve it explicitly"
@@ -266,35 +329,43 @@ pub fn import_settings(config: &Path, settings: &Settings) -> Result<()> {
 
 fn persist_settings(config: &Path, settings: &Settings) -> Result<()> {
     fs::create_dir_all(config)?;
-    for (id, label, account) in [
-        (
+    if !settings.primary.api_token.is_empty()
+        && (!crate::vault::contains(config, PRIMARY_CREDENTIAL)?
+            || crate::vault::read(config, PRIMARY_CREDENTIAL)? != settings.primary.api_token)
+    {
+        crate::vault::set_owner_value(
+            config,
             PRIMARY_CREDENTIAL,
-            "Workers AI primary token",
-            Some(&settings.primary),
-        ),
-        (
-            BACKUP_CREDENTIAL,
-            "Workers AI backup token",
-            settings.backup.as_ref(),
-        ),
-    ] {
-        if let Some(account) = account.filter(|account| !account.api_token.is_empty())
-            && (!crate::vault::contains(config, id)?
-                || crate::vault::read(config, id)? != account.api_token)
+            "cloudflare",
+            "Cloudflare main API token",
+            settings.primary.api_token.as_bytes(),
+        )?;
+    }
+    for (index, account) in settings.backups.iter().enumerate() {
+        let id = backup_credential_id(index);
+        if !account.api_token.is_empty()
+            && (!crate::vault::contains(config, &id)?
+                || crate::vault::read(config, &id)? != account.api_token)
         {
             crate::vault::set_owner_value(
                 config,
-                id,
+                &id,
                 "cloudflare",
-                label,
+                &format!("Workers AI backup token {}", index + 1),
                 account.api_token.as_bytes(),
             )?;
         }
     }
     let metadata =
         |account: &Account, id: &str| json!({"account_id":account.account_id,"credential_id":id});
-    let stored = json!({"schema":2,"primary":metadata(&settings.primary,PRIMARY_CREDENTIAL),
-        "backup":settings.backup.as_ref().map(|account| metadata(account,BACKUP_CREDENTIAL)),"state":settings.state});
+    let backups = settings
+        .backups
+        .iter()
+        .enumerate()
+        .map(|(index, account)| metadata(account, &backup_credential_id(index)))
+        .collect::<Vec<_>>();
+    let stored = json!({"schema":3,"primary":metadata(&settings.primary,PRIMARY_CREDENTIAL),
+        "backups":backups,"state":settings.state});
     let temporary = config.join(format!(".workers-ai-{}.tmp", uuid::Uuid::new_v4()));
     use std::io::Write;
     #[cfg(unix)]
@@ -320,23 +391,64 @@ pub fn load(config: &Path) -> Result<Settings> {
         Ok(b) => {
             let mut value: Value =
                 serde_json::from_slice(&b).context("Invalid Workers AI settings")?;
-            if value.get("schema") == Some(&json!(2)) {
+            if matches!(value.get("schema"), Some(schema) if schema == &json!(2) || schema == &json!(3))
+            {
+                let schema = value
+                    .get("schema")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default();
                 value
                     .as_object_mut()
                     .expect("schema object")
                     .remove("schema");
-                for role in ["primary", "backup"] {
-                    if let Some(account) = value.get_mut(role).and_then(Value::as_object_mut) {
+                if schema == 2
+                    && value.get("backups").is_none()
+                    && let Some(backup) = value
+                        .as_object_mut()
+                        .expect("schema object")
+                        .remove("backup")
+                {
+                    value.as_object_mut().expect("schema object").insert(
+                        "backups".into(),
+                        match backup {
+                            Value::Null => Value::Array(Vec::new()),
+                            value => Value::Array(vec![value]),
+                        },
+                    );
+                }
+
+                let hydrate =
+                    |account: &mut serde_json::Map<String, Value>, primary: bool| -> Result<()> {
                         let id = account
                             .remove("credential_id")
-                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .and_then(|value| value.as_str().map(str::to_owned))
                             .context("Workers AI credential reference is missing")?;
-                        let token = if crate::vault::contains(config, &id)? {
-                            crate::vault::read(config, &id)?
+                        let credential_id = if primary
+                            && id == LEGACY_PRIMARY_CREDENTIAL
+                            && crate::vault::contains(config, PRIMARY_CREDENTIAL)?
+                        {
+                            PRIMARY_CREDENTIAL
+                        } else {
+                            id.as_str()
+                        };
+                        let token = if crate::vault::contains(config, credential_id)? {
+                            crate::vault::read(config, credential_id)?
                         } else {
                             String::new()
                         };
                         account.insert("api_token".into(), json!(token));
+                        Ok(())
+                    };
+
+                if let Some(primary) = value.get_mut("primary").and_then(Value::as_object_mut) {
+                    hydrate(primary, true)?;
+                }
+                if let Some(backups) = value.get_mut("backups").and_then(Value::as_array_mut) {
+                    for backup in backups {
+                        let account = backup
+                            .as_object_mut()
+                            .context("Workers AI backup metadata is invalid")?;
+                        hydrate(account, false)?;
                     }
                 }
             }
@@ -367,24 +479,27 @@ async fn save_using(config: &Path, settings: Settings, client: &Client) -> Resul
         }
         if primary.is_err()
             && !(matches!(&primary, Err(Unavailable::Eligible))
-                && settings.state == State::ActiveWithBackup)
+                && settings.state == State::ActiveWithBackup
+                && !settings.backups.is_empty())
         {
             bail!("Primary Workers AI capability verification failed");
         }
         if settings.state == State::ActiveWithBackup {
-            let backup_account = settings.backup.as_ref().expect("validated backup");
-            let backup = client
-                .account(
-                    backup_account,
-                    &json!({"documents":["Developer capability discovery"]}),
-                    1,
-                )
-                .await;
-            if let Ok((_, usage)) = &backup {
-                let _ = record_usage(config, "backup", backup_account, 1, *usage).await;
+            for backup_account in &settings.backups {
+                let backup = client
+                    .account(
+                        backup_account,
+                        &json!({"documents":["Developer capability discovery"]}),
+                        1,
+                    )
+                    .await;
+                if let Ok((_, usage)) = &backup {
+                    let _ = record_usage(config, "backup", backup_account, 1, *usage).await;
+                }
+                backup.map_err(|_| {
+                    anyhow::anyhow!("Backup Workers AI capability verification failed")
+                })?;
             }
-            backup
-                .map_err(|_| anyhow::anyhow!("Backup Workers AI capability verification failed"))?;
         }
     }
     persist_settings(config, &settings)
@@ -467,19 +582,20 @@ impl Client {
         settings: &Settings,
         request: &Value,
         count: usize,
-    ) -> std::result::Result<(Vec<Vec<f64>>, &'static str, Option<ProviderUsage>), Unavailable>
-    {
+    ) -> std::result::Result<(Vec<Vec<f64>>, usize, Option<ProviderUsage>), Unavailable> {
         match self.account(&settings.primary, request, count).await {
-            Ok((v, usage)) => Ok((v, "primary", usage)),
-            Err(Unavailable::Eligible) if settings.state == State::ActiveWithBackup => self
-                .account(
-                    settings.backup.as_ref().ok_or(Unavailable::Invalid)?,
-                    request,
-                    count,
-                )
-                .await
-                .map(|(v, usage)| (v, "backup", usage)),
-            Err(e) => Err(e),
+            Ok((vectors, usage)) => Ok((vectors, 0, usage)),
+            Err(Unavailable::Eligible) if settings.state == State::ActiveWithBackup => {
+                for (index, backup) in settings.backups.iter().enumerate() {
+                    match self.account(backup, request, count).await {
+                        Ok((vectors, usage)) => return Ok((vectors, index + 1, usage)),
+                        Err(Unavailable::Eligible) => continue,
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(Unavailable::Eligible)
+            }
+            Err(error) => Err(error),
         }
     }
 }
@@ -708,19 +824,22 @@ async fn rank_using(
             .await
         {
             Ok((vectors, used, usage)) => {
-                let provider_account = if used == "backup" {
-                    settings
-                        .backup
-                        .as_ref()
-                        .expect("backup result requires configured backup")
+                let (role, provider_account) = if used == 0 {
+                    ("primary", &settings.primary)
                 } else {
-                    &settings.primary
+                    (
+                        "backup",
+                        settings
+                            .backups
+                            .get(used - 1)
+                            .expect("backup result requires configured backup"),
+                    )
                 };
-                let _ = record_usage(config, used, provider_account, missing.len(), usage).await;
+                let _ = record_usage(config, role, provider_account, missing.len(), usage).await;
                 for (i, v) in missing.iter().zip(vectors) {
                     cache.vectors.insert(keys[*i].clone(), v);
                 }
-                account = used;
+                account = role;
             }
             Err(Unavailable::Eligible) => return degraded("provider_unavailable"),
             Err(Unavailable::Invalid) => return degraded("semantic_request_or_contract_error"),
@@ -738,17 +857,20 @@ async fn rank_using(
     }
     let q = match client.embed(settings, &json!({"queries":[query]}), 1).await {
         Ok((v, used, usage)) => {
-            let provider_account = if used == "backup" {
-                settings
-                    .backup
-                    .as_ref()
-                    .expect("backup result requires configured backup")
+            let (role, provider_account) = if used == 0 {
+                ("primary", &settings.primary)
             } else {
-                &settings.primary
+                (
+                    "backup",
+                    settings
+                        .backups
+                        .get(used - 1)
+                        .expect("backup result requires configured backup"),
+                )
             };
-            let _ = record_usage(config, used, provider_account, 1, usage).await;
-            if used == "backup" {
-                account = used;
+            let _ = record_usage(config, role, provider_account, 1, usage).await;
+            if used > 0 {
+                account = role;
             }
             v[0].clone()
         }
@@ -798,7 +920,11 @@ mod tests {
     fn settings(backup: bool) -> Settings {
         Settings {
             primary: account('a'),
-            backup: backup.then(|| account('b')),
+            backups: if backup {
+                vec![account('b')]
+            } else {
+                Vec::new()
+            },
             state: if backup {
                 State::ActiveWithBackup
             } else {
@@ -1031,10 +1157,10 @@ mod tests {
         assert!(settings(false).validate().is_ok());
         let mut s = settings(true);
         assert!(s.validate().is_ok());
-        s.backup = Some(account('a'));
+        s.backups = vec![account('a')];
         assert!(s.validate().is_err());
         assert!(serde_json::from_value::<Settings>(json!({"primary":account('a'),"backup":account('b'),"third":account('c'),"state":"active_with_backup"})).is_err());
-        s.backup = None;
+        s.backups.clear();
         assert!(s.validate().is_err());
         s.state = State::Draft;
         assert!(s.validate().is_ok());
@@ -1060,7 +1186,7 @@ mod tests {
         let stored = load(&root).unwrap();
         assert!(stored.state == State::ActiveWithBackup);
         assert_eq!(stored.primary.api_token, "synthetic-replaced-primary");
-        assert_eq!(stored.backup.unwrap().api_token, account('b').api_token);
+        assert_eq!(stored.backups[0].api_token, account('b').api_token);
         handle.join().unwrap();
         assert_eq!(calls.lock().unwrap().len(), 3);
         // Draft edits need no external capability call and remain owner-readable.
@@ -1119,7 +1245,7 @@ mod tests {
                 .await
                 .unwrap_or_else(|_| panic!("fixture primary"))
                 .1,
-            "primary"
+            0
         );
         h.join().unwrap();
         assert_eq!(calls.lock().unwrap().len(), 1);

@@ -1698,6 +1698,9 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
         }
 
         let continuity = crate::plan::continuity(config, &lease.project_name).ok();
+        let mut urgent: Option<(u8, u64, Value)> = None;
+        let mut latest: Option<(u64, Option<Value>)> = None;
+
         for session in sessions {
             let snapshot = snapshot(
                 config,
@@ -1706,6 +1709,9 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
                 Some(&session.id),
             )
             .ok();
+            let ended = snapshot
+                .as_ref()
+                .is_some_and(|value| !value["ending"].is_null());
             let context = snapshot
                 .as_ref()
                 .and_then(|value| value["sessions"].as_array())
@@ -1717,52 +1723,87 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
                 .and_then(|candidate| candidate.get("context"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let deferred = snapshot
-                .as_ref()
-                .and_then(|value| value["operations"].as_array())
-                .is_some_and(|operations| {
-                    operations
-                        .iter()
-                        .any(|operation| operation["status"].as_str() == Some("running"))
-                });
-            let running = session.is_running();
-            let state = if running {
-                "running"
-            } else if deferred {
-                "deferred"
-            } else {
-                "ready"
-            };
+            let deferred = !ended
+                && snapshot
+                    .as_ref()
+                    .and_then(|value| value["operations"].as_array())
+                    .is_some_and(|operations| {
+                        operations
+                            .iter()
+                            .any(|operation| operation["status"].as_str() == Some("running"))
+                    });
+            let running = !ended && session.is_running();
             let last_activity = snapshot
                 .as_ref()
-                .map(|value| active_session_last_activity(value, session.started_at))
+                .map(|value| {
+                    active_session_last_activity(value, session.started_at).max(
+                        value["ending"]["ended_at"]
+                            .as_u64()
+                            .unwrap_or(session.started_at),
+                    )
+                })
                 .unwrap_or(session.started_at);
-            let current_task = continuity
-                .as_ref()
-                .and_then(|value| value.get("current_task"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let next_action = continuity
-                .as_ref()
-                .and_then(|value| value["next_action"].as_str())
-                .unwrap_or_default();
 
-            projected.push(json!({
-                "session_id": session.id,
-                "title": session.title.as_deref().unwrap_or(&lease.project_name),
-                "project": lease.project_name,
-                "repository": lease.canonical_repository.to_string_lossy(),
-                "execution_environment": lease.runtime.execution_target(),
-                "execution_label": lease.runtime.execution_target().display_name(),
-                "client": context.get("client").cloned().unwrap_or(Value::Null),
-                "current_task": current_task,
-                "next_action": next_action,
-                "state": state,
-                "started_at": session.started_at,
-                "last_activity": last_activity,
-                "running": running,
-                "deferred": deferred
-            }));
+            let candidate = (!ended).then(|| {
+                let state = if running {
+                    "running"
+                } else if deferred {
+                    "deferred"
+                } else {
+                    "ready"
+                };
+                let current_task = continuity
+                    .as_ref()
+                    .and_then(|value| value.get("current_task"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let next_action = continuity
+                    .as_ref()
+                    .and_then(|value| value["next_action"].as_str())
+                    .unwrap_or_default();
+                json!({
+                    "session_id": session.id,
+                    "title": session.title.as_deref().unwrap_or(&lease.project_name),
+                    "project": lease.project_name,
+                    "repository": lease.canonical_repository.to_string_lossy(),
+                    "execution_environment": lease.runtime.execution_target(),
+                    "execution_label": lease.runtime.execution_target().display_name(),
+                    "client": context.get("client").cloned().unwrap_or(Value::Null),
+                    "current_task": current_task,
+                    "next_action": next_action,
+                    "state": state,
+                    "started_at": session.started_at,
+                    "last_activity": last_activity,
+                    "running": running,
+                    "deferred": deferred
+                })
+            });
+
+            if running || deferred {
+                let priority = if running { 2 } else { 1 };
+                if let Some(value) = candidate.clone()
+                    && urgent
+                        .as_ref()
+                        .is_none_or(|(best_priority, best_activity, _)| {
+                            (priority, last_activity) > (*best_priority, *best_activity)
+                        })
+                {
+                    urgent = Some((priority, last_activity, value));
+                }
+            }
+            if latest
+                .as_ref()
+                .is_none_or(|(best_activity, _)| last_activity > *best_activity)
+            {
+                latest = Some((last_activity, candidate));
+            }
+        }
+
+        let current = urgent
+            .map(|(_, _, value)| value)
+            .or_else(|| latest.and_then(|(_, value)| value));
+        if let Some(session) = current {
+            projected.push(session);
         }
     }
     projected.sort_by(|left, right| {
@@ -1775,6 +1816,12 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
                     .unwrap_or_default()
                     .cmp(right["title"].as_str().unwrap_or_default())
             })
+    });
+    let mut repositories = std::collections::BTreeSet::new();
+    projected.retain(|session| {
+        session["repository"]
+            .as_str()
+            .is_some_and(|repository| repositories.insert(repository.to_owned()))
     });
     projected
 }

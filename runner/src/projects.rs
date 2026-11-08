@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -52,6 +53,7 @@ fn invalid(message: impl Into<String>) -> ProjectFailure {
 
 const BROWSER_SERVER: &str = "chrome-devtools";
 const BROWSER_SKILL: &str = "chrome-devtools";
+pub const CLOUDFLARE_CREDENTIAL_ID: &str = "cloudflare.owner";
 pub const GITHUB_CREDENTIAL_ID: &str = "github.owner";
 const GITHUB_CREDENTIAL_PROVIDER: &str = "github";
 const GITHUB_CREDENTIAL_LABEL: &str = "Developer GitHub token";
@@ -541,6 +543,232 @@ pub fn repository_sync_status(
     Ok(serde_json::from_value(value).map_err(anyhow::Error::from)?)
 }
 
+fn owner_repository_busy(
+    config_dir: &Path,
+    repository: &Path,
+    leases: &LeaseMap,
+) -> Result<bool, ProjectFailure> {
+    let lease = leases.get_by_repository(repository);
+    Ok(crate::host_job::has_running(config_dir, repository)?
+        || lease.as_ref().is_some_and(|lease| {
+            let sessions = lease
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            lease.execution.has_incompatible_operations()
+                || sessions.len() > 1
+                || sessions.values().any(|session| session.is_running())
+        }))
+}
+
+fn owner_repository_status(
+    config_dir: &Path,
+    project: &str,
+    leases: &LeaseMap,
+) -> Result<serde_json::Value, ProjectFailure> {
+    let repository = project_repository_for_git(config_dir, project)?;
+    let status = product_git_output(
+        config_dir,
+        &repository,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--branch",
+            "--untracked-files=normal",
+        ],
+        "owner repository status",
+    )?;
+    let branch = product_git_output_optional(
+        config_dir,
+        &repository,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )?;
+    let upstream = product_git_output_optional(
+        config_dir,
+        &repository,
+        &[
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+        ],
+    )?;
+    let origin = product_git_output_optional(
+        config_dir,
+        &repository,
+        &["config", "--get", "remote.origin.url"],
+    )?;
+    let (ahead, behind) = if upstream.is_some() {
+        ahead_behind(config_dir, &repository)
+            .map(|(ahead, behind)| (Some(ahead), Some(behind)))
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
+
+    let branch_rows = product_git_output(
+        config_dir,
+        &repository,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)%09%(upstream:short)%09%(HEAD)",
+            "refs/heads",
+        ],
+        "owner local branch listing",
+    )?;
+    let branches = branch_rows
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let name = fields.next()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(serde_json::json!({
+                "name": name,
+                "upstream": fields.next().map(str::trim).filter(|value| !value.is_empty()),
+                "current": fields.next().is_some_and(|value| value.trim() == "*"),
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let changes = status
+        .lines()
+        .filter(|line| !line.starts_with("##"))
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+
+    Ok(serde_json::json!({
+        "project": project,
+        "repository": repository.to_string_lossy(),
+        "branch": branch,
+        "upstream": upstream,
+        "origin": origin,
+        "dirty": !changes.is_empty(),
+        "changes": changes,
+        "ahead": ahead,
+        "behind": behind,
+        "busy": owner_repository_busy(config_dir, &repository, leases)?,
+        "branches": branches,
+    }))
+}
+
+fn owner_backup_root(repository: &Path) -> Result<PathBuf, ProjectFailure> {
+    let parent = repository
+        .parent()
+        .ok_or_else(|| invalid("repository has no parent directory"))?;
+    let root = parent.join("DeveloperBackups");
+    std::fs::create_dir_all(&root).map_err(anyhow::Error::from)?;
+    Ok(root)
+}
+
+fn owner_backup_path(repository: &Path, extension: &str) -> Result<PathBuf, ProjectFailure> {
+    let name = repository
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("repository")
+        .replace(
+            |character: char| {
+                !character.is_ascii_alphanumeric() && character != '-' && character != '_'
+            },
+            "-",
+        );
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    Ok(owner_backup_root(repository)?.join(format!("{name}-{stamp}.{extension}")))
+}
+
+pub(crate) fn owner_repository_management(
+    config_dir: &Path,
+    project: &str,
+    action: &str,
+    branch: Option<&str>,
+    leases: &LeaseMap,
+) -> Result<serde_json::Value, ProjectFailure> {
+    let repository = project_repository_for_git(config_dir, project)?;
+    match action {
+        "repository_status" => owner_repository_status(config_dir, project, leases),
+        "switch_branch" => {
+            let branch = branch
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| invalid("branch is required"))?;
+            if branch.chars().any(char::is_control) {
+                return Err(invalid("branch contains invalid characters"));
+            }
+            product_git_run(
+                config_dir,
+                &repository,
+                &["check-ref-format", "--branch", branch],
+                "branch validation",
+            )?;
+            let dirty = !product_git_output(
+                config_dir,
+                &repository,
+                &[
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=normal",
+                ],
+                "branch switch worktree inspection",
+            )?
+            .is_empty();
+            if dirty {
+                return Err(invalid("branch switching requires a clean worktree"));
+            }
+            if owner_repository_busy(config_dir, &repository, leases)? {
+                return Err(invalid(
+                    "branch switching requires managed executions and competing sessions to finish",
+                ));
+            }
+            product_git_run(
+                config_dir,
+                &repository,
+                &["switch", branch],
+                "owner branch switch",
+            )?;
+            owner_repository_status(config_dir, project, leases)
+        }
+        "create_zip" => {
+            let destination = owner_backup_path(&repository, "zip")?;
+            let output = destination.to_string_lossy().into_owned();
+            product_git_run(
+                config_dir,
+                &repository,
+                &["archive", "--format=zip", "--output", &output, "HEAD"],
+                "repository source archive",
+            )?;
+            Ok(serde_json::json!({
+                "kind": "repository_archive",
+                "format": "zip",
+                "path": destination.to_string_lossy(),
+                "scope": "committed HEAD source snapshot",
+            }))
+        }
+        "create_backup" => {
+            let destination = owner_backup_path(&repository, "bundle")?;
+            let output = destination.to_string_lossy().into_owned();
+            product_git_run(
+                config_dir,
+                &repository,
+                &["bundle", "create", &output, "--all"],
+                "repository Git backup",
+            )?;
+            Ok(serde_json::json!({
+                "kind": "repository_backup",
+                "format": "git-bundle",
+                "path": destination.to_string_lossy(),
+                "scope": "all committed refs and history",
+            }))
+        }
+        _ => Err(invalid("unsupported owner repository management action")),
+    }
+}
 pub fn initialize_repository(
     config_dir: &Path,
     input: ManageProjectsInputInitializeRepository,

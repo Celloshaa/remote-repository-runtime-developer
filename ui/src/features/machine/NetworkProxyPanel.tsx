@@ -162,20 +162,12 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
       title="Network & proxy"
       hint="Choose the outbound path before connection verification. Manual mode applies the same explicit proxy to Developer HTTP and the packaged proxy-aware Cloudflare Tunnel; WSL networking remains separate."
       actions={
-        <>
-          <Button
-            disabled={state.networkConnection === 'loading' || state.networkConnection === 'testing'}
-            onClick={() => void props.store.loadNetworkSettings()}
-          >
-            {state.networkConnection === 'loading' ? 'Loading…' : 'Refresh'}
-          </Button>
-          <Button
-            disabled={!settings()?.test_available || state.networkConnection === 'testing'}
-            onClick={() => void props.store.runNetworkTest()}
-          >
-            {state.networkConnection === 'testing' ? 'Testing…' : 'Test connection'}
-          </Button>
-        </>
+        <Button
+          disabled={!settings()?.test_available || state.networkConnection === 'testing'}
+          onClick={() => void props.store.runNetworkTest()}
+        >
+          {state.networkConnection === 'testing' ? 'Testing…' : 'Test connection'}
+        </Button>
       }
     >
       <Show

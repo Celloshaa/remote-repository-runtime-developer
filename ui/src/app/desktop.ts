@@ -67,14 +67,29 @@ export interface DesktopActivityEvent {
   data?: string;
 }
 
+export interface DesktopOwnerEvent {
+  channel: 'owner';
+  subscription_id: string;
+  state: 'open' | 'changed' | 'reconnecting';
+  revision?: string;
+  data?: string;
+}
+
 interface DesktopEventEnvelope {
   type: 'developer.desktop.event';
-  event: DesktopActivityEvent;
+  event: DesktopActivityEvent | DesktopOwnerEvent;
 }
 
 export interface DesktopActivityCallbacks {
   onOpen(): void;
   onSnapshot(data: string, revision: string): void;
+  onReconnecting(): void;
+  onError(error: Error): void;
+}
+
+export interface DesktopOwnerCallbacks {
+  onOpen(): void;
+  onChanged(data: string | undefined, revision: string): void;
   onReconnecting(): void;
   onError(error: Error): void;
 }
@@ -86,6 +101,7 @@ interface PendingRequest {
 
 const pending = new Map<string, PendingRequest>();
 const activitySubscriptions = new Map<string, DesktopActivityCallbacks>();
+const ownerSubscriptions = new Map<string, DesktopOwnerCallbacks>();
 let listenerInstalled = false;
 
 function webView(): DesktopWebView | null {
@@ -112,9 +128,14 @@ function isDesktopEvent(value: unknown): value is DesktopEventEnvelope {
     || typeof candidate.event !== 'object'
     || Array.isArray(candidate.event)) return false;
   const event = candidate.event as Record<string, unknown>;
-  return event.channel === 'activity'
+  const channel = event.channel;
+  const states = channel === 'activity'
+    ? ['open', 'snapshot', 'reconnecting']
+    : channel === 'owner'
+      ? ['open', 'changed', 'reconnecting']
+      : [];
+  return states.includes(String(event.state))
     && typeof event.subscription_id === 'string'
-    && ['open', 'snapshot', 'reconnecting'].includes(String(event.state))
     && (event.revision === undefined || typeof event.revision === 'string')
     && (event.data === undefined || typeof event.data === 'string');
 }
@@ -125,13 +146,23 @@ function ensureListener(): void {
   bridge.addEventListener('message', (event) => {
 
     if (isDesktopEvent(event.data)) {
-      const activityEvent = event.data.event;
-      const callbacks = activitySubscriptions.get(activityEvent.subscription_id);
-      if (!callbacks) return;
-      if (activityEvent.state === 'open') callbacks.onOpen();
-      else if (activityEvent.state === 'reconnecting') callbacks.onReconnecting();
-      else if (typeof activityEvent.data === 'string' && typeof activityEvent.revision === 'string') {
-        callbacks.onSnapshot(activityEvent.data, activityEvent.revision);
+      const streamEvent = event.data.event;
+      if (streamEvent.channel === 'activity') {
+        const callbacks = activitySubscriptions.get(streamEvent.subscription_id);
+        if (!callbacks) return;
+        if (streamEvent.state === 'open') callbacks.onOpen();
+        else if (streamEvent.state === 'reconnecting') callbacks.onReconnecting();
+        else if (typeof streamEvent.data === 'string' && typeof streamEvent.revision === 'string') {
+          callbacks.onSnapshot(streamEvent.data, streamEvent.revision);
+        }
+      } else {
+        const callbacks = ownerSubscriptions.get(streamEvent.subscription_id);
+        if (!callbacks) return;
+        if (streamEvent.state === 'open') callbacks.onOpen();
+        else if (streamEvent.state === 'reconnecting') callbacks.onReconnecting();
+        else if (typeof streamEvent.revision === 'string') {
+          callbacks.onChanged(streamEvent.data, streamEvent.revision);
+        }
       }
       return;
     }
@@ -212,6 +243,40 @@ export function observeDesktopActivity(
         subscription_id: subscriptionId,
       }).catch(() => {
         // Closing a local UI subscription is best-effort; Desktop lifecycle also cancels it.
+      });
+    },
+  };
+}
+
+
+export function observeDesktopOwner(
+  runner: string,
+  callbacks: DesktopOwnerCallbacks,
+): { close(): void } {
+  const bridge = webView();
+  if (!bridge) throw new Error('Desktop owner streaming requires Developer Desktop.');
+  ensureListener();
+  const subscriptionId = crypto.randomUUID();
+  let closed = false;
+  ownerSubscriptions.set(subscriptionId, callbacks);
+  void request<{ subscribed: boolean }>('owner.subscribe', {
+    subscription_id: subscriptionId,
+    runner,
+  }).catch(cause => {
+    if (closed) return;
+    closed = true;
+    ownerSubscriptions.delete(subscriptionId);
+    callbacks.onError(cause instanceof Error ? cause : new Error('Desktop owner subscription failed.'));
+  });
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      ownerSubscriptions.delete(subscriptionId);
+      void request<{ unsubscribed: boolean }>('owner.unsubscribe', {
+        subscription_id: subscriptionId,
+      }).catch(() => {
+        // Desktop lifecycle also cancels local owner subscriptions.
       });
     },
   };

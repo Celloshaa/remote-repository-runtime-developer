@@ -83,20 +83,12 @@ export function LearningsPanel(props: { store: AppStore }): JSX.Element {
         title="Learnings"
         hint="Reusable operational knowledge from the existing Runner Learning authority. Global records cross repository boundaries; project records are visible only in their owning project."
         actions={
-          <div class="rr-item__actions">
-            <Button
-              disabled={state.busy || !state.selectedRunner}
-              onClick={event => createNew(event.currentTarget)}
-            >
-              New Learning
-            </Button>
-            <Button
-              disabled={state.busy || !state.selectedRunner}
-              onClick={() => void props.store.loadLearnings()}
-            >
-              Refresh
-            </Button>
-          </div>
+          <Button
+            disabled={state.busy || !state.selectedRunner}
+            onClick={event => createNew(event.currentTarget)}
+          >
+            New Learning
+          </Button>
         }
       >
         <div class="learning-scope-explainer">
@@ -188,8 +180,8 @@ export function LearningsPanel(props: { store: AppStore }): JSX.Element {
                 {state.busy
                   ? 'Loading learnings…'
                   : state.error
-                    ? 'Learning data is unavailable. Refresh to retry.'
-                    : 'Learning data has not been loaded.'}
+                    ? 'Learning data is temporarily unavailable. Developer will retry automatically.'
+                    : 'Learning data has not been loaded yet.'}
               </p>
             }
           >

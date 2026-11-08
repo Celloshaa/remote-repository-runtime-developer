@@ -93,6 +93,7 @@ public sealed class DesktopBridge : IDisposable
                         "tray",
                         "theme",
                         "activity_stream",
+                        "owner_stream",
                         "connection_profiles"
                     }
                 };
@@ -281,6 +282,18 @@ public sealed class DesktopBridge : IDisposable
                 if (payload is null || payload.Value.ValueKind != JsonValueKind.Object)
                     throw new InvalidOperationException("Activity unsubscribe payload is required.");
                 _activity.Unsubscribe(payload.Value);
+                return new { unsubscribed = true };
+
+            case "owner.subscribe":
+                if (payload is null || payload.Value.ValueKind != JsonValueKind.Object)
+                    throw new InvalidOperationException("Owner subscription payload is required.");
+                _activity.SubscribeOwner(payload.Value, ownerEvent => PostEvent(sender, ownerEvent));
+                return new { subscribed = true };
+
+            case "owner.unsubscribe":
+                if (payload is null || payload.Value.ValueKind != JsonValueKind.Object)
+                    throw new InvalidOperationException("Owner unsubscribe payload is required.");
+                _activity.UnsubscribeOwner(payload.Value);
                 return new { unsubscribed = true };
 
             case "notification.show":

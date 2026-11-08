@@ -5,12 +5,14 @@ import { Badge } from '../design/primitives/Badge';
 import { Button } from '../design/primitives/Button';
 import { Icon } from '../design/primitives/Icon';
 import { WorkspacePanel } from '../features/workspace/WorkspacePanel';
+import { RepositoryManagementPanel } from '../features/repository/RepositoryManagementPanel';
 import { CredentialCenterPanel } from '../features/machine/CredentialCenterPanel';
 import { UsagePanel } from '../features/machine/UsagePanel';
 import { DeploymentPanel } from '../features/machine/DeploymentPanel';
 import { ConnectionHealthPanel } from '../features/machine/ConnectionHealthPanel';
 import { CloudflareOnboardingPanel } from '../features/machine/CloudflareOnboardingPanel';
 import { NetworkProxyPanel } from '../features/machine/NetworkProxyPanel';
+import { WorkersAiPanel } from '../features/machine/WorkersAiPanel';
 import { DesktopHostPanel } from '../features/machine/DesktopHostPanel';
 import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
@@ -33,7 +35,7 @@ const REPOSITORY_TABS = [
   { id: 'plan', label: 'Plan' },
   { id: 'activity', label: 'Activity' },
   { id: 'executions', label: 'Runs' },
-  { id: 'repository-settings', label: 'Settings' },
+  { id: 'repository-settings', label: 'Environment' },
 ];
 
 function PageHeader(props: {
@@ -66,20 +68,21 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page">
       <PageHeader
         title="Repositories"
-        description={<>Choose a repository to inspect Activity, Plan, Runs and Settings. Opening it does not start execution.</>}
+        description={<>Choose a repository to inspect Activity, Plan, Runs and Environment. Opening it does not start execution.</>}
         actions={
-          <>
-            <Button variant="primary" data-add-workspace onClick={() => {
-              setAdding(true);
-              queueMicrotask(() => { workspaceSection?.scrollIntoView({ block: 'start' }); workspaceSection?.focus(); });
-            }}>Add repository</Button>
-            <Button disabled={state.busy} onClick={() => void props.store.refreshProjects()}>Refresh</Button>
-          </>
+          <Button variant="primary" data-add-workspace onClick={() => {
+            setAdding(true);
+            queueMicrotask(() => { workspaceSection?.scrollIntoView({ block: 'start' }); workspaceSection?.focus(); });
+          }}>Add repository</Button>
         }
       />
 
       <Show when={state.activeSessions.length > 0}>
-        <section class="rr-return-work" aria-label="Active work"><h2>Active work</h2>
+        <section class="rr-return-work" aria-label="Active work">
+          <div class="rr-settings-group__intro">
+            <h2>Active work</h2>
+            <p>Current unfinished work only. Developer shows at most one active context for each repository; older sessions remain in Activity history.</p>
+          </div>
           <For each={state.activeSessions}>{session => {
             const path = () => state.projects?.find(project => project.name === session.project)?.working_dirs[0];
             return <article class="rr-work-row"><Icon name="repositories" /><div><strong>{session.title || session.project}</strong><p>{session.project} · {session.execution_label}</p><Show when={session.next_action}><span>Next: {session.next_action}</span></Show></div>
@@ -167,22 +170,8 @@ function ConnectionView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page">
       <PageHeader
         title="Connection"
-        description={<>Choose the outbound network path first, then verify Cloudflare and public MCP reachability. Runtime execution remains a separate concern.</>}
-        actions={<Button onClick={() => void props.store.loadConnectionHealth()}>Refresh status</Button>}
+        description={<>Current public reachability and Cloudflare remote-access configuration for this Developer machine. Status updates automatically.</>}
       />
-      <Show
-        when={desktopAvailable()}
-        fallback={
-          <section class="rr-context-callout">
-            <div>
-              <strong>Proxy changes require Developer Desktop</strong>
-              <p>Network and proxy settings are intentionally local-only so a remote session cannot disconnect the machine it is managing.</p>
-            </div>
-          </section>
-        }
-      >
-        <NetworkProxyPanel store={props.store} />
-      </Show>
       <ConnectionHealthPanel store={props.store} detail />
       <Show when={desktopAvailable()}>
         <CloudflareOnboardingPanel store={props.store} />
@@ -191,30 +180,13 @@ function ConnectionView(props: { store: AppStore }): JSX.Element {
   );
 }
 
-function SettingsView(props: { store: AppStore }): JSX.Element {
+function EnvironmentView(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
-  const [direction, setDirection] = createSignal<UiDirection>(readUiDirection());
-  const [theme, setTheme] = createSignal<UiTheme>(readUiTheme());
   const [repositoryRootDraft, setRepositoryRootDraft] = createSignal(state.repositoryRoot ?? '');
   const [repositoryRootBusy, setRepositoryRootBusy] = createSignal(false);
   const [repositoryRootError, setRepositoryRootError] = createSignal<string | null>(null);
   const [repositoryRootNotice, setRepositoryRootNotice] = createSignal<string | null>(null);
   createEffect(() => setRepositoryRootDraft(state.repositoryRoot ?? ''));
-  createEffect(() => {
-    const section = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('setting');
-    if (!section) return;
-    queueMicrotask(() => document.querySelector<HTMLElement>(`[data-setting-section="${section}"]`)?.scrollIntoView({ block: 'start' }));
-  });
-
-  const chooseDirection = (next: UiDirection): void => {
-    setDirection(next);
-    setUiDirection(next);
-  };
-
-  const chooseTheme = (next: UiTheme): void => {
-    setTheme(next);
-    setUiTheme(next);
-  };
 
   const browseRepositoryRoot = async (): Promise<void> => {
     if (repositoryRootBusy()) return;
@@ -249,104 +221,119 @@ function SettingsView(props: { store: AppStore }): JSX.Element {
   return (
     <div class="rr-page rr-page--settings">
       <PageHeader
-        title="Settings"
-        description={<>Machine defaults and owner preferences. Repository-specific settings stay with that repository.</>}
+        title="Environment"
+        description={<>Choose where Developer runs repository work and where repositories are stored.</>}
       />
-
       <div class="rr-settings-list">
-        <section class="rr-settings-group" data-setting-section="runtime">
-            <div class="rr-settings-group__intro">
-              <h2 id="settings-runtime-title">Runtime</h2>
-              <p>Choose where new repository runtimes execute. Existing leases and jobs keep their captured environment.</p>
-            </div>
-            <ExecutionEnvironmentPanel store={props.store} />
+        <section class="rr-settings-group">
+          <div class="rr-settings-group__intro">
+            <h2>Execution environment</h2>
+            <p>Choose the machine execution target for new repository runtimes. Existing leases and jobs keep their captured environment.</p>
+          </div>
+          <ExecutionEnvironmentPanel store={props.store} />
         </section>
 
-        <section class="rr-settings-group" data-setting-section="repository-storage">
-            <div class="rr-settings-group__intro">
-              <h2 id="settings-repository-storage-title">Repository storage</h2>
-              <p>Choose the canonical host folder used for newly cloned repositories. Existing registrations are never moved automatically.</p>
+        <section class="rr-settings-group">
+          <div class="rr-settings-group__intro">
+            <h2>Repository storage</h2>
+            <p>Choose the canonical host folder used for newly cloned repositories. Existing registrations are never moved automatically.</p>
+          </div>
+          <div class="rr-settings-card rr-stack">
+            <label class="rr-field">
+              <span class="rr-field__label">Canonical host repository root</span>
+              <input
+                class="rr-input"
+                dir="ltr"
+                spellcheck={false}
+                value={repositoryRootDraft()}
+                placeholder={state.executionEnvironment?.platform === 'linux' ? '/home/user/DeveloperRepositories' : 'D:\\DeveloperRepositories'}
+                disabled={repositoryRootBusy()}
+                onInput={event => setRepositoryRootDraft(event.currentTarget.value)}
+              />
+            </label>
+            <div class="rr-item__actions">
+              <Show when={desktopAvailable()}>
+                <Button disabled={repositoryRootBusy()} onClick={() => void browseRepositoryRoot()}>Browse…</Button>
+              </Show>
+              <Button
+                variant="primary"
+                disabled={repositoryRootBusy() || !state.selectedRunner || repositoryRootDraft().trim() === '' || repositoryRootDraft().trim() === (state.repositoryRoot ?? '')}
+                onClick={() => void saveRepositoryRoot()}
+              >
+                Save root
+              </Button>
             </div>
-            <div class="rr-settings-card rr-stack">
-              <label class="rr-field">
-                <span class="rr-field__label">Canonical host repository root</span>
-                <input
-                  class="rr-input"
-                  dir="ltr"
-                  spellcheck={false}
-                  value={repositoryRootDraft()}
-                  placeholder={state.executionEnvironment?.platform === 'linux' ? '/home/user/DeveloperRepositories' : 'D:\\DeveloperRepositories'}
-                  disabled={repositoryRootBusy()}
-                  onInput={event => setRepositoryRootDraft(event.currentTarget.value)}
-                />
-              </label>
-              <div class="rr-item__actions">
-                <Show when={desktopAvailable()}>
-                  <Button disabled={repositoryRootBusy()} onClick={() => void browseRepositoryRoot()}>Browse…</Button>
-                </Show>
-                <Button
-                  variant="primary"
-                  disabled={repositoryRootBusy() || !state.selectedRunner || repositoryRootDraft().trim() === '' || repositoryRootDraft().trim() === (state.repositoryRoot ?? '')}
-                  onClick={() => void saveRepositoryRoot()}
-                >Save root</Button>
-              </div>
-              <p class="rr-item__detail">
-                Repositories stay on the selected host filesystem and are never mirrored automatically.
-                {state.executionEnvironment?.platform === 'windows'
-                  ? <> WSL execution translates the same Windows files to <code>/mnt/&lt;drive&gt;/...</code>; cross-filesystem I/O can be slower, but Developer never overrides the selected storage root.</>
-                  : <> Native execution uses the same host path directly.</>}
-              </p>
-              <Show when={repositoryRootNotice()}>{message => <p class="rr-item__detail" role="status">{message()}</p>}</Show>
-              <Show when={repositoryRootError()}>{message => <p class="rr-empty" role="alert">{message()}</p>}</Show>
-            </div>
+            <p class="rr-item__detail">
+              Repositories stay on the selected host filesystem and are never mirrored automatically.
+              {state.executionEnvironment?.platform === 'windows'
+                ? <> WSL execution translates the same Windows files to <code>/mnt/&lt;drive&gt;/...</code>; Developer never moves the selected storage root.</>
+                : <> Native execution uses the same host path directly.</>}
+            </p>
+            <Show when={repositoryRootNotice()}>{message => <p class="rr-item__detail" role="status">{message()}</p>}</Show>
+            <Show when={repositoryRootError()}>{message => <p class="rr-empty" role="alert">{message()}</p>}</Show>
+          </div>
         </section>
+      </div>
+    </div>
+  );
+}
 
-        <section class="rr-settings-group" data-setting-section="accounts-credentials">
-            <div class="rr-settings-group__intro">
-              <h2 id="settings-credentials-title">Accounts &amp; Credentials</h2>
-              <p>The single owner-managed home for GitHub, Cloudflare, Workers AI and integration token credentials.</p>
-            </div>
-            <CredentialCenterPanel store={props.store} />
+function AccessView(props: { store: AppStore }): JSX.Element {
+  return (
+    <div class="rr-page rr-page--settings">
+      <PageHeader
+        title="Tokens & proxy"
+        description={<>Set API tokens and the machine outbound proxy in one clear place.</>}
+      />
+      <div class="rr-settings-list">
+        <section class="rr-settings-group">
+          <CredentialCenterPanel store={props.store} />
         </section>
-
-        <section class="rr-settings-group" data-setting-section="connectivity">
-            <div class="rr-settings-group__intro">
-              <h2 id="settings-connectivity-title">Connectivity</h2>
-              <p>Persistent Machine network and Remote Access Profile configuration. Connection shows current operational status and recovery only.</p>
-            </div>
-            <Show when={desktopAvailable()} fallback={<p class="rr-local-only">Configure persistent connectivity from Developer Desktop on the Machine.</p>}>
-              <div class="rr-stack">
-                <NetworkProxyPanel store={props.store} />
-                <details class="rr-settings-expander">
-                  <summary>
-                    <span><strong>Remote access profile</strong><small>Cloudflare account, zone, Tunnel and public route</small></span>
-                    <Icon name="arrow" size={16} class="rr-settings-expander__chevron" />
-                  </summary>
-                  <div class="rr-settings-expander__body"><CloudflareOnboardingPanel store={props.store} /></div>
-                </details>
-              </div>
-            </Show>
+        <section class="rr-settings-group">
+          <Show
+            when={desktopAvailable()}
+            fallback={<p class="rr-local-only">Proxy changes are available only in Developer Desktop on this PC.</p>}
+          >
+            <NetworkProxyPanel store={props.store} />
+          </Show>
         </section>
+      </div>
+    </div>
+  );
+}
 
-        <section class="rr-settings-group" data-setting-section="appearance-language" aria-labelledby="settings-appearance-title">
-            <div class="rr-settings-group__intro">
-              <h2 id="settings-appearance-title">Appearance &amp; language</h2>
-              <p>Surface preferences for this owner interface.</p>
+function PreferencesView(): JSX.Element {
+  const [direction, setDirection] = createSignal<UiDirection>(readUiDirection());
+  const [theme, setTheme] = createSignal<UiTheme>(readUiTheme());
+
+  const chooseDirection = (next: UiDirection): void => {
+    setDirection(next);
+    setUiDirection(next);
+  };
+  const chooseTheme = (next: UiTheme): void => {
+    setTheme(next);
+    setUiTheme(next);
+  };
+
+  return (
+    <div class="rr-page rr-page--settings">
+      <PageHeader title="Preferences" description={<>General appearance and reading preferences for this owner interface.</>} />
+      <div class="rr-settings-list">
+        <section class="rr-settings-group">
+          <div class="rr-settings-card">
+            <div class="rr-settings-row">
+              <label for="ui-theme"><strong>Theme</strong><span>Follow Windows automatically, or keep Developer light or dark.</span></label>
+              <select id="ui-theme" class="rr-select rr-settings-control" value={theme()} onChange={event => chooseTheme(event.currentTarget.value as UiTheme)}>
+                <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+              </select>
             </div>
-            <div class="rr-settings-card">
-              <div class="rr-settings-row">
-                <label for="ui-theme"><strong>Theme</strong><span>Use the Windows/system appearance automatically, or keep this owner surface light or dark.</span></label>
-                <select id="ui-theme" class="rr-select rr-settings-control" value={theme()} onChange={event => chooseTheme(event.currentTarget.value as UiTheme)}>
-                  <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
-                </select>
-              </div>
-              <div class="rr-settings-row">
-                <label for="ui-direction"><strong>Reading direction</strong><span>Machine text such as paths and IDs stays left-to-right.</span></label>
-                <select id="ui-direction" class="rr-select rr-settings-control" value={direction()} onChange={event => chooseDirection(event.currentTarget.value as UiDirection)}>
-                  <option value="ltr">Left to right</option><option value="rtl">Right to left</option>
-                </select>
-              </div>
+            <div class="rr-settings-row">
+              <label for="ui-direction"><strong>Reading direction</strong><span>Machine text such as paths and IDs always remains left-to-right.</span></label>
+              <select id="ui-direction" class="rr-select rr-settings-control" value={direction()} onChange={event => chooseDirection(event.currentTarget.value as UiDirection)}>
+                <option value="ltr">Left to right</option><option value="rtl">Right to left</option>
+              </select>
             </div>
+          </div>
         </section>
       </div>
     </div>
@@ -377,7 +364,7 @@ function HelpView(props: { store: AppStore }): JSX.Element {
 
       <Show when={desktopAvailable()}>
         <section class="rr-help-section">
-          <DesktopHostPanel />
+          <DesktopHostPanel store={props.store} />
         </section>
       </Show>
 
@@ -425,7 +412,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
               <h1>Repository unavailable</h1>
               <p>This repository is no longer registered on the selected Developer machine.</p>
             </div>
-            <Button disabled={state.busy} onClick={() => void props.store.refreshProjects()}>Refresh registrations</Button>
+            <Button onClick={() => props.store.navigate('repositories', null)}>Back to repositories</Button>
           </section>
         }
       >
@@ -452,7 +439,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                       <div>
                         <span class="rr-home-row__label">Work session</span>
                         <strong>{currentLease() ? 'Ready for repository-scoped execution' : 'Inspection only · no session started'}</strong>
-                        <p>{currentLease() ? 'This tab has an execution session for this repository.' : 'Overview, Activity, Plan, Runs, and Settings remain available without starting execution.'}</p>
+                        <p>{currentLease() ? 'This tab has an execution session for this repository.' : 'Overview, Activity, Plan, Runs, and Environment remain available without starting execution.'}</p>
                       </div>
                       <div class="rr-repository-summary__actions">
                         <Button onClick={() => props.store.navigate('plan')}>Open plan</Button>
@@ -470,11 +457,11 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                 <Match when={state.view === 'repository-settings'}>
                   <div class="rr-repository-settings">
                     <div class="rr-settings-group__intro">
-                      <h2>Repository settings</h2>
+                      <h2>Repository environment</h2>
                       <p>Overrides apply to newly opened runtimes for this repository.</p>
                     </div>
                     <ExecutionEnvironmentPanel store={props.store} project={currentProject().name} />
-                    <WorkspacePanel store={props.store} mode="storage" />
+                    <RepositoryManagementPanel store={props.store} project={currentProject().name} />
                   </div>
                 </Match>
               </Switch>
@@ -590,12 +577,17 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
           </Match>
           <Match when={state.view === 'learnings'}>
             <div class="rr-page">
-              <PageHeader title="Knowledge" description={<>Browse and maintain verified reusable Knowledge items. Semantic retrieval is optional secondary configuration.</>} />
-              <LearningsPanel store={props.store} />
+              <PageHeader title="Knowledge" description={<>Browse verified reusable Knowledge and configure optional semantic retrieval.</>} />
+              <div class="rr-stack">
+                <LearningsPanel store={props.store} />
+                <WorkersAiPanel store={props.store} />
+              </div>
             </div>
           </Match>
           <Match when={state.view === 'connection'}><ConnectionView store={props.store} /></Match>
-          <Match when={state.view === 'settings'}><SettingsView store={props.store} /></Match>
+          <Match when={state.view === 'environment'}><EnvironmentView store={props.store} /></Match>
+          <Match when={state.view === 'access'}><AccessView store={props.store} /></Match>
+          <Match when={state.view === 'preferences'}><PreferencesView /></Match>
           <Match when={state.view === 'usage'}>
             <div class="rr-page rr-page--usage">
               <PageHeader title="Usage & limits" description={<>Read-only usage observations and provider limits for the selected Machine. Configuration stays in its owning surface.</>} />

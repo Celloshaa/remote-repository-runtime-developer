@@ -152,3 +152,74 @@ export function pullRegisteredRepository(runner: string, project: string): Promi
   const input: ManageProjectsInputPullRepository = { action: 'pull_repository', project };
   return postRepositoryAction(runner, input, 'Repository pull failed.');
 }
+
+
+export interface RepositoryBranchSummary {
+  name: string;
+  upstream: string | null;
+  current: boolean;
+}
+
+export interface RepositoryStatusSummary {
+  project: string;
+  repository: string;
+  branch: string | null;
+  upstream: string | null;
+  origin: string | null;
+  dirty: boolean;
+  changes: string[];
+  ahead: number | null;
+  behind: number | null;
+  busy: boolean;
+  branches: RepositoryBranchSummary[];
+}
+
+export interface RepositoryArtifactResult {
+  kind: 'repository_archive' | 'repository_backup';
+  format: 'zip' | 'git-bundle';
+  path: string;
+  scope: string;
+}
+
+export function repositoryStatus(runner: string, project: string): Promise<RepositoryStatusSummary> {
+  return postRepositoryAction(runner, { action: 'repository_status', project }, 'Repository status unavailable.');
+}
+
+export function switchRepositoryBranch(
+  runner: string,
+  project: string,
+  branch: string,
+): Promise<RepositoryStatusSummary> {
+  return postRepositoryAction(
+    runner,
+    { action: 'switch_branch', project, branch },
+    'Branch switch failed.',
+  );
+}
+
+export function createRepositoryZip(runner: string, project: string): Promise<RepositoryArtifactResult> {
+  return postRepositoryAction(
+    runner,
+    { action: 'create_zip', project },
+    'Repository ZIP creation failed.',
+  );
+}
+
+export function createRepositoryBackup(runner: string, project: string): Promise<RepositoryArtifactResult> {
+  return postRepositoryAction(
+    runner,
+    { action: 'create_backup', project },
+    'Repository backup failed.',
+  );
+}
+
+export function pushRegisteredRepository(
+  runner: string,
+  project: string,
+): Promise<ManageProjectsOutputRepositoryOperation> {
+  return postRepositoryAction(
+    runner,
+    { action: 'push_repository', project },
+    'Repository push failed.',
+  );
+}

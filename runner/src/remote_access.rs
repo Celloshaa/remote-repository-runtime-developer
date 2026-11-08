@@ -769,6 +769,28 @@ pub(crate) fn import_profiles(source: &Path, target: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
+pub(crate) async fn replace_main_api_credential(config: &Path, value: &str) -> Result<()> {
+    if !remote_configured(config) {
+        return Ok(());
+    }
+    let install = active_install(config).context("Remote identity unavailable")?;
+    let index = read_profile_index(config)?;
+    if let Some(profile) = index
+        .profiles
+        .iter()
+        .find(|profile| profile.activation_ready && same_remote(&install, &profile.install))
+    {
+        return replace_owner_credential(
+            config,
+            &format!("remote.profile.{}.api", profile.id),
+            value,
+        )
+        .await;
+    }
+    replace_owner_credential(config, "remote.active.api", value).await
+}
+
+#[cfg(windows)]
 pub(crate) async fn replace_owner_credential(config: &Path, id: &str, value: &str) -> Result<()> {
     let (profile_id, kind) = if let Some(profile) = id.strip_prefix("remote.profile.") {
         let (id, kind) = profile
@@ -915,7 +937,7 @@ mod credential_migration_tests {
         );
         let loaded = crate::retrieval::load(&target).unwrap();
         assert_eq!(loaded.primary.api_token, "synthetic-primary");
-        assert_eq!(loaded.backup.unwrap().api_token, "synthetic-backup");
+        assert_eq!(loaded.backups[0].api_token, "synthetic-backup");
         let stored = fs::read_to_string(target.join("workers-ai.json")).unwrap();
         assert!(!stored.contains("synthetic-"));
         assert!(

@@ -17,7 +17,7 @@ export function DeploymentPanel(props: { store: AppStore }): JSX.Element {
       hint={HINT}
       actions={
         <Button disabled={state.busy} onClick={() => void props.store.getLogs()}>
-          Refresh activity
+          Query latest telemetry
         </Button>
       }
     >

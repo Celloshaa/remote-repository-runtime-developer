@@ -7,7 +7,7 @@ import { Notifications } from '../components/Notifications';
 import { ManagePage } from '../pages/ManagePage';
 import { resolveManageSurface } from './manageSurface';
 import { desktopAvailable } from './desktop';
-import { observeConnectionHealth } from '../api/connection';
+import { observeOwnerState, type OwnerObserver } from '../api/live';
 import { OperationalStatus } from '../components/OperationalStatus';
 
 export function App(): JSX.Element {
@@ -24,7 +24,7 @@ export function App(): JSX.Element {
   const [navigationOpen, setNavigationOpen] = createSignal(false);
   const [narrowNavigation, setNarrowNavigation] = createSignal(false);
   let drawerWasOpen = false;
-  let stopHealthObservation: (() => void) | undefined;
+  let ownerObserver: OwnerObserver | undefined;
   let navigationMedia: MediaQueryList | undefined;
 
   const updateNavigationMode = (event: MediaQueryListEvent | MediaQueryList): void => {
@@ -67,9 +67,21 @@ export function App(): JSX.Element {
     });
   });
 
+  createEffect(() => {
+    const runner = store.state.selectedRunner;
+    ownerObserver?.close();
+    ownerObserver = undefined;
+    if (!runner) return;
+    ownerObserver = observeOwnerState(runner, {
+      onOpen: () => undefined,
+      onChanged: change => store.refreshLiveState(change.domains),
+      onReconnecting: () => undefined,
+      onError: () => undefined,
+    });
+  });
+
   onMount(() => {
     void store.loadRunners();
-    stopHealthObservation = observeConnectionHealth(() => void store.loadConnectionHealth(true));
     window.addEventListener('popstate', store.restoreNavigation);
     window.addEventListener('hashchange', store.restoreNavigation);
     window.addEventListener('keydown', handleEscape);
@@ -83,7 +95,7 @@ export function App(): JSX.Element {
     window.removeEventListener('hashchange', store.restoreNavigation);
     window.removeEventListener('keydown', handleEscape);
     navigationMedia?.removeEventListener('change', updateNavigationMode);
-    stopHealthObservation?.();
+    ownerObserver?.close();
     store.stopPlanObservation();
     store.stopActivityObservation();
   });

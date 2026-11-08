@@ -8,9 +8,12 @@
 //! or execute Linux copies of Developer-managed component runtimes.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -536,6 +539,8 @@ fn ensure_native_lsp_config(
 }
 
 const BROWSER_STARTUP_LOCK: &str = "browser-startup.lock";
+const BROWSER_DEVTOOLS_ACTIVE_PORT: &str = "DevToolsActivePort";
+const BROWSER_DEVTOOLS_START_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn chrome_stable_path() -> Result<PathBuf> {
     let mut candidates = Vec::new();
@@ -574,32 +579,79 @@ fn browser_startup_lock(profile: &Path) -> Result<crate::platform::ExclusiveFile
     crate::platform::ExclusiveFileLock::new(file, "cannot lock Developer Browser startup")
 }
 
-fn launch_browser(profile: &Path) -> Result<()> {
-    std::fs::create_dir_all(profile).with_context(|| {
+fn browser_chrome_arguments(profile: &Path) -> Vec<String> {
+    vec![
+        format!("--user-data-dir={}", profile.display()),
+        "--remote-debugging-port=0".into(),
+        "--remote-debugging-address=127.0.0.1".into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+    ]
+}
+
+fn browser_devtools_url(profile: &Path) -> Option<String> {
+    let port = fs::read_to_string(profile.join(BROWSER_DEVTOOLS_ACTIVE_PORT))
+        .ok()?
+        .lines()
+        .next()?
+        .trim()
+        .parse::<u16>()
+        .ok()?;
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&address, Duration::from_millis(250)).ok()?;
+    Some(format!("http://127.0.0.1:{port}"))
+}
+
+fn launch_browser(profile: &Path) -> Result<String> {
+    fs::create_dir_all(profile).with_context(|| {
         format!(
             "cannot create Developer Browser profile {}",
             profile.display()
         )
     })?;
     let _lock = browser_startup_lock(profile)?;
+
+    if let Some(url) = browser_devtools_url(profile) {
+        return Ok(url);
+    }
+
+    let active_port = profile.join(BROWSER_DEVTOOLS_ACTIVE_PORT);
+    if active_port.exists() {
+        fs::remove_file(&active_port).with_context(|| {
+            format!(
+                "cannot remove stale Developer Browser DevTools endpoint {}",
+                active_port.display()
+            )
+        })?;
+    }
+
     let chrome = chrome_stable_path()?;
     StdCommand::new(&chrome)
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
+        .args(browser_chrome_arguments(profile))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("cannot start Google Chrome Stable {}", chrome.display()))?;
-    Ok(())
+
+    let deadline = Instant::now() + BROWSER_DEVTOOLS_START_TIMEOUT;
+    loop {
+        if let Some(url) = browser_devtools_url(profile) {
+            return Ok(url);
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "Google Chrome Stable did not expose the Developer Browser loopback DevTools endpoint"
+            );
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
-fn browser_mcp_arguments(entry: &Path, profile: &Path, configured: &[String]) -> Vec<String> {
+fn browser_mcp_arguments(entry: &Path, browser_url: &str, configured: &[String]) -> Vec<String> {
     let mut resolved = vec![
         entry.to_string_lossy().into_owned(),
-        "--autoConnect".into(),
-        format!("--userDataDir={}", profile.display()),
+        format!("--browser-url={browser_url}"),
         "--no-usage-statistics".into(),
     ];
     resolved.extend_from_slice(configured);
@@ -638,10 +690,10 @@ pub(crate) fn native_stdio(
         let profile = crate::resource_resolver::Resolver::new(config_dir)
             .browser_profile()?
             .path;
-        launch_browser(&profile)?;
+        let browser_url = launch_browser(&profile)?;
         return Ok((
             node.to_string_lossy().into_owned(),
-            browser_mcp_arguments(&entry, &profile, args),
+            browser_mcp_arguments(&entry, &browser_url, args),
         ));
     }
     let mut resolved = vec![entry.to_string_lossy().into_owned()];
@@ -799,31 +851,45 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn browser_mcp_auto_connects_to_normal_persistent_chrome_profile() {
+    fn browser_uses_persistent_profile_with_loopback_devtools_endpoint() {
         let profile = Path::new(r"C:\Developer\browser\chrome-profile");
+        let chrome_args = browser_chrome_arguments(profile);
+        assert!(
+            chrome_args
+                .iter()
+                .any(|arg| arg == &format!("--user-data-dir={}", profile.display()))
+        );
+        assert!(
+            chrome_args
+                .iter()
+                .any(|arg| arg == "--remote-debugging-port=0")
+        );
+        assert!(
+            chrome_args
+                .iter()
+                .any(|arg| arg == "--remote-debugging-address=127.0.0.1")
+        );
+        for forbidden in ["--enable-automation", "--disable-sync"] {
+            assert!(
+                chrome_args.iter().all(|arg| !arg.starts_with(forbidden)),
+                "Developer Browser must keep normal Google Chrome sign-in behavior: {forbidden}"
+            );
+        }
+
         let args = browser_mcp_arguments(
             Path::new(r"C:\component\chrome-devtools-mcp.js"),
-            profile,
+            "http://127.0.0.1:54321",
             &[],
         );
-        assert!(args.iter().any(|arg| arg == "--autoConnect"));
         assert!(
             args.iter()
-                .any(|arg| { arg == &format!("--userDataDir={}", profile.display()) })
+                .any(|arg| arg == "--browser-url=http://127.0.0.1:54321")
         );
         assert!(args.iter().any(|arg| arg == "--no-usage-statistics"));
-        for forbidden in [
-            "--browser-url",
-            "--browserUrl",
-            "--executablePath",
-            "--enable-automation",
-            "--disable-sync",
-            "--remote-debugging-port",
-            "--remote-debugging-address",
-        ] {
+        for forbidden in ["--autoConnect", "--userDataDir", "--executablePath"] {
             assert!(
                 args.iter().all(|arg| !arg.starts_with(forbidden)),
-                "Developer Browser must attach to normal Chrome without debug-launch flags: {forbidden}"
+                "chrome-devtools-mcp must attach to Developer's explicit loopback endpoint: {forbidden}"
             );
         }
     }

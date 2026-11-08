@@ -104,12 +104,7 @@ export function ExecutionsPanel(props: { store: AppStore }): JSX.Element {
     <>
       <Panel
         title="Executions"
-        hint="Read-only durable Runs from host_job and authoritative host.log. Opening or refreshing this view creates no work session, execution lease, or new job."
-        actions={
-          <Button disabled={state.busy || !state.workspacePath} onClick={() => void props.store.loadExecutions()}>
-            Refresh
-          </Button>
-        }
+        hint="Read-only durable Runs from host_job and authoritative host.log. This list updates automatically and creates no work session, execution lease, or new job."
       >
         <Show
           when={state.workspacePath}

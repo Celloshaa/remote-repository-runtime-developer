@@ -75,7 +75,7 @@ export async function usageSnapshot(runner: string): Promise<UsageSnapshot> {
   try {
     body = await response.json() as UsageSnapshot | { error?: string };
   } catch {
-    throw new Error('Usage snapshot unavailable. Refresh and try again.');
+    throw new Error('Usage snapshot unavailable. Query provider usage again.');
   }
   if (!response.ok || !('credentials' in body)) {
     throw new Error('error' in body && body.error ? body.error : 'Usage snapshot unavailable');

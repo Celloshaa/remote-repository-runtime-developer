@@ -1,4 +1,4 @@
-import { Show, createSignal, onCleanup, onMount } from 'solid-js';
+import { Show, createSignal, onCleanup } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import {
@@ -19,12 +19,7 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
   const [exporting, setExporting] = createSignal(false);
   const [exportError, setExportError] = createSignal<string | null>(null);
-  const reconnect = () => {
-    if (state.view === 'activity') void props.store.loadActivity(undefined, true);
-  };
-  onMount(() => window.addEventListener('online', reconnect));
   onCleanup(() => {
-    window.removeEventListener('online', reconnect);
     props.store.stopActivityObservation();
   });
 
@@ -104,15 +99,14 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
       project={props.store.workspaceProject()?.name ?? ''}
       repository={state.workspacePath ?? ''}
       sessions={state.activity?.sessions ?? []}
-      ownerControls={<>
+      ownerControls={
         <Button
           aria-pressed={state.activity?.enabled ?? true}
           onClick={() => void props.store.setActivityEnabled(!(state.activity?.enabled ?? true))}
         >
           {(state.activity?.enabled ?? true) ? 'Turn Model Activity off' : 'Turn Model Activity on'}
         </Button>
-        <Button onClick={reconnect}>Refresh</Button>
-      </>}
+      }
       session={state.activity?.selected ?? null}
       spans={state.activity?.spans ?? []}
       checkpoints={state.activity?.checkpoints ?? []}

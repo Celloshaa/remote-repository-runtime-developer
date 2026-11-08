@@ -1,5 +1,6 @@
-import { Show, createSignal, onMount } from 'solid-js';
+import { Show, createEffect, createSignal } from 'solid-js';
 import type { JSX } from 'solid-js';
+import type { AppStore } from '../../app/store';
 import {
   readDesktopAgentStatus,
   restartDesktopAgent,
@@ -50,7 +51,7 @@ function statusOf(value: unknown): AgentStatus {
   };
 }
 
-export function DesktopHostPanel(): JSX.Element {
+export function DesktopHostPanel(props: { store: AppStore }): JSX.Element {
   const [status, setStatus] = createSignal<AgentStatus | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -99,17 +100,15 @@ export function DesktopHostPanel(): JSX.Element {
     }
   };
 
-  onMount(() => void refresh());
+  createEffect(() => {
+    void props.store.state.liveRevision;
+    void refresh();
+  });
 
   return (
     <Panel
       title="Desktop host"
-      hint="Visible Developer Desktop owns the local Agent lifecycle. Minimize stays on the taskbar; Close is a real quit."
-      actions={
-        <Button disabled={busy()} onClick={() => void refresh()}>
-          {busy() ? 'Checking…' : 'Refresh'}
-        </Button>
-      }
+      hint="Visible Developer Desktop owns the local Agent lifecycle. Status updates automatically. Minimize stays on the taskbar; Close is a real quit."
     >
       <Show
         when={status()}

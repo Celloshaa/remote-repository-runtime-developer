@@ -296,7 +296,7 @@ pub async fn snapshot(config_dir: &Path) -> UsageSnapshot {
         .await,
     );
 
-    if let Some(account) = settings.backup.as_ref() {
+    for (index, account) in settings.backups.iter().enumerate() {
         credentials.push(
             credential(
                 CredentialProbeContext {
@@ -305,7 +305,7 @@ pub async fn snapshot(config_dir: &Path) -> UsageSnapshot {
                     monitoring_started_unix_ms: observed.monitoring_started_unix_ms,
                 },
                 vec!["workers_ai_backup"],
-                "Workers AI backup".into(),
+                format!("Workers AI backup {}", index + 1),
                 &account.account_id,
                 &account.api_token,
                 crate::observability::QuotaProbe::WorkersAiModels,

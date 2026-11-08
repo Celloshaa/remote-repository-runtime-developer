@@ -120,16 +120,14 @@ export function ConnectionHealthPanel(props: {
       hint="Remote health is a live read-only projection. Cloudflare and the Runner retain retry and transport authority."
       actions={
         <>
-          <Button
-            disabled={state.connectionHealthConnection === 'loading'}
-            onClick={() => void props.store.loadConnectionHealth()}
-          >
-            {state.connectionHealthConnection === 'loading'
-              ? 'Checking…'
-              : health()?.actions.includes('retry')
-                ? 'Retry check'
-                : 'Refresh'}
-          </Button>
+          <Show when={health()?.actions.includes('retry') || (!health() && remoteConfigured())}>
+            <Button
+              disabled={state.connectionHealthConnection === 'loading'}
+              onClick={() => void props.store.loadConnectionHealth()}
+            >
+              {state.connectionHealthConnection === 'loading' ? 'Checking…' : 'Retry check'}
+            </Button>
+          </Show>
           <Show when={desktopAvailable() && health()?.actions.includes('reconnect_tunnel')}>
             <Button disabled={reconnecting()} onClick={() => void reconnectTunnel()}>
               {reconnecting() ? 'Reconnecting…' : 'Reconnect Tunnel'}
@@ -167,8 +165,8 @@ export function ConnectionHealthPanel(props: {
                     : 'The required public model connection is not configured.'}
                 </span>
                 <span class="rr-item__detail">
-                  <Show when={checkedAt()} fallback={<>Waiting for first live check.</>}>
-                    {(value) => <>Last checked {value()} · refreshes every 30 seconds while visible</>}
+                  <Show when={checkedAt()} fallback={<>Waiting for first live update.</>}>
+                    {(value) => <>Last checked {value()} · updates automatically</>}
                   </Show>
                 </span>
               </div>
@@ -177,7 +175,7 @@ export function ConnectionHealthPanel(props: {
             <Show when={state.connectionHealthError}>
               {(message) => (
                 <p class="rr-empty" role="alert">
-                  Latest refresh failed: {message()}. Showing the last known snapshot.
+                  Latest automatic check failed: {message()}. Showing the last known snapshot.
                 </p>
               )}
             </Show>
@@ -280,7 +278,7 @@ export function ConnectionHealthPanel(props: {
                           : 'Configure Cloudflare remote access when this machine should be reachable remotely.'}
                     </p>
                   </div>
-                  <Button onClick={() => props.store.navigate('settings', null)}>Open settings</Button>
+                  <Button onClick={() => props.store.navigate('environment', null)}>Open environment</Button>
                 </div>
               </Show>
             </Show>

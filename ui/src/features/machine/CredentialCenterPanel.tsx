@@ -1,101 +1,219 @@
-import { For, Show, createEffect, createSignal, createUniqueId, onMount, onCleanup, untrack } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, untrack } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import { ownerCredentials, type OwnerCredential, type CredentialMutation } from '../../api/credentials';
 import { Panel } from '../../design/composites/Panel';
+import { Badge } from '../../design/primitives/Badge';
 import { Button } from '../../design/primitives/Button';
-import { TextInput } from '../../design/primitives/TextInput';
-import { WorkersAiPanel } from './WorkersAiPanel';
 
-function TokenField(props:{label:string;value:string;onValue:(value:string)=>void;disabled:boolean}):JSX.Element {
-  const id=createUniqueId();
-  const size=(element:HTMLTextAreaElement):void=>{element.style.height='auto';element.style.height=`${element.scrollHeight}px`;};
-  let field:HTMLTextAreaElement|undefined;
-  onMount(()=>{
-    if(!field)return;
-    const element=field;let width=-1;
-    const observer=new ResizeObserver(entries=>{
-      const next=entries[0]?.contentRect.width;
-      if(next===undefined||next===width)return;
-      width=next;size(element);
-    });
-    observer.observe(element);size(element);
-    onCleanup(()=>observer.disconnect());
-  });
-  return <div class="rr-field"><label class="rr-field__label" for={id}>{props.label}</label>
-    <textarea id={id} class="rr-input" dir="ltr" wrap="soft" rows={2} autocomplete="off" spellcheck={false}
-      style={{resize:'vertical','white-space':'pre-wrap','overflow-wrap':'anywhere'}}
-      ref={element=>{field=element;}} value={props.value} disabled={props.disabled}
-      onInput={event=>{props.onValue(event.currentTarget.value);size(event.currentTarget);}}/>
-  </div>;
+const CLOUDFLARE_MAIN = 'cloudflare.owner';
+const GITHUB_OWNER = 'github.owner';
+const BACKUP = 'workers_ai.backup';
+const BACKUP_PREFIX = 'workers_ai.backup.';
+
+function backupIndex(id: string): number {
+  if (id === BACKUP) return 0;
+  const suffix = Number.parseInt(id.slice(BACKUP_PREFIX.length), 10);
+  return Number.isFinite(suffix) && suffix > 1 ? suffix - 1 : Number.MAX_SAFE_INTEGER;
 }
 
-/** The single authenticated owner token editor, shared by Desktop and Online. */
-export function CredentialCenterPanel(props:{store:AppStore}):JSX.Element {
-  const [entries,setEntries]=createSignal<OwnerCredential[]>([]);
-  const [busy,setBusy]=createSignal(false);
-  const [error,setError]=createSignal('');
-  const [notice,setNotice]=createSignal('');
-  const [label,setLabel]=createSignal('');
-  const [provider,setProvider]=createSignal('cloudflare');
-  const [value,setValue]=createSignal('');
-  const [newId,setNewId]=createSignal(`owner.${crypto.randomUUID()}`);
-  const [legacyDirectory,setLegacyDirectory]=createSignal('');
-  let generation=0;
-  const request=async(mutation?:CredentialMutation):Promise<void>=>{
-    const runner=props.store.state.selectedRunner;if(!runner||busy())return;
-    const current=++generation;setBusy(true);setError('');setNotice('');
+function TokenEditor(props: {
+  entry: OwnerCredential;
+  purpose: string;
+  busy: boolean;
+  saveLabel?: string;
+  removable?: boolean;
+  onSave(value: string): void;
+  onRemove?(): void;
+}): JSX.Element {
+  const [draft, setDraft] = createSignal(props.entry.value);
+  const [revealed, setRevealed] = createSignal(false);
+  createEffect(() => setDraft(props.entry.value));
+
+  return (
+    <section class="rr-settings-card rr-token-card">
+      <div class="rr-token-card__heading">
+        <div>
+          <div class="rr-item__actions">
+            <strong>{props.entry.label}</strong>
+            <Badge tone={props.entry.value ? 'ok' : 'neutral'}>{props.entry.value ? 'Configured' : 'Not set'}</Badge>
+          </div>
+          <p>{props.purpose}</p>
+        </div>
+      </div>
+      <div class="rr-token-card__editor">
+        <label class="rr-field">
+          <span class="rr-field__label">API token</span>
+          <input
+            class="rr-input rr-machine"
+            dir="ltr"
+            type={revealed() ? 'text' : 'password'}
+            autocomplete="off"
+            spellcheck={false}
+            value={draft()}
+            disabled={props.busy}
+            onInput={event => setDraft(event.currentTarget.value)}
+          />
+        </label>
+        <div class="rr-item__actions">
+          <Button disabled={props.busy || !draft().trim()} onClick={() => setRevealed(value => !value)}>
+            {revealed() ? 'Hide' : 'Show'}
+          </Button>
+          <Show when={props.removable && props.onRemove}>
+            <Button disabled={props.busy} onClick={() => props.onRemove?.()}>Remove</Button>
+          </Show>
+          <Button
+            variant="primary"
+            disabled={props.busy || !draft().trim() || draft().trim() === props.entry.value}
+            onClick={() => props.onSave(draft().trim())}
+          >
+            {props.saveLabel ?? 'Save token'}
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** One owner-facing credential authority. Token values are edited nowhere else. */
+export function CredentialCenterPanel(props: { store: AppStore }): JSX.Element {
+  const [entries, setEntries] = createSignal<OwnerCredential[]>([]);
+  const [persistedIds, setPersistedIds] = createSignal<Set<string>>(new Set<string>());
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const [notice, setNotice] = createSignal('');
+  let generation = 0;
+
+  const visible = createMemo(() => entries().filter(entry =>
+    entry.id === CLOUDFLARE_MAIN
+    || entry.id === GITHUB_OWNER
+    || entry.id === BACKUP
+    || entry.id.startsWith(BACKUP_PREFIX)));
+
+  const backups = createMemo(() => visible()
+    .filter(entry => entry.id === BACKUP || entry.id.startsWith(BACKUP_PREFIX))
+    .sort((left, right) => backupIndex(left.id) - backupIndex(right.id)));
+
+  const request = async (mutation?: CredentialMutation): Promise<void> => {
+    const runner = props.store.state.selectedRunner;
+    if (!runner || busy()) return;
+    const current = ++generation;
+    setBusy(true); setError(''); setNotice('');
     try {
-      const result=await ownerCredentials(runner,mutation);
-      if(current!==generation)return;
-      setEntries(result.entries);
-      if(mutation){props.store.credentialsChanged();setNotice(mutation.action==='import_legacy'?'Legacy credentials imported; source retained.':'Credential saved.');await Promise.all([props.store.listProjects(),props.store.loadOnboarding()]);if(mutation.action==='save'&&mutation.id.startsWith('remote.'))await props.store.loadConnectionHealth(true);}
-    } catch(cause){if(current===generation)setError(cause instanceof Error?cause.message:'Credential operation failed.');}
-    finally{if(current===generation)setBusy(false);}
+      const result = await ownerCredentials(runner, mutation);
+      if (current !== generation) return;
+      setPersistedIds(new Set(result.entries.filter(entry => entry.value).map(entry => entry.id)));
+      setEntries(result.entries.filter(entry =>
+        entry.id === CLOUDFLARE_MAIN
+        || entry.id === GITHUB_OWNER
+        || entry.id === BACKUP
+        || entry.id.startsWith(BACKUP_PREFIX)));
+      if (mutation) {
+        props.store.credentialsChanged();
+        setNotice(mutation.action === 'remove' ? 'Backup token removed.' : 'Token saved.');
+        await Promise.all([
+          props.store.listProjects(),
+          props.store.loadOnboarding(),
+          props.store.loadConnectionHealth(true),
+        ]);
+      }
+    } catch (cause) {
+      if (current === generation) setError(cause instanceof Error ? cause.message : 'Token operation failed.');
+    } finally {
+      if (current === generation) setBusy(false);
+    }
   };
-  createEffect(()=>{
-    const runner=props.store.state.selectedRunner;++generation;setEntries([]);setError('');setNotice('');setBusy(false);
-    if(runner)untrack(()=>void request());
+
+  createEffect(() => {
+    const runner = props.store.state.selectedRunner;
+    ++generation;
+    setEntries([]); setPersistedIds(new Set<string>()); setError(''); setNotice(''); setBusy(false);
+    if (runner) untrack(() => void request());
   });
-  const save=(entry:OwnerCredential)=>request({action:'save',...entry});
-  const copy=async(entry:OwnerCredential):Promise<void>=>{
-    try{await navigator.clipboard.writeText(entry.value);setNotice(`${entry.label} copied.`);}catch{setError('Clipboard unavailable. Select and copy the visible value.');}
+
+  const save = (entry: OwnerCredential, value: string): void => {
+    void request({ action: 'save', ...entry, value });
   };
-  const add=async():Promise<void>=>{
-    if(!label().trim()||!value().trim())return;
-    await save({id:newId(),provider:provider(),label:label().trim(),value:value()});
-    if(!error()){setLabel('');setValue('');setNewId(`owner.${crypto.randomUUID()}`);}
+
+  const addBackup = (): void => {
+    const current = backups();
+    const nextIndex = current.length;
+    const id = nextIndex === 0 ? BACKUP : BACKUP_PREFIX + (nextIndex + 1);
+    if (entries().some(entry => entry.id === id)) return;
+    setEntries(items => [...items, {
+      id,
+      provider: 'cloudflare',
+      label: 'Workers AI backup token ' + (nextIndex + 1),
+      value: '',
+    }]);
   };
-  return <div class="rr-stack">
-    <Panel title="Owner credentials" hint="Stored tokens are visible in full to you here. Values stay in the protected Runner credential store and are never sent to model tools or Activity."
-      actions={<Button disabled={busy()} onClick={()=>void request()}>Refresh credentials</Button>}>
-      <div class="rr-stack">
-        <For each={entries()}>{entry=>{
-          const [draft,setDraft]=createSignal(entry.value);
-          const current=()=>({...entry,value:draft()});
-          return <section class="rr-settings-card rr-stack">
-            <TokenField label={entry.label} value={draft()} onValue={setDraft} disabled={busy()}/>
-            <div class="rr-item__actions">
-              <Button disabled={busy()||!draft()} onClick={()=>void copy(current())}>Copy</Button>
-              <Button disabled={busy()||!draft().trim()} onClick={()=>void save(current())}>{entry.id==='github.owner'?'Validate & save':'Save token'}</Button>
-            </div>
-          </section>;
-        }}</For>
-        <details class="rr-disclosure"><summary>Add an integration token</summary><div class="rr-stack rr-disclosure__body">
-          <TextInput label="Integration" value={provider()} onValue={setProvider} disabled={busy()} placeholder="cloudflare"/>
-          <TextInput label="Token name" value={label()} onValue={setLabel} disabled={busy()}/>
-          <TokenField label="New integration token" value={value()} onValue={setValue} disabled={busy()}/>
-          <Button disabled={busy()||!label().trim()||!provider().trim()||!value().trim()} onClick={()=>void add()}>Save integration token</Button>
-        </div></details>
-        <details class="rr-disclosure"><summary>Import legacy credentials</summary><div class="rr-stack rr-disclosure__body">
-          <p>Import from an existing Developer instance. The source is retained; conflicting target values require explicit resolution.</p>
-          <TextInput label="Legacy instance directory" value={legacyDirectory()} onValue={setLegacyDirectory} disabled={busy()} direction="ltr"/>
-          <Button disabled={busy()||!legacyDirectory().trim()} onClick={()=>void request({action:'import_legacy',directory:legacyDirectory().trim()})}>Import credentials</Button>
-        </div></details>
-        <Show when={notice()}>{message=><p role="status">{message()}</p>}</Show>
-        <Show when={error()}>{message=><p role="alert">{message()}</p>}</Show>
+
+  const removeLastBackup = (entry: OwnerCredential): void => {
+    if (backupIndex(entry.id) !== backups().length - 1) return;
+    if (persistedIds().has(entry.id)) {
+      void request({ action: 'remove', id: entry.id });
+    } else {
+      setEntries(items => items.filter(item => item.id !== entry.id));
+    }
+  };
+
+  const main = createMemo(() => visible().find(entry => entry.id === CLOUDFLARE_MAIN));
+  const github = createMemo(() => visible().find(entry => entry.id === GITHUB_OWNER));
+
+  return (
+    <Panel
+      title="Tokens"
+      hint="One place for every owner-managed API token. Values stay in the protected Runner credential store and are never exposed to model tools or Activity."
+    >
+      <div class="rr-stack rr-token-list">
+        <Show when={main()}>
+          {entry => (
+            <TokenEditor
+              entry={entry()}
+              purpose="Main Cloudflare credential for remote-access provisioning, Worker operations and Workers AI primary retrieval."
+              busy={busy()}
+              onSave={value => save(entry(), value)}
+            />
+          )}
+        </Show>
+
+        <For each={backups()}>
+          {(entry, index) => (
+            <TokenEditor
+              entry={entry}
+              purpose={'Workers AI fallback ' + (index() + 1) + '. Backups are tried in this order only when the main Cloudflare account is temporarily unavailable.'}
+              busy={busy()}
+              removable={index() === backups().length - 1 && Boolean(entry.value)}
+              onRemove={() => removeLastBackup(entry)}
+              onSave={value => save(entry, value)}
+            />
+          )}
+        </For>
+
+        <div class="rr-token-add">
+          <Button
+            disabled={busy() || backups().some(entry => !entry.value)}
+            onClick={addBackup}
+          >
+            Add Workers AI backup token
+          </Button>
+        </div>
+
+        <Show when={github()}>
+          {entry => (
+            <TokenEditor
+              entry={entry()}
+              purpose="GitHub credential for private repository and component-release access."
+              busy={busy()}
+              saveLabel="Validate & save"
+              onSave={value => save(entry(), value)}
+            />
+          )}
+        </Show>
+
+        <Show when={notice()}>{message => <p role="status" class="rr-empty">{message()}</p>}</Show>
+        <Show when={error()}>{message => <p role="alert" class="rr-empty">{message()}</p>}</Show>
       </div>
     </Panel>
-    <WorkersAiPanel store={props.store} primaryConfigured={entries().some(entry=>entry.id==='workers_ai.primary'&&Boolean(entry.value))} backupConfigured={entries().some(entry=>entry.id==='workers_ai.backup'&&Boolean(entry.value))}/>
-  </div>;
+  );
 }

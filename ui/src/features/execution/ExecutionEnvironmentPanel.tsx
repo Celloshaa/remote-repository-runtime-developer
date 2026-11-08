@@ -107,9 +107,7 @@ function RecoveryActions(props: {
     <Show when={props.readiness === 'dependency_failure' && props.distribution}>
       <Button variant="primary" disabled={busy()} onClick={() => run({ action: 'open_distribution', distribution: props.distribution! })}>Open distribution</Button>
     </Show>
-    <Show when={(props.readiness === 'unavailable' || props.readiness === 'restart_required') && !busy()}>
-      <Button onClick={() => void props.store.loadExecutionEnvironment()}>Refresh status</Button>
-    </Show>
+
   </div>;
 }
 
@@ -132,9 +130,8 @@ function WslSetup(props: { store: AppStore }): JSX.Element {
     <div class="rr-execution-section__head">
       <div>
         <h4 id="wsl-readiness-title">WSL readiness</h4>
-        <p class="rr-panel__hint">Developer reads Windows WSL state on demand. Stopped distributions are never started just to inspect them.</p>
+        <p class="rr-panel__hint">Developer reads Windows WSL state automatically. Stopped distributions are never started just to inspect them.</p>
       </div>
-      <Button disabled={state.executionEnvironmentConnection === 'mutating'} onClick={() => void props.store.loadExecutionEnvironment()}>Refresh</Button>
     </div>
 
     <Show when={provider()}>{wsl => <>
@@ -150,7 +147,7 @@ function WslSetup(props: { store: AppStore }): JSX.Element {
         <RecoveryActions store={props.store} readiness="not_installed" />
       </Show>
       <Show when={wsl().state === 'restart_required'}>
-        <Banner tone="warn" text="Restart Windows to finish the WSL operating-system change, then return here and refresh. Developer will not restart Windows for you." />
+        <Banner tone="warn" text="Restart Windows to finish the WSL operating-system change. Developer will refresh this status automatically after Windows returns." />
         <RecoveryActions store={props.store} readiness="restart_required" />
       </Show>
       <Show when={wsl().state === 'update_required'}>
@@ -264,7 +261,7 @@ export function ExecutionEnvironmentPanel(props: { store: AppStore; project?: st
             : 'Default for repositories that do not have their own override. Developer Agent, credentials and Cloudflare remain native to the host.'}
         </p>
       </div>
-      <Button disabled={disabled()} onClick={() => void props.store.loadExecutionEnvironment()}>Refresh</Button>
+
     </div>
     <div class="rr-panel__body">
       <Show when={state.executionEnvironmentConnection === 'loading' && !snapshot()}>

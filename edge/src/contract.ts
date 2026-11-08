@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b89aafaf7fe3e12e4a08cd34b29ac41520b24c40ca3b23f51375016b9a6cc08c
+// sha256: b044629ebb8c7f02d1cfe099c6b00386fbf16024f8e67aff3a864b58fa268cff
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "b89aafaf7fe3e12e4a08cd34b29ac41520b24c40ca3b23f51375016b9a6cc08c";
-export const RELEASE_VERSION = "8.0.1";
+export const CONTRACT_SHA256 = "b044629ebb8c7f02d1cfe099c6b00386fbf16024f8e67aff3a864b58fa268cff";
+export const RELEASE_VERSION = "8.0.2";
 export const MCP_REVISION = "2026-07-28";
 export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"8.0.1"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"8.0.2"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -59,7 +59,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.1"
+      "version": "8.0.2"
     }
   },
   "cacheScope": "private",
@@ -6852,7 +6852,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "8.0.1";
+export type VersionResponseReleaseVersion = "8.0.2";
 
 export interface VersionResponse {
   "contract_sha256": string;

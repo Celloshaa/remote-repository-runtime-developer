@@ -15,6 +15,19 @@ pub struct OwnerCredential {
 
 pub fn snapshot(config: &Path) -> Result<Value> {
     crate::retrieval::migrate_credentials(config)?;
+    #[cfg(windows)]
+    if !crate::vault::contains(config, crate::core::CLOUDFLARE_CREDENTIAL_ID)?
+        && crate::remote_access::remote_configured(config)
+        && let Ok(token) = crate::remote_access::active_api_credential(config)
+    {
+        crate::vault::set_owner_value(
+            config,
+            crate::core::CLOUDFLARE_CREDENTIAL_ID,
+            "cloudflare",
+            "Cloudflare main API token",
+            token.as_bytes(),
+        )?;
+    }
     let mut entries = crate::vault::list(config)?
         .into_iter()
         .map(|entry| {
@@ -27,17 +40,17 @@ pub fn snapshot(config: &Path) -> Result<Value> {
         })
         .collect::<Result<Vec<_>>>()?;
     for (id, provider, label) in [
-        (crate::core::GITHUB_CREDENTIAL_ID, "github", "GitHub token"),
         (
-            crate::retrieval::PRIMARY_CREDENTIAL,
+            crate::core::CLOUDFLARE_CREDENTIAL_ID,
             "cloudflare",
-            "Workers AI primary token",
+            "Cloudflare main API token",
         ),
         (
             crate::retrieval::BACKUP_CREDENTIAL,
             "cloudflare",
             "Workers AI backup token",
         ),
+        (crate::core::GITHUB_CREDENTIAL_ID, "github", "GitHub token"),
     ] {
         if !entries.iter().any(|entry| entry.id == id) {
             entries.push(OwnerCredential {
@@ -61,6 +74,9 @@ pub enum Mutation {
         provider: String,
         label: String,
         value: String,
+    },
+    Remove {
+        id: String,
     },
     ImportLegacy {
         directory: String,
@@ -86,18 +102,33 @@ pub async fn mutate(config: &Path, mutation: Mutation) -> Result<()> {
                 crate::core::set_github_credential(config, value.trim())
                     .await
                     .map_err(|_| anyhow::anyhow!("GitHub credential validation failed"))?;
+                return Ok(());
+            }
+            #[cfg(windows)]
+            if id == crate::core::CLOUDFLARE_CREDENTIAL_ID {
+                crate::remote_access::replace_main_api_credential(config, value.trim()).await?;
+            }
+            if crate::vault::contains(config, &id)? {
+                crate::vault::replace_owner_value(config, &id, value.trim().as_bytes())?;
             } else {
-                if crate::vault::contains(config, &id)? {
-                    crate::vault::replace_owner_value(config, &id, value.trim().as_bytes())?;
-                } else {
-                    crate::vault::set_owner_value(
-                        config,
-                        &id,
-                        &provider,
-                        &label,
-                        value.trim().as_bytes(),
-                    )?;
-                }
+                crate::vault::set_owner_value(
+                    config,
+                    &id,
+                    &provider,
+                    &label,
+                    value.trim().as_bytes(),
+                )?;
+            }
+            Ok(())
+        }
+        Mutation::Remove { id } => {
+            if id != crate::retrieval::BACKUP_CREDENTIAL
+                && !id.starts_with(crate::retrieval::BACKUP_CREDENTIAL_PREFIX)
+            {
+                bail!("Only Workers AI backup tokens can be removed");
+            }
+            if crate::vault::contains(config, &id)? {
+                crate::vault::remove_owner_value(config, &id)?;
             }
             Ok(())
         }
@@ -209,11 +240,16 @@ pub fn import_legacy(source: &Path, target: &Path) -> Result<()> {
         values.push((entry, token));
     }
     let ai = crate::retrieval::load(&source)?;
-    for (id, account) in [
-        (crate::retrieval::PRIMARY_CREDENTIAL, Some(&ai.primary)),
-        (crate::retrieval::BACKUP_CREDENTIAL, ai.backup.as_ref()),
-    ] {
-        if let Some(account) = account.filter(|account| !account.api_token.is_empty())
+    if !ai.primary.api_token.is_empty()
+        && values.iter().any(|(entry, value)| {
+            entry.id == crate::retrieval::PRIMARY_CREDENTIAL && value != &ai.primary.api_token
+        })
+    {
+        bail!("Legacy Workers AI source identities conflict; resolve them explicitly");
+    }
+    for (index, account) in ai.backups.iter().enumerate() {
+        let id = crate::retrieval::backup_credential_id(index);
+        if !account.api_token.is_empty()
             && values
                 .iter()
                 .any(|(entry, value)| entry.id == id && value != &account.api_token)

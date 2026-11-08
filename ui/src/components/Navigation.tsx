@@ -7,11 +7,13 @@ const NAVIGATION: Array<{ id: string; label: string; icon: IconName }> = [
   { id: 'capabilities', label: 'Tools', icon: 'capabilities' },
   { id: 'learnings', label: 'Knowledge', icon: 'learnings' },
   { id: 'connection', label: 'Connection', icon: 'connection' },
+  { id: 'environment', label: 'Environment', icon: 'settings' },
 ];
 
 const SECONDARY: Array<{ id: string; label: string; icon: IconName }> = [
+  { id: 'access', label: 'Tokens & proxy', icon: 'connection' },
   { id: 'usage', label: 'Usage & limits', icon: 'capabilities' },
-  { id: 'settings', label: 'Settings', icon: 'settings' },
+  { id: 'preferences', label: 'Preferences', icon: 'settings' },
   { id: 'help', label: 'Help', icon: 'help' },
 ];
 

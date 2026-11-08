@@ -10,7 +10,10 @@ const LABELS: Record<string, string> = {
   capabilities: 'Tools',
   learnings: 'Knowledge',
   connection: 'Connection',
-  settings: 'Settings',
+  environment: 'Environment',
+  access: 'Tokens & proxy',
+  preferences: 'Preferences',
+  settings: 'Environment',
   help: 'Help',
   usage: 'Usage & limits',
   deployment: 'Help & diagnostics',
@@ -18,7 +21,7 @@ const LABELS: Record<string, string> = {
   plan: 'Plan',
   activity: 'Activity',
   executions: 'Runs',
-  'repository-settings': 'Settings',
+  'repository-settings': 'Environment',
 };
 
 export function Header(props: { store: AppStore; onMenu: () => void }): JSX.Element {
