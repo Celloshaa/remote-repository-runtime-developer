@@ -1415,7 +1415,7 @@ async fn start_child(
             StreamableHttpClientTransportConfig::with_uri(url).custom_headers(headers);
         let http = crate::network::mcp_client_builder(config_dir)?
             .pool_max_idle_per_host(0)
-            .redirect(reqwest13::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("cannot construct remote MCP HTTP client")?;
         let transport = StreamableHttpClientTransport::with_client(http, transport_config);

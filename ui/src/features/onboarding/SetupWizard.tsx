@@ -9,6 +9,7 @@ import { WorkspacePanel } from '../workspace/WorkspacePanel';
 import { ExecutionEnvironmentPanel } from '../execution/ExecutionEnvironmentPanel';
 import { ComponentsPanel } from '../machine/ComponentsPanel';
 import { CloudflareOnboardingPanel } from '../machine/CloudflareOnboardingPanel';
+import { CloudflareAccountsPanel } from '../machine/CloudflareAccountsPanel';
 import { GitHubTokenPanel } from '../machine/GitHubTokenPanel';
 import { NetworkProxyPanel } from '../machine/NetworkProxyPanel';
 import { requiredComponentsReady as componentsReady } from '../../api/components';
@@ -227,6 +228,7 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
                   connection or later integration is treated as available.
                 </p>
               </div>
+              <CloudflareAccountsPanel store={props.store} setupMode />
               <CloudflareOnboardingPanel store={props.store} />
               <Show when={requirements().cloudflare_credential_ready && !requirements().remote_configured}>
                 <p role="status">Cloudflare credentials are saved, but remote access is not provisioned yet.</p>

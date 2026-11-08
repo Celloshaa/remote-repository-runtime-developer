@@ -28,6 +28,15 @@ pub enum NetworkMode {
     Manual,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelProtocol {
+    #[default]
+    Auto,
+    Http2,
+    Quic,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyScheme {
@@ -92,6 +101,8 @@ impl ManualProxySettings {
 pub struct NetworkSettings {
     #[serde(default)]
     pub mode: NetworkMode,
+    #[serde(default)]
+    pub tunnel_protocol: TunnelProtocol,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual: Option<ManualProxySettings>,
 }
@@ -103,6 +114,11 @@ impl NetworkSettings {
                 .as_ref()
                 .context("manual proxy mode requires proxy settings")?
                 .validate()?;
+            if self.tunnel_protocol == TunnelProtocol::Quic {
+                bail!(
+                    "QUIC Tunnel transport is unavailable with a manual TCP proxy; use Auto or HTTP/2"
+                );
+            }
         } else if let Some(manual) = &self.manual {
             // Preserve an inactive manual profile for easy switching back, but keep it valid.
             manual.validate()?;
@@ -116,6 +132,8 @@ impl NetworkSettings {
 #[serde(deny_unknown_fields)]
 pub struct NetworkMutation {
     pub mode: NetworkMode,
+    #[serde(default)]
+    pub tunnel_protocol: TunnelProtocol,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual: Option<ManualProxySettings>,
     #[serde(default)]
@@ -131,6 +149,7 @@ impl NetworkMutation {
     fn validate(&self) -> Result<()> {
         NetworkSettings {
             mode: self.mode,
+            tunnel_protocol: self.tunnel_protocol,
             manual: self.manual.clone(),
         }
         .validate()?;
@@ -166,6 +185,7 @@ pub struct ManualProxyView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkSnapshot {
     pub mode: NetworkMode,
+    pub tunnel_protocol: TunnelProtocol,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual: Option<ManualProxyView>,
     pub mutation_scope: String,
@@ -240,10 +260,10 @@ pub fn client_builder(config_dir: &Path) -> Result<reqwest::ClientBuilder> {
     client_builder_for(config_dir, &settings)
 }
 
-pub fn mcp_client_builder(config_dir: &Path) -> Result<reqwest13::ClientBuilder> {
+pub fn mcp_client_builder(config_dir: &Path) -> Result<reqwest::ClientBuilder> {
     let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
     settings.validate()?;
-    let builder = reqwest13::Client::builder();
+    let builder = reqwest::Client::builder();
     match settings.mode {
         NetworkMode::System => Ok(builder),
         NetworkMode::Direct => Ok(builder.no_proxy()),
@@ -252,8 +272,8 @@ pub fn mcp_client_builder(config_dir: &Path) -> Result<reqwest13::ClientBuilder>
                 .manual
                 .as_ref()
                 .context("manual proxy mode requires proxy settings")?;
-            let mut proxy = reqwest13::Proxy::all(proxy_url(manual)?.as_str())?
-                .no_proxy(reqwest13::NoProxy::from_string(&effective_bypass(manual)));
+            let mut proxy = reqwest::Proxy::all(proxy_url(manual)?.as_str())?
+                .no_proxy(reqwest::NoProxy::from_string(&effective_bypass(manual)));
             if let Some(username) = manual.username.as_deref()
                 && crate::vault::contains(config_dir, PROXY_CREDENTIAL_ID)?
             {
@@ -321,6 +341,19 @@ pub fn tunnel_edge_proxy(config_dir: &Path) -> Result<Option<String>> {
     Ok(Some(value))
 }
 
+#[cfg(any(windows, test))]
+pub fn cloudflared_protocol(config_dir: &Path) -> Result<Option<&'static str>> {
+    let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
+    settings.validate()?;
+    if settings.mode == NetworkMode::Manual {
+        return Ok(Some("http2"));
+    }
+    Ok(match settings.tunnel_protocol {
+        TunnelProtocol::Auto => None,
+        TunnelProtocol::Http2 => Some("http2"),
+        TunnelProtocol::Quic => Some("quic"),
+    })
+}
 pub fn snapshot(config_dir: &Path) -> Result<NetworkSnapshot> {
     let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
     settings.validate()?;
@@ -334,6 +367,7 @@ pub fn snapshot(config_dir: &Path) -> Result<NetworkSnapshot> {
     });
     Ok(NetworkSnapshot {
         mode: settings.mode,
+        tunnel_protocol: settings.tunnel_protocol,
         manual,
         mutation_scope: "local_agent_only".into(),
         application_http: "developer_http_control_plane_and_remote_mcp".into(),
@@ -368,6 +402,7 @@ pub fn apply_local(config_dir: &Path, mut mutation: NetworkMutation) -> Result<N
 
     settings.network = NetworkSettings {
         mode: mutation.mode,
+        tunnel_protocol: mutation.tunnel_protocol,
         manual: mutation.manual,
     };
     settings.save(config_dir)?;
@@ -434,7 +469,7 @@ pub(crate) fn classify_mcp_error(config_dir: &Path, error: anyhow::Error) -> any
     ) -> Option<TransportFailure> {
         use rmcp::service::{ClientInitializeError, ServiceError};
         use rmcp::transport::streamable_http_client::StreamableHttpError;
-        if let Some(http) = cause.downcast_ref::<reqwest13::Error>() {
+        if let Some(http) = cause.downcast_ref::<reqwest::Error>() {
             let kind = if http.status().is_some_and(|status| status.as_u16() == 407) {
                 "proxy_authentication"
             } else if http.is_timeout() {
@@ -458,7 +493,7 @@ pub(crate) fn classify_mcp_error(config_dir: &Path, error: anyhow::Error) -> any
             return classify(config, error.error.as_ref());
         }
         if let Some(StreamableHttpError::Client(error)) =
-            cause.downcast_ref::<StreamableHttpError<reqwest13::Error>>()
+            cause.downcast_ref::<StreamableHttpError<reqwest::Error>>()
         {
             return classify(config, error);
         }
@@ -706,7 +741,7 @@ mod tests {
             .unwrap_err();
         let transport = rmcp::transport::DynamicTransportError::from_parts(
             "streamable_http",
-            std::any::TypeId::of::<reqwest13::Client>(),
+            std::any::TypeId::of::<reqwest::Client>(),
             Box::new(rmcp::transport::streamable_http_client::StreamableHttpError::Client(error)),
         );
         let wrapped = rmcp::service::ClientInitializeError::TransportError {
@@ -744,6 +779,7 @@ mod tests {
 
         let direct = NetworkSettings {
             mode: NetworkMode::Direct,
+            tunnel_protocol: TunnelProtocol::Auto,
             manual: None,
         };
         let _ = client_builder_for(&root, &direct).unwrap();
@@ -763,6 +799,7 @@ mod tests {
             &root,
             &NetworkSettings {
                 mode: NetworkMode::Manual,
+                tunnel_protocol: TunnelProtocol::Auto,
                 manual: Some(manual),
             },
         )
@@ -813,6 +850,7 @@ mod tests {
         let root = root();
         let mutation = NetworkMutation {
             mode: NetworkMode::Manual,
+            tunnel_protocol: TunnelProtocol::Auto,
             manual: Some(ManualProxySettings {
                 scheme: ProxyScheme::Https,
                 host: "proxy.example".into(),
@@ -845,6 +883,7 @@ mod tests {
             &root,
             NetworkMutation {
                 mode: NetworkMode::Manual,
+                tunnel_protocol: TunnelProtocol::Auto,
                 manual: Some(ManualProxySettings {
                     scheme: ProxyScheme::Http,
                     host: "127.0.0.1".into(),
@@ -867,6 +906,7 @@ mod tests {
             &root,
             NetworkMutation {
                 mode: NetworkMode::Direct,
+                tunnel_protocol: TunnelProtocol::Auto,
                 manual: None,
                 preserve_manual: true,
                 password: None,
@@ -884,6 +924,7 @@ mod tests {
             &root,
             NetworkMutation {
                 mode: NetworkMode::Manual,
+                tunnel_protocol: TunnelProtocol::Auto,
                 manual: Some(ManualProxySettings {
                     scheme: ProxyScheme::Https,
                     host: "proxy.example".into(),
@@ -943,6 +984,7 @@ mod tests {
 
         let manual = NetworkSettings {
             mode: NetworkMode::Manual,
+            tunnel_protocol: TunnelProtocol::Auto,
             manual: Some(ManualProxySettings {
                 scheme: ProxyScheme::Http,
                 host: "127.0.0.1".into(),
@@ -966,6 +1008,7 @@ mod tests {
 
         let direct = NetworkSettings {
             mode: NetworkMode::Direct,
+            tunnel_protocol: TunnelProtocol::Auto,
             manual: Some(manual.manual.unwrap()),
         };
         let result = client_builder_for(&root, &direct)
@@ -989,6 +1032,7 @@ mod tests {
             &root,
             NetworkMutation {
                 mode: NetworkMode::Manual,
+                tunnel_protocol: TunnelProtocol::Auto,
                 manual: Some(ManualProxySettings {
                     scheme: ProxyScheme::Https,
                     host: "proxy.example".into(),
@@ -1007,6 +1051,7 @@ mod tests {
             &root,
             NetworkMutation {
                 mode: NetworkMode::System,
+                tunnel_protocol: TunnelProtocol::Auto,
                 manual: None,
                 preserve_manual: true,
                 password: None,
@@ -1030,6 +1075,7 @@ mod tests {
             &root,
             NetworkMutation {
                 mode: NetworkMode::Manual,
+                tunnel_protocol: TunnelProtocol::Auto,
                 manual: None,
                 preserve_manual: true,
                 password: None,
@@ -1051,6 +1097,7 @@ mod tests {
         let root = root();
         let missing = NetworkMutation {
             mode: NetworkMode::Manual,
+            tunnel_protocol: TunnelProtocol::Auto,
             manual: None,
             preserve_manual: false,
             password: None,
@@ -1060,6 +1107,7 @@ mod tests {
 
         let password_without_user = NetworkMutation {
             mode: NetworkMode::Manual,
+            tunnel_protocol: TunnelProtocol::Auto,
             manual: Some(ManualProxySettings {
                 scheme: ProxyScheme::Http,
                 host: "proxy.example".into(),
@@ -1072,5 +1120,65 @@ mod tests {
             clear_password: false,
         };
         assert!(apply_local(&root, password_without_user).is_err());
+    }
+
+    #[test]
+    fn tunnel_protocol_respects_owner_choice_and_manual_proxy_constraint() {
+        let root = root();
+
+        for (protocol, expected) in [
+            (TunnelProtocol::Auto, None),
+            (TunnelProtocol::Http2, Some("http2")),
+            (TunnelProtocol::Quic, Some("quic")),
+        ] {
+            apply_local(
+                &root,
+                NetworkMutation {
+                    mode: NetworkMode::Direct,
+                    tunnel_protocol: protocol,
+                    manual: None,
+                    preserve_manual: false,
+                    password: None,
+                    clear_password: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(cloudflared_protocol(&root).unwrap(), expected);
+        }
+
+        let manual = ManualProxySettings {
+            scheme: ProxyScheme::Http,
+            host: "127.0.0.1".into(),
+            port: 8080,
+            username: None,
+            bypass: Vec::new(),
+        };
+        assert!(
+            apply_local(
+                &root,
+                NetworkMutation {
+                    mode: NetworkMode::Manual,
+                    tunnel_protocol: TunnelProtocol::Quic,
+                    manual: Some(manual.clone()),
+                    preserve_manual: false,
+                    password: None,
+                    clear_password: false,
+                },
+            )
+            .is_err()
+        );
+        apply_local(
+            &root,
+            NetworkMutation {
+                mode: NetworkMode::Manual,
+                tunnel_protocol: TunnelProtocol::Auto,
+                manual: Some(manual),
+                preserve_manual: false,
+                password: None,
+                clear_password: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(cloudflared_protocol(&root).unwrap(), Some("http2"));
     }
 }

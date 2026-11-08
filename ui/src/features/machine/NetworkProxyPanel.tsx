@@ -1,7 +1,7 @@
 import { For, Show, createSignal, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
-import type { NetworkMode, NetworkTestLayer, NetworkTestState, ProxyScheme } from '../../api/network';
+import type { NetworkMode, NetworkTestLayer, NetworkTestState, ProxyScheme, TunnelProtocol } from '../../api/network';
 import {
   applyDesktopNetworkSettings,
   desktopAvailable,
@@ -42,6 +42,7 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
   const [editing, setEditing] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [mode, setMode] = createSignal<NetworkMode>('system');
+  const [tunnelProtocol, setTunnelProtocol] = createSignal<TunnelProtocol>('auto');
   const [replaceManual, setReplaceManual] = createSignal(false);
   const [scheme, setScheme] = createSignal<ProxyScheme>('http');
   const [host, setHost] = createSignal('');
@@ -60,6 +61,7 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
     const current = settings();
     if (!current) return;
     setMode(current.mode);
+    setTunnelProtocol(current.tunnel_protocol);
     setReplaceManual(!current.manual);
     setScheme(current.manual?.scheme ?? 'http');
     setHost(current.manual?.host ?? '');
@@ -80,11 +82,13 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
     if (mode() !== 'manual') {
       mutation = {
         mode: mode(),
+        tunnel_protocol: tunnelProtocol(),
         preserve_manual: Boolean(current.manual),
       };
     } else if (current.manual && !replaceManual()) {
       mutation = {
         mode: 'manual',
+        tunnel_protocol: tunnelProtocol() === 'quic' ? 'auto' : tunnelProtocol(),
         preserve_manual: true,
       };
     } else {
@@ -111,6 +115,7 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
       };
       mutation = {
         mode: 'manual',
+        tunnel_protocol: tunnelProtocol() === 'quic' ? 'auto' : tunnelProtocol(),
         manual,
         ...(password() === '' ? {} : { password: password() }),
         clear_password:
@@ -191,6 +196,7 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
                   {current().mode === 'direct' && 'Developer application HTTP bypasses configured proxies.'}
                   {current().mode === 'manual' && 'Developer application HTTP uses the saved manual proxy.'}
                 </span>
+                <span class="rr-item__detail">Cloudflare Tunnel protocol: {current().mode === 'manual' && current().tunnel_protocol === 'auto' ? 'Auto → HTTP/2' : current().tunnel_protocol === 'http2' ? 'HTTP/2' : current().tunnel_protocol === 'quic' ? 'QUIC' : 'Auto'}</span>
               </div>
               <Show when={desktopAvailable() && !editing()}>
                 <div class="rr-item__actions">
@@ -233,12 +239,35 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
                     class="rr-select"
                     value={mode()}
                     disabled={saving()}
-                    onChange={event => setMode(event.currentTarget.value as NetworkMode)}
+                    onChange={event => {
+                      const next = event.currentTarget.value as NetworkMode;
+                      setMode(next);
+                      if (next === 'manual' && tunnelProtocol() === 'quic') setTunnelProtocol('auto');
+                    }}
                   >
                     <option value="system">System proxy</option>
                     <option value="direct">Direct connection</option>
                     <option value="manual">Manual proxy</option>
                   </select>
+                </label>
+
+                <label class="rr-field">
+                  <span class="rr-field__label">Cloudflare Tunnel protocol</span>
+                  <select
+                    class="rr-select"
+                    value={tunnelProtocol()}
+                    disabled={saving()}
+                    onChange={event => setTunnelProtocol(event.currentTarget.value as TunnelProtocol)}
+                  >
+                    <option value="auto">Auto (recommended)</option>
+                    <option value="http2">HTTP/2</option>
+                    <option value="quic" disabled={mode() === 'manual'}>QUIC</option>
+                  </select>
+                  <span class="rr-field__hint">
+                    {mode() === 'manual'
+                      ? 'Manual proxy uses the signed TCP edge proxy, so Auto resolves to HTTP/2 and QUIC is unavailable.'
+                      : 'Auto lets cloudflared choose the transport. Use an explicit protocol only for network compatibility or troubleshooting.'}
+                  </span>
                 </label>
 
                 <Show when={mode() === 'manual'}>

@@ -488,12 +488,15 @@ async fn route(
             return forbidden();
         }
         if method == Method::PUT {
-            let bytes = match request.into_body().collect().await {
+            let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+                .collect()
+                .await
+            {
                 Ok(body) => body.to_bytes(),
                 Err(_) => {
                     return json_response(
-                        StatusCode::BAD_REQUEST,
-                        &json!({"error":"Invalid settings"}),
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        &json!({"error":"Workers AI settings exceed the owner request limit"}),
                     );
                 }
             };
@@ -631,12 +634,15 @@ async fn route(
             return activity_diagnostic_route(&runner, &request);
         }
         if method == Method::PUT {
-            let bytes = match request.into_body().collect().await {
+            let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+                .collect()
+                .await
+            {
                 Ok(body) => body.to_bytes(),
                 Err(_) => {
                     return json_response(
-                        StatusCode::BAD_REQUEST,
-                        &json!({"error":"Invalid Activity settings"}),
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        &json!({"error":"Activity settings exceed the owner request limit"}),
                     );
                 }
             };
@@ -3065,6 +3071,22 @@ mod tests {
                 .unwrap()
                 .contains("full-synthetic-owner-token")
         );
+
+        for path in ["workers-ai", "activity"] {
+            let oversized = client
+                .put(format!("{origin}/r/test/{path}"))
+                .header("Origin", "https://example.test")
+                .header("Content-Type", "application/json")
+                .body("x".repeat(OWNER_CAPABILITY_BODY_LIMIT + 1))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                oversized.status(),
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                "{path} must enforce the canonical owner request limit"
+            );
+        }
         assert!(!crate::vault::contains(&root, crate::core::GITHUB_CREDENTIAL_ID).unwrap());
         assert!(!crate::vault::contains(&root, crate::retrieval::PRIMARY_CREDENTIAL).unwrap());
         shutdown.cancel();

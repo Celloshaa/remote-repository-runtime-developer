@@ -78,6 +78,9 @@ pub enum Mutation {
     Remove {
         id: String,
     },
+    ReplaceCloudflareBackups {
+        backups: Vec<crate::retrieval::Account>,
+    },
     ImportLegacy {
         directory: String,
     },
@@ -131,6 +134,9 @@ pub async fn mutate(config: &Path, mutation: Mutation) -> Result<()> {
                 crate::vault::remove_owner_value(config, &id)?;
             }
             Ok(())
+        }
+        Mutation::ReplaceCloudflareBackups { backups } => {
+            crate::retrieval::replace_backups(config, backups).await
         }
         Mutation::ImportLegacy { directory } => import_legacy(Path::new(&directory), config),
     }

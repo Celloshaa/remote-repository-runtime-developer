@@ -4,7 +4,7 @@
 //! live only in private Activity blobs and are referenced by digest from the journal.
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -515,41 +515,50 @@ fn journal_records(path: &Path) -> Result<Option<Vec<Record>>> {
     if !metadata.is_file() || !owner_only(&metadata) {
         bail!("Invalid private Activity journal");
     }
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut file, &mut bytes)?;
 
-    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
-        let committed_len = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |index| index + 1);
-        for line in bytes[..committed_len]
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            serde_json::from_slice::<Record>(line)
-                .context("Activity journal committed history is corrupt")?;
+    let mut records = Vec::new();
+    let mut committed_len = 0u64;
+    let mut incomplete_tail = None;
+    {
+        let mut reader = BufReader::new(&mut file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let read = reader.read_until(b'\n', &mut line)?;
+            if read == 0 {
+                break;
+            }
+            if line.last() != Some(&b'\n') {
+                incomplete_tail = Some(line.clone());
+                break;
+            }
+            committed_len = committed_len
+                .checked_add(read as u64)
+                .context("Activity journal length overflow")?;
+            let record = &line[..line.len() - 1];
+            if record.is_empty() {
+                continue;
+            }
+            records.push(
+                serde_json::from_slice::<Record>(record)
+                    .context("Invalid committed Activity journal record")?,
+            );
         }
-        let tail = &bytes[committed_len..];
-        quarantine_tail(path, committed_len, tail)?;
+    }
+
+    if let Some(tail) = incomplete_tail {
+        let committed =
+            usize::try_from(committed_len).context("Activity journal is too large to recover")?;
+        quarantine_tail(path, committed, &tail)?;
         if committed_len == 0 {
             drop(file);
             fs::remove_file(path)?;
             return Ok(None);
         }
-        file.set_len(committed_len as u64)?;
+        file.set_len(committed_len)?;
         file.sync_data()?;
-        bytes.truncate(committed_len);
     }
 
-    let records = bytes
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            serde_json::from_slice::<Record>(line)
-                .context("Invalid committed Activity journal record")
-        })
-        .collect::<Result<Vec<_>>>()?;
     Ok(Some(records))
 }
 pub(crate) struct Observation {
@@ -1281,7 +1290,7 @@ fn checkpoint_value(checkpoint: &Checkpoint) -> Value {
 fn continuity_journals(
     config: &Path,
     repository: &Path,
-) -> Result<Vec<(String, u64, Vec<Span>, Vec<Checkpoint>, Vec<Operation>)>> {
+) -> Result<Vec<(String, u64, u64, Vec<Checkpoint>, Vec<Operation>)>> {
     let directory = root(config, repository)?;
     if !directory.exists() {
         return Ok(Vec::new());
@@ -1304,7 +1313,19 @@ fn continuity_journals(
                 if file(&directory, &session_id)? != entry.path() {
                     bail!("Activity journal path does not match its session identity");
                 }
-                journals.push((session_id, started_at, spans, checkpoints, operations));
+                let max_observed_sequence = spans
+                    .iter()
+                    .map(|span| span.sequence)
+                    .chain(checkpoints.iter().map(|checkpoint| checkpoint.sequence))
+                    .max()
+                    .unwrap_or(0);
+                journals.push((
+                    session_id,
+                    started_at,
+                    max_observed_sequence,
+                    checkpoints,
+                    operations,
+                ));
             }
             Ok(None) => continue,
             Err(error) => {
@@ -1425,17 +1446,8 @@ pub(crate) fn continuity_material(
     let mut operations = Vec::new();
     let mut latest_checkpoint: Option<(Checkpoint, u64)> = None;
 
-    for (session_id, _, spans, session_checkpoints, session_operations) in journals {
-        let max_observed_sequence = spans
-            .iter()
-            .map(|span| span.sequence)
-            .chain(
-                session_checkpoints
-                    .iter()
-                    .map(|checkpoint| checkpoint.sequence),
-            )
-            .max()
-            .unwrap_or(0);
+    for (session_id, _, max_observed_sequence, session_checkpoints, session_operations) in journals
+    {
         if let Some(max_sequence) = session_checkpoints
             .iter()
             .map(|checkpoint| checkpoint.sequence)
@@ -1848,19 +1860,22 @@ pub(crate) fn snapshot(
             let header = (|| {
                 let records = journal_records(&entry.path())?
                     .context("Activity journal has no committed records")?;
-                let (session_id, started_at, title, context) = match records.into_iter().next() {
+                let (session_id, started_at, title, context) = match records.first() {
                     Some(Record::Session {
                         session_id,
                         started_at,
                         title,
                         context,
-                    }) if file(&directory, &session_id)? == entry.path() => {
-                        (session_id, started_at, title, context)
-                    }
+                    }) if file(&directory, session_id)? == entry.path() => (
+                        session_id.clone(),
+                        *started_at,
+                        title.clone(),
+                        context.clone(),
+                    ),
                     _ => bail!("Invalid Activity header"),
                 };
                 let (_, _, spans, checkpoints, ending, boundaries, operations) =
-                    read(&entry.path())?;
+                    replay_records(records)?;
                 let mut last_activity = started_at;
                 for span in &spans {
                     last_activity = last_activity.max(span.started_at);

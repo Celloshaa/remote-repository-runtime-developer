@@ -30,6 +30,7 @@ export interface DesktopConnectionProfiles {
 
 export interface DesktopNetworkMutation {
   mode: 'system' | 'direct' | 'manual';
+  tunnel_protocol: 'auto' | 'http2' | 'quic';
   manual?: {
     scheme: 'http' | 'https';
     host: string;
@@ -103,6 +104,47 @@ const pending = new Map<string, PendingRequest>();
 const activitySubscriptions = new Map<string, DesktopActivityCallbacks>();
 const ownerSubscriptions = new Map<string, DesktopOwnerCallbacks>();
 let listenerInstalled = false;
+
+let lifecycleCleanupInstalled = false;
+
+function ensureLifecycleCleanup(): void {
+  if (lifecycleCleanupInstalled || typeof window === 'undefined') return;
+  lifecycleCleanupInstalled = true;
+  window.addEventListener('pagehide', () => {
+    const bridge = webView();
+    if (bridge) {
+      for (const subscriptionId of activitySubscriptions.keys()) {
+        try {
+          bridge.postMessage({
+            version: 1,
+            id: crypto.randomUUID(),
+            action: 'activity.unsubscribe',
+            payload: { subscription_id: subscriptionId },
+          });
+        } catch {
+          // Desktop/window teardown will cancel any remaining local stream.
+        }
+      }
+      for (const subscriptionId of ownerSubscriptions.keys()) {
+        try {
+          bridge.postMessage({
+            version: 1,
+            id: crypto.randomUUID(),
+            action: 'owner.unsubscribe',
+            payload: { subscription_id: subscriptionId },
+          });
+        } catch {
+          // Desktop/window teardown will cancel any remaining local stream.
+        }
+      }
+    }
+    const error = new Error('Developer Desktop view closed before the local request completed.');
+    for (const request of pending.values()) request.reject(error);
+    pending.clear();
+    activitySubscriptions.clear();
+    ownerSubscriptions.clear();
+  });
+}
 
 function webView(): DesktopWebView | null {
   if (typeof window === 'undefined') return null;
@@ -187,6 +229,7 @@ async function request<T>(action: string, payload?: unknown): Promise<T> {
   const bridge = webView();
   if (!bridge) throw new Error('This action is available only in Developer Desktop.');
   ensureListener();
+  ensureLifecycleCleanup();
   const id = crypto.randomUUID();
   const response = new Promise<unknown>((resolve, reject) => {
     pending.set(id, { resolve, reject });

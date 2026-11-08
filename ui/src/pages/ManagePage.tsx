@@ -283,7 +283,7 @@ function AccessView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page rr-page--settings">
       <PageHeader
         title="Tokens & proxy"
-        description={<>Set API tokens and the machine outbound proxy in one clear place.</>}
+        description={<>Set Cloudflare account/token pairs, other API tokens and the machine outbound proxy in one clear place.</>}
       />
       <div class="rr-settings-list">
         <section class="rr-settings-group">

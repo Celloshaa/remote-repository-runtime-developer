@@ -2,17 +2,17 @@ import { For, Show, createMemo, createSignal, createEffect, onMount } from 'soli
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import { ownerCredentials } from '../../api/credentials';
+import { workersAiSettings } from '../../api/workers-ai';
 import {
   activateCloudflareProfile,
   desktopAvailable,
   discoverCloudflareAccount,
-  discoverCloudflareAccounts,
   previewCloudflareOnboarding,
   provisionCloudflareOnboarding,
   readCloudflareOnboardingStatus,
   readCloudflareProfiles,
-  type CloudflareAccountSummary,
   type CloudflareCandidate,
+  type CloudflareCredentials,
   type CloudflareCurrentRemote,
   type CloudflareDiscovery,
   type CloudflarePreview,
@@ -23,9 +23,12 @@ import { Badge } from '../../design/primitives/Badge';
 import { Button } from '../../design/primitives/Button';
 import { TextInput } from '../../design/primitives/TextInput';
 
-export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Element {
+export function CloudflareOnboardingPanel(props: {
+  store: AppStore;
+  credentialsOverride?: () => CloudflareCredentials | null;
+  onProvisioned?: (accountId: string) => void | Promise<void>;
+}): JSX.Element {
   const [current, setCurrent] = createSignal<CloudflareCurrentRemote | null>(null);
-  const [accounts, setAccounts] = createSignal<CloudflareAccountSummary[]>([]);
   const [accountId, setAccountId] = createSignal('');
   const [apiToken, setApiToken] = createSignal('');
   let credentialGeneration = 0;
@@ -33,12 +36,22 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
     const runner = props.store.state.selectedRunner;
     void props.store.state.credentialsVersion;
     const generation = ++credentialGeneration;
+    const override = props.credentialsOverride?.();
+    if (override) {
+      setAccountId(override.account_id);
+      setApiToken(override.api_token);
+      return;
+    }
     setApiToken('');
-    if (runner) void ownerCredentials(runner).then(snapshot => {
+    if (runner) void Promise.all([
+      ownerCredentials(runner),
+      workersAiSettings(runner),
+    ]).then(([snapshot, settings]) => {
       if (generation !== credentialGeneration) return;
       setApiToken(snapshot.entries.find(entry => entry.id === 'cloudflare.owner')?.value ?? '');
+      setAccountId(settings.primary.account_id);
     }).catch(() => {
-      if (generation === credentialGeneration) setError('Cloudflare main token unavailable. Open Tokens & proxy to review it.');
+      if (generation === credentialGeneration) setError('Cloudflare credential unavailable. Open Tokens & proxy to review it.');
     });
   });
   const [discovery, setDiscovery] = createSignal<CloudflareDiscovery | null>(null);
@@ -85,7 +98,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
         loadProfiles(),
       ]);
       setCurrent(result.current);
-      if (result.current.account_id) setAccountId(result.current.account_id);
+      if (!accountId() && result.current.account_id) setAccountId(result.current.account_id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Remote access status is unavailable.');
     }
@@ -109,41 +122,10 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
     }
   };
 
-  const discoverAccounts = async (): Promise<void> => {
-    if (busy()) return;
-    if (!apiToken()) {
-      setError('Set the Cloudflare main token in Tokens & proxy first.');
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    setDiscovery(null);
-    setPreview(null);
-    try {
-      const result = await discoverCloudflareAccounts(apiToken());
-      setAccounts(result.accounts);
-      setCurrent(result.current);
-      const currentAccount = result.current.account_id
-        ? result.accounts.find(account => account.id.toLowerCase() === result.current.account_id?.toLowerCase())
-        : undefined;
-      const selected = currentAccount ?? (result.accounts.length === 1 ? result.accounts[0] : undefined);
-      if (selected) setAccountId(selected.id);
-      if (result.accounts.length === 0) {
-        setError('This token does not expose any Cloudflare accounts.');
-      }
-    } catch (cause) {
-      setAccounts([]);
-      setError(cause instanceof Error ? cause.message : 'Cloudflare account discovery failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const verifyAccount = async (): Promise<void> => {
     if (busy()) return;
     if (!accountId().trim() || !apiToken()) {
-      setError('Enter the Cloudflare Account ID and an API token.');
+      setError('Set the Cloudflare Account ID and API token together in Tokens & proxy first.');
       return;
     }
     setBusy(true);
@@ -230,6 +212,7 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
       await loadProfiles();
       setNotice('Remote access is configured and saved as a named profile. The local Agent and open repository leases stayed in place while the Tunnel moved to the selected Cloudflare account.');
       await Promise.all([props.store.loadOnboarding(), props.store.loadConnectionHealth()]);
+      await props.onProvisioned?.(result.account.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Remote access setup failed.');
     } finally {
@@ -329,60 +312,31 @@ export function CloudflareOnboardingPanel(props: { store: AppStore }): JSX.Eleme
 
         <div class="rr-settings-card">
           <TextInput
-            label="Cloudflare Account ID"
-            value={accountId()}
-            onValue={(value) => {
-              setAccountId(value);
-              setDiscovery(null);
-              setPreview(null);
-            }}
-            direction="ltr"
-            placeholder="32-character account ID"
-            hint="Developer verifies that this token can access the selected account."
-            disabled={busy()}
-          />
-          <TextInput
             label="Profile name"
             value={profileLabel()}
             onValue={setProfileLabel}
             placeholder="Work, Personal, Production…"
-            hint="A local label only. It is stored without the token and can be switched later."
+            hint="A local label for this remote-access profile. Cloudflare credentials are managed only in Tokens & proxy."
             disabled={busy()}
           />
           <div class="rr-context-callout rr-context-callout--compact">
             <div>
-              <strong>{apiToken() ? 'Cloudflare main token ready' : 'Cloudflare main token required'}</strong>
-              <p>Token values are managed only in Tokens & proxy. Remote access uses that main credential for account and Worker operations while the Tunnel keeps its internal tunnel token.</p>
+              <strong>{accountId() && apiToken() ? 'Cloudflare credential ready' : 'Cloudflare credential required'}</strong>
+              <p>
+                {accountId() && apiToken()
+                  ? <>Using account <bdi class="rr-machine-inline" dir="ltr">{accountId()}</bdi> from Tokens & proxy. Verify it here only when setting up or repairing remote access.</>
+                  : 'Set the Cloudflare Account ID and API token together in Tokens & proxy first.'}
+              </p>
             </div>
             <Button onClick={() => props.store.openCredentials()}>Open Tokens & proxy</Button>
           </div>
-          <Show when={accounts().length > 0}>
-            <label class="rr-field">
-              <span class="rr-field__label">Accessible Cloudflare account</span>
-              <select
-                class="rr-select"
-                value={accountId()}
-                disabled={busy()}
-                onChange={(event) => {
-                  setAccountId(event.currentTarget.value);
-                  setDiscovery(null);
-                  setPreview(null);
-                }}
-              >
-                <option value="">Choose an account…</option>
-                <For each={accounts()}>
-                  {(account) => <option value={account.id}>{account.name}</option>}
-                </For>
-              </select>
-              <span class="rr-field__hint">Accounts are discovered from the token before zone or Tunnel mutation.</span>
-            </label>
-          </Show>
           <div class="rr-item__actions">
-            <Button disabled={busy() || !apiToken()} onClick={() => void discoverAccounts()}>
-              {busy() ? 'Checking…' : 'Discover accounts'}
-            </Button>
-            <Button variant="primary" disabled={busy() || !accountId().trim() || !apiToken()} onClick={() => void verifyAccount()}>
-              {busy() ? 'Checking…' : 'Verify selected account'}
+            <Button
+              variant="primary"
+              disabled={busy() || !accountId().trim() || !apiToken()}
+              onClick={() => void verifyAccount()}
+            >
+              {busy() ? 'Checking…' : 'Verify Cloudflare credential'}
             </Button>
           </div>
         </div>

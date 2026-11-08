@@ -197,13 +197,20 @@ public sealed class LocalOwnerTransport : IDisposable
             message.Content = content;
         }
 
-        using var response = await _client.SendAsync(message, HttpCompletionOption.ResponseContentRead);
-        var responseBytes = await response.Content.ReadAsByteArrayAsync();
+        using var response = await _client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead);
+        if (string.Equals(
+                response.Content.Headers.ContentType?.MediaType,
+                "text/event-stream",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "Desktop live streams must use the trusted streaming bridge, not the buffered owner transport.");
+        }
         var contentTypeHeader = response.Content.Headers.ContentType?.ToString() ?? "application/json";
         contentTypeHeader = SanitizeHeader(contentTypeHeader);
         var cache = SanitizeHeader(response.Headers.CacheControl?.ToString() ?? "no-store");
         var headers = $"Content-Type: {contentTypeHeader}\r\nCache-Control: {cache}\r\n";
-        var contentStream = await RandomAccessStreamAsync(responseBytes);
+        var contentStream = await ResponseStreamAsync(response.Content);
 
         if (requested.AbsolutePath == $"{prefix}/onboarding")
             DesktopDiagnostics.Transport($"{request.Method} onboarding -> agent {(int)response.StatusCode}");
@@ -289,6 +296,25 @@ public sealed class LocalOwnerTransport : IDisposable
         }
         stream.Seek(0);
         return stream;
+    }
+
+    private static async Task<IRandomAccessStream> ResponseStreamAsync(HttpContent content)
+    {
+        var length = content.Headers.ContentLength;
+        var buffer = length is >= 0 and <= int.MaxValue
+            ? new MemoryStream((int)length.Value)
+            : new MemoryStream();
+        try
+        {
+            await content.CopyToAsync(buffer);
+            buffer.Position = 0;
+            return buffer.AsRandomAccessStream();
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
     }
 
     private static async Task<CoreWebView2WebResourceResponse> EmptyResponseAsync(

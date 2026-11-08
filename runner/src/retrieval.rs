@@ -381,9 +381,74 @@ fn persist_settings(config: &Path, settings: &Settings) -> Result<()> {
     crate::platform::replace_file(&temporary, &config.join(FILE))?;
     #[cfg(not(windows))]
     fs::rename(&temporary, config.join(FILE))?;
+    let desired_backup_ids = (0..settings.backups.len())
+        .map(backup_credential_id)
+        .collect::<BTreeSet<_>>();
+    for entry in crate::vault::list(config)? {
+        if (entry.id == BACKUP_CREDENTIAL || entry.id.starts_with(BACKUP_CREDENTIAL_PREFIX))
+            && !desired_backup_ids.contains(&entry.id)
+        {
+            crate::vault::remove_owner_value(config, &entry.id)?;
+        }
+    }
     #[cfg(unix)]
     fs::File::open(config)?.sync_all()?;
     Ok(())
+}
+
+pub async fn replace_backups(config: &Path, backups: Vec<Account>) -> Result<()> {
+    let mut settings = load(config)?;
+    settings.backups = backups;
+    settings.state = match (settings.state, settings.backups.is_empty()) {
+        (State::Draft, _) => State::Draft,
+        (_, true) => State::ActivePrimaryOnly,
+        (_, false) => State::ActiveWithBackup,
+    };
+    save(config, settings).await
+}
+
+pub async fn promote_remote_primary(
+    config: &Path,
+    account_id: &str,
+    api_token: &str,
+) -> Result<()> {
+    let previous = load(config)?;
+    let old_primary = previous.primary.clone();
+    let mut settings = previous.clone();
+    let mut backups = settings
+        .backups
+        .into_iter()
+        .filter(|account| !account.account_id.eq_ignore_ascii_case(account_id))
+        .collect::<Vec<_>>();
+    if !old_primary.account_id.is_empty()
+        && !old_primary.account_id.eq_ignore_ascii_case(account_id)
+        && !backups.iter().any(|account| {
+            account
+                .account_id
+                .eq_ignore_ascii_case(&old_primary.account_id)
+        })
+    {
+        backups.insert(0, old_primary);
+    }
+    settings.primary = Account {
+        account_id: account_id.to_string(),
+        api_token: api_token.to_string(),
+    };
+    settings.backups = backups;
+    settings.state = match (settings.state, settings.backups.is_empty()) {
+        (State::Draft, _) => State::Draft,
+        (_, true) => State::ActivePrimaryOnly,
+        (_, false) => State::ActiveWithBackup,
+    };
+    match save(config, settings).await {
+        Ok(()) => Ok(()),
+        Err(error) => match persist_settings(config, &previous) {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(anyhow::anyhow!(
+                "Workers AI primary promotion failed: {error:#}; restoring the previous primary also failed: {rollback:#}"
+            )),
+        },
+    }
 }
 
 pub fn load(config: &Path) -> Result<Settings> {
@@ -1397,5 +1462,57 @@ mod tests {
         .await;
         assert_eq!(r.order, vec![0]);
         assert_eq!(r.state["reason"], "disclosure_not_admitted");
+    }
+
+    #[tokio::test]
+    async fn remote_primary_promotion_reorders_accounts_and_vault_credentials() {
+        let root =
+            std::env::temp_dir().join(format!("workers-ai-promote-{}", uuid::Uuid::new_v4()));
+        let mut initial = Settings {
+            primary: Account {
+                account_id: "a".repeat(32),
+                api_token: "primary-a".into(),
+            },
+            backups: vec![
+                Account {
+                    account_id: "b".repeat(32),
+                    api_token: "backup-b".into(),
+                },
+                Account {
+                    account_id: "c".repeat(32),
+                    api_token: "backup-c".into(),
+                },
+            ],
+            state: State::Draft,
+        };
+        persist_settings(&root, &initial).unwrap();
+
+        promote_remote_primary(&root, &"b".repeat(32), "backup-b-new")
+            .await
+            .unwrap();
+        let promoted = load(&root).unwrap();
+        assert_eq!(promoted.primary.account_id, "b".repeat(32));
+        assert_eq!(promoted.primary.api_token, "backup-b-new");
+        assert_eq!(
+            promoted
+                .backups
+                .iter()
+                .map(|account| account.account_id.clone())
+                .collect::<Vec<_>>(),
+            vec!["a".repeat(32), "c".repeat(32)]
+        );
+        assert_eq!(promoted.backups[0].api_token, "primary-a");
+        assert_eq!(promoted.backups[1].api_token, "backup-c");
+
+        initial = promoted;
+        initial.backups.truncate(1);
+        replace_backups(&root, initial.backups.clone())
+            .await
+            .unwrap();
+        assert!(
+            !crate::vault::contains(&root, &backup_credential_id(1)).unwrap(),
+            "removed fallback credential must not remain in Vault"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -11,6 +11,12 @@ const store = readFileSync('ui/src/app/store.ts', 'utf8');
 const networkProxy = readFileSync('ui/src/features/machine/NetworkProxyPanel.tsx', 'utf8');
 const agentLifecycle = readFileSync('runner/src/agent_lifecycle.rs', 'utf8');
 const runnerPanel = readFileSync('ui/src/features/machine/RunnerPanel.tsx', 'utf8');
+const desktopBridgeApi = readFileSync('ui/src/app/desktop.ts', 'utf8');
+const localOwnerTransport = readFileSync('desktop/Developer.Desktop/LocalOwnerTransport.cs', 'utf8');
+const activityStreamBridge = readFileSync('desktop/Developer.Desktop/ActivityStreamBridge.cs', 'utf8');
+const credentialCenter = readFileSync('ui/src/features/machine/CredentialCenterPanel.tsx', 'utf8');
+const cloudflareAccounts = readFileSync('ui/src/features/machine/CloudflareAccountsPanel.tsx', 'utf8');
+const workersAi = readFileSync('ui/src/features/machine/WorkersAiPanel.tsx', 'utf8');
 
 test('repository-first shell does not present local-only control as healthy model readiness', () => {
   assert.doesNotMatch(manage, /remote access is optional/i);
@@ -47,14 +53,19 @@ test('Runner control stays compact inside the fixed top bar', () => {
   assert.doesNotMatch(runnerPanel, /rr-item|rr-stack/);
 });
 
-test('Connection recovery exposes network and proxy before health verification', () => {
-  const start = manage.indexOf('function ConnectionView');
-  const end = manage.indexOf('function SettingsView', start);
-  assert.ok(start >= 0 && end > start);
-  const connection = manage.slice(start, end);
-  assert.ok(connection.indexOf('<NetworkProxyPanel store={props.store} />') < connection.indexOf('<ConnectionHealthPanel store={props.store} detail />'));
-  assert.doesNotMatch(connection, /proxy settings live in Settings/i);
-  assert.match(connection, /Choose the outbound network path first, then verify Cloudflare and public MCP reachability/);
+test('Connection stays focused while the shared network editor lives in Tokens & proxy', () => {
+  const connectionStart = manage.indexOf('function ConnectionView');
+  const connectionEnd = manage.indexOf('function EnvironmentView', connectionStart);
+  const accessStart = manage.indexOf('function AccessView');
+  const accessEnd = manage.indexOf('function PreferencesView', accessStart);
+  assert.ok(connectionStart >= 0 && connectionEnd > connectionStart);
+  assert.ok(accessStart >= 0 && accessEnd > accessStart);
+  const connection = manage.slice(connectionStart, connectionEnd);
+  const access = manage.slice(accessStart, accessEnd);
+  assert.match(connection, /<ConnectionHealthPanel store={props\.store} detail \/>/);
+  assert.match(connection, /<CloudflareOnboardingPanel store={props\.store} \/>/);
+  assert.doesNotMatch(connection, /<NetworkProxyPanel/);
+  assert.match(access, /<NetworkProxyPanel store={props\.store} \/>/);
 });
 
 test('Setup review completes from provisioned prerequisites without live connection verification', () => {
@@ -70,6 +81,25 @@ test('Manual proxy save reconnects and retests an already configured remote path
   assert.match(networkProxy, /await props\.store\.runNetworkTest\(\)/);
   assert.match(networkProxy, /await props\.store\.loadConnectionHealth\(true\)/);
   assert.match(networkProxy, /Network settings saved, but the Cloudflare Tunnel could not reconnect/);
-  assert.match(agentLifecycle, /command\.args\(\["--protocol", "http2"\]\)/);
+  assert.match(agentLifecycle, /cloudflared_protocol\(&self\.config_dir\)/);
   assert.match(agentLifecycle, /command\.env\("TUNNEL_EDGE_PROXY", proxy\)/);
+});
+
+
+test('Desktop live streams never enter the buffered owner transport', () => {
+  assert.match(activityStreamBridge, /HttpCompletionOption\.ResponseHeadersRead/);
+  assert.match(localOwnerTransport, /HttpCompletionOption\.ResponseHeadersRead/);
+  assert.match(localOwnerTransport, /text\/event-stream/);
+  assert.doesNotMatch(localOwnerTransport, /HttpCompletionOption\.ResponseContentRead/);
+  assert.match(desktopBridgeApi, /window\.addEventListener\('pagehide'/);
+  assert.match(desktopBridgeApi, /action: 'activity\.unsubscribe'/);
+  assert.match(desktopBridgeApi, /action: 'owner\.unsubscribe'/);
+});
+
+test('Setup and Tokens & proxy reuse one Cloudflare account editor', () => {
+  assert.match(setupWizard, /<CloudflareAccountsPanel store={props\.store} setupMode \/>/);
+  assert.match(credentialCenter, /<CloudflareAccountsPanel store={props\.store} \/>/);
+  assert.match(cloudflareAccounts, /Make primary/);
+  assert.match(cloudflareAccounts, /Add Cloudflare account/);
+  assert.doesNotMatch(workersAi, /type="password"|API token.*input|Cloudflare Account ID.*input/s);
 });

@@ -2,6 +2,7 @@ import { managedPath } from '../app/environment';
 
 export type NetworkMode = 'system' | 'direct' | 'manual';
 export type ProxyScheme = 'http' | 'https';
+export type TunnelProtocol = 'auto' | 'http2' | 'quic';
 export type NetworkTestState = 'ready' | 'failed' | 'not_applicable' | 'not_configured' | 'unavailable';
 
 export interface ManualProxyView {
@@ -14,6 +15,7 @@ export interface ManualProxyView {
 
 export interface NetworkSnapshot {
   mode: NetworkMode;
+  tunnel_protocol: TunnelProtocol;
   manual?: ManualProxyView;
   mutation_scope: 'local_agent_only';
   application_http: string;

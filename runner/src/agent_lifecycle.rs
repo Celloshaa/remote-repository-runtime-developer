@@ -375,15 +375,13 @@ mod windows {
                 .binary()
                 .context("Developer-managed cloudflared component is unavailable")?;
             let proxy = crate::network::tunnel_edge_proxy(&self.config_dir)?;
+            let protocol = crate::network::cloudflared_protocol(&self.config_dir)?;
             let mut command = StdCommand::new(&binary);
             command.args(["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0"]);
-            // Manual mode is explicit owner intent for both Developer HTTP and the
-            // Agent-owned Tunnel. The packaged cloudflared carries Developer's pinned
-            // edge-dialer patch; stock cloudflared proxy behavior is not assumed here.
-            // Force HTTP/2 because the explicit edge proxy carries TCP CONNECT/SOCKS5,
-            // while Direct/System modes retain cloudflared's normal protocol selection.
-            if proxy.is_some() {
-                command.args(["--protocol", "http2"]);
+            // Manual proxy mode resolves Auto to HTTP/2 because the signed edge proxy is TCP-based.
+            // Direct/System may use cloudflared Auto, or an explicit owner-selected HTTP/2/QUIC protocol.
+            if let Some(protocol) = protocol {
+                command.args(["--protocol", protocol]);
             }
             command.arg("run");
             if let Some(proxy) = proxy {
@@ -655,6 +653,8 @@ mod windows {
         let previous_origin = crate::observability::install(&runner.config_dir)
             .ok()
             .and_then(|install| install.public_origin);
+        let promoted_account_id = remote.install.account_id.clone();
+        let promoted_api_token = remote.api_token.clone();
         let config_dir = runner.config_dir.clone();
         let slug = runner.slug.clone();
         let lease_owner = runner.lease_owner.clone();
@@ -688,11 +688,18 @@ mod windows {
                     activate
                 };
                 let activation = match reconnect {
-                    Ok(()) => wait_for_stable_public_health(&runner.config_dir, &runner.slug)
+                    Ok(()) => match wait_for_stable_public_health(&runner.config_dir, &runner.slug).await {
+                        Ok(()) => crate::retrieval::promote_remote_primary(
+                            &runner.config_dir,
+                            &promoted_account_id,
+                            &promoted_api_token,
+                        )
                         .await
-                        .context(
+                        .context("Cloudflare primary role could not be synchronized with Workers AI"),
+                        Err(error) => Err(error).context(
                             "stable Developer public path verification failed after Tunnel reconnect",
                         ),
+                    },
                     Err(error) => Err(error),
                 };
                 match activation {

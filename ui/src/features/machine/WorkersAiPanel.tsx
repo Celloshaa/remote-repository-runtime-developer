@@ -6,7 +6,7 @@ import { workersAiSettings, type WorkersAiAccount as Account, type WorkersAiSett
 import { Panel } from '../../design/composites/Panel';
 import { Badge } from '../../design/primitives/Badge';
 import { Button } from '../../design/primitives/Button';
-import { TextInput } from '../../design/primitives/TextInput';
+
 
 const empty = (): Account => ({ account_id: '' });
 const BACKUP = 'workers_ai.backup';
@@ -78,11 +78,6 @@ export function WorkersAiPanel(props: { store: AppStore }): JSX.Element {
     if (runner) void request();
   });
 
-  const updateBackup = (index: number, accountId: string): void => {
-    setBackups(items => items.map((item, current) =>
-      current === index ? { ...item, account_id: accountId } : item));
-  };
-
   const complete = (account: Account) => account.account_id.trim() !== '';
   const distinctAccounts = (): boolean => {
     const ids = [primary(), ...backups()]
@@ -97,63 +92,68 @@ export function WorkersAiPanel(props: { store: AppStore }): JSX.Element {
     && backups().every(complete)
     && distinctAccounts();
 
-  const save = (activate: boolean): void => void request({
+  const activate = (): void => void request({
     primary: primary(),
     backups: backups(),
-    state: activate
-      ? (backups().length > 0 ? 'active_with_backup' : 'active_primary_only')
-      : 'draft',
+    state: backups().length > 0 ? 'active_with_backup' : 'active_primary_only',
   });
 
   return (
     <Panel
       title="Workers AI"
-      hint="Configure the Cloudflare account IDs used for semantic retrieval. Token values stay exclusively in Tokens & proxy."
+      hint="Review and activate the Cloudflare credentials used for semantic retrieval. Account IDs and token values are edited only in Tokens & proxy."
       actions={<Badge tone={state() === 'draft' ? 'neutral' : 'ok'}>{state().replaceAll('_', ' ')}</Badge>}
     >
       <div class="rr-stack">
         <div class="rr-context-callout rr-context-callout--compact">
           <div>
-            <strong>Tokens are managed in Tokens & proxy</strong>
+            <strong>Cloudflare credentials are managed in Tokens & proxy</strong>
             <p>
-              The main Cloudflare token is the primary Workers AI credential. Every configured backup token below is tried in order when the primary account is temporarily unavailable.
+              The main Cloudflare account/token pair is used first. Configured backup pairs are tried in order only when the primary account is temporarily unavailable.
             </p>
           </div>
           <Button onClick={() => props.store.openCredentials()}>Open Tokens & proxy</Button>
         </div>
 
-        <TextInput
-          label="Primary Cloudflare Account ID"
-          value={primary().account_id}
-          onValue={value => setPrimary(account => ({ ...account, account_id: value }))}
-          disabled={busy()}
-          direction="ltr"
-          hint={mainTokenConfigured() ? 'Main Cloudflare token configured.' : 'Set the main Cloudflare token in Tokens & proxy first.'}
-        />
+        <div class="rr-settings-card">
+          <div class="rr-item">
+            <div class="rr-item__main">
+              <div class="rr-item__actions">
+                <strong>Primary Cloudflare account</strong>
+                <Badge tone={mainTokenConfigured() && primary().account_id ? 'ok' : 'neutral'}>
+                  {mainTokenConfigured() && primary().account_id ? 'Configured' : 'Not set'}
+                </Badge>
+              </div>
+              <span class="rr-item__detail rr-machine">
+                {primary().account_id || 'Set the Account ID and token in Tokens & proxy.'}
+              </span>
+            </div>
+          </div>
 
-        <For each={backups()}>
-          {(backup, index) => (
-            <TextInput
-              label={'Backup Cloudflare Account ID ' + (index() + 1)}
-              value={backup.account_id}
-              onValue={value => updateBackup(index(), value)}
-              disabled={busy()}
-              direction="ltr"
-              hint="Must be a distinct Cloudflare account with the same Workers AI embedding capability."
-            />
-          )}
-        </For>
+          <For each={backups()}>
+            {(backup, index) => (
+              <div class="rr-item">
+                <div class="rr-item__main">
+                  <div class="rr-item__actions">
+                    <strong>{'Backup Cloudflare account ' + (index() + 1)}</strong>
+                    <Badge tone={backup.account_id ? 'ok' : 'neutral'}>{backup.account_id ? 'Configured' : 'Not set'}</Badge>
+                  </div>
+                  <span class="rr-item__detail rr-machine">{backup.account_id || 'Account ID not set.'}</span>
+                </div>
+              </div>
+            )}
+          </For>
 
-        <Show when={backupTokenCount() === 0}>
-          <p class="rr-item__detail">No Workers AI backup token is configured. Primary-only retrieval remains available.</p>
-        </Show>
+          <Show when={backupTokenCount() === 0}>
+            <p class="rr-item__detail">No Workers AI backup credential is configured. Primary-only retrieval remains available.</p>
+          </Show>
+        </div>
 
         <div class="rr-item__actions">
-          <Button disabled={busy() || !props.store.state.selectedRunner} onClick={() => save(false)}>Save draft</Button>
           <Button
             variant="primary"
             disabled={busy() || !props.store.state.selectedRunner || !canActivate()}
-            onClick={() => save(true)}
+            onClick={activate}
           >
             Verify & activate
           </Button>
