@@ -1152,6 +1152,17 @@ async fn owner_network_test_route(runner: &Runner) -> Response<HttpBody> {
     )
 }
 
+fn run_output_metadata(
+    status: crate::host_job::Status,
+    at_end: bool,
+) -> Option<(crate::host_job::Job, bool)> {
+    match status {
+        crate::host_job::Status::Running { job } => Some((job, false)),
+        crate::host_job::Status::Complete { job, .. } => Some((job, at_end)),
+        crate::host_job::Status::Idle => None,
+    }
+}
+
 async fn owner_runs_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
     let query = request.uri().query().unwrap_or_default();
     let url = match reqwest::Url::parse(&format!("http://runs.invalid/?{query}")) {
@@ -1206,17 +1217,44 @@ async fn owner_runs_route(runner: &Runner, request: Request<Incoming>) -> Respon
             offset,
             max_bytes,
         ) {
-            Ok(Some(chunk)) => json_response(
-                StatusCode::OK,
-                &json!({
-                    "state":"output",
-                    "job_id":chunk.job_id,
-                    "offset":chunk.offset,
-                    "next_offset":chunk.next_offset,
-                    "output":chunk.data,
-                    "done":chunk.at_end
-                }),
-            ),
+            Ok(Some(chunk)) => {
+                let status = match crate::host_job::status(
+                    &runner.config_dir,
+                    &resolved.canonical_repository,
+                    &job_id,
+                ) {
+                    Ok(Some(status)) => status,
+                    Ok(None) => {
+                        return json_response(
+                            StatusCode::NOT_FOUND,
+                            &json!({"error":"Run not found"}),
+                        );
+                    }
+                    Err(error) => {
+                        return json_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            &json!({"error":error.to_string()}),
+                        );
+                    }
+                };
+                match run_output_metadata(status, chunk.at_end) {
+                    Some((job, done)) => json_response(
+                        StatusCode::OK,
+                        &json!({
+                            "state":"output",
+                            "job_id":chunk.job_id,
+                            "offset":chunk.offset,
+                            "next_offset":chunk.next_offset,
+                            "output":chunk.data,
+                            "done":done,
+                            "job_state":job.state,
+                            "exit_code":job.exit_code,
+                            "completed_at":job.completed_at
+                        }),
+                    ),
+                    None => json_response(StatusCode::NOT_FOUND, &json!({"error":"Run not found"})),
+                }
+            }
             Ok(None) => json_response(StatusCode::NOT_FOUND, &json!({"error":"Run not found"})),
             Err(error) => json_response(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -2436,6 +2474,50 @@ mod tests {
         });
         assert!(activity_job_linked(&operation_link, "job-2"));
         assert!(!activity_job_linked(&operation_link, "job-1"));
+    }
+
+    #[test]
+    fn runs_output_done_requires_terminal_job_and_end_of_log() {
+        let job = |state: &str| crate::host_job::Job {
+            job_id: "job-1".into(),
+            command: "echo test".into(),
+            state: state.into(),
+            pid: 1,
+            started_at: 1,
+            completed_at: None,
+            exit_code: None,
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+        };
+
+        let (_, running_done) = run_output_metadata(
+            crate::host_job::Status::Running {
+                job: job("running"),
+            },
+            true,
+        )
+        .unwrap();
+        assert!(!running_done);
+
+        let (_, partial_terminal_done) = run_output_metadata(
+            crate::host_job::Status::Complete {
+                job: job("completed"),
+                result: crate::contract::JsonObject::new(),
+            },
+            false,
+        )
+        .unwrap();
+        assert!(!partial_terminal_done);
+
+        let (_, terminal_done) = run_output_metadata(
+            crate::host_job::Status::Complete {
+                job: job("completed"),
+                result: crate::contract::JsonObject::new(),
+            },
+            true,
+        )
+        .unwrap();
+        assert!(terminal_done);
     }
 
     #[test]

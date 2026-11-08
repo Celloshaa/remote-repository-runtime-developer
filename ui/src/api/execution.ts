@@ -111,6 +111,9 @@ export interface RunOutputSnapshot {
   next_offset: number;
   output: string;
   done: boolean;
+  job_state: string;
+  exit_code?: number | null;
+  completed_at?: number | null;
 }
 
 function errorMessage(value: unknown, fallback: string): string {
@@ -167,6 +170,7 @@ export async function readRunOutput(
   jobId: string,
   offset = 0,
   maxBytes = 65_536,
+  signal?: AbortSignal,
 ): Promise<RunOutputSnapshot> {
   const params = new URLSearchParams({
     project,
@@ -177,6 +181,7 @@ export async function readRunOutput(
   const response = await fetch(`${managedPath(runner)}/runs?${params}`, {
     credentials: 'same-origin',
     cache: 'no-store',
+    signal,
   });
   const body = await responseJson(response);
   if (!response.ok) throw new Error(errorMessage(body, 'Managed Run output is unavailable.'));
