@@ -229,6 +229,10 @@ export function pickRepositoryRoot(): Promise<DesktopFolderSelection | null> {
   return request<DesktopFolderSelection | null>('folder.pickRepositoryRoot');
 }
 
+export function pickArtifactRoot(): Promise<DesktopFolderSelection | null> {
+  return request<DesktopFolderSelection | null>('folder.pickArtifactRoot');
+}
+
 export function readDesktopAgentStatus(): Promise<unknown> {
   return request<unknown>('agent.status');
 }

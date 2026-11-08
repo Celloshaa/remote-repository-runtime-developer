@@ -8,6 +8,7 @@
 
 mod activity;
 mod agent_lifecycle;
+mod artifacts;
 mod colab_offload;
 mod components;
 mod contract;

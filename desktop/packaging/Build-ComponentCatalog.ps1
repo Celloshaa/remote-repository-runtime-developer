@@ -220,7 +220,33 @@ $channelDocument | Add-Member -NotePropertyName component_catalog_uri -NotePrope
 Remove-Item -LiteralPath (Join-Path $Stage "runtime") -Recurse -Force
 Remove-Item -LiteralPath (Join-Path $Stage "cloudflared.exe") -Force
 
-[IO.File]::WriteAllText((Join-Path $ComponentOutput "OFFLINE-INSTALL.txt"), "Marketplace installs use the signed catalog and HTTPS release assets. For offline recovery, copy any exact .tar.gz bundle from this folder to the Developer instance components/bundles folder; the same catalog SHA-256 verification is applied before activation.", [Text.UTF8Encoding]::new($false))
+$portableArtifacts=@(
+  $catalog.components | ForEach-Object {
+    $asset=$_.assets[0]
+    [ordered]@{
+      id=$_.id
+      version=$_.version
+      sha256=$asset.sha256
+      relative_path=("components/"+$asset.file)
+      package_type=("component/"+$asset.archive)
+      provenance=$asset.url
+    }
+  }
+)
+$portableManifest=[ordered]@{
+  schema=1
+  artifacts=$portableArtifacts
+}
+[IO.File]::WriteAllText(
+  (Join-Path $ComponentOutput "artifact-manifest.json"),
+  ($portableManifest|ConvertTo-Json -Depth 8),
+  [Text.UTF8Encoding]::new($false)
+)
+[IO.File]::WriteAllText(
+  (Join-Path $ComponentOutput "OFFLINE-INSTALL.txt"),
+  "Keep this component folder beside DeveloperSetup.exe, or choose its parent folder in Developer when prompted. Developer checks known local artifact paths before downloading; no manual copy into the instance directory is required.",
+  [Text.UTF8Encoding]::new($false)
+)
 
 $result=[ordered]@{
   kind="component_catalog_build"

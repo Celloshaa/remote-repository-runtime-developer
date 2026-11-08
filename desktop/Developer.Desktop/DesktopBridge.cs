@@ -81,6 +81,7 @@ public sealed class DesktopBridge : IDisposable
                     {
                         "folder_picker",
                         "repository_root_picker",
+                        "artifact_root_picker",
                         "agent_status",
                         "tunnel_reconnect",
                         "agent_restart",
@@ -101,6 +102,9 @@ public sealed class DesktopBridge : IDisposable
 
             case "folder.pickRepositoryRoot":
                 return await _window.PickRepositoryRootAsync();
+
+            case "folder.pickArtifactRoot":
+                return await _window.PickArtifactRootAsync();
 
             case "agent.status":
                 return await _agent.SendAsync("status");

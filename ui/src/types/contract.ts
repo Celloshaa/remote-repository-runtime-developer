@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 9151a3e3e81a8a01f66c6117a18d100e4310cc1ef132fe0df05a8b95296b6f19
+// sha256: b9d3415cec3c96b87c76a2510901a405ed246cf2bb727a35ec81e24870652bf1
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "9151a3e3e81a8a01f66c6117a18d100e4310cc1ef132fe0df05a8b95296b6f19";
+export const CONTRACT_SHA256 = "b9d3415cec3c96b87c76a2510901a405ed246cf2bb727a35ec81e24870652bf1";
 export const RELEASE_VERSION = "8.0.1";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -26,9 +26,9 @@ export const HEADER_MCP_NAME = "Mcp-Name";
 export const HEADER_MCP_PARAM_LEASE = "Mcp-Param-Lease";
 export const HEADER_MCP_PARAM_RUNNER = "Mcp-Param-Runner";
 
-export const PUBLIC_TOOL_ORDER = ["manage_projects","manage_mcp","manage_workspaces","open_repository","open_ephemeral_workspace","invoke","close_repository"] as const;
+export const PUBLIC_TOOL_ORDER = ["manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","open_ephemeral_workspace","invoke","close_repository"] as const;
 export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
-export const EDGE_PUBLIC_TOOL_ORDER = ["manage_runners","manage_projects","manage_mcp","manage_workspaces","open_repository","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
+export const EDGE_PUBLIC_TOOL_ORDER = ["manage_runners","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
 export type EdgePublicToolName = (typeof EDGE_PUBLIC_TOOL_ORDER)[number];
 export const TRANSPORT_ERRORS = {
   "HeaderMismatch": {
@@ -65,7 +65,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_mcp for MCPs; manage_workspaces for Workspaces; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+  "instructions": "Call tools/list. Pre-lease calls name the Runner. Check manage_artifacts before acquisition; manage_projects for repository work, manage_mcp for MCPs, manage_workspaces for Workspaces. Use open_repository for registered repos and open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke/close_repository. Shell is only for short bounded commands; builds/tests/packages/installs use manage_execution run. After open, discover_tools exposes leased schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -1281,6 +1281,141 @@ export const PUBLIC_TOOLS = [
               "type": "object"
             }
           ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Machine-scoped portable Artifact Inventory. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder; remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "list",
+            "search",
+            "register",
+            "remove",
+            "index-root",
+            "consolidate-export",
+            "rebase",
+            "rebase-relocate"
+          ],
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "package_type": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "provenance": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "runner": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "name": "manage_artifacts",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "artifacts": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "changed": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "manifest": {
+              "type": "string"
+            },
+            "roots": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
         },
         {
           "additionalProperties": false,
@@ -3780,6 +3915,143 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Machine-scoped portable Artifact Inventory. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder; remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "list",
+            "search",
+            "register",
+            "remove",
+            "index-root",
+            "consolidate-export",
+            "rebase",
+            "rebase-relocate"
+          ],
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "package_type": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "provenance": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "runner": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+          "type": "string",
+          "x-mcp-header": "Runner"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "runner"
+      ],
+      "type": "object"
+    },
+    "name": "manage_artifacts",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "artifacts": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "changed": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "manifest": {
+              "type": "string"
+            },
+            "roots": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
     "inputSchema": {
       "oneOf": [
@@ -5271,6 +5543,31 @@ export interface InvokeInput {
   "tool": string;
   "work_session"?: string;
   "work_state": InvokeInputWorkState;
+}
+
+export type ManageArtifactsInputAction = "list" | "search" | "register" | "remove" | "index-root" | "consolidate-export" | "rebase" | "rebase-relocate";
+
+export interface ManageArtifactsInput {
+  "action": ManageArtifactsInputAction;
+  "destination"?: string;
+  "id"?: string;
+  "package_type"?: string;
+  "path"?: string;
+  "provenance"?: string;
+  "query"?: string;
+  "root"?: string;
+  "runner"?: string;
+  "sha256"?: string;
+  "version"?: string;
+}
+
+export interface ManageArtifactsOutput {
+  "action"?: string;
+  "artifacts"?: Array<JsonObject>;
+  "changed"?: boolean;
+  "kind"?: string;
+  "manifest"?: string;
+  "roots"?: Array<JsonObject>;
 }
 
 export type ManageMcpInputListAction = "list";

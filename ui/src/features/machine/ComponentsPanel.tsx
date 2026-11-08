@@ -1,9 +1,11 @@
-import { For, Show, createMemo, createSignal } from 'solid-js';
+import { For, Show, createMemo, createSignal, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { Badge } from '../../design/primitives/Badge';
 import { Button } from '../../design/primitives/Button';
 import { TextInput } from '../../design/primitives/TextInput';
 import { requiredComponentsReady, type DeveloperComponent } from '../../api/components';
+import { indexArtifactRoot, readArtifacts } from '../../api/artifacts';
+import { desktopAvailable, pickArtifactRoot } from '../../app/desktop';
 import type { AppStore } from '../../app/store';
 
 function statusLabel(component: DeveloperComponent): string {
@@ -43,6 +45,40 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
   const supported = () => state.components?.supported ?? false;
   const [view, setView] = createSignal<'browse' | 'installed' | 'updates'>('browse');
   const [query, setQuery] = createSignal('');
+  const [artifactRoots, setArtifactRoots] = createSignal<string[]>([]);
+  const [artifactBusy, setArtifactBusy] = createSignal(false);
+  const [artifactError, setArtifactError] = createSignal<string | null>(null);
+
+  async function refreshArtifactRoots(): Promise<void> {
+    const runner = state.selectedRunner;
+    if (!runner) return;
+    try {
+      const snapshot = await readArtifacts(runner);
+      setArtifactRoots(snapshot.roots.map(item => item.root));
+      setArtifactError(null);
+    } catch (cause) {
+      setArtifactError(cause instanceof Error ? cause.message : 'Artifact inventory unavailable.');
+    }
+  }
+
+  async function chooseArtifactRoot(): Promise<void> {
+    const runner = state.selectedRunner;
+    if (!runner || !desktopAvailable()) return;
+    const selection = await pickArtifactRoot();
+    if (!selection) return;
+    setArtifactBusy(true);
+    try {
+      await indexArtifactRoot(runner, selection.path);
+      await refreshArtifactRoots();
+    } catch (cause) {
+      setArtifactError(cause instanceof Error ? cause.message : 'Artifact folder could not be indexed.');
+    } finally {
+      setArtifactBusy(false);
+    }
+  }
+
+  onMount(() => void refreshArtifactRoots());
+
   const visibleComponents = createMemo(() => {
     const needle = query().trim().toLowerCase();
     return (state.components?.components ?? []).filter((component) => {
@@ -79,11 +115,23 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
         >
           Update all
         </Button>
+        <Button
+          disabled={busy() || artifactBusy() || !desktopAvailable()}
+          onClick={() => void chooseArtifactRoot()}
+        >
+          Artifact folder…
+        </Button>
       </div>
 
       <p class="rr-item__detail">
-        Marketplace entries are signed by Developer, downloaded over HTTPS from the catalog-declared release source, integrity-checked before activation, and may fall back to an exact offline bundle. Provider configuration and enablement stay under the existing MCP server lifecycle.
+        Developer checks installed components, known artifact folders, its local cache, and standard offline media before downloading. If your files are elsewhere, choose the folder once and Developer remembers it.
       </p>
+      <Show when={artifactRoots().length > 0}>
+        <p class="rr-item__detail rr-machine">Artifact source: {artifactRoots()[0]}</p>
+      </Show>
+      <Show when={artifactError()}>
+        {(message) => <p class="rr-empty" role="alert">{message()}</p>}
+      </Show>
 
       <div class="rr-item__actions" role="group" aria-label="Marketplace view">
         <Button disabled={busy()} onClick={() => setView('browse')}>Browse</Button>

@@ -21,6 +21,7 @@ use crate::server::Runner;
 use crate::{core, core::CoreFailure};
 
 const MANAGE_PROJECTS: &str = "manage_projects";
+const MANAGE_ARTIFACTS: &str = "manage_artifacts";
 const MANAGE_MCP: &str = "manage_mcp";
 const MANAGE_WORKSPACES: &str = "manage_workspaces";
 const OPEN_REPOSITORY: &str = "open_repository";
@@ -88,6 +89,7 @@ pub async fn dispatch_native(
     }
     match call.name.as_str() {
         MANAGE_PROJECTS => manage_projects(runner, call, cancellation).await,
+        MANAGE_ARTIFACTS => manage_artifacts(runner, call).await,
         MANAGE_MCP => manage_mcp(runner, call, cancellation).await,
         MANAGE_WORKSPACES => manage_workspaces(runner, call).await,
         OPEN_REPOSITORY => open_repository(runner, call, runner_slug, cancellation).await,
@@ -148,6 +150,18 @@ async fn manage_projects(
     match core::manage_projects(&runner.config_dir, input, &runner.leases).await {
         Ok(output) => structured(output),
         Err(failure) => core_failure(failure),
+    }
+}
+
+async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let mut arguments = call.arguments.clone();
+    arguments.remove("runner");
+    match crate::artifacts::manage(&runner.config_dir, &arguments) {
+        Ok(value) => structured(value),
+        Err(error) => Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &error.to_string(),
+        )),
     }
 }
 

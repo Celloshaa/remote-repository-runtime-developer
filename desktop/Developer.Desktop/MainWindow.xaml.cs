@@ -255,6 +255,32 @@ public sealed partial class MainWindow : Window
         };
     }
 
+    public async Task<object?> PickArtifactRootAsync()
+    {
+        var picker = new FolderPicker();
+        picker.FileTypeFilter.Add("*");
+
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+
+        var folder = await picker.PickSingleFolderAsync();
+        if (folder is null)
+            return null;
+
+        var path = folder.Path;
+        var context = ClassifyRepositoryPath(path);
+        if (!string.Equals(context.Namespace, "windows", StringComparison.Ordinal))
+            throw new InvalidOperationException("Artifact storage root must be a local Windows folder, not a WSL path.");
+
+        return new
+        {
+            path,
+            @namespace = "windows",
+            distribution = (string?)null,
+            display = "Windows"
+        };
+    }
+
     internal static RepositoryPathContext ClassifyRepositoryPath(string path)
     {
         foreach (var prefix in new[] { @"\\wsl.localhost\", @"\\wsl$\" })

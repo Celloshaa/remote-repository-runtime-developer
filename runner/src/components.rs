@@ -856,7 +856,11 @@ fn sha256_file(path: &Path) -> Result<String> {
     Ok(digest_hex(digest.finalize()))
 }
 
-async fn download_artifact(config_dir: &Path, asset: &ComponentAsset) -> Result<(PathBuf, bool)> {
+async fn download_artifact(
+    config_dir: &Path,
+    component: &CatalogComponent,
+    asset: &ComponentAsset,
+) -> Result<(PathBuf, bool)> {
     let expected = asset.sha256.to_ascii_lowercase();
     let cache = cache_path(config_dir, &expected);
     if cache.is_file() {
@@ -873,6 +877,31 @@ async fn download_artifact(config_dir: &Path, asset: &ComponentAsset) -> Result<
     let parent = cache.parent().context("component cache has no parent")?;
     fs::create_dir_all(parent)?;
     let partial = parent.join(format!(".{}.partial", uuid::Uuid::new_v4().simple()));
+    let package_type = format!("component/{}", asset.archive);
+
+    let reusable = crate::artifacts::find_named_exact(config_dir, &asset.file, &expected)
+        .or_else(|| offline.is_file().then_some(offline.clone()));
+    if let Some(source) = reusable {
+        fs::copy(&source, &partial).with_context(|| {
+            format!("cannot reuse local component artifact {}", source.display())
+        })?;
+        let actual = sha256_file(&partial)?;
+        if actual != expected {
+            let _ = fs::remove_file(&partial);
+            bail!("component asset SHA-256 mismatch: expected {expected}, received {actual}");
+        }
+        crate::platform::replace_file(&partial, &cache)?;
+        crate::artifacts::register_download(
+            config_dir,
+            &component.id,
+            Some(&component.version),
+            &cache,
+            &expected,
+            "local-reuse",
+            &package_type,
+        )?;
+        return Ok((cache, false));
+    }
 
     let mut downloaded = false;
     let mut network_error = None;
@@ -923,6 +952,20 @@ async fn download_artifact(config_dir: &Path, asset: &ComponentAsset) -> Result<
         bail!("component asset SHA-256 mismatch: expected {expected}, received {actual}");
     }
     crate::platform::replace_file(&partial, &cache)?;
+    let provenance = if downloaded {
+        asset.url.as_deref().unwrap_or("network")
+    } else {
+        "offline-bundle"
+    };
+    crate::artifacts::register_download(
+        config_dir,
+        &component.id,
+        Some(&component.version),
+        &cache,
+        &expected,
+        provenance,
+        &package_type,
+    )?;
     Ok((cache, downloaded))
 }
 
@@ -1123,7 +1166,7 @@ async fn install_component(
             architecture()
         )
     })?;
-    let (archive, was_downloaded) = download_artifact(config_dir, asset).await?;
+    let (archive, was_downloaded) = download_artifact(config_dir, item, asset).await?;
     if was_downloaded {
         *downloaded += 1;
     } else {
@@ -1768,6 +1811,8 @@ mod tests {
         let bundles = components_root(&root).join("bundles");
         fs::create_dir_all(&bundles).unwrap();
         let bytes = b"verified offline component";
+        let catalog = fixture_catalog("1.0.0");
+        let component = &catalog.components[0];
         let asset = ComponentAsset {
             os: "windows".into(),
             arch: architecture().into(),
@@ -1780,7 +1825,7 @@ mod tests {
             health: None,
         };
         assert!(
-            download_artifact(&root, &asset)
+            download_artifact(&root, component, &asset)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -1788,20 +1833,63 @@ mod tests {
         );
         fs::write(bundles.join(&asset.file), b"tampered").unwrap();
         assert!(
-            download_artifact(&root, &asset)
+            download_artifact(&root, component, &asset)
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("SHA-256 mismatch")
         );
         fs::write(bundles.join(&asset.file), bytes).unwrap();
-        let (first, network) = download_artifact(&root, &asset).await.unwrap();
+        let (first, network) = download_artifact(&root, component, &asset).await.unwrap();
         assert!(!network);
         fs::remove_file(bundles.join(&asset.file)).unwrap();
-        let (second, network) = download_artifact(&root, &asset).await.unwrap();
+        let (second, network) = download_artifact(&root, component, &asset).await.unwrap();
         assert!(!network);
         assert_eq!(first, second);
         assert_eq!(sha256_file(&second).unwrap(), asset.sha256);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn selected_artifact_root_is_reused_before_network() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-artifact-first-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let media = root.join("media");
+        let components = media.join("components");
+        fs::create_dir_all(&components).unwrap();
+        let bytes = b"artifact-first component";
+        let digest = digest_hex(Sha256::digest(bytes));
+        let file = components.join("tool.tar.gz");
+        fs::write(&file, bytes).unwrap();
+
+        crate::artifacts::manage(
+            &root,
+            &serde_json::json!({"action":"index-root","root":media})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+
+        let catalog = fixture_catalog("1.0.0");
+        let component = &catalog.components[0];
+        let asset = ComponentAsset {
+            os: "windows".into(),
+            arch: architecture().into(),
+            file: "tool.tar.gz".into(),
+            url: Some("https://127.0.0.1:1/never-opened".into()),
+            sha256: digest,
+            signature: Some("catalog:ecdsa-p256-sha256-p1363".into()),
+            archive: "tar.gz".into(),
+            resources: BTreeMap::new(),
+            health: None,
+        };
+
+        let (path, downloaded) = download_artifact(&root, component, &asset).await.unwrap();
+        assert!(!downloaded);
+        assert_eq!(sha256_file(&path).unwrap(), asset.sha256);
         fs::remove_dir_all(root).unwrap();
     }
 

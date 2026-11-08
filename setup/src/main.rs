@@ -21,13 +21,14 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
-const USAGE: &str = "usage: repository-setup <desktop-bootstrap --config-dir <dir> --install-root <dir> [--jobs-root <dir>] [--temp-root <dir>] [--workspaces-root <dir>] [--browser-profile-root <dir>] [--webview-profile-root <dir>]|desktop-onboarding --config-dir <dir>>";
+const USAGE: &str = "usage: repository-setup <desktop-bootstrap --config-dir <dir> --install-root <dir> [--media-root <dir>] [--jobs-root <dir>] [--temp-root <dir>] [--workspaces-root <dir>] [--browser-profile-root <dir>] [--webview-profile-root <dir>]|desktop-onboarding --config-dir <dir>>";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
     DesktopBootstrap {
         config_dir: PathBuf,
         install_root: PathBuf,
+        media_root: Option<PathBuf>,
         relocation: desktop_bootstrap::RelocationRoots,
     },
     DesktopOnboarding {
@@ -51,9 +52,16 @@ where
                 bail!(USAGE);
             }
             let install_root = arguments.next().map(PathBuf::from).context(USAGE)?;
+            let mut media_root = None;
             let mut relocation = desktop_bootstrap::RelocationRoots::default();
             while let Some(flag) = arguments.next() {
                 let value = arguments.next().map(PathBuf::from).context(USAGE)?;
+                if flag == "--media-root" {
+                    if media_root.replace(value).is_some() {
+                        bail!("duplicate media root option");
+                    }
+                    continue;
+                }
                 let slot = match flag.as_str() {
                     "--jobs-root" => &mut relocation.jobs,
                     "--temp-root" => &mut relocation.temp,
@@ -69,6 +77,7 @@ where
             Ok(Action::DesktopBootstrap {
                 config_dir,
                 install_root,
+                media_root,
                 relocation,
             })
         }
@@ -99,8 +108,14 @@ fn main() {
         Action::DesktopBootstrap {
             config_dir,
             install_root,
+            media_root,
             relocation,
-        } => desktop_bootstrap::run(&config_dir, &install_root, &relocation),
+        } => desktop_bootstrap::run(
+            &config_dir,
+            &install_root,
+            media_root.as_deref(),
+            &relocation,
+        ),
         Action::DesktopOnboarding { config_dir } => {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -143,6 +158,8 @@ mod tests {
                 "C:\\state".into(),
                 "--install-root".into(),
                 "C:\\Developer".into(),
+                "--media-root".into(),
+                "D:\\DeveloperMedia".into(),
                 "--jobs-root".into(),
                 "D:\\jobs".into(),
                 "--temp-root".into(),
@@ -153,8 +170,9 @@ mod tests {
                 "G:\\webview-profile".into(),
             ])
             .unwrap(),
-            Action::DesktopBootstrap { relocation, .. }
-                if relocation.jobs == Some(PathBuf::from("D:\\jobs"))
+            Action::DesktopBootstrap { media_root, relocation, .. }
+                if media_root == Some(PathBuf::from("D:\\DeveloperMedia"))
+                    && relocation.jobs == Some(PathBuf::from("D:\\jobs"))
                     && relocation.temp == Some(PathBuf::from("E:\\temp"))
                     && relocation.browser_profile == Some(PathBuf::from("F:\\browser-profile"))
                     && relocation.webview_profile == Some(PathBuf::from("G:\\webview-profile"))

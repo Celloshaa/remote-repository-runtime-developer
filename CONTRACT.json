@@ -4688,6 +4688,101 @@
       "publicRunnerHeader": true,
       "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged. The Runner is the sole lifecycle/provisioning authority. Third-party npm artifacts live in isolated owner-managed Runner state, never the signed built-in component catalog."
     },
+    "manage_artifacts": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Machine-scoped portable Artifact Inventory. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder; remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "search",
+              "register",
+              "remove",
+              "index-root",
+              "consolidate-export",
+              "rebase",
+              "rebase-relocate"
+            ],
+            "type": "string"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "package_type": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "runner": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "artifacts": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "manifest": {
+            "type": "string"
+          },
+          "roots": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and forwards the request to that Runner. The Runner owns one machine-local inventory and only checks explicit registrations, known default media locations, selected roots, and Developer cache; it does not crawl the disk."
+    },
     "manage_projects": {
       "actionRules": {
         "clone_repository": "Explicitly clone one canonical owner/repository into the owner-selected Windows repository root with packaged/native Windows Git and the non-model-visible credential helper. Reuse a matching-origin existing clone, choose a collision-safe destination otherwise, and register the resulting canonical path.",
@@ -6719,7 +6814,7 @@
         "events": {},
         "tools": {}
       },
-      "instructions": "Call tools/list. Public Edge pre-lease calls name the Runner. Use manage_projects before repository work; manage_mcp for MCPs; manage_workspaces for Workspaces; open_repository for registered repository work; open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke and close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased capabilities and schemas. File authority: Octofs view/text_editor/batch_edit/extract_lines only; no native write/edit or Octofs shell/workdir. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close; no shell_execute/process_get_execution.",
+      "instructions": "Call tools/list. Pre-lease calls name the Runner. Check manage_artifacts before acquisition; manage_projects for repository work, manage_mcp for MCPs, manage_workspaces for Workspaces. Use open_repository for registered repos and open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke/close_repository. Shell is only for short bounded commands; builds/tests/packages/installs use manage_execution run. After open, discover_tools exposes leased schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -6756,6 +6851,7 @@
     "edgeOrder": [
       "manage_runners",
       "manage_projects",
+      "manage_artifacts",
       "manage_mcp",
       "manage_workspaces",
       "open_repository",
@@ -6773,6 +6869,7 @@
     "openAiDeferredLoading": "This repository serves MCP and does not construct OpenAI Responses or Agents requests. Host integrations that use the Responses API SHOULD configure the MCP server with defer_loading=true and tool_search where supported; Agents API MCP integrations should rely on their supported automatic MCP discovery/deferred loading. Keep tool definitions/order stable for prompt-cache reuse. This requirement is host-owned and must not be implemented here as unused OpenAI client configuration.",
     "order": [
       "manage_projects",
+      "manage_artifacts",
       "manage_mcp",
       "manage_workspaces",
       "open_repository",

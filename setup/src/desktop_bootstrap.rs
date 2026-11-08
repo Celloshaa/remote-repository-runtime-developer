@@ -177,6 +177,29 @@ fn state_root(configured: Option<&PathBuf>, default: PathBuf, label: &str) -> Re
     }
 }
 
+fn persist_media_root(config_dir: &Path, media_root: Option<&Path>) -> Result<()> {
+    let Some(media_root) = media_root else {
+        return Ok(());
+    };
+    let media_root = require_absolute(media_root, "Developer artifact media root")?;
+    if !media_root.is_dir() {
+        bail!(
+            "Developer artifact media root is unavailable: {}",
+            media_root.display()
+        );
+    }
+    let artifacts = config_dir.join("artifacts");
+    fs::create_dir_all(&artifacts)?;
+    let path = artifacts.join("media-root.json");
+    let mut text = serde_json::to_string_pretty(&json!({
+        "schema": 1,
+        "root": media_root,
+        "provenance": "installer-selected"
+    }))?;
+    text.push('\n');
+    fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
+}
+
 fn resource_map(
     config_dir: &Path,
     install_root: &Path,
@@ -264,6 +287,7 @@ fn resource_map(
 pub(crate) fn run(
     config_dir: &Path,
     install_root: &Path,
+    media_root: Option<&Path>,
     relocation: &RelocationRoots,
 ) -> Result<()> {
     let config_dir = require_absolute(config_dir, "Developer config directory")?;
@@ -288,6 +312,7 @@ pub(crate) fn run(
     fs::create_dir_all(&config_dir)
         .with_context(|| format!("cannot create {}", config_dir.display()))?;
     read_or_create_install(&config_dir, &channel)?;
+    persist_media_root(&config_dir, media_root)?;
 
     let registry = StartupRegistry {
         schema: STARTUP_SCHEMA,
@@ -339,7 +364,7 @@ mod tests {
     #[test]
     fn bootstrap_persists_absolute_resource_authority_and_instance_state() {
         let (install, config) = fixture();
-        run(&config, &install, &RelocationRoots::default()).unwrap();
+        run(&config, &install, None, &RelocationRoots::default()).unwrap();
 
         let startup: Value =
             serde_json::from_slice(&fs::read(config.join("startup.json")).unwrap()).unwrap();
@@ -389,6 +414,23 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_persists_selected_artifact_media_root() {
+        let (install, config) = fixture();
+        let media = install.parent().unwrap().join("media");
+        fs::create_dir_all(&media).unwrap();
+
+        run(&config, &install, Some(&media), &RelocationRoots::default()).unwrap();
+
+        let value: Value = serde_json::from_slice(
+            &fs::read(config.join("artifacts").join("media-root.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["schema"], 1);
+        assert_eq!(value["root"], media.to_string_lossy().as_ref());
+        fs::remove_dir_all(install.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn bootstrap_migrates_legacy_alias_identity_to_exact_os_username() {
         let (install, config) = fixture();
         fs::create_dir_all(&config).unwrap();
@@ -398,7 +440,7 @@ mod tests {
         )
         .unwrap();
 
-        run(&config, &install, &RelocationRoots::default()).unwrap();
+        run(&config, &install, None, &RelocationRoots::default()).unwrap();
 
         let value: Value =
             serde_json::from_slice(&fs::read(config.join("install.json")).unwrap()).unwrap();
@@ -424,6 +466,7 @@ mod tests {
         run(
             &config,
             &install,
+            None,
             &RelocationRoots {
                 jobs: Some(jobs.clone()),
                 temp: Some(temp.clone()),

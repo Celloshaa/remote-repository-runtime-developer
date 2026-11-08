@@ -38,6 +38,49 @@ Name: "startup"; Description: "Start Developer when I sign in"; GroupDescription
 ; new staged release so hashed Vite assets from older upgrades can never survive beside current bytes.
 Type: filesandordirs; Name: "{app}\wwwroot"
 
+[Code]
+var
+  ArtifactRootPage: TInputDirWizardPage;
+
+function DefaultArtifactRoot(): String;
+begin
+  Result := ExpandConstant('{src}');
+end;
+
+function HasKnownArtifactRoot(Root: String): Boolean;
+begin
+  Result :=
+    FileExists(AddBackslash(Root) + 'artifacts\manifest.json') or
+    DirExists(AddBackslash(Root) + 'components');
+end;
+
+procedure InitializeWizard;
+begin
+  ArtifactRootPage := CreateInputDirPage(
+    wpSelectDir,
+    'Local components and artifacts',
+    'Developer checks the standard media folder automatically.',
+    'If your component or artifact files are stored elsewhere, select that folder. You can change it later in Developer.',
+    False,
+    ''
+  );
+  ArtifactRootPage.Add('Artifact folder:');
+  ArtifactRootPage.Values[0] := DefaultArtifactRoot();
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = ArtifactRootPage.ID) and HasKnownArtifactRoot(DefaultArtifactRoot());
+end;
+
+function GetArtifactRoot(Param: String): String;
+begin
+  if HasKnownArtifactRoot(DefaultArtifactRoot()) then
+    Result := DefaultArtifactRoot()
+  else
+    Result := ArtifactRootPage.Values[0];
+end;
+
 [Files]
 Source: "__STAGE__\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -50,7 +93,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\Developer.exe"; WorkingDir:
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\Developer.exe"; WorkingDir: "{app}"; Tasks: startup
 
 [Run]
-Filename: "{app}\repository-setup.exe"; Parameters: "desktop-bootstrap --config-dir ""{reg:HKCU\Software\OpenAI\Developer\Installations\__PACKAGE_NAME__,ConfigDirectory|{localappdata}\__STATE_ROOT__\instance}"" --install-root ""{app}"""; StatusMsg: "Preparing Developer runtime authority…"; Flags: runhidden waituntilterminated runasoriginaluser
+Filename: "{app}\repository-setup.exe"; Parameters: "desktop-bootstrap --config-dir ""{reg:HKCU\Software\OpenAI\Developer\Installations\__PACKAGE_NAME__,ConfigDirectory|{localappdata}\__STATE_ROOT__\instance}"" --install-root ""{app}"" --media-root ""{code:GetArtifactRoot}"""; StatusMsg: "Preparing Developer runtime authority…"; Flags: runhidden waituntilterminated runasoriginaluser
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Identity\Register-DeveloperIdentity.ps1"" -PackagePath ""{app}\Identity\Developer.Identity.msix"" -ExternalLocation ""{app}"""; StatusMsg: "Registering Developer package identity…"; Flags: runhidden waituntilterminated runasoriginaluser
 Filename: "{app}\Developer.exe"; Description: "Launch Developer"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 

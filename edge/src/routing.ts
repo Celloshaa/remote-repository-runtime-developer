@@ -41,6 +41,7 @@ const TOOLS_CALL_METHOD = 'tools/call';
 const TASK_METHODS = ['tasks/get', 'tasks/update', 'tasks/cancel'] as const;
 const PRE_LEASE_TOOLS: readonly PublicToolName[] = [
   'manage_projects',
+  'manage_artifacts',
   'manage_mcp',
   'manage_workspaces',
   'open_repository',
@@ -65,6 +66,7 @@ export const OWNER_ROUTE_MANIFEST = {
   '/network/test': 'proxied',
   '/learnings': 'proxied',
   '/components': 'proxied',
+  '/artifacts': 'proxied',
   '/capabilities': 'proxied',
   '/credentials': 'proxied',
   '/workers-ai': 'proxied',

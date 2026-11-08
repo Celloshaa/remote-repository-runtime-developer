@@ -407,6 +407,21 @@ async fn route(
         return components_route(Arc::clone(&runner), request).await;
     }
 
+    if path == format!("{mcp_path}/artifacts") {
+        if method != Method::GET && method != Method::PUT {
+            return not_allowed("GET, PUT");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return artifacts_route(Arc::clone(&runner), request).await;
+    }
+
     if path == format!("{mcp_path}/capabilities") {
         if method != Method::GET && method != Method::PUT {
             return not_allowed("GET, PUT");
@@ -1801,6 +1816,40 @@ async fn components_route(runner: Arc<Runner>, request: Request<Incoming>) -> Re
             &serde_json::to_value(result)
                 .unwrap_or_else(|_| json!({"error":"Component mutation unavailable"})),
         ),
+        Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()})),
+    }
+}
+
+async fn artifacts_route(runner: Arc<Runner>, request: Request<Incoming>) -> Response<HttpBody> {
+    let arguments = if request.method() == Method::GET {
+        Map::from_iter([("action".into(), Value::String("list".into()))])
+    } else {
+        let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
+            .collect()
+            .await
+        {
+            Ok(body) => body.to_bytes(),
+            Err(_) => {
+                return json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    &json!({"error":"Artifact operation exceeds the owner request limit"}),
+                );
+            }
+        };
+        match serde_json::from_slice::<Map<String, Value>>(&bytes) {
+            Ok(arguments) => arguments,
+            Err(_) => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error":"Invalid artifact operation"}),
+                );
+            }
+        }
+    };
+
+    let _transition = runner.project_transition.write().await;
+    match crate::artifacts::manage(&runner.config_dir, &arguments) {
+        Ok(result) => json_response(StatusCode::OK, &result),
         Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()})),
     }
 }

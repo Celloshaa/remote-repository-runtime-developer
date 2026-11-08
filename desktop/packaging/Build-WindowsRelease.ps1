@@ -651,8 +651,8 @@ if($Architectures.Count -ne 1 -or $Architectures[0] -ne "x64"){
 Assert-CleanSource "packaging start"
 $branch=(& git -C $Root branch --show-current).Trim()
 if(-not $branch){throw "Installable Windows packaging requires an attached source branch; detached HEAD is not a release authority."}
-if($Channel -eq "V8" -and $branch -ne "d8-final"){
-  throw "Developer D8 releases must be built from the single final source branch d8-final; current branch is $branch."
+if($Channel -eq "V8" -and $branch -ne "main"){
+  throw "Developer D8 releases must be built from the single final source branch main; current branch is $branch."
 }
 $commit=(& git -C $Root rev-parse HEAD).Trim()
 $tree=(& git -C $Root rev-parse 'HEAD^{tree}').Trim()
@@ -1050,10 +1050,29 @@ $release=[ordered]@{
 $releasePath=Join-Path $Dist "Developer-$Version-$Channel-release.json"
 [IO.File]::WriteAllText($releasePath,($release|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
 
+$mediaRoot=Join-Path $Dist ("Developer-"+$Version+"-windows-x64")
+Remove-Item -LiteralPath $mediaRoot -Recurse -Force -ErrorAction SilentlyContinue
+$mediaComponents=Join-Path $mediaRoot "components"
+$mediaArtifacts=Join-Path $mediaRoot "artifacts"
+New-Item -ItemType Directory -Force -Path $mediaRoot,$mediaComponents,$mediaArtifacts|Out-Null
+Copy-Item -LiteralPath $setup -Destination (Join-Path $mediaRoot "DeveloperSetup.exe") -Force
+Copy-Item -LiteralPath (Join-Path $setupStage "component-catalog.json") -Destination (Join-Path $mediaRoot "component-catalog.json") -Force
+Copy-Item -LiteralPath $releasePath -Destination (Join-Path $mediaRoot "release.json") -Force
+
+$componentSource=Join-Path $Dist ("components/"+$Channel+"/x64")
+if(-not(Test-Path -LiteralPath $componentSource -PathType Container)){
+  throw "Portable component media source is missing: $componentSource"
+}
+Get-ChildItem -LiteralPath $componentSource -File |
+  Where-Object { $_.Name -ne "artifact-manifest.json" } |
+  ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $mediaComponents $_.Name) -Force }
+Copy-Item -LiteralPath (Join-Path $componentSource "artifact-manifest.json") -Destination (Join-Path $mediaArtifacts "manifest.json") -Force
+
 Write-Host "Signed commercial Windows release complete:"
 Write-Host "  $setup"
 Write-Host "  $identityPackage"
 Write-Host "  $releasePath"
+Write-Host "  $mediaRoot"
 
 
 
