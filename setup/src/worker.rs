@@ -467,9 +467,10 @@ fn merge_runners(
     for raw in configured {
         let entry = canonicalize_configured_runner(raw)?;
 
-        if entry.origin == current.origin && entry.tunnel_id == current.tunnel_id {
-            // Same per-machine Cloudflare resources: replace any legacy alias/lease owner with
-            // the exact username identity from the current installation.
+        if entry.slug == current.slug && entry.tunnel_id == current.tunnel_id {
+            // Same machine identity: the canonical OS username plus immutable owned Tunnel ID.
+            // This intentionally allows the Runner origin to normalize during transport migration
+            // without permitting either username or Tunnel ownership to be retargeted.
             continue;
         }
         if !active_ids.contains(&entry.tunnel_id) {
@@ -1094,6 +1095,23 @@ mod tests {
             tunnel_id: "t1".into(),
         };
         let current = runner("arsha", "https://runner-d8.7x0.ir", "t1");
+
+        assert_eq!(
+            merge_runners(vec![configured], &active, current.clone()).unwrap(),
+            vec![current]
+        );
+    }
+
+    #[test]
+    fn same_username_same_tunnel_allows_owned_origin_migration() {
+        let active = HashSet::from(["t1".to_string()]);
+        let configured = RunnerBinding {
+            slug: "d8".into(),
+            lease_owner: "arsha".into(),
+            origin: "https://runner-d8.7x0.ir".into(),
+            tunnel_id: "t1".into(),
+        };
+        let current = runner("arsha", "https://runner-arsha.7x0.ir", "t1");
 
         assert_eq!(
             merge_runners(vec![configured], &active, current.clone()).unwrap(),
