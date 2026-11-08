@@ -12,7 +12,6 @@ import { CloudflareOnboardingPanel } from '../machine/CloudflareOnboardingPanel'
 import { GitHubTokenPanel } from '../machine/GitHubTokenPanel';
 import { NetworkProxyPanel } from '../machine/NetworkProxyPanel';
 import { requiredComponentsReady as componentsReady } from '../../api/components';
-import { modelConnectivityReady } from '../../app/manageSurface';
 
 const STEPS: Array<{ id: OnboardingStep; label: string }> = [
   { id: 'network', label: 'Network' },
@@ -20,7 +19,7 @@ const STEPS: Array<{ id: OnboardingStep; label: string }> = [
   { id: 'github', label: 'GitHub' },
   { id: 'workspace', label: 'Workspace' },
   { id: 'components', label: 'Components' },
-  { id: 'review', label: 'Verify' },
+  { id: 'review', label: 'Review' },
 ];
 
 const EMPTY_REQUIREMENTS: OnboardingRequirements = {
@@ -41,14 +40,6 @@ function executionLabel(store: AppStore): string {
   return snapshot.platform === 'linux' ? 'Linux' : 'Native host';
 }
 
-function connectionVerificationMessage(message: string | null): string {
-  if (!message) return 'Public model connectivity is not verified yet.';
-  if (/(HTTP 401|HTTP 403|unauthori[sz]ed|forbidden|authentication)/i.test(message)) {
-    return 'Public model connectivity could not be verified. Check the configured connection and try again.';
-  }
-  return message;
-}
-
 export function SetupWizard(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
   const requirements = createMemo(() => state.onboarding?.requirements ?? EMPTY_REQUIREMENTS);
@@ -64,10 +55,6 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
 
   const current = createMemo<OnboardingStep>(() => state.onboarding?.step === 'ready'
     ? 'review' : state.onboarding?.step ?? 'network');
-  const publicReady = createMemo(() => requirements().cloudflare_credential_ready
-    && requirements().remote_configured
-    && !state.connectionHealthError
-    && modelConnectivityReady(state.connectionHealth, state.selectedRunner));
   const requiredComponentsReady = createMemo(() => requirements().components_ready
     && !state.componentsError
     && componentsReady(state.components));
@@ -126,7 +113,12 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
       case 'components':
         return requiredComponentsReady();
       case 'review':
-        return publicReady() && state.connectionHealthConnection !== 'loading';
+        return req.network_ready
+          && req.cloudflare_credential_ready
+          && req.remote_configured
+          && req.github_credential_ready
+          && req.workspace_ready
+          && requiredComponentsReady();
       default:
         return false;
     }
@@ -139,9 +131,6 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
       await Promise.all([props.store.listProjects(), props.store.loadExecutionEnvironment()]);
     }
     if (step === 'components') await props.store.loadComponents();
-    if (step === 'review' && requirements().remote_configured) {
-      await props.store.loadConnectionHealth(true);
-    }
   };
 
   const move = async (next: OnboardingStep, complete?: OnboardingStep): Promise<void> => {
@@ -286,7 +275,7 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
               </div>
               <ComponentsPanel store={props.store} />
               <Show when={!requiredComponentsReady()}>
-                <p role="status">Install or repair required components before public connection verification can start.</p>
+                <p role="status">Install or repair required components before setup can be completed.</p>
               </Show>
             </section>
           </Match>
@@ -294,10 +283,10 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
           <Match when={current() === 'review'}>
             <section class="rr-stack" aria-labelledby="setup-review-title">
               <div class="rr-settings-group__intro">
-                <h2 id="setup-review-title">Verify public connection</h2>
+                <h2 id="setup-review-title">Review setup</h2>
                 <p>
-                  All local prerequisites are complete. This final stage checks the protected public MCP path;
-                  authentication-required responses are reported separately from network outages.
+                  Required credentials, remote access, workspace and components are configured.
+                  Live public connectivity is monitored after setup in Connection and does not block first-run completion.
                 </p>
               </div>
 
@@ -319,35 +308,7 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
                   <span>Components</span>
                   <strong>{requirements().components_ready ? 'Required components ready' : 'Required components incomplete'}</strong>
                 </div>
-                <div>
-                  <span>Public model connection</span>
-                  <strong>{publicReady() ? 'Verified' : 'Verification required'}</strong>
-                </div>
               </div>
-
-              <Show when={!publicReady()}>
-                <p class="rr-empty" role="alert">
-                  {connectionVerificationMessage(state.connectionHealthError)}
-                </p>
-                <For each={['edge', 'tunnel', 'agent', 'auth', 'mcp', 'network'] as const}>
-                  {(key) => <p class="rr-item__detail">{key}: {state.connectionHealth?.layers[key]?.message ?? 'Not verified'}</p>}
-                </For>
-              </Show>
-
-              <Show when={!publicReady() && desktopAvailable()}>
-                <div class="rr-settings-group__intro">
-                  <h3>Fix the network path before verifying again</h3>
-                  <p>If this machine needs an upstream proxy, configure it here. Saving a Manual proxy reconnects the configured Cloudflare Tunnel before the next public verification.</p>
-                </div>
-                <NetworkProxyPanel store={props.store} />
-              </Show>
-
-              <Button
-                disabled={state.connectionHealthConnection === 'loading'}
-                onClick={() => void props.store.loadConnectionHealth()}
-              >
-                {state.connectionHealthConnection === 'loading' ? 'Verifying…' : 'Verify connection'}
-              </Button>
             </section>
           </Match>
         </Switch>

@@ -118,7 +118,9 @@ fn current_lease_owner() -> Result<String> {
         .context("Windows user identity is unavailable for Developer lease ownership")?;
     let value = value.trim();
     if !crate::plan::valid_lease_owner(value) {
-        bail!("Windows user name cannot be represented as a Developer lease owner");
+        bail!(
+            "Windows user name cannot be used as the exact Developer Machine/Runner identity: supported names are 1-64 ASCII characters, must start/end alphanumeric, and may contain only letters, digits, '.', '_' or '-'; Developer will not normalize, alias, hash or suffix the OS username"
+        );
     }
     Ok(value.to_string())
 }

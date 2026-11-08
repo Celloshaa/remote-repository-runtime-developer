@@ -55,7 +55,7 @@ struct RunnerReconciliation {
     release_digest: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MigrationSource {
     pub(crate) worker_script: String,
     pub(crate) public_origin: String,
@@ -154,6 +154,8 @@ fn prepare() -> Vec<Prepared> {
 #[derive(Deserialize)]
 struct WorkerDomain {
     #[serde(default)]
+    id: String,
+    #[serde(default)]
     hostname: String,
     #[serde(default)]
     service: String,
@@ -211,6 +213,138 @@ pub async fn guard_release(api: &Cloudflare, account_id: &str, plan: &Plan) -> R
         );
     }
     Ok(true)
+}
+
+fn retirement_domain_id(
+    domains: &[WorkerDomain],
+    hostname: &str,
+    source: &MigrationSource,
+) -> Result<Option<String>> {
+    let matches = domains
+        .iter()
+        .filter(|domain| domain.hostname == hostname)
+        .collect::<Vec<_>>();
+    if matches.len() > 1 {
+        bail!(
+            "legacy Developer public hostname is attached more than once; retirement will not guess"
+        );
+    }
+    let Some(domain) = matches.first() else {
+        return Ok(None);
+    };
+    if domain.service != source.worker_script {
+        bail!(
+            "legacy Developer domain {} belongs to Worker {}, not {}; retirement will not retarget it",
+            domain.hostname,
+            domain.service,
+            source.worker_script
+        );
+    }
+    if domain.id.is_empty() {
+        bail!(
+            "legacy Developer custom domain has no immutable id; retirement cannot proceed safely"
+        );
+    }
+    Ok(Some(domain.id.clone()))
+}
+
+fn retirement_worker_owned(
+    settings: Option<&WorkerSettings>,
+    source: &MigrationSource,
+) -> Result<bool> {
+    let Some(settings) = settings else {
+        return Ok(false);
+    };
+    let public_origin = optional_text_binding(settings, "PUBLIC_ORIGIN")?
+        .context("legacy Developer Worker has no PUBLIC_ORIGIN ownership binding")?;
+    if public_origin != source.public_origin {
+        bail!(
+            "legacy Developer Worker {} belongs to {}, not {}; retirement will not delete it",
+            source.worker_script,
+            public_origin,
+            source.public_origin
+        );
+    }
+    Ok(true)
+}
+
+/// Retire only the exact ownership-verified legacy Developer Worker and its custom-domain ingress.
+/// This is intentionally idempotent and must only be called after the stable Developer endpoint
+/// has been activated locally and verified by the Agent.
+pub async fn retire_migration_source(
+    api: &Cloudflare,
+    account_id: &str,
+    source: &MigrationSource,
+) -> Result<bool> {
+    let parsed = reqwest::Url::parse(&source.public_origin)
+        .context("legacy Developer public origin is invalid")?;
+    let hostname = parsed
+        .host_str()
+        .context("legacy Developer public origin has no hostname")?;
+    if parsed.scheme() != "https" || parsed.port().is_some() || parsed.path() != "/" {
+        bail!("legacy Developer public origin is not a canonical HTTPS origin");
+    }
+
+    let domains: Vec<WorkerDomain> = api
+        .get_all(
+            &format!("/accounts/{account_id}/workers/domains"),
+            "Legacy Developer Worker domain discovery",
+        )
+        .await?;
+    let mut changed = false;
+    if let Some(domain_id) = retirement_domain_id(&domains, hostname, source)? {
+        changed |= api
+            .delete_optional(
+                &format!("/accounts/{account_id}/workers/domains/{domain_id}"),
+                "Legacy Developer custom-domain retirement",
+            )
+            .await?;
+    }
+
+    let settings = read_worker_settings(
+        api,
+        account_id,
+        &source.worker_script,
+        "Legacy Developer Worker retirement discovery",
+    )
+    .await?;
+    if retirement_worker_owned(settings.as_ref(), source)? {
+        changed |= api
+            .delete_optional(
+                &format!(
+                    "/accounts/{account_id}/workers/scripts/{}",
+                    source.worker_script
+                ),
+                "Legacy Developer Worker retirement",
+            )
+            .await?;
+    }
+
+    let remaining_domains: Vec<WorkerDomain> = api
+        .get_all(
+            &format!("/accounts/{account_id}/workers/domains"),
+            "Legacy Developer retirement verification",
+        )
+        .await?;
+    if remaining_domains
+        .iter()
+        .any(|domain| domain.hostname == hostname)
+    {
+        bail!("legacy Developer custom-domain ingress still exists after retirement");
+    }
+    if read_worker_settings(
+        api,
+        account_id,
+        &source.worker_script,
+        "Legacy Developer Worker retirement verification",
+    )
+    .await?
+    .is_some()
+    {
+        bail!("legacy Developer Worker still exists after retirement");
+    }
+
+    Ok(changed)
 }
 
 pub async fn release_current(
@@ -784,6 +918,57 @@ mod tests {
             runner_service_client_secret: None,
             runner_aud: "runner".into(),
         }
+    }
+
+    fn legacy_source() -> MigrationSource {
+        MigrationSource {
+            worker_script: "repository-runtime-edge-8db45476-d8".into(),
+            public_origin: "https://d8.7x0.ir".into(),
+        }
+    }
+
+    fn legacy_settings(origin: &str) -> WorkerSettings {
+        WorkerSettings {
+            bindings: vec![WorkerSettingBinding {
+                name: "PUBLIC_ORIGIN".into(),
+                kind: "plain_text".into(),
+                text: origin.into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn legacy_retirement_plan_is_exact_idempotent_and_ownership_checked() {
+        let source = legacy_source();
+        assert_eq!(
+            retirement_domain_id(&[], "d8.7x0.ir", &source).unwrap(),
+            None
+        );
+        assert!(!retirement_worker_owned(None, &source).unwrap());
+
+        let domain = WorkerDomain {
+            id: "domain-id".into(),
+            hostname: "d8.7x0.ir".into(),
+            service: source.worker_script.clone(),
+        };
+        assert_eq!(
+            retirement_domain_id(&[domain], "d8.7x0.ir", &source).unwrap(),
+            Some("domain-id".into())
+        );
+        assert!(
+            retirement_worker_owned(Some(&legacy_settings(&source.public_origin)), &source)
+                .unwrap()
+        );
+
+        let wrong_domain = WorkerDomain {
+            id: "other-id".into(),
+            hostname: "d8.7x0.ir".into(),
+            service: "unrelated-worker".into(),
+        };
+        assert!(retirement_domain_id(&[wrong_domain], "d8.7x0.ir", &source).is_err());
+        assert!(
+            retirement_worker_owned(Some(&legacy_settings("https://v7.7x0.ir")), &source).is_err()
+        );
     }
 
     #[test]

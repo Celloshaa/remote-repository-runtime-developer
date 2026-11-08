@@ -67,8 +67,20 @@ public sealed class CloudflareOnboardingClient
         });
 
         // The Agent is the only local-state authority. It DPAPI-protects credentials, atomically
-        // switches install metadata, reconnects cloudflared and rolls back locally on failure.
+        // switches install metadata, reconnects cloudflared, verifies the stable public path and
+        // rolls back locally on failure. Legacy provider resources must not be touched before this succeeds.
         await _agent.SendAsync("remote_access_apply", remote: remote, cancellationToken: cancellationToken);
+
+        // Retire only the known ownership-checked d8 predecessor after stable local activation has
+        // succeeded. The helper derives the exact legacy identity from the selected zone, verifies
+        // the now-active local identity is stable Developer, and treats an already-retired legacy as success.
+        var retirementRequest = JsonSerializer.SerializeToElement(new
+        {
+            action = "retire_legacy",
+            credentials = credentials.Clone(),
+            zone_id = request.GetProperty("zone_id").Clone()
+        });
+        await RunHelperAsync(retirementRequest, cancellationToken);
 
         // Never return either credential to WebView. The UI only receives the non-secret provider
         // identity it selected and the verified plan that was applied.
@@ -78,7 +90,7 @@ public sealed class CloudflareOnboardingClient
             account = helperResult.GetProperty("account").Clone(),
             zone = helperResult.GetProperty("zone").Clone(),
             plan = helperResult.GetProperty("plan").Clone(),
-            previous_resources_preserved = true,
+            previous_resources_preserved = false,
             requires_agent_reload = false,
             applied = true
         });

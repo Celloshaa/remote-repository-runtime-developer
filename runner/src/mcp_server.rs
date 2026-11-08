@@ -488,6 +488,37 @@ impl DeveloperServer {
             }
         }
     }
+
+    fn validate_task_update(
+        task: &DetailedTask,
+        input_responses: &std::collections::BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), rmcp::ErrorData> {
+        let TaskPayload::InputRequired { input_requests } = &task.payload else {
+            return Err(rmcp::ErrorData::invalid_params(
+                "task has no outstanding input requests",
+                None,
+            ));
+        };
+        let expected = input_requests
+            .keys()
+            .collect::<std::collections::BTreeSet<_>>();
+        let received = input_responses
+            .keys()
+            .collect::<std::collections::BTreeSet<_>>();
+        if expected != received {
+            return Err(rmcp::ErrorData::invalid_params(
+                "tasks/update responses must match the outstanding input request keys exactly",
+                None,
+            ));
+        }
+        // Developer currently never creates InputRequired Tasks. If a future producer does, it must
+        // add one authoritative continuation channel before responses can be acknowledged; silently
+        // discarding valid-looking responses would create false Task state.
+        Err(rmcp::ErrorData::invalid_params(
+            "task input-response continuation is not available for this task",
+            None,
+        ))
+    }
 }
 
 impl ServerHandler for DeveloperServer {
@@ -542,8 +573,8 @@ impl ServerHandler for DeveloperServer {
         request: UpdateTaskParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<(), rmcp::ErrorData> {
-        let _ = self.detailed_task_by_id(&request.task_id)?;
-        Ok(())
+        let task = self.detailed_task_by_id(&request.task_id)?;
+        Self::validate_task_update(&task, &request.input_responses)
     }
 
     async fn cancel_task(
@@ -749,6 +780,61 @@ impl ServerHandler for DeveloperServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_update_rejects_non_input_tasks_and_never_discards_input_responses() {
+        let working = DetailedTask::new(
+            Task::new(
+                "runner:fixture:job:working",
+                TaskStatus::Working,
+                "2026-11-07T00:00:00.000Z",
+                "2026-11-07T00:00:00.000Z",
+            ),
+            TaskPayload::Working,
+        );
+        let arbitrary = std::collections::BTreeMap::from([(
+            "unexpected".to_string(),
+            serde_json::json!({"value":"ignored only by broken implementations"}),
+        )]);
+        let error = DeveloperServer::validate_task_update(&working, &arbitrary).unwrap_err();
+        assert!(error.message.contains("no outstanding input requests"));
+
+        let input_requests: rmcp::model::InputRequests =
+            serde_json::from_value(serde_json::json!({
+                "question": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "message": "Continue?",
+                        "requestedSchema": {"type":"object","properties":{"ok":{"type":"boolean"}}}
+                    }
+                }
+            }))
+            .unwrap();
+        let input_required = DetailedTask::new(
+            Task::new(
+                "runner:fixture:call:input",
+                TaskStatus::InputRequired,
+                "2026-11-07T00:00:00.000Z",
+                "2026-11-07T00:00:00.000Z",
+            ),
+            TaskPayload::InputRequired { input_requests },
+        );
+        let wrong =
+            std::collections::BTreeMap::from([("other".to_string(), serde_json::json!({}))]);
+        let error = DeveloperServer::validate_task_update(&input_required, &wrong).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("match the outstanding input request keys exactly")
+        );
+
+        let exact = std::collections::BTreeMap::from([(
+            "question".to_string(),
+            serde_json::json!({"action":"accept","content":{"ok":true}}),
+        )]);
+        let error = DeveloperServer::validate_task_update(&input_required, &exact).unwrap_err();
+        assert!(error.message.contains("continuation is not available"));
+    }
 
     #[tokio::test]
     async fn managed_task_recovers_after_runner_restart_without_reopening_repository() {

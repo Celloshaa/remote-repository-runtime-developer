@@ -8,7 +8,6 @@ import { readRunners } from '../api/runners';
 import type { BrowserRunner } from '../api/runners';
 import { managedPath } from './environment';
 import { desktopAvailable } from './desktop';
-import { modelConnectivityReady } from './manageSurface';
 import { handoffWorkspace, SourceUnavailable, type HandoffResult } from '../features/workspace/handoff';
 import { readConnectionHealth, type ConnectionHealthSnapshot } from '../api/connection';
 import { readNetworkSettings, testNetwork, type NetworkSnapshot, type NetworkTestResult } from '../api/network';
@@ -970,13 +969,6 @@ export function createAppStore() {
   async function updateOnboardingState(mutation: OnboardingMutation): Promise<boolean> {
     const runner = state.selectedRunner;
     if (!runner || state.onboardingConnection === 'mutating') return false;
-    if (mutation.completed === true) {
-      const checked = await loadConnectionHealth();
-      if (!checked || !modelConnectivityReady(state.connectionHealth, runner)) {
-        setState({ onboardingError: null, error: 'Setup cannot finish until Edge/Worker, Tunnel, Runner authentication and public MCP are verified. Retry connection verification.' });
-        return false;
-      }
-    }
     setState({ onboardingConnection: 'mutating', onboardingError: null });
     try {
       const onboarding = await updateOnboarding(runner, mutation);

@@ -171,6 +171,49 @@ impl Cloudflare {
         })?))
     }
 
+    /// Delete one exact Cloudflare resource. HTTP 404 is an idempotent no-op; every other
+    /// provider/auth/transport failure is surfaced. Successful DELETE endpoints may return either
+    /// an empty body or a standard Cloudflare envelope with no result payload.
+    pub async fn delete_optional(&self, path: &str, what: &str) -> Result<bool> {
+        let response = self
+            .client
+            .delete(format!("{API}{path}"))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .with_context(|| format!("{what}: Cloudflare API is unreachable"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        let body = response
+            .bytes()
+            .await
+            .with_context(|| format!("{what}: cannot read Cloudflare response"))?;
+        if !status.is_success() {
+            let errors = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|value| value.get("errors").and_then(Value::as_array).cloned())
+                .unwrap_or_default();
+            bail!(
+                "{what}: Cloudflare rejected the delete (HTTP {status}): {}",
+                render(&errors)
+            );
+        }
+        if !body.is_empty() {
+            let envelope: Envelope<Value> = serde_json::from_slice(&body).with_context(|| {
+                format!("{what}: HTTP {status} response is not a Cloudflare API envelope")
+            })?;
+            if !envelope.success {
+                bail!(
+                    "{what}: Cloudflare rejected the delete (HTTP {status}): {}",
+                    render(envelope.errors.as_deref().unwrap_or_default())
+                );
+            }
+        }
+        Ok(true)
+    }
+
     pub async fn post<T: DeserializeOwned>(
         &self,
         path: &str,

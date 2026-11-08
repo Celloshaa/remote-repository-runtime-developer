@@ -33,6 +33,11 @@ SetupLogging=no
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 Name: "startup"; Description: "Start Developer when I sign in"; GroupDescription: "Startup:"; Flags: unchecked
 
+[InstallDelete]
+; wwwroot is release-owned immutable UI content. Remove the previous tree before copying the
+; new staged release so hashed Vite assets from older upgrades can never survive beside current bytes.
+Type: filesandordirs; Name: "{app}\wwwroot"
+
 [Files]
 Source: "__STAGE__\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

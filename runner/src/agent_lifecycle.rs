@@ -124,6 +124,26 @@ struct ControlResponse {
 }
 
 #[cfg(any(windows, test))]
+fn connection_health_ready(health: &serde_json::Value, runner: &str) -> bool {
+    health.get("runner").and_then(serde_json::Value::as_str) == Some(runner)
+        && health
+            .get("remote_configured")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        && health.get("state").and_then(serde_json::Value::as_str) == Some("online")
+        && [
+            "agent", "runner", "edge", "tunnel", "auth", "mcp", "network", "runtime",
+        ]
+        .iter()
+        .all(|layer| {
+            health
+                .pointer(&format!("/layers/{layer}/state"))
+                .and_then(serde_json::Value::as_str)
+                == Some("ready")
+        })
+}
+
+#[cfg(any(windows, test))]
 fn token_matches(expected: &str, actual: &str) -> bool {
     if expected.len() != actual.len() {
         return false;
@@ -620,13 +640,30 @@ mod windows {
                 } else {
                     activate
                 };
-                match reconnect {
+                let activation = match reconnect {
+                    Ok(()) => match crate::observability::owner_connection_health(
+                        &runner.config_dir,
+                        &runner.slug,
+                    )
+                    .await
+                    {
+                        Ok(health) if connection_health_ready(&health, &runner.slug) => Ok(()),
+                        Ok(_) => Err(anyhow::anyhow!(
+                            "stable Developer public path did not reach the required online/ready state"
+                        )),
+                        Err(error) => Err(error.context(
+                            "stable Developer public path verification failed after Tunnel reconnect",
+                        )),
+                    },
+                    Err(error) => Err(error),
+                };
+                match activation {
                     Ok(()) => {
                         prepared.commit();
                         Ok(ControlResponse {
                             ok: true,
                             action: action.name().into(),
-                            message: "Remote access moved to the selected Cloudflare profile without restarting the Agent or repository leases. Previous provider resources were left untouched for rollback/cleanup review.".into(),
+                            message: "Remote access moved to the selected Cloudflare profile, the Tunnel reconnected, and the stable Developer public path was verified. Provider cleanup may now retire the known legacy d8 endpoint.".into(),
                             status: Some(snapshot(runner, tunnel, service_mode)),
                             cloudflare_profiles: Some(crate::remote_access::profiles(&runner.config_dir)?),
                             ..Default::default()
@@ -645,7 +682,7 @@ mod windows {
                         .await;
                         let message = match rollback {
                             Ok(()) => format!(
-                                "Remote access could not be activated and the previous local configuration was restored: {error:#}"
+                                "Remote access could not be activated and verified; the previous local configuration was restored and legacy provider resources remain untouched: {error:#}"
                             ),
                             Err(rollback_error) => format!(
                                 "Remote access activation failed and automatic local rollback also failed; restart Developer before making further remote-access changes. Activation: {error:#}; rollback: {rollback_error:#}"
@@ -662,6 +699,41 @@ mod windows {
                 }
             }
         }
+    }
+
+    async fn run_setup_provider(
+        setup: PathBuf,
+        config_dir: PathBuf,
+        request: Vec<u8>,
+        operation: &'static str,
+    ) -> Result<std::process::Output> {
+        tokio::task::spawn_blocking(move || -> Result<std::process::Output> {
+            let mut child = StdCommand::new(&setup)
+                .arg("desktop-onboarding")
+                .arg("--config-dir")
+                .arg(&config_dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| {
+                    format!(
+                        "cannot start verified Developer setup provider {}",
+                        setup.display()
+                    )
+                })?;
+            child
+                .stdin
+                .take()
+                .context("Developer setup provider stdin is unavailable")?
+                .write_all(&request)
+                .with_context(|| format!("cannot send {operation} request"))?;
+            child
+                .wait_with_output()
+                .with_context(|| format!("cannot wait for {operation}"))
+        })
+        .await
+        .with_context(|| format!("{operation} worker failed"))?
     }
 
     async fn reconcile_remote_release(
@@ -686,36 +758,15 @@ mod windows {
         let api_token = crate::remote_access::active_api_credential(&runner.config_dir)?;
         let request = serde_json::to_vec(&serde_json::json!({
             "action": "reconcile",
-            "api_token": api_token,
+            "api_token": api_token.clone(),
         }))?;
-        let config_dir = runner.config_dir.clone();
-        let output = tokio::task::spawn_blocking(move || -> Result<std::process::Output> {
-            let mut child = StdCommand::new(&setup.path)
-                .arg("desktop-onboarding")
-                .arg("--config-dir")
-                .arg(&config_dir)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .with_context(|| {
-                    format!(
-                        "cannot start verified Developer setup provider {}",
-                        setup.path.display()
-                    )
-                })?;
-            child
-                .stdin
-                .take()
-                .context("Developer setup provider stdin is unavailable")?
-                .write_all(&request)
-                .context("cannot send release reconciliation request")?;
-            child
-                .wait_with_output()
-                .context("cannot wait for release reconciliation")
-        })
-        .await
-        .context("release reconciliation worker failed")??;
+        let output = run_setup_provider(
+            setup.path.clone(),
+            runner.config_dir.clone(),
+            request,
+            "release reconciliation",
+        )
+        .await?;
 
         if !output.status.success() {
             return Ok(ControlResponse {
@@ -732,26 +783,114 @@ mod windows {
 
         let response: serde_json::Value = serde_json::from_slice(&output.stdout)
             .context("Developer setup provider returned invalid reconciliation JSON")?;
-        if response.get("kind").and_then(serde_json::Value::as_str) != Some("reconciled") {
-            bail!("Developer setup provider returned an unexpected reconciliation response");
-        }
-        let changed = response
-            .get("changed")
-            .and_then(serde_json::Value::as_bool)
-            .context("Developer reconciliation response is missing changed")?;
+        match response.get("kind").and_then(serde_json::Value::as_str) {
+            Some("reconciled") => {
+                let changed = response
+                    .get("changed")
+                    .and_then(serde_json::Value::as_bool)
+                    .context("Developer reconciliation response is missing changed")?;
+                Ok(ControlResponse {
+                    ok: true,
+                    action: action.name().into(),
+                    message: if changed {
+                        "Online Developer UI and Worker were reconciled to the installed Desktop release."
+                            .into()
+                    } else {
+                        "Online Developer UI already matches the installed Desktop release.".into()
+                    },
+                    status: Some(snapshot(runner, tunnel, service_mode)),
+                    ..Default::default()
+                })
+            }
+            Some("provisioned") => {
+                let install: crate::remote_access::RemoteInstall = serde_json::from_value(
+                    response
+                        .get("install")
+                        .cloned()
+                        .context("Developer migration response is missing install metadata")?,
+                )
+                .context("Developer migration install metadata is invalid")?;
+                let tunnel_token = response
+                    .get("tunnel_token")
+                    .and_then(serde_json::Value::as_str)
+                    .context("Developer migration response is missing Tunnel credential")?
+                    .to_string();
+                let account_id = install.account_id.clone();
+                let zone_id = install.zone_id.clone();
+                let activated = apply_remote_access(
+                    runner,
+                    tunnel,
+                    service_mode,
+                    action,
+                    crate::remote_access::RemoteAccessMutation {
+                        install,
+                        api_token: api_token.clone(),
+                        tunnel_token,
+                        profile: None,
+                    },
+                )
+                .await?;
+                if !activated.ok {
+                    return Ok(activated);
+                }
 
-        Ok(ControlResponse {
-            ok: true,
-            action: action.name().into(),
-            message: if changed {
-                "Online Developer UI and Worker were reconciled to the installed Desktop release."
-                    .into()
-            } else {
-                "Online Developer UI already matches the installed Desktop release.".into()
-            },
-            status: Some(snapshot(runner, tunnel, service_mode)),
-            ..Default::default()
-        })
+                let retirement = serde_json::to_vec(&serde_json::json!({
+                    "action":"retire_legacy",
+                    "credentials":{
+                        "account_id":account_id,
+                        "api_token":api_token
+                    },
+                    "zone_id":zone_id
+                }))?;
+                let retired = run_setup_provider(
+                    setup.path.clone(),
+                    runner.config_dir.clone(),
+                    retirement,
+                    "legacy Developer retirement",
+                )
+                .await?;
+                if !retired.status.success() {
+                    return Ok(ControlResponse {
+                        ok: false,
+                        action: action.name().into(),
+                        message: format!(
+                            "Stable Developer is active and verified, but legacy d8 retirement failed in the verified setup provider ({}).",
+                            retired.status
+                        ),
+                        status: Some(snapshot(runner, tunnel, service_mode)),
+                        ..Default::default()
+                    });
+                }
+                let retired_response: serde_json::Value =
+                    serde_json::from_slice(&retired.stdout)
+                        .context("Developer setup provider returned invalid retirement JSON")?;
+                if retired_response
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    != Some("retired_legacy")
+                {
+                    bail!("Developer setup provider returned an unexpected retirement response");
+                }
+                let changed = retired_response
+                    .get("changed")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                Ok(ControlResponse {
+                    ok: true,
+                    action: action.name().into(),
+                    message: if changed {
+                        "Stable Developer was activated and verified; the ownership-verified legacy d8 Worker/ingress was retired."
+                            .into()
+                    } else {
+                        "Stable Developer was activated and verified; legacy d8 was already retired."
+                            .into()
+                    },
+                    status: Some(snapshot(runner, tunnel, service_mode)),
+                    ..Default::default()
+                })
+            }
+            _ => bail!("Developer setup provider returned an unexpected reconciliation response"),
+        }
     }
 
     async fn handle_control_connection(
@@ -1253,6 +1392,26 @@ mod tests {
         ] {
             assert_eq!(serde_json::to_string(&action).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn stable_public_health_requires_every_remote_layer_ready() {
+        let mut health = serde_json::json!({
+            "runner":"arsha",
+            "remote_configured":true,
+            "state":"online",
+            "layers":{}
+        });
+        for layer in [
+            "agent", "runner", "edge", "tunnel", "auth", "mcp", "network", "runtime",
+        ] {
+            health["layers"][layer] = serde_json::json!({"state":"ready"});
+        }
+        assert!(connection_health_ready(&health, "arsha"));
+        health["layers"]["mcp"]["state"] = serde_json::json!("degraded");
+        assert!(!connection_health_ready(&health, "arsha"));
+        health["layers"]["mcp"]["state"] = serde_json::json!("ready");
+        assert!(!connection_health_ready(&health, "other"));
     }
 
     #[test]

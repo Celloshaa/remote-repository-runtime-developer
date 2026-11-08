@@ -85,6 +85,10 @@ enum Request {
         #[serde(default)]
         candidate: CandidateOverrides,
     },
+    RetireLegacy {
+        credentials: Credentials,
+        zone_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,6 +169,9 @@ enum Response {
         tunnel_token: String,
         previous_resources_preserved: bool,
         requires_agent_reload: bool,
+    },
+    RetiredLegacy {
+        changed: bool,
     },
 }
 
@@ -626,11 +633,85 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
         Request::Reconcile { api_token } => {
             crate::embedded::require_edge_packaged()?;
             let token = exact_token(&api_token)?;
-            let (account_id, zone_id, plan, tunnel_id) = configured_plan(&identity)?;
+            let account_id = exact_provider_id(
+                identity
+                    .account_id
+                    .as_deref()
+                    .context("Developer remote access has no Cloudflare account")?,
+                "Cloudflare Account ID",
+            )?;
+            let zone_id = exact_provider_id(
+                identity
+                    .zone_id
+                    .as_deref()
+                    .context("Developer remote access has no Cloudflare zone")?,
+                "Cloudflare Zone ID",
+            )?;
             let api = Cloudflare::new(token.clone())?;
             cloudflare::verify_token(&api, &account_id).await?;
+            let account_name = cloudflare::account_name(&api, &account_id).await?;
             let zones = cloudflare::active_zones(&api, &account_id).await?;
             let zone = selected_zone(&zones, &zone_id)?;
+
+            // A completed install may still carry the one known Phase-4 d8 provider identity.
+            // Reconciliation is the automatic upgrade path: provision the stable Developer target
+            // using the already protected API credential and return a normal Provisioned payload
+            // for the Agent to activate/verify atomically. Legacy retirement happens only after that.
+            if worker_migration_source(&identity, &zone, true)?.is_some() {
+                let (plan, _, migration_source) = candidate_plan(
+                    &api,
+                    &account_id,
+                    &identity,
+                    zone.clone(),
+                    CandidateOverrides::default(),
+                )
+                .await?;
+                let access = crate::access::ensure(&api, &account_id, &plan).await?;
+                let tunnel = crate::tunnel::ensure(&api, &account_id, &plan, &access, None).await?;
+                crate::worker::ensure(
+                    &api,
+                    &account_id,
+                    &token,
+                    &plan,
+                    &access,
+                    &tunnel.tunnel_id,
+                    migration_source.as_ref(),
+                )
+                .await?;
+                let install = Install {
+                    state_version: install::current_state_version_value(),
+                    instance: plan.instance.clone(),
+                    account_id: account_id.clone(),
+                    zone_id: zone.id.clone(),
+                    zone_name: zone.name.clone(),
+                    slug: plan.slug.clone(),
+                    lease_owner: plan.lease_owner.clone(),
+                    public_origin: plan.public_origin.clone(),
+                    worker_script: plan.worker_script.clone(),
+                    runner_origin: plan.runner_origin.clone(),
+                    tunnel_name: plan.tunnel_name.clone(),
+                    tunnel_id: tunnel.tunnel_id,
+                    listen: plan.listen.clone(),
+                    release: crate::embedded::RELEASE.to_string(),
+                };
+                return Ok(Response::Provisioned {
+                    account: AccountSummary {
+                        id: account_id,
+                        name: account_name,
+                    },
+                    zone: ZoneSummary {
+                        id: zone.id,
+                        name: zone.name,
+                    },
+                    plan: plan_summary(&plan),
+                    install,
+                    tunnel_token: tunnel.token,
+                    previous_resources_preserved: true,
+                    requires_agent_reload: true,
+                });
+            }
+
+            let (_, _, plan, tunnel_id) = configured_plan(&identity)?;
             if zone.name != plan.zone.name {
                 bail!("configured Cloudflare zone no longer matches the active zone name");
             }
@@ -757,6 +838,38 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
                 previous_resources_preserved: true,
                 requires_agent_reload: true,
             })
+        }
+        Request::RetireLegacy {
+            credentials,
+            zone_id,
+        } => {
+            let (api, account_id, _, zones) = validated_account(&credentials).await?;
+            let zone = selected_zone(&zones, &zone_id)?;
+            if identity.account_id.as_deref() != Some(account_id.as_str())
+                || identity.zone_id.as_deref() != Some(zone.id.as_str())
+            {
+                bail!(
+                    "stable Developer activation does not belong to the selected Cloudflare account/zone"
+                );
+            }
+            let current_origin = identity
+                .public_origin
+                .as_deref()
+                .context("stable Developer activation has no public origin")?;
+            let current_worker = identity
+                .worker_script
+                .as_deref()
+                .context("stable Developer activation has no Worker identity")?;
+            enforce_developer_worker_identity(&zone, current_origin, current_worker)?;
+
+            let (legacy_origin, legacy_worker) = legacy_phase4_worker_identity(&zone)?;
+            let source = crate::worker::MigrationSource {
+                public_origin: legacy_origin,
+                worker_script: legacy_worker,
+            };
+            let changed =
+                crate::worker::retire_migration_source(&api, &account_id, &source).await?;
+            Ok(Response::RetiredLegacy { changed })
         }
     }
 }

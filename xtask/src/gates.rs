@@ -866,6 +866,12 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         root,
         "ui/src/features/machine/CloudflareOnboardingPanel.tsx",
     )?;
+    let onboarding_client = read(
+        root,
+        "desktop/Developer.Desktop/CloudflareOnboardingClient.cs",
+    )?;
+    let agent_lifecycle = read(root, "runner/src/agent_lifecycle.rs")?;
+    let cloudflare_setup = read(root, "setup/src/cloudflare.rs")?;
     for required in [
         "fn developer_worker_identity(",
         "format!(\"https://developer.{}\", zone.name)",
@@ -938,6 +944,75 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
             "Edge RUNNERS runtime no longer enforces exact username identity",
         );
     }
+    for required in [
+        "pub async fn retire_migration_source(",
+        "/workers/domains/{domain_id}",
+        "/workers/scripts/{}",
+        "retirement_domain_id(",
+        "retirement_worker_owned(",
+    ] {
+        if !worker_setup.contains(required) {
+            fail(
+                &mut failures,
+                "legacy d8 retirement",
+                format!("Worker retirement path is missing {required}"),
+            );
+        }
+    }
+    for required in [
+        "RetireLegacy",
+        "enforce_developer_worker_identity(&zone",
+        "Request::Reconcile { api_token }",
+        "worker_migration_source(&identity, &zone, true)?",
+        "CandidateOverrides::default()",
+        "return Ok(Response::Provisioned",
+    ] {
+        if !onboarding.contains(required) {
+            fail(
+                &mut failures,
+                "legacy d8 retirement",
+                format!(
+                    "Cloudflare onboarding migration/retirement authority is missing {required}"
+                ),
+            );
+        }
+    }
+    for required in ["delete_optional", "StatusCode::NOT_FOUND"] {
+        if !cloudflare_setup.contains(required) {
+            fail(
+                &mut failures,
+                "legacy d8 retirement",
+                format!("Cloudflare delete path is missing {required}"),
+            );
+        }
+    }
+    let apply_index = onboarding_client.find("remote_access_apply");
+    let retire_index = onboarding_client.find("retire_legacy");
+    if apply_index.is_none() || retire_index.is_none() || apply_index >= retire_index {
+        fail(
+            &mut failures,
+            "legacy d8 retirement",
+            "Desktop must activate/verify stable Developer through the Agent before invoking legacy retirement",
+        );
+    }
+    for required in [
+        "owner_connection_health(",
+        "connection_health_ready(",
+        "prepared.commit();",
+        "legacy provider resources remain untouched",
+        "Some(\"provisioned\")",
+        "RemoteAccessMutation {",
+        "\"retire_legacy\"",
+        "Some(\"retired_legacy\")",
+    ] {
+        if !agent_lifecycle.contains(required) {
+            fail(
+                &mut failures,
+                "stable activation verification",
+                format!("Agent stable activation path is missing {required}"),
+            );
+        }
+    }
     let contract = read(root, "CONTRACT.json")?;
     for required in [
         "\"productIdentity\"",
@@ -945,6 +1020,7 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
         "repository-runtime-edge-<zone-id-prefix>-developer",
         "\"legacyMigration\"",
         "canonical slug == lease_owner == exact OS username",
+        "unsupported OS usernames fail closed",
     ] {
         if !contract.contains(required) {
             fail(
@@ -1341,7 +1417,22 @@ fn contains_json_key(value: &Value, key: &str) -> bool {
 
 pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let mut failures = Vec::new();
-    let contract: Value = serde_json::from_str(&read(root, "CONTRACT.json")?)?;
+    let contract_text = read(root, "CONTRACT.json")?;
+    if contract_text.contains("start_session") {
+        fail(
+            &mut failures,
+            "session authority",
+            "CONTRACT.json must name open_repository as the sole continuity bootstrap; unavailable start_session authority returned",
+        );
+    }
+    if root.join("runner/src/semantic_session.rs").exists() {
+        fail(
+            &mut failures,
+            "session authority",
+            "dead runner/src/semantic_session.rs returned as a duplicate session architecture",
+        );
+    }
+    let contract: Value = serde_json::from_str(&contract_text)?;
 
     let runner_order = contract
         .pointer("/toolsList/order")
@@ -1911,6 +2002,14 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !mcp_server.contains("if !tasks_supported")
         || !mcp_server.contains("managed_execution_wait_terminal")
         || !mcp_server.contains("mark_terminal_task_delivered")
+        || !mcp_server.contains("task has no outstanding input requests")
+        || !mcp_server.contains(
+            "tasks/update responses must match the outstanding input request keys exactly",
+        )
+        || !contract
+            .pointer("/mcpTransport/taskUpdateSemantics")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.contains("fail closed"))
         || !managed_execution_semantics.contains("awareness.pending")
         || !managed_execution_semantics
             .contains("Non-Tasks callers never receive a detached running result")

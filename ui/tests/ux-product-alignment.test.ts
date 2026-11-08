@@ -7,6 +7,7 @@ const planCss = readFileSync('ui/src/features/plan/plan.css', 'utf8');
 const commercialCss = readFileSync('ui/src/design/commercial.css', 'utf8');
 const operationalStatus = readFileSync('ui/src/components/OperationalStatus.tsx', 'utf8');
 const setupWizard = readFileSync('ui/src/features/onboarding/SetupWizard.tsx', 'utf8');
+const store = readFileSync('ui/src/app/store.ts', 'utf8');
 const networkProxy = readFileSync('ui/src/features/machine/NetworkProxyPanel.tsx', 'utf8');
 const agentLifecycle = readFileSync('runner/src/agent_lifecycle.rs', 'utf8');
 const runnerPanel = readFileSync('ui/src/features/machine/RunnerPanel.tsx', 'utf8');
@@ -56,10 +57,12 @@ test('Connection recovery exposes network and proxy before health verification',
   assert.match(connection, /Choose the outbound network path first, then verify Cloudflare and public MCP reachability/);
 });
 
-test('Verify-stage network failure keeps proxy recovery inline instead of dead-ending', () => {
-  assert.match(setupWizard, /Fix the network path before verifying again/);
-  assert.match(setupWizard, /!errorLooksLikeAuthentication\(state\.connectionHealthError\).*desktopAvailable\(\)/s);
-  assert.match(setupWizard, /Saving a Manual proxy reconnects the configured Cloudflare Tunnel before the next public verification/);
+test('Setup review completes from provisioned prerequisites without live connection verification', () => {
+  assert.match(setupWizard, /Review setup/);
+  assert.match(setupWizard, /Live public connectivity is monitored after setup in Connection and does not block first-run completion/);
+  assert.doesNotMatch(setupWizard, /modelConnectivityReady|Verify public connection|Verify connection|publicReady\(\)/);
+  assert.doesNotMatch(setupWizard, /loadConnectionHealth\(true\)/);
+  assert.doesNotMatch(store, /Setup cannot finish until Edge\/Worker|modelConnectivityReady\(state\.connectionHealth/);
 });
 
 test('Manual proxy save reconnects and retests an already configured remote path', () => {

@@ -56,6 +56,21 @@ try {
   $treeRejected=$false
   try {Assert-SameTree $leftUi $rightUi "UI fixture"} catch {$treeRejected=$true}
   Check $treeRejected "Desktop/Online UI tree mismatch must fail release preparation"
+
+  # Model the installer's scoped [InstallDelete] + copy behavior without building an installer.
+  # A prior Vite hash must disappear while data outside the release-owned wwwroot tree survives.
+  $upgradeRoot=Join-Path $testRoot "upgrade-install"
+  $installedUi=Join-Path $upgradeRoot "wwwroot"
+  $persistent=Join-Path $upgradeRoot "persistent-state"
+  New-Item -ItemType Directory -Force -Path (Join-Path $installedUi "_assets"),$persistent | Out-Null
+  [IO.File]::WriteAllText((Join-Path $installedUi "_assets/owner-oldhash.js"),"stale")
+  [IO.File]::WriteAllText((Join-Path $persistent "keep.txt"),"owner-state")
+  Remove-Item -LiteralPath $installedUi -Recurse -Force
+  Copy-Item -LiteralPath $leftUi -Destination $installedUi -Recurse
+  Assert-SameTree $leftUi $installedUi "Installer upgrade UI replacement fixture"
+  Check (-not(Test-Path -LiteralPath (Join-Path $installedUi "_assets/owner-oldhash.js"))) "Installer upgrade must remove stale hashed UI assets"
+  Check ((Get-Content -Raw -LiteralPath (Join-Path $persistent "keep.txt")) -eq "owner-state") "Scoped UI replacement must not delete persistent state outside wwwroot"
+
   $uri="https://example.invalid/pinned/fixture.bin"
   $destination=Join-Path $testRoot "stage/fixture.bin"
   Download $uri $destination $expected
@@ -156,6 +171,8 @@ try {
   $issText=Get-Content -Raw (Join-Path $PSScriptRoot "DeveloperSetup.iss.in")
   Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
   Check ($issText -match 'OutputBaseFilename=__OUTPUT_BASE_FILENAME__') "Installer template must use channel-specific output artifact name"
+  Check ($issText -match '\[InstallDelete\][\s\S]*Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"') "Installer upgrades must delete the release-owned wwwroot tree before copying the new UI"
+  Check (([regex]::Matches($issText,'Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"')).Count -eq 1) "Installer must have exactly one scoped wwwroot replacement rule"
   $desktopProgramText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../Developer.Desktop/Program.cs"))
   $singleInstanceGate=$desktopProgramText.IndexOf('if (!instance.IsCurrent)',[StringComparison]::Ordinal)
   $agentStart=$desktopProgramText.IndexOf('AgentProcessHost.EnsureStarted(configuration)',[StringComparison]::Ordinal)
