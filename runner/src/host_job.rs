@@ -589,7 +589,22 @@ pub fn has_running(config_dir: &Path, repository: &Path) -> Result<bool> {
 }
 
 fn prepare_executor(directory: &Path) -> Result<PathBuf> {
-    let source = std::env::current_exe().context("cannot resolve repository-runner executable")?;
+    let mut source =
+        std::env::current_exe().context("cannot resolve repository-runner executable")?;
+    #[cfg(test)]
+    {
+        let binary_name = if cfg!(windows) {
+            "repository-runner.exe"
+        } else {
+            "repository-runner"
+        };
+        if let Some(debug_root) = source.parent().and_then(Path::parent) {
+            let candidate = debug_root.join(binary_name);
+            if candidate.is_file() {
+                source = candidate;
+            }
+        }
+    }
     let executor = directory.join(EXECUTOR_FILE);
     if executor.exists() {
         fs::remove_file(&executor)?;

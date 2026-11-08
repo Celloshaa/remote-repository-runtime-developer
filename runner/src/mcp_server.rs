@@ -781,6 +781,130 @@ impl ServerHandler for DeveloperServer {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    fn zero_poll_runner_fixture() -> (PathBuf, PathBuf, Arc<Runner>) {
+        let root =
+            std::env::temp_dir().join(format!("developer-zero-poll-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        std::fs::write(
+            root.join("install.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "slug":"fixture",
+                "lease_owner":"fixture-user",
+                "listen":"127.0.0.1:57123"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let octofs_script = root.join("octofs-fixture.ps1");
+        std::fs::write(
+            &octofs_script,
+            r#"
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+    try {
+        $request = $line | ConvertFrom-Json
+        if ($null -eq $request.id) { continue }
+        if ($request.method -eq 'initialize') {
+            $result = @{
+                protocolVersion = $request.params.protocolVersion
+                capabilities = @{ tools = @{} }
+                serverInfo = @{ name = 'octofs-fixture'; version = '1' }
+            }
+        } elseif ($request.method -eq 'tools/list') {
+            $result = @{
+                tools = @(
+                    @{ name='view'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='text_editor'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='batch_edit'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='extract_lines'; description='fixture'; inputSchema=@{type='object'} }
+                )
+            }
+        } elseif ($request.method -eq 'tools/call') {
+            $result = @{ content = @(@{ type = 'text'; text = 'octofs-ok' }) }
+        } else {
+            $result = @{}
+        }
+        [Console]::Out.WriteLine((@{
+            jsonrpc = '2.0'
+            id = $request.id
+            result = $result
+        } | ConvertTo-Json -Depth 20 -Compress))
+        [Console]::Out.Flush()
+    } catch {
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "servers":{
+                    "octofs":{
+                        "lifecycle":"owner",
+                        "enabled":true,
+                        "execution_binding":"host",
+                        "command":"powershell.exe",
+                        "args":[
+                            "-NoLogo",
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            octofs_script
+                        ],
+                        "tools":["view","text_editor","batch_edit","extract_lines"]
+                    }
+                },
+                "projects":{
+                    "Fixture":{
+                        "repository":repository,
+                        "skills":[]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let runner = Arc::new(Runner::load(root.clone()).unwrap());
+        (root, repository, runner)
+    }
+
+    #[cfg(windows)]
+    async fn open_zero_poll_fixture(runner: &Runner) -> (String, String) {
+        let outcome = native::dispatch_native(
+            runner,
+            &ToolCall {
+                name: "open_repository".to_string(),
+                arguments: serde_json::json!({
+                    "repository":"Fixture",
+                    "runner":"fixture"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            },
+            Some("fixture"),
+            false,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let Outcome::Tool(value) = outcome else {
+            panic!("open_repository fixture was unexpectedly cancelled");
+        };
+        let content = value["structuredContent"].as_object().unwrap();
+        (
+            content["lease"].as_str().unwrap().to_string(),
+            content["work_session"].as_str().unwrap().to_string(),
+        )
+    }
+
     #[test]
     fn tasks_update_rejects_non_input_tasks_and_never_discards_input_responses() {
         let working = DetailedTask::new(
@@ -933,6 +1057,254 @@ mod tests {
             _ => panic!("delivery acknowledgement must not mutate terminal job truth"),
         }
         drop(running);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn tasks_subscription_delivers_terminal_managed_result_without_polling() {
+        use rmcp::model::{ClientCapabilities, ClientConfig, ServerNotification};
+        use rmcp::{ClientLifecycleMode, serve_client_with_lifecycle, serve_server};
+
+        let (root, repository, runner) = zero_poll_runner_fixture();
+        let (lease, work_session) = open_zero_poll_fixture(runner.as_ref()).await;
+
+        let client_config = ClientConfig::new(
+            ClientCapabilities::builder().enable_tasks().build(),
+            Implementation::new("zero-poll-test", "1.0.0"),
+        )
+        .with_protocol_version(ProtocolVersion::V_2026_07_28);
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let record_after_task = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed_methods = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (client_transport, proxy_client) = tokio::io::duplex(64 * 1024);
+        let (proxy_server, server_transport) = tokio::io::duplex(64 * 1024);
+        let audit_proxy = {
+            let record_after_task = Arc::clone(&record_after_task);
+            let observed_methods = Arc::clone(&observed_methods);
+            tokio::spawn(async move {
+                let (client_read, mut client_write) = tokio::io::split(proxy_client);
+                let (server_read, mut server_write) = tokio::io::split(proxy_server);
+                let client_to_server = async move {
+                    let mut lines = tokio::io::BufReader::new(client_read).lines();
+                    loop {
+                        let line = match lines.next_line().await {
+                            Ok(Some(line)) => line,
+                            Ok(None) | Err(_) => break,
+                        };
+                        if record_after_task.load(std::sync::atomic::Ordering::SeqCst)
+                            && let Ok(message) = serde_json::from_str::<serde_json::Value>(&line)
+                            && let Some(method) =
+                                message.get("method").and_then(serde_json::Value::as_str)
+                        {
+                            observed_methods.lock().unwrap().push(method.to_string());
+                        }
+                        if server_write.write_all(line.as_bytes()).await.is_err()
+                            || server_write.write_all(b"\n").await.is_err()
+                            || server_write.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                };
+                let server_to_client = async move {
+                    let mut server_read = tokio::io::BufReader::new(server_read);
+                    let _ = tokio::io::copy(&mut server_read, &mut client_write).await;
+                };
+                tokio::join!(client_to_server, server_to_client);
+            })
+        };
+        let (server_service, client_service) = tokio::join!(
+            serve_server(
+                DeveloperServer::new(Arc::clone(&runner), false),
+                server_transport
+            ),
+            serve_client_with_lifecycle(
+                client_config,
+                client_transport,
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            ),
+        );
+        let server_service = server_service.expect("server MCP lifecycle should start");
+        let client_service = client_service.expect("client MCP lifecycle should start");
+
+        let response = client_service
+            .call_tool_once(
+                CallToolRequestParams::new("invoke").with_arguments(
+                    serde_json::json!({
+                        "lease": lease.clone(),
+                        "work_session": work_session.clone(),
+                        "tool": "manage_execution",
+                        "arguments": {
+                            "action": "run",
+                            "command": "Start-Sleep -Milliseconds 750; Write-Output zero-poll-ok"
+                        },
+                        "work_state": {
+                            "mode":"record_update",
+                            "kind":"verification",
+                            "text":"Zero-poll MCP Task delivery acceptance is running."
+                        }
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            )
+            .await
+            .expect("managed execution should create a task");
+
+        let task = match response {
+            CallToolResponse::Task(task) => task,
+            other => panic!("expected deferred Task result, got {other:?}"),
+        };
+        assert_eq!(task.task.status, TaskStatus::Working);
+        let task_id = task.task.task_id.clone();
+        let job_id = task_id
+            .strip_prefix("runner:fixture:job:")
+            .expect("managed task id should carry Runner and job identity")
+            .to_string();
+        record_after_task.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        // From this point until the terminal notification, the client issues no
+        // tasks/get and no manage_execution status/wait/output calls. The only
+        // client request is the standards-native subscriptions/listen stream.
+        let mut subscription = client_service
+            .listen(
+                SubscriptionFilter::builder()
+                    .task_id(task_id.clone())
+                    .build(),
+            )
+            .await
+            .expect("task subscription should be acknowledged");
+
+        let terminal = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let notification = subscription
+                    .next()
+                    .await
+                    .expect("task subscription should remain healthy")
+                    .expect("task subscription ended before terminal delivery");
+                let ServerNotification::TaskStatusNotification(notification) = notification else {
+                    continue;
+                };
+                assert_eq!(notification.params.task.task.task_id, task_id);
+                if notification.params.task.status().is_terminal() {
+                    break notification.params.task;
+                }
+            }
+        })
+        .await
+        .expect("zero-poll terminal notification timed out");
+
+        let methods = observed_methods.lock().unwrap().clone();
+        assert_eq!(
+            methods,
+            vec!["subscriptions/listen".to_string()],
+            "after Task creation the client must open one subscription and perform zero polling"
+        );
+        assert!(!methods.iter().any(|method| method == "tasks/get"));
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| method.as_str() == "tools/call")
+                .count(),
+            0,
+            "manage_execution status/wait/output would require another tools/call"
+        );
+        record_after_task.store(false, std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(terminal.status(), TaskStatus::Completed);
+        match terminal.payload {
+            TaskPayload::Completed { result } => {
+                assert_eq!(
+                    result
+                        .get("structuredContent")
+                        .and_then(serde_json::Value::as_object)
+                        .and_then(|value| value.get("classification"))
+                        .and_then(serde_json::Value::as_str),
+                    Some("managed_execution_success")
+                );
+                assert_eq!(
+                    result
+                        .get("structuredContent")
+                        .and_then(serde_json::Value::as_object)
+                        .and_then(|value| value.get("job"))
+                        .and_then(serde_json::Value::as_object)
+                        .and_then(|value| value.get("job_id"))
+                        .and_then(serde_json::Value::as_str),
+                    Some(job_id.as_str())
+                );
+            }
+            other => panic!("expected completed Task payload, got {other:?}"),
+        }
+
+        tokio::task::yield_now().await;
+        assert!(
+            crate::host_job::pending_terminal_jobs(&runner.config_dir, &repository)
+                .unwrap()
+                .is_empty(),
+            "successful task notification delivery should clear only awareness debt"
+        );
+        match crate::host_job::status(&runner.config_dir, &repository, &job_id)
+            .unwrap()
+            .expect("durable job truth must remain after task delivery")
+        {
+            crate::host_job::Status::Complete { job, result } => {
+                assert_eq!(job.state, "completed");
+                assert_eq!(job.exit_code, Some(0));
+                assert_eq!(
+                    result
+                        .get("structuredContent")
+                        .and_then(serde_json::Value::as_object)
+                        .and_then(|value| value.get("exit_code"))
+                        .and_then(serde_json::Value::as_i64),
+                    Some(0),
+                    "authoritative durable result should preserve terminal execution truth"
+                );
+                let log = crate::host_job::read_log_with_limit(
+                    &runner.config_dir,
+                    &repository,
+                    &job_id,
+                    0,
+                    65_536,
+                )
+                .unwrap()
+                .expect("authoritative host.log should remain readable");
+                assert!(
+                    log.data.contains("zero-poll-ok"),
+                    "authoritative host.log should preserve command output"
+                );
+            }
+            other => panic!("expected durable terminal job truth, got {other:?}"),
+        }
+
+        let close = native::dispatch_native(
+            runner.as_ref(),
+            &ToolCall {
+                name: "close_repository".to_string(),
+                arguments: serde_json::json!({
+                    "lease": lease,
+                    "work_session": work_session,
+                    "work_state": {"mode":"continue_current"}
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            },
+            Some("fixture"),
+            false,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(close, Outcome::Tool(_)));
+
+        client_service.cancel().await.unwrap();
+        server_service.cancel().await.unwrap();
+        audit_proxy.abort();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1242,6 +1614,7 @@ mod tests {
             names,
             [
                 "manage_projects",
+                "manage_artifacts",
                 "manage_mcp",
                 "manage_workspaces",
                 "open_repository",
