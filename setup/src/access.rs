@@ -5,7 +5,7 @@
 //! reused and unrelated organization settings, applications or policies are never
 //! rewritten (LIFECYCLE.md §8, §13).
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -33,6 +33,8 @@ struct Organization {
 #[derive(Debug, Deserialize)]
 struct Application {
     id: String,
+    #[serde(default)]
+    name: String,
     aud: String,
     #[serde(default)]
     domain: String,
@@ -127,6 +129,37 @@ async fn applications(api: &Cloudflare, account_id: &str) -> Result<Vec<Applicat
     api.get_all(
         &format!("/accounts/{account_id}/access/apps"),
         "Access applications",
+    )
+    .await
+}
+
+pub async fn retire_exact_application(
+    api: &Cloudflare,
+    account_id: &str,
+    domain: &str,
+    expected_name: &str,
+) -> Result<bool> {
+    let matching = applications(api, account_id)
+        .await?
+        .into_iter()
+        .filter(|application| application.domain == domain)
+        .collect::<Vec<_>>();
+    if matching.is_empty() {
+        return Ok(false);
+    }
+    if matching.len() != 1 {
+        bail!("multiple Access applications claim legacy domain {domain}");
+    }
+    let application = &matching[0];
+    if application.name != expected_name {
+        bail!(
+            "legacy Access application {domain} is not ownership-verified: expected name {expected_name:?}, found {:?}",
+            application.name
+        );
+    }
+    api.delete_optional(
+        &format!("/accounts/{account_id}/access/apps/{}", application.id),
+        &format!("legacy Access application retirement {domain}"),
     )
     .await
 }

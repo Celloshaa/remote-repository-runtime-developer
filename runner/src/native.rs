@@ -1148,6 +1148,17 @@ fn managed_execution_wait_timeout(timeout_secs: i64) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+fn acknowledge_terminal_output(lease: &Lease, job_id: &str, done: bool) -> Result<()> {
+    if done {
+        crate::host_job::mark_terminal_delivered(
+            lease.runtime.config_dir(),
+            &lease.canonical_repository,
+            job_id,
+        )?;
+    }
+    Ok(())
+}
+
 async fn manage_execution(
     runner: &Runner,
     lease: Arc<Lease>,
@@ -1254,14 +1265,22 @@ async fn manage_execution(
                 max_bytes,
             );
             match log {
-                Ok(Some(chunk)) => structured(serde_json::json!({
-                    "state": "output",
-                    "job_id": chunk.job_id,
-                    "offset": chunk.offset,
-                    "next_offset": chunk.next_offset,
-                    "done": !running && chunk.at_end,
-                    "output": chunk.data,
-                })),
+                Ok(Some(chunk)) => {
+                    let done = !running && chunk.at_end;
+                    if let Err(error) =
+                        acknowledge_terminal_output(lease.as_ref(), &output.job_id, done)
+                    {
+                        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+                    }
+                    structured(serde_json::json!({
+                        "state": "output",
+                        "job_id": chunk.job_id,
+                        "offset": chunk.offset,
+                        "next_offset": chunk.next_offset,
+                        "done": done,
+                        "output": chunk.data,
+                    }))
+                }
                 Ok(None) => Ok(tool_error(
                     ToolErrorContentCode::InvalidConfig,
                     "manage_execution output job_id is unknown",
@@ -2736,6 +2755,17 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 .count(),
             1,
             "attached completion does not erase reconnect debt before transport acknowledgement"
+        );
+
+        acknowledge_terminal_output(&lease, &job_id, true).unwrap();
+        assert_eq!(
+            crate::host_job::pending_terminal_jobs(&repository, &repository)
+                .unwrap()
+                .iter()
+                .filter(|job| job.job_id == job_id)
+                .count(),
+            0,
+            "explicit terminal output retrieval acknowledges reconnect debt"
         );
 
         drop(running);

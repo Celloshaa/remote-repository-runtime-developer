@@ -32,6 +32,7 @@ pub struct TunnelSummary {
 /// One DNS record of the selected zone (EVIDENCE `CF-DNS-API`).
 #[derive(Debug, Deserialize)]
 struct Record {
+    id: String,
     #[serde(rename = "type", default)]
     kind: String,
     #[serde(default)]
@@ -179,6 +180,111 @@ async fn ensure_tunnel(api: &Cloudflare, account_id: &str, name: &str) -> Result
     .await
 }
 
+async fn owned_tunnel(
+    api: &Cloudflare,
+    account_id: &str,
+    tunnel_id: &str,
+    expected_name: &str,
+) -> Result<Tunnel> {
+    let tunnels: Vec<Tunnel> = api
+        .get_all(
+            &format!("/accounts/{account_id}/cfd_tunnel?is_deleted=false"),
+            "owned Tunnel discovery",
+        )
+        .await?;
+    let tunnel = tunnels
+        .into_iter()
+        .find(|tunnel| tunnel.id == tunnel_id)
+        .with_context(|| format!("owned Cloudflare Tunnel {tunnel_id} is no longer active"))?;
+    if tunnel.name != expected_name {
+        bail!(
+            "owned Cloudflare Tunnel {tunnel_id} name changed unexpectedly: expected {expected_name}, found {}",
+            tunnel.name
+        );
+    }
+    Ok(tunnel)
+}
+
+async fn rename_owned_tunnel(
+    api: &Cloudflare,
+    account_id: &str,
+    tunnel: Tunnel,
+    desired_name: &str,
+) -> Result<Tunnel> {
+    if tunnel.name == desired_name {
+        return Ok(tunnel);
+    }
+    let collisions: Vec<Tunnel> = api
+        .get_all(
+            &format!("/accounts/{account_id}/cfd_tunnel?is_deleted=false&name={desired_name}"),
+            "Tunnel rename collision discovery",
+        )
+        .await?;
+    if collisions.iter().any(|other| other.id != tunnel.id) {
+        bail!(
+            "resource collision: Tunnel name {desired_name} already belongs to another active Tunnel"
+        );
+    }
+    let updated: Tunnel = api
+        .patch(
+            &format!("/accounts/{account_id}/cfd_tunnel/{}", tunnel.id),
+            &json!({"name": desired_name}),
+            "owned Tunnel rename",
+        )
+        .await?;
+    if updated.id != tunnel.id || updated.name != desired_name {
+        bail!("Cloudflare Tunnel rename verification failed");
+    }
+    Ok(updated)
+}
+
+async fn guard_owned_previous_dns(
+    api: &Cloudflare,
+    zone_id: &str,
+    hostname: &str,
+    tunnel_id: &str,
+) -> Result<()> {
+    let target = format!("{tunnel_id}.cfargotunnel.com");
+    let records: Vec<Record> = api
+        .get_all(
+            &format!("/zones/{zone_id}/dns_records?name={hostname}"),
+            "legacy Runner DNS ownership verification",
+        )
+        .await?;
+    if records
+        .iter()
+        .any(|record| record.kind != "CNAME" || record.content != target)
+    {
+        bail!("legacy Runner hostname {hostname} is no longer owned by the selected Tunnel");
+    }
+    Ok(())
+}
+
+pub async fn retire_owned_runner_dns(
+    api: &Cloudflare,
+    zone_id: &str,
+    hostname: &str,
+    tunnel_id: &str,
+) -> Result<bool> {
+    guard_owned_previous_dns(api, zone_id, hostname, tunnel_id).await?;
+    let records: Vec<Record> = api
+        .get_all(
+            &format!("/zones/{zone_id}/dns_records?name={hostname}"),
+            "legacy Runner DNS retirement discovery",
+        )
+        .await?;
+    let mut changed = false;
+    for record in records {
+        changed |= api
+            .delete_optional(
+                &format!("/zones/{zone_id}/dns_records/{}", record.id),
+                "legacy Runner DNS retirement",
+            )
+            .await?;
+    }
+    Ok(changed)
+}
+
 /// An owned existing Tunnel that serves a
 /// different hostname is somebody else's; setup stops instead of taking it over.
 async fn guard_configuration(
@@ -186,6 +292,7 @@ async fn guard_configuration(
     account_id: &str,
     tunnel: &Tunnel,
     hostname: &str,
+    previous_hostname: Option<&str>,
 ) -> Result<()> {
     let Some(existing): Option<Value> = api
         .get_optional(
@@ -207,7 +314,11 @@ async fn guard_configuration(
     let foreign = rules
         .iter()
         .filter_map(|rule| rule.get("hostname").and_then(Value::as_str))
-        .find(|configured| !configured.is_empty() && *configured != hostname);
+        .find(|configured| {
+            !configured.is_empty()
+                && *configured != hostname
+                && previous_hostname != Some(*configured)
+        });
     if let Some(foreign) = foreign {
         bail!(
             "resource collision: Tunnel {} already serves {foreign}; \
@@ -276,7 +387,7 @@ pub async fn ensure(
 ) -> Result<Credential> {
     let tunnel = ensure_tunnel(api, account_id, &plan.tunnel_name).await?;
     let runner_hostname = plan.runner_hostname();
-    guard_configuration(api, account_id, &tunnel, runner_hostname).await?;
+    guard_configuration(api, account_id, &tunnel, runner_hostname, None).await?;
 
     let configuration = ingress(
         runner_hostname,
@@ -338,6 +449,92 @@ pub async fn ensure(
     Ok(Credential {
         tunnel_id: tunnel.id,
         token,
+    })
+}
+
+/// Migrate the exact locally-owned Phase-4 Runner Tunnel in place. The Tunnel ID and
+/// credential stay stable; only the version-derived name/hostname are normalized.
+pub async fn migrate_owned(
+    api: &Cloudflare,
+    account_id: &str,
+    plan: &Plan,
+    access: &Access,
+    current_tunnel_id: &str,
+    current_tunnel_name: &str,
+    current_runner_hostname: &str,
+) -> Result<Credential> {
+    let current = owned_tunnel(api, account_id, current_tunnel_id, current_tunnel_name).await?;
+    guard_configuration(
+        api,
+        account_id,
+        &current,
+        plan.runner_hostname(),
+        Some(current_runner_hostname),
+    )
+    .await?;
+    guard_owned_previous_dns(
+        api,
+        &plan.zone.id,
+        current_runner_hostname,
+        current_tunnel_id,
+    )
+    .await?;
+
+    let tunnel = rename_owned_tunnel(api, account_id, current, &plan.tunnel_name).await?;
+    let runner_hostname = plan.runner_hostname();
+    let configuration = ingress(
+        runner_hostname,
+        &plan.slug,
+        &plan.listen,
+        &access.team_name,
+        &access.runner_aud,
+    );
+    let _: Value = api
+        .put(
+            &format!(
+                "/accounts/{account_id}/cfd_tunnel/{}/configurations",
+                tunnel.id
+            ),
+            &configuration,
+            "normalized Tunnel configuration",
+        )
+        .await?;
+    ensure_dns(api, &plan.zone.id, runner_hostname, &tunnel.id).await?;
+
+    let stored: Value = api
+        .get(
+            &format!(
+                "/accounts/{account_id}/cfd_tunnel/{}/configurations",
+                tunnel.id
+            ),
+            "normalized Tunnel configuration verification",
+        )
+        .await?;
+    let serves = stored
+        .pointer("/config/ingress")
+        .and_then(Value::as_array)
+        .is_some_and(|rules| {
+            rules
+                .iter()
+                .any(|rule| rule.get("hostname").and_then(Value::as_str) == Some(runner_hostname))
+        });
+    if !serves {
+        bail!(
+            "normalized Tunnel configuration does not serve {}",
+            runner_hostname
+        );
+    }
+
+    let token: TunnelToken = api
+        .get(
+            &format!("/accounts/{account_id}/cfd_tunnel/{}/token", tunnel.id),
+            "normalized Tunnel token",
+        )
+        .await
+        .context("the normalized dedicated Tunnel token could not be obtained")?;
+    Ok(Credential {
+        tunnel_id: tunnel.id,
+        token: token.0,
     })
 }
 

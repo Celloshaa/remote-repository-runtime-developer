@@ -184,7 +184,7 @@ pub async fn browser(
                 .ok()
                 .map(|resource| resource.path.to_string_lossy().into_owned()),
             "remediation": if managed {
-                "Developer owns a visible Google Chrome Stable process with the dedicated persistent Developer Browser profile and attaches the official Chrome DevTools MCP over a loopback-only DevTools endpoint."
+                "Developer opens normal Google Chrome Stable with the dedicated persistent Developer Browser profile and chrome-devtools-mcp attaches through Chrome's official autoConnect flow. If model control is not available yet, enable Remote Debugging once in chrome://inspect/#remote-debugging and approve Chrome's connection prompt; Developer never launches Chrome with remote-debugging or automation command-line flags."
             } else if chrome.is_none() {
                 "Install Google Chrome Stable in a standard Windows location, then retry Developer Browser."
             } else {

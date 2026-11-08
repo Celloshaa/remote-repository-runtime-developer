@@ -60,7 +60,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.0",
+    "serverVersion": "8.0.1",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -69,15 +69,15 @@
     "edgeForwardUpdate": "An owner-directed Edge-only forward update may update the stateless Worker/UI when the Runner-facing MCP contract is unchanged. RUNNERS, Access, Tunnel/DNS and local Runner identity are preserved.",
     "instance": "exact host OS username; the same canonical value is persisted as instance, Runner routing name/legacy slug and lease_owner. No alias, channel slug, hash or generated suffix is a Machine/Runner identity.",
     "leaseOwner": "exact host OS username captured by desktop-bootstrap; identical to the Runner routing name. Lease/session tokens may add opaque per-session uniqueness, but that uniqueness is never Machine/Runner identity.",
-    "productIdentity": "Developer is the stable deployment identity across all releases. Version/build identity exists only in release metadata and DEVELOPER_RELEASE_DIGEST, never in hostnames, Worker names, Tunnel names, Runner names or routing identity.",
+    "legacyMigration": "The retired Phase 4 version-derived d8 Worker/public origin and d8 per-machine Runner/Tunnel identities are migration input only, never current identity. Setup may seed the stable Developer Worker from the legacy Worker only when exact PUBLIC_ORIGIN ownership is proven; the exact locally-owned d8 Tunnel is normalized in place to the username-derived name/origin after tunnel_id, name, configuration and DNS ownership checks. Migration creates/reconciles stable Developer provider resources, updates stable Worker RUNNERS routing, atomically activates local state, reconnects and verifies the stable public path, then retires only exact ownership-verified d8 Worker/custom-domain, Runner DNS and Access application remnants. Activation failure leaves local state uncommitted; cleanup is idempotent. V7 resources are never retirement targets.",
     "listen": "exact owner-confirmed 127.0.0.1:<port> loopback socket; instance-local and never a build constant",
     "ownerUi": "<public_origin>; the one online Developer UI and the MCP endpoint share the exact same public URL. Runner choice is browser-tab-local and is sent explicitly on pre-lease calls; no server-side active Runner exists.",
+    "productIdentity": "Developer is the stable deployment identity across all releases. Version/build identity exists only in release metadata and DEVELOPER_RELEASE_DIGEST, never in hostnames, Worker names, Tunnel names, Runner names or routing identity.",
     "publicMcp": "exact <public_origin>; POST / is fixed for that deployment and never Runner-specific; this is the same URL used for the owner UI.",
     "publicOrigin": "stable product authority: exactly https://developer.<selected-zone>. It is shared by every machine using this Developer deployment and is not a per-machine or per-version override. The interactive upstream Access application is attached to this exact origin.",
-    "runnerOrigin": "per-machine exact HTTPS origin. New machines default to https://runner-<exact-username>.<selected-zone>; existing owned machine origins may be preserved. Edge routing uses only the stored RUNNERS entry and never reconstructs a Runner origin at runtime.",
-    "tunnelName": "per-machine account-scoped Tunnel name; new machines default to repository-runtime-<zone-prefix>-<exact-username>, and tunnel_id is recorded after creation.",
+    "runnerOrigin": "per-machine exact HTTPS origin: https://runner-<exact-username>.<selected-zone>. Version/build labels are forbidden. The one known Phase-4 runner-d8 origin is migration input only and is normalized to the exact username origin after ownership verification. Edge routing uses only the stored RUNNERS entry and never reconstructs a Runner origin at runtime.",
+    "tunnelName": "per-machine account-scoped Tunnel name: repository-runtime-<zone-prefix>-<exact-username>. Version/build labels are forbidden. The one known Phase-4 d8 Tunnel is renamed in place only after exact tunnel_id/name/config ownership verification, preserving its ID and credential.",
     "workerScript": "stable product authority: repository-runtime-edge-<zone-id-prefix>-developer. The zone prefix disambiguates separate owner-selected zones; Developer is the product identity. Upgrades reconcile this same Worker regardless of release version; the name is never derived from version/build or machine identity.",
-    "legacyMigration": "The retired Phase 4 version-derived d8 Worker/public origin is migration input only, never current identity. Setup may seed the stable Developer Worker from it only when the stable target Worker is absent and the legacy Worker proves the exact expected PUBLIC_ORIGIN ownership binding. Migration preserves active RUNNERS and plain configuration, creates the new stable Developer provider resources, atomically activates local stable Developer state, reconnects and verifies the stable public path, then detaches and deletes only the exact ownership-verified legacy d8 custom domain/Worker. Activation failure rolls back local state and leaves legacy untouched; cleanup is idempotent. V7 resources are never retirement targets.",
     "zone": "selected interactively from active zones in the supplied Cloudflare account; retained for Cloudflare API ownership/context, never used by runtime to reconstruct hostnames"
   },
   "edgeState": {
@@ -1259,7 +1259,6 @@
       "semantics": "Owner-only registered repository directory. GET includes visible and model-hidden registrations plus active_sessions, a read-only projection of currently live semantic sessions from LeaseMap + Activity with Shrimp-derived current_task/next_action; it creates no session database and technical session identifiers remain diagnostics, not navigation labels. PUT {project,visible} changes only model-facing discovery/open visibility in runtime.json; it never deletes repository files, credentials, task history, Learning, or the registration itself. Model-facing manage_projects list/open omit or reject hidden projects.",
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
-
     "ownerRuns": {
       "auth": "browser Access application; GET only; existing service-auth tunnel to loopback Runner",
       "methods": [
@@ -3691,7 +3690,6 @@
     "getEventStream": false,
     "mcpSessionId": false,
     "notifications": "Control MCP does not advertise Runner Tasks. Runner Tasks are provider-native on the negotiated MCP 2026-07-28 path: tasks/get, tasks/update and tasks/cancel route by Mcp-Name task affinity; subscriptions/listen carries homogeneous task Runner affinity in validated Mcp-Param-Runner transport metadata generated and checked by the MCP SDK. Thin Edge reads only these authenticated headers and streams the Runner-owned request/notification channel byte-for-byte; it never parses taskIds or any Runner-bound JSON-RPC body.",
-    "taskUpdateSemantics": "tasks/update is valid only for a Task that currently exposes InputRequired/inputRequests and response keys must exactly match those outstanding request keys. Current Developer-managed and deferred Tasks do not create InputRequired state, so updates fail closed instead of acknowledging or discarding arbitrary inputResponses. Any future InputRequired producer must add one authoritative continuation channel before acknowledgements are enabled.",
     "originValidation": "Runner validates Origin when present; exact allowed values are installation public_origin and http://<installation listen>. No hostname/listener is reconstructed from zone/slug/build constants.",
     "postOnly": true,
     "requestMeta": {
@@ -3715,6 +3713,7 @@
     "responseMode": "MCP tool calls use the rmcp request/response transport. Developer adds no parallel WebSocket/session transport.",
     "resultMeta": "Every successful Edge- and Runner-produced response MUST stamp _meta[io.modelcontextprotocol/serverInfo] with name repository-runtime and version equal to constants.serverVersion. This product-level determinism requirement is display/debug metadata only.",
     "sessionless": true,
+    "taskUpdateSemantics": "tasks/update is valid only for a Task that currently exposes InputRequired/inputRequests and response keys must exactly match those outstanding request keys. Current Developer-managed and deferred Tasks do not create InputRequired state, so updates fail closed instead of acknowledging or discarding arbitrary inputResponses. Any future InputRequired producer must add one authoritative continuation channel before acknowledgements are enabled.",
     "unsupportedVersion": "HTTP 400, JSON-RPC -32022"
   },
   "nativeCatalog": {
@@ -6712,7 +6711,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.0"
+          "version": "8.0.1"
         }
       },
       "cacheScope": "private",
@@ -6785,7 +6784,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.0"
+          "version": "8.0.1"
         }
       },
       "cacheScope": "private",
@@ -6800,7 +6799,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.0",
+  "version": "8.0.1",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -6817,7 +6816,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.0"
+          "const": "8.0.1"
         }
       },
       "required": [

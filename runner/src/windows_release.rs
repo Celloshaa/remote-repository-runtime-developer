@@ -10,11 +10,8 @@
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -574,9 +571,7 @@ file_patterns = ["**/*.py", "**/*.pyi"]
     write_derived_config(config_dir, "mcpls-wsl.toml", &text)
 }
 
-const DEVTOOLS_ACTIVE_PORT: &str = "DevToolsActivePort";
 const BROWSER_STARTUP_LOCK: &str = "browser-startup.lock";
-const BROWSER_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) fn chrome_stable_path() -> Result<PathBuf> {
     let mut candidates = Vec::new();
@@ -615,97 +610,7 @@ fn browser_startup_lock(profile: &Path) -> Result<crate::platform::ExclusiveFile
     crate::platform::ExclusiveFileLock::new(file, "cannot lock Developer Browser startup")
 }
 
-fn read_devtools_active_port(profile: &Path) -> Result<Option<(u16, String)>> {
-    let path = profile.join(DEVTOOLS_ACTIVE_PORT);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!("cannot read Developer Browser endpoint {}", path.display())
-            });
-        }
-    };
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    let port = lines
-        .next()
-        .context("Developer Browser DevToolsActivePort is missing a port")?
-        .parse::<u16>()
-        .context("Developer Browser DevToolsActivePort has an invalid port")?;
-    let websocket_path = lines
-        .next()
-        .context("Developer Browser DevToolsActivePort is missing a browser path")?
-        .to_string();
-    if port == 0 || !websocket_path.starts_with("/devtools/browser/") {
-        anyhow::bail!("Developer Browser DevToolsActivePort is invalid");
-    }
-    Ok(Some((port, websocket_path)))
-}
-
-fn endpoint_is_live(port: u16, websocket_path: &str) -> bool {
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&address, Duration::from_millis(300))
-    else {
-        return false;
-    };
-    let timeout = Some(Duration::from_millis(500));
-    if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
-        return false;
-    }
-    let request = format!(
-        "GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
-    }
-    let mut response = Vec::new();
-    if stream.read_to_end(&mut response).is_err() {
-        return false;
-    }
-    let Ok(response) = String::from_utf8(response) else {
-        return false;
-    };
-    if !(response.starts_with("HTTP/1.1 200 ") || response.starts_with("HTTP/1.0 200 ")) {
-        return false;
-    }
-    let Some((_, body)) = response.split_once("\r\n\r\n") else {
-        return false;
-    };
-    let Ok(version) = serde_json::from_str::<serde_json::Value>(body) else {
-        return false;
-    };
-    let browser_ok = version
-        .get("Browser")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|browser| browser.starts_with("Chrome/"));
-    let endpoint_ok = version
-        .get("webSocketDebuggerUrl")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|endpoint| {
-            endpoint.ends_with(websocket_path)
-                && endpoint.contains(&format!(":{port}/devtools/browser/"))
-        });
-    browser_ok && endpoint_ok
-}
-
-fn reusable_browser_url(profile: &Path) -> Result<Option<String>> {
-    let Some((port, websocket_path)) = read_devtools_active_port(profile)? else {
-        return Ok(None);
-    };
-    Ok(endpoint_is_live(port, &websocket_path).then(|| format!("http://127.0.0.1:{port}")))
-}
-
-fn discard_stale_browser_endpoint(profile: &Path) -> Result<()> {
-    let path = profile.join(DEVTOOLS_ACTIVE_PORT);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error)
-            .with_context(|| format!("cannot remove stale Browser endpoint {}", path.display())),
-    }
-}
-
-fn launch_browser(profile: &Path) -> Result<String> {
+fn launch_browser(profile: &Path) -> Result<()> {
     std::fs::create_dir_all(profile).with_context(|| {
         format!(
             "cannot create Developer Browser profile {}",
@@ -713,19 +618,8 @@ fn launch_browser(profile: &Path) -> Result<String> {
         )
     })?;
     let _lock = browser_startup_lock(profile)?;
-    match reusable_browser_url(profile) {
-        Ok(Some(url)) => return Ok(url),
-        Ok(None) => {}
-        Err(_) => {
-            discard_stale_browser_endpoint(profile)?;
-        }
-    }
-    discard_stale_browser_endpoint(profile)?;
-
     let chrome = chrome_stable_path()?;
-    let mut child = StdCommand::new(&chrome)
-        .arg("--remote-debugging-port=0")
-        .arg("--remote-debugging-address=127.0.0.1")
+    StdCommand::new(&chrome)
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
@@ -734,37 +628,14 @@ fn launch_browser(profile: &Path) -> Result<String> {
         .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("cannot start Google Chrome Stable {}", chrome.display()))?;
-
-    let deadline = Instant::now() + BROWSER_STARTUP_TIMEOUT;
-    loop {
-        if let Ok(Some(url)) = reusable_browser_url(profile) {
-            return Ok(url);
-        }
-        if let Some(status) = child
-            .try_wait()
-            .context("cannot inspect Developer Browser startup process")?
-        {
-            if let Ok(Some(url)) = reusable_browser_url(profile) {
-                return Ok(url);
-            }
-            anyhow::bail!(
-                "Google Chrome Stable exited before Developer Browser remote debugging became ready ({status}); close any process using the Developer Browser profile and retry"
-            );
-        }
-        if Instant::now() >= deadline {
-            anyhow::bail!(
-                "Google Chrome Stable did not expose the Developer Browser loopback debugging endpoint; close any process using {} and retry",
-                profile.display()
-            );
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    Ok(())
 }
 
-fn browser_mcp_arguments(entry: &Path, browser_url: &str, configured: &[String]) -> Vec<String> {
+fn browser_mcp_arguments(entry: &Path, profile: &Path, configured: &[String]) -> Vec<String> {
     let mut resolved = vec![
         entry.to_string_lossy().into_owned(),
-        format!("--browser-url={browser_url}"),
+        "--autoConnect".into(),
+        format!("--userDataDir={}", profile.display()),
         "--no-usage-statistics".into(),
     ];
     resolved.extend_from_slice(configured);
@@ -803,10 +674,10 @@ pub(crate) fn native_stdio(
         let profile = crate::resource_resolver::Resolver::new(config_dir)
             .browser_profile()?
             .path;
-        let browser_url = launch_browser(&profile)?;
+        launch_browser(&profile)?;
         return Ok((
             node.to_string_lossy().into_owned(),
-            browser_mcp_arguments(&entry, &browser_url, args),
+            browser_mcp_arguments(&entry, &profile, args),
         ));
     }
     let mut resolved = vec![entry.to_string_lossy().into_owned()];
@@ -1050,53 +921,33 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn browser_mcp_attaches_to_existing_loopback_chrome_without_launch_flags() {
+    fn browser_mcp_auto_connects_to_normal_persistent_chrome_profile() {
+        let profile = Path::new(r"C:\Developer\browser\chrome-profile");
         let args = browser_mcp_arguments(
             Path::new(r"C:\component\chrome-devtools-mcp.js"),
-            "http://127.0.0.1:43123",
+            profile,
             &[],
         );
+        assert!(args.iter().any(|arg| arg == "--autoConnect"));
         assert!(
             args.iter()
-                .any(|arg| arg == "--browser-url=http://127.0.0.1:43123")
+                .any(|arg| { arg == &format!("--userDataDir={}", profile.display()) })
         );
         assert!(args.iter().any(|arg| arg == "--no-usage-statistics"));
         for forbidden in [
+            "--browser-url",
+            "--browserUrl",
             "--executablePath",
-            "--userDataDir",
             "--enable-automation",
             "--disable-sync",
+            "--remote-debugging-port",
+            "--remote-debugging-address",
         ] {
             assert!(
                 args.iter().all(|arg| !arg.starts_with(forbidden)),
-                "MCP-owned browser launch flag must stay absent: {forbidden}"
+                "Developer Browser must attach to normal Chrome without debug-launch flags: {forbidden}"
             );
         }
-    }
-
-    #[test]
-    fn developer_browser_endpoint_metadata_is_strict_and_profile_local() {
-        let root = std::env::temp_dir().join(format!(
-            "developer-browser-endpoint-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        assert!(read_devtools_active_port(&root).unwrap().is_none());
-
-        std::fs::write(
-            root.join(DEVTOOLS_ACTIVE_PORT),
-            "43123\n/devtools/browser/fixture\n",
-        )
-        .unwrap();
-        let parsed = read_devtools_active_port(&root).unwrap().unwrap();
-        assert_eq!(parsed.0, 43123);
-        assert_eq!(parsed.1, "/devtools/browser/fixture");
-
-        std::fs::write(root.join(DEVTOOLS_ACTIVE_PORT), "43123\nnot-devtools\n").unwrap();
-        assert!(read_devtools_active_port(&root).is_err());
-        discard_stale_browser_endpoint(&root).unwrap();
-        assert!(!root.join(DEVTOOLS_ACTIVE_PORT).exists());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

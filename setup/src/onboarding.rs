@@ -387,6 +387,51 @@ fn legacy_phase4_worker_identity(zone: &Zone) -> Result<(String, String)> {
     Ok((public_origin, worker_script))
 }
 
+fn developer_runner_transport_identity(zone: &Zone, slug: &str) -> Result<(String, String)> {
+    let runner_origin = origin_in_zone(
+        &format!("https://runner-{slug}.{}", zone.name),
+        &zone.name,
+        "Developer Runner origin",
+    )?;
+    let tunnel_name = safe_provider_name(
+        &default_name("repository-runtime", zone, slug),
+        "Developer Tunnel name",
+    )?;
+    Ok((runner_origin, tunnel_name))
+}
+
+fn legacy_phase4_runner_transport_identity(zone: &Zone) -> Result<(String, String)> {
+    let runner_origin = origin_in_zone(
+        &format!("https://runner-d8.{}", zone.name),
+        &zone.name,
+        "Legacy Phase 4 Runner origin",
+    )?;
+    let tunnel_name = safe_provider_name(
+        &default_name("repository-runtime", zone, "d8"),
+        "Legacy Phase 4 Tunnel name",
+    )?;
+    Ok((runner_origin, tunnel_name))
+}
+
+fn legacy_runner_transport_active(
+    identity: &InstanceIdentity,
+    zone: &Zone,
+    same_scope: bool,
+) -> Result<bool> {
+    if !same_scope {
+        return Ok(false);
+    }
+    let (legacy_origin, legacy_tunnel) = legacy_phase4_runner_transport_identity(zone)?;
+    Ok(
+        identity.runner_origin.as_deref() == Some(legacy_origin.as_str())
+            && identity.tunnel_name.as_deref() == Some(legacy_tunnel.as_str())
+            && identity
+                .tunnel_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty()),
+    )
+}
+
 fn enforce_developer_worker_identity(
     zone: &Zone,
     public_origin: &str,
@@ -508,14 +553,19 @@ async fn candidate_plan(
 
     let (public_origin, worker_script) = developer_worker_identity(&zone)?;
     let migration_source = worker_migration_source(identity, &zone, same_scope)?;
+    let transport_migration = legacy_runner_transport_active(identity, &zone, same_scope)?;
+    let (stable_runner_origin, stable_tunnel_name) =
+        developer_runner_transport_identity(&zone, &identity.slug)?;
     let runner_origin = value_or_default(candidate.runner_origin, || {
-        if same_scope {
+        if transport_migration {
+            stable_runner_origin.clone()
+        } else if same_scope {
             identity
                 .runner_origin
                 .clone()
-                .unwrap_or_else(|| format!("https://runner-{}.{}", identity.slug, zone.name))
+                .unwrap_or_else(|| stable_runner_origin.clone())
         } else {
-            format!("https://runner-{}.{}", identity.slug, zone.name)
+            stable_runner_origin.clone()
         }
     });
     let public_origin = origin_in_zone(&public_origin, &zone.name, "Public origin")?;
@@ -526,13 +576,15 @@ async fn candidate_plan(
 
     let tunnel_name = safe_provider_name(
         &value_or_default(candidate.tunnel_name, || {
-            if same_scope {
+            if transport_migration {
+                stable_tunnel_name.clone()
+            } else if same_scope {
                 identity
                     .tunnel_name
                     .clone()
-                    .unwrap_or_else(|| default_name("repository-runtime", &zone, &identity.slug))
+                    .unwrap_or_else(|| stable_tunnel_name.clone())
             } else {
-                default_name("repository-runtime", &zone, &identity.slug)
+                stable_tunnel_name.clone()
             }
         }),
         "Tunnel name",
@@ -554,8 +606,9 @@ async fn candidate_plan(
     };
 
     let existing_tunnel_id = if same_scope
-        && identity.tunnel_name.as_deref() == Some(plan.tunnel_name.as_str())
-        && identity.runner_origin.as_deref() == Some(plan.runner_origin.as_str())
+        && (transport_migration
+            || (identity.tunnel_name.as_deref() == Some(plan.tunnel_name.as_str())
+                && identity.runner_origin.as_deref() == Some(plan.runner_origin.as_str())))
     {
         identity.tunnel_id.clone().filter(|id| !id.is_empty())
     } else {
@@ -653,11 +706,13 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
             let zones = cloudflare::active_zones(&api, &account_id).await?;
             let zone = selected_zone(&zones, &zone_id)?;
 
-            // A completed install may still carry the one known Phase-4 d8 provider identity.
-            // Reconciliation is the automatic upgrade path: provision the stable Developer target
-            // using the already protected API credential and return a normal Provisioned payload
-            // for the Agent to activate/verify atomically. Legacy retirement happens only after that.
-            if worker_migration_source(&identity, &zone, true)?.is_some() {
+            // Reconciliation is also the one-time normalization path for the known Phase-4
+            // version-derived Worker and per-machine transport identities. The exact locally-owned
+            // Tunnel is renamed in place so its ID/token remain stable; local activation still
+            // happens only after the stable public path is provisioned.
+            let worker_migration = worker_migration_source(&identity, &zone, true)?;
+            let transport_migration = legacy_runner_transport_active(&identity, &zone, true)?;
+            if worker_migration.is_some() || transport_migration {
                 let (plan, _, migration_source) = candidate_plan(
                     &api,
                     &account_id,
@@ -667,7 +722,35 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
                 )
                 .await?;
                 let access = crate::access::ensure(&api, &account_id, &plan).await?;
-                let tunnel = crate::tunnel::ensure(&api, &account_id, &plan, &access, None).await?;
+                let tunnel = if transport_migration {
+                    let current_tunnel_id = identity
+                        .tunnel_id
+                        .as_deref()
+                        .context("legacy Runner transport has no Tunnel ID")?;
+                    let current_tunnel_name = identity
+                        .tunnel_name
+                        .as_deref()
+                        .context("legacy Runner transport has no Tunnel name")?;
+                    let current_runner_origin = identity
+                        .runner_origin
+                        .as_deref()
+                        .context("legacy Runner transport has no Runner origin")?;
+                    let current_runner_hostname = current_runner_origin
+                        .strip_prefix("https://")
+                        .context("legacy Runner origin is not exact HTTPS")?;
+                    crate::tunnel::migrate_owned(
+                        &api,
+                        &account_id,
+                        &plan,
+                        &access,
+                        current_tunnel_id,
+                        current_tunnel_name,
+                        current_runner_hostname,
+                    )
+                    .await?
+                } else {
+                    crate::tunnel::ensure(&api, &account_id, &plan, &access, None).await?
+                };
                 crate::worker::ensure(
                     &api,
                     &account_id,
@@ -864,11 +947,55 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
 
             let (legacy_origin, legacy_worker) = legacy_phase4_worker_identity(&zone)?;
             let source = crate::worker::MigrationSource {
-                public_origin: legacy_origin,
+                public_origin: legacy_origin.clone(),
                 worker_script: legacy_worker,
             };
-            let changed =
+            let mut changed =
                 crate::worker::retire_migration_source(&api, &account_id, &source).await?;
+
+            let (legacy_runner_origin, _) = legacy_phase4_runner_transport_identity(&zone)?;
+            let legacy_runner_hostname = legacy_runner_origin
+                .strip_prefix("https://")
+                .context("legacy Runner origin is not exact HTTPS")?;
+            let current_tunnel_id = identity
+                .tunnel_id
+                .as_deref()
+                .context("stable Developer activation has no Tunnel ID")?;
+            changed |= crate::tunnel::retire_owned_runner_dns(
+                &api,
+                &zone.id,
+                legacy_runner_hostname,
+                current_tunnel_id,
+            )
+            .await?;
+            changed |= crate::access::retire_exact_application(
+                &api,
+                &account_id,
+                legacy_runner_hostname,
+                &format!("Repository Runtime Runner {}", identity.slug),
+            )
+            .await?;
+            changed |= crate::access::retire_exact_application(
+                &api,
+                &account_id,
+                legacy_origin
+                    .strip_prefix("https://")
+                    .expect("legacy origin is exact HTTPS"),
+                "Repository Runtime",
+            )
+            .await?;
+            changed |= crate::access::retire_exact_application(
+                &api,
+                &account_id,
+                &format!(
+                    "{}/r/d8/connection-machine",
+                    legacy_origin
+                        .strip_prefix("https://")
+                        .expect("legacy origin is exact HTTPS")
+                ),
+                "Repository Runtime Machine d8",
+            )
+            .await?;
             Ok(Response::RetiredLegacy { changed })
         }
     }
