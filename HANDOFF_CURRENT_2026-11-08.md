@@ -254,51 +254,77 @@ Required behavior:
 
 Do not solve this by dumping output below the page again.
 
-### Phase 2 — Machine Artifact Inventory for model reuse
+### Phase 2 — Portable machine Artifact Inventory and standard install media
 Shrimp ID:
 `17d3c6f0-b4a6-41d9-85e5-8ea633a65985`
 
 Depends on Phase 1.
 
 Goal:
-Give the model one machine-scoped pre-lease tool that exposes reusable artifacts already present on that Runner so the model does not redownload SDKs, archives, toolchains, NDKs, caches, etc.
+Make every reusable machine artifact visible to the model before any download decision, and make the entire artifact/component set portable between machines. Final Windows release media must be one movable folder containing the Developer installer plus standard component packages and inventory/catalog metadata.
 
 Required public tool:
 `manage_artifacts`
 
-Required actions:
+Required actions include:
 - `list`
 - `search`
 - `register`
 - `remove`
+- `index-root` / import
+- `consolidate` / export
+- `rebase` / relocate
 
-Required record shape should include at minimum:
+Required record metadata includes:
 - stable id/name
 - kind
-- absolute path
-- optional version
-- optional source
-- optional digest
+- current absolute path
+- version
+- source/provenance
+- digest where available
+- management/type
 - notes
-- management/provenance
-- last-seen metadata
+- last-seen / stale state
+- compatibility/package identity when relevant
 
-Behavior:
+Portable library/media behavior:
+- user can say: "put all reusable artifacts under D:\\Artifacts" and Developer copies/consolidates them there by default without moving/breaking live installed files
+- portable root contains a deterministic relative-path manifest, so the whole folder can be copied to another machine
+- on another machine the user can say: "all artifacts are here" and `index-root` validates that root, resolves relative paths to the new absolute root, and rebuilds the machine registry
+- registry paths can be rebased/edited without mutating artifact bytes
+- exact duplicate content is deduplicated by digest/identity
+- secrets/credentials are never indexed or exported
+- no whole-disk automatic crawler and no guessed artifact identity/linkage
+
+Standard installation media requirement:
+- final Windows release should be a folder such as `Developer-<version>-windows-x64/`
+- folder contains `DeveloperSetup.exe`, signed media/component catalog metadata, selected component packages, and artifact manifest
+- installer/bootstrap auto-discovers valid `components/` / `artifacts/` adjacent to the installer by default
+- if adjacent media is missing, UI/setup must let the owner choose another component/artifact folder or package path and persist/index that source
+- local MCP servers should use ecosystem-standard MCPB (`.mcpb`) bundles when distributed as portable local MCP servers; preserve standard MCP/server package metadata (`manifest.json` / `server.json` as applicable)
+- non-MCP runtimes such as Node, Git, rust-analyzer and cloudflared use explicit standard upstream artifact types or clearly typed Developer runtime packages with exact version/digest/provenance; do not pretend they are MCP packages
+- Developer signed catalog remains the trust/compatibility authority for built-in components
+
+Artifact-first acquisition invariant:
 - works before `open_repository`
-- machine-local to selected Runner
-- explicit registry persists under Developer instance state with atomic writes
-- owner/model can register an existing absolute file or directory, e.g. Android NDK
-- missing or relative path registration fails closed
-- remove deletes registry metadata only, never the underlying artifact
-- no generic full-disk crawler
-- no secret/credential indexing
-- project linkage is never guessed
-- merge explicit registry entries with trustworthy Developer-managed component receipts/cache resources
-- same canonical path must not be duplicated
-- stale/missing entries must be identified safely
-- searching by name/kind/path/version should make reuse easy before any download decision
+- owner/model can register an existing absolute file or directory such as Android NDK
+- missing/relative path registration fails closed
+- Developer-managed component receipts/cache/system probes and portable roots are projected automatically
+- resolution order must be: healthy installed receipt/system probe -> exact Artifact Inventory/portable root -> exact Developer cache -> adjacent/selected offline media -> network
+- current source is NOT compliant yet: `download_artifact` checks exact cache first, then tries network, and only after network failure falls back to `<instance>/components/bundles`
+- Phase 2 must reverse that behavior so offline/inventory artifacts are preferred before network
+- if the exact requested version/digest already exists and is healthy, Developer-owned acquisition must not open network at all
+- every real download that does occur is registered automatically afterward
+- model-facing guidance must require artifact resolution before any network acquisition; do not rely only on model memory
 
-Contract/codegen/Edge ordering/native dispatch/tests all must be updated coherently.
+Current component format before Phase 2:
+- built-in component assets are Developer-specific `*.tar.gz` bundles
+- signed `component-catalog.json` binds version, OS/arch, dependencies/providers/resources, SHA-256 and ECDSA catalog signature
+- `OFFLINE-INSTALL.txt` currently tells the owner to manually copy exact `*.tar.gz` bundles into the internal `components/bundles` directory
+- Components UI supports marketplace browse/select/install/update/repair/remove, but has no local package/folder picker
+- installer does not currently auto-index an adjacent media folder
+
+Contract/codegen/Edge ordering/native dispatch/UI/tests must all be updated coherently.
 
 ### Phase 3 — Zero-poll terminal completion delivery
 Shrimp ID:
