@@ -373,22 +373,16 @@ function Restore-TerminalComponentBundle([string]$Bundle,[string]$ExpectedSha,[s
   New-Item -ItemType Directory -Force $tmp|Out-Null
   Run "tar.exe" @("-xzf",$Bundle,"-C",$tmp)
   $windowsSource=Join-Path $tmp "terminal"
-  $wslSource=Join-Path $tmp "wsl/x64/terminal"
   foreach($required in @(
     (Join-Path $windowsSource "dist/index.js"),
     (Join-Path $windowsSource "node_modules/node-pty/build/Release/conpty.node"),
-    (Join-Path $windowsSource "node_modules/node-pty/build/Release/conpty_console_list.node"),
-    (Join-Path $wslSource "dist/index.js"),
-    (Join-Path $wslSource "node_modules/node-pty/build/Release/pty.node")
+    (Join-Path $windowsSource "node_modules/node-pty/build/Release/conpty_console_list.node")
   )){
-    if(-not(Test-Path -LiteralPath $required)){throw "Pinned terminal component cache is incomplete: $required"}
+    if(-not(Test-Path -LiteralPath $required)){throw "Pinned Windows terminal component cache is incomplete: $required"}
   }
   $windowsDestination=Join-Path $Stage "runtime/terminal"
-  $wslDestination=Join-Path $Stage "runtime/wsl/x64/terminal"
   New-Item -ItemType Directory -Force (Split-Path -Parent $windowsDestination)|Out-Null
-  New-Item -ItemType Directory -Force (Split-Path -Parent $wslDestination)|Out-Null
   Copy-Item -LiteralPath $windowsSource -Destination $windowsDestination -Recurse -Force
-  Copy-Item -LiteralPath $wslSource -Destination $wslDestination -Recurse -Force
   Remove-Item -Recurse -Force $tmp
 }
 
@@ -482,60 +476,6 @@ function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$Exp
   Run-NpmAudit $npm $Destination
 }
 
-function Install-WslTerminal([string]$LinuxNodeRoot,[string]$Version,[string]$ExpectedSha,[string]$NodePtyVersion,[string]$AuditedLockSha,[string]$Destination) {
-  Expand-TerminalSource $Version $ExpectedSha $Destination
-
-  # Convert DrvFS paths outside the shell command. Passing raw Windows paths through
-  # sh -lc can be re-tokenized by Windows/WSL interop before wslpath sees them.
-  $linuxNodeRoot=(& wsl.exe --exec wslpath -u $LinuxNodeRoot | Out-String).Trim()
-  if($LASTEXITCODE -ne 0 -or -not $linuxNodeRoot){
-    throw "WSL could not resolve the release-owned Linux Node root"
-  }
-  $linuxDestination=(& wsl.exe --exec wslpath -u $Destination | Out-String).Trim()
-  if($LASTEXITCODE -ne 0 -or -not $linuxDestination){
-    throw "WSL could not resolve the terminal runtime destination"
-  }
-
-  $script=@'
-set -eu
-node_root="$1"
-terminal_root="$2"
-node="$node_root/bin/node"
-npm="$node_root/lib/node_modules/npm/bin/npm-cli.js"
-"$node" "$npm" ci --omit=dev --ignore-scripts --no-audit --prefix "$terminal_root"
-"$node" "$npm" rebuild node-pty --build-from-source --prefix "$terminal_root"
-test -f "$terminal_root/dist/index.js"
-test -f "$terminal_root/node_modules/node-pty/build/Release/pty.node"
-pty_version=$("$node" -e 'console.log(require(process.argv[1]).version)' "$terminal_root/node_modules/node-pty/package.json")
-test "$pty_version" = "$3"
-lock_sha=$(sha256sum "$terminal_root/package-lock.json" | awk '{print $1}')
-test "$lock_sha" = "$4"
-'@
-  # PowerShell here-strings are CRLF on Windows; /bin/sh receives those bytes verbatim through wsl.exe -c.
-  # Normalize to Unix newlines before crossing the WSL boundary so `set -eu` is parsed exactly as intended.
-  $script=$script.Replace("`r`n","`n").Replace("`r","")
-  # Bridge existing build proxy variables into WSL without placing their values on the command line.
-  $previousWslenv=[Environment]::GetEnvironmentVariable("WSLENV","Process")
-  $proxyBridge=@()
-  foreach($name in @("HTTP_PROXY","HTTPS_PROXY","NO_PROXY")){
-    if([Environment]::GetEnvironmentVariable($name,"Process")){
-      $proxyBridge+=($name+"/u")
-    }
-  }
-  if($proxyBridge.Count -gt 0){
-    $bridgeSpec=($proxyBridge -join ":")
-    $env:WSLENV=if($previousWslenv){$previousWslenv+":"+$bridgeSpec}else{$bridgeSpec}
-  }
-  try {
-    Run "wsl.exe" @("--exec","/bin/sh","-c",$script,"developer-wsl-terminal",$linuxNodeRoot,$linuxDestination,$NodePtyVersion,$AuditedLockSha)
-  } finally {
-    if($null -eq $previousWslenv){
-      Remove-Item Env:WSLENV -ErrorAction SilentlyContinue
-    } else {
-      $env:WSLENV=$previousWslenv
-    }
-  }
-}
 
 function Sdk-Tool([string]$Name,[string]$Version) {
   $kits=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)) "Windows Kits/10/bin"
@@ -870,25 +810,19 @@ foreach($row in $rows){
   $gitSha=if($arch -eq "x64"){$GitForWindowsX64Sha}else{$GitForWindowsArm64Sha}
   Git-Minig $GitForWindowsVersion $arch $gitSha (Join-Path $stage "runtime/git")
 
-  # Storage-bound file operations are always host-native. Octofs therefore stays Windows-native
-  # even when the repository execution target later selects WSL.
+  # Storage-bound file operations remain host-native in this Windows-only release.
   $octofsTarget=if($arch -eq "x64"){"x86_64-pc-windows-msvc"}else{"aarch64-pc-windows-msvc"}
   $octofsSha=if($arch -eq "x64"){$OctofsWindowsX64Sha}else{$OctofsWindowsArm64Sha}
   Octofs $OctofsVersion $octofsTarget $octofsSha (Join-Path $stage "runtime/octofs/octofs.exe")
 
-  # Interactive PTY is a separate pinned provider tree because mcp-shell-server intentionally
-  # retains its own MCP SDK/Zod dependency graph and a platform-native node-pty addon.
+  # Interactive PTY is a separate pinned Windows provider tree because mcp-shell-server
+  # retains its own MCP SDK/Zod dependency graph and a native Windows node-pty addon.
   $windowsTerminalRoot=Join-Path $stage "runtime/terminal"
-  $terminalRestored=$false
   if($TerminalComponentBundle -and $arch -eq "x64") {
     Restore-TerminalComponentBundle $TerminalComponentBundle $TerminalComponentX64Sha $arch $stage
-    $terminalRestored=$true
   } else {
     Install-WindowsTerminal $nodeRuntime $McpShellVersion $McpShellSha $NodePtyVersion $arch $windowsTerminalRoot
   }
-  # The verified cached bundle or the fresh Windows audit validates this exact dependency graph.
-  # WSL rebuilds only when the cache did not already provide the matching pinned WSL half.
-  $terminalAuditLockSha=Sha (Join-Path $windowsTerminalRoot "package-lock.json")
 
   # Materialize npm-backed providers as independent component trees from the official registry.
   # The signed component hash freezes the complete dependency closure; no provider artifact carries
@@ -914,50 +848,20 @@ foreach($row in $rows){
     (Join-Path $pyrightTools "node_modules/pyright/langserver.index.js"),
     (Join-Path $browserTools "node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"),
     (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/win32-x64"),
-    (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/win32-arm64"),
-    (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/linux-x64"),
-    (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/linux-arm64")
+    (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/win32-arm64")
   )){
     if(-not(Test-Path $required)){
-      throw "Signed Developer component runtime is incomplete: $required"
+      throw "Signed Developer Windows component runtime is incomplete: $required"
     }
   }
 
-  # Platform-specific mcpls. WSL runs signed Linux runtime files from the package through DrvFS.
+  # Windows-only mcpls runtime. Linux/WSL release payloads are intentionally not built or packaged.
   $mcplsWindowsAsset=if($arch -eq "x64"){
     "mcpls-x86_64-pc-windows-msvc.zip"
   } else {
     "mcpls-aarch64-pc-windows-msvc.zip"
   }
   Mcpls $McplsVersion $mcplsWindowsAsset (Join-Path $stage "runtime/mcpls.exe")
-
-  # Current fast-release scope is this Windows x64 product and its x64 WSL target.
-  # ARM64 WSL payload is deferred until an ARM64/mobile release is requested.
-  foreach($wsl in @(
-    @{Name="x64";Asset="mcpls-x86_64-unknown-linux-gnu.tar.gz";Node="linux-x64"}
-  )){
-    $wslRoot=Join-Path $stage "runtime/wsl/$($wsl.Name)"
-    New-Item -ItemType Directory -Force $wslRoot|Out-Null
-    Mcpls $McplsVersion $wsl.Asset (Join-Path $wslRoot "mcpls")
-
-    $linuxNodeName="node-v$NodeVersion-$($wsl.Node).tar.xz"
-    $linuxNodeArchive=Join-Path $Work $linuxNodeName
-    Node-Archive $NodeVersion $linuxNodeName $linuxNodeArchive
-    $linuxTmp=Join-Path $Work "node-linux-$($wsl.Name)-$arch"
-    Remove-Item -Recurse -Force $linuxTmp -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force $linuxTmp|Out-Null
-    Run $tar @("-xJf",$linuxNodeArchive,"-C",$linuxTmp)
-    $linuxNode=Get-ChildItem $linuxTmp -Recurse -File -Filter "node" |
-      Where-Object {$_.FullName -match '[\\/]bin[\\/]node$'} |
-      Select-Object -First 1
-    if(-not $linuxNode){throw "Linux Node binary is missing from $linuxNodeName"}
-    $linuxNodeRoot=Split-Path -Parent (Split-Path -Parent $linuxNode.FullName)
-    if(-not $terminalRestored) {
-      Install-WslTerminal $linuxNodeRoot $McpShellVersion $McpShellSha $NodePtyVersion $terminalAuditLockSha (Join-Path $wslRoot "terminal")
-    }
-    Copy-Item $linuxNode.FullName (Join-Path $wslRoot "node") -Force
-    Remove-Item -Recurse -Force $linuxTmp
-  }
 
   Copy-Item (Join-Path $Root "skills") (Join-Path $stage "skills") -Recurse -Force
 

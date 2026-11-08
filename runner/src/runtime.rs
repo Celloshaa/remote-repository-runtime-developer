@@ -1331,8 +1331,14 @@ async fn start_child(
         }
         let execution =
             local_server_execution_target(execution, config.execution_binding, server_name)?;
+        let release_component = config.lifecycle == ServerLifecycle::Release
+            && crate::windows_release::parse_logical_command(command_name).is_some();
         if server_name == "terminal" {
-            let workdir = execution.repository_path(repository);
+            let workdir = if release_component {
+                repository.to_string_lossy().into_owned()
+            } else {
+                execution.repository_path(repository)
+            };
             environment.insert("MCP_SHELL_DEFAULT_WORKDIR".into(), workdir.clone());
             environment.insert("MCP_SHELL_ALLOWED_WORKDIRS".into(), workdir);
         }
@@ -1341,40 +1347,24 @@ async fn start_child(
             if let Some((release_server, activation)) =
                 crate::windows_release::parse_logical_command(command_name)
             {
-                match execution {
-                    crate::execution_target::ExecutionTarget::Native => {
-                        crate::windows_release::augment_native_environment(
-                            config_dir,
-                            release_server,
-                            activation,
-                            &mut environment,
-                        )?;
-                        let (native_command, native_args) = crate::windows_release::native_stdio(
-                            config_dir,
-                            release_server,
-                            activation,
-                            &config.args,
-                        )?;
-                        execution.local_stdio_command(
-                            &native_command,
-                            &native_args,
-                            repository,
-                            &environment,
-                        )?
-                    }
-                    crate::execution_target::ExecutionTarget::Wsl {
-                        distribution,
-                        repository: wsl_repository,
-                    } => crate::windows_release::wsl_stdio(
-                        config_dir,
-                        distribution,
-                        wsl_repository,
-                        release_server,
-                        activation,
-                        &config.args,
-                        &environment,
-                    )?,
-                }
+                crate::windows_release::augment_native_environment(
+                    config_dir,
+                    release_server,
+                    activation,
+                    &mut environment,
+                )?;
+                let (native_command, native_args) = crate::windows_release::native_stdio(
+                    config_dir,
+                    release_server,
+                    activation,
+                    &config.args,
+                )?;
+                crate::execution_target::ExecutionTarget::Native.local_stdio_command(
+                    &native_command,
+                    &native_args,
+                    repository,
+                    &environment,
+                )?
             } else {
                 execution.local_stdio_command(
                     command_name,

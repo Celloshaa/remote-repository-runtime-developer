@@ -124,12 +124,9 @@ try {
   Check ($scriptText -match 'Test-FreshNpmAuditReceipt \$Destination 120') "Network outage fallback must require a fresh identical-lock Windows audit receipt"
   Check ($scriptText -match 'Write-NpmAuditReceipt \$Destination') "Successful official audit must persist a lock-bound receipt"
   Check ($scriptText -match '\$npm=Join-Path \$NodeRoot "npm\.cmd"') "Node-tools audit must use the packaged Windows npm client"
-  Check (([regex]::Matches($scriptText,'--no-audit')).Count -ge 3) "npm ci must not duplicate the explicit mandatory audit gates"
-  Check ($scriptText -match '\$terminalAuditLockSha=Sha \(Join-Path \$windowsTerminalRoot "package-lock\.json"\)') "Audited Windows terminal lock hash must be captured"
-  Check ($scriptText -match 'lock_sha=\$\(sha256sum "\$terminal_root/package-lock\.json"') "WSL terminal must verify its rebuilt dependency lock hash"
-  Check ($scriptText -match 'test "\$lock_sha" = "\$4"') "WSL terminal must match the exact audited lock hash"
-  Check ($scriptText.Contains('$script=$script.Replace("`r`n","`n").Replace("`r","")')) "WSL shell payload must normalize Windows CRLF before /bin/sh -c"
-  Check ($scriptText -notmatch 'while ! timeout 30s "\$node" "\$npm" audit --omit=dev --prefix "\$terminal_root"') "Identical WSL dependency graph must not repeat the external advisory request"
+  Check (([regex]::Matches($scriptText,'--no-audit')).Count -ge 2) "Windows npm install/ci staging must not duplicate the explicit mandatory audit gates"
+  Check ($scriptText -notmatch 'wsl\.exe|runtime/wsl|unknown-linux|linux-x64|Install-WslTerminal') "Windows release must not build or package Linux/WSL runtime payloads"
+  Check ($scriptText -match 'Windows-only mcpls runtime') "Windows release must explicitly retain only the Windows mcpls payload"
   Check ($scriptText -notmatch 'Chrome-For-Testing|chrome_for_testing|runtime/browser') "Windows release must not package a second Chrome authority; Developer Browser attaches to system Chrome Stable"
 
   $pythonBuildTool=Resolve-PythonBuildTool
@@ -179,7 +176,7 @@ try {
   Check ($singleInstanceGate -ge 0 -and $agentStart -ge 0 -and $singleInstanceGate -lt $agentStart) "Secondary Desktop instances must redirect before the primary Agent lifecycle is touched"
   Check ($desktopProgramText -match 'secondary-instance-redirect') "Desktop must retain diagnostic evidence for secondary-instance redirect"
 
-  Write-Output "PASS: release script parses; acquisition/cache reuse, exact Desktop/Online UI identity, mandatory audit retry, audited-lock WSL reuse, side-by-side identity isolation, and primary-only Agent ownership (zero build/signing)"
+  Write-Output "PASS: release script parses; acquisition/cache reuse, Windows-only runtime payloads, exact Desktop/Online UI identity, mandatory audit retry, side-by-side identity isolation, and primary-only Agent ownership (zero build/signing)"
 } finally {
   Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

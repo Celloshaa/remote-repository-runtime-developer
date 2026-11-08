@@ -3,10 +3,9 @@
 //! Release-owned engineering runtime for packaged Windows installations.
 //!
 //! Mutable runtime.json stores logical Developer release identities, never WindowsApps paths.
-//! Native repositories execute the signed Windows runtime; WSL repositories execute the signed
-//! Linux runtime from the same package through the selected distribution. Package-root conversion
-//! is delegated to provider-native wslpath at process start, so package updates cannot leave stale
-//! translated paths in persistent state.
+//! Packaged component-backed capabilities execute only signed Windows runtimes. WSL can still be
+//! selected for provider-native shell/process execution, but this Windows release does not package
+//! or execute Linux copies of Developer-managed component runtimes.
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -15,7 +14,6 @@ use std::process::{Command as StdCommand, Stdio};
 
 use anyhow::{Context, Result};
 use serde_json::json;
-use tokio::process::Command as TokioCommand;
 
 use crate::core::runtime_config::{RuntimeConfig, ServerConfig, ServerLifecycle};
 
@@ -75,22 +73,12 @@ fn component_activation(config_dir: &Path, server: &str) -> Result<Option<String
         let Some(mcpls) = current_resource(config_dir, "lsp-core", "mcpls") else {
             return Ok(None);
         };
-        let Some(wsl_mcpls) = current_resource(config_dir, "lsp-core", "wsl_mcpls") else {
-            return Ok(None);
-        };
-        let mut resources = BTreeMap::from([
-            ("mcpls".to_owned(), mcpls),
-            ("wsl_mcpls".to_owned(), wsl_mcpls),
-        ]);
+        let mut resources = BTreeMap::from([("mcpls".to_owned(), mcpls)]);
         if let Some(pyright) = current_resource(config_dir, "lsp-python", "pyright") {
             let Some(node) = current_resource(config_dir, "node-runtime", "node") else {
                 return Ok(None);
             };
-            let Some(wsl_node) = current_resource(config_dir, "node-runtime", "wsl_node") else {
-                return Ok(None);
-            };
             resources.insert("node".into(), node);
-            resources.insert("wsl_node".into(), wsl_node);
             resources.insert("pyright".into(), pyright);
         }
         if let Some(rust_analyzer) = current_resource(config_dir, "lsp-rust", "rust_analyzer") {
@@ -104,13 +92,11 @@ fn component_activation(config_dir: &Path, server: &str) -> Result<Option<String
     let requirements: &[(&str, &str, &str)] = match server {
         "gitnexus" => &[
             ("node", "node-runtime", "node"),
-            ("wsl_node", "node-runtime", "wsl_node"),
             ("entry", "gitnexus", "entry"),
             ("git", "git", "git"),
         ],
         "shrimp" => &[
             ("node", "node-runtime", "node"),
-            ("wsl_node", "node-runtime", "wsl_node"),
             ("entry", "shrimp", "entry"),
         ],
         "browser" => &[
@@ -120,9 +106,7 @@ fn component_activation(config_dir: &Path, server: &str) -> Result<Option<String
         "octofs" => &[("exe", "octofs", "exe")],
         "terminal" => &[
             ("node", "node-runtime", "node"),
-            ("wsl_node", "node-runtime", "wsl_node"),
             ("entry", "terminal", "entry"),
-            ("wsl_entry", "terminal", "wsl_entry"),
         ],
         other => anyhow::bail!("unknown Developer component-backed capability {other:?}"),
     };
@@ -551,26 +535,6 @@ fn ensure_native_lsp_config(
     write_derived_config(config_dir, "mcpls-windows.toml", &text)
 }
 
-fn ensure_wsl_lsp_config(
-    config_dir: &Path,
-    activation: &crate::components::Activation,
-) -> Result<PathBuf> {
-    let mut text = String::from("[workspace]\nroots = []\n");
-    if activation.resources.contains_key("wsl_node") && activation.resources.contains_key("pyright")
-    {
-        text.push_str(
-            r#"
-[[lsp_servers]]
-language_id = "python"
-command = "/bin/sh"
-args = ["-c", "exec \"$DEVELOPER_RELEASE_NODE\" \"$DEVELOPER_RELEASE_PYRIGHT\" --stdio"]
-file_patterns = ["**/*.py", "**/*.pyi"]
-"#,
-        );
-    }
-    write_derived_config(config_dir, "mcpls-wsl.toml", &text)
-}
-
 const BROWSER_STARTUP_LOCK: &str = "browser-startup.lock";
 
 pub(crate) fn chrome_stable_path() -> Result<PathBuf> {
@@ -683,92 +647,6 @@ pub(crate) fn native_stdio(
     let mut resolved = vec![entry.to_string_lossy().into_owned()];
     resolved.extend_from_slice(args);
     Ok((node.to_string_lossy().into_owned(), resolved))
-}
-
-pub(crate) fn wsl_stdio(
-    config_dir: &Path,
-    distribution: &str,
-    repository: &str,
-    server: &str,
-    activation_digest: &str,
-    args: &[String],
-    environment: &BTreeMap<String, String>,
-) -> Result<TokioCommand> {
-    if !matches!(server, "gitnexus" | "shrimp" | "lsp" | "terminal") {
-        anyhow::bail!("unknown Developer WSL component capability {server:?}");
-    }
-    let activation = crate::components::read_activation(config_dir, activation_digest)?;
-    if activation.server != server {
-        anyhow::bail!(
-            "component activation {:?} belongs to {:?}, not {server:?}",
-            activation_digest,
-            activation.server
-        );
-    }
-    let config = ensure_wsl_lsp_config(config_dir, &activation)?;
-    let (node, primary, secondary) = if server == "lsp" {
-        let primary = activation_resource(&activation, "wsl_mcpls")?;
-        let node = activation
-            .resources
-            .get("wsl_node")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| primary.clone());
-        let secondary = activation
-            .resources
-            .get("pyright")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| primary.clone());
-        (node, primary, secondary)
-    } else if server == "terminal" {
-        let node = activation_resource(&activation, "wsl_node")?;
-        let entry = activation_resource(&activation, "wsl_entry")?;
-        (node, entry.clone(), entry)
-    } else {
-        let node = activation_resource(&activation, "wsl_node")?;
-        let entry = activation_resource(&activation, "entry")?;
-        (node, entry.clone(), entry)
-    };
-    let script = r#"
-set -eu
-config=$(wslpath -u "$1")
-server=$2
-node=$(wslpath -u "$3")
-primary=$(wslpath -u "$4")
-secondary=$(wslpath -u "$5")
-shift 5
-case "$server" in
-  gitnexus|shrimp|terminal)
-    exec "$node" "$primary" "$@"
-    ;;
-  lsp)
-    export DEVELOPER_RELEASE_NODE="$node"
-    export DEVELOPER_RELEASE_PYRIGHT="$secondary"
-    exec "$primary" --config "$config" "$@"
-    ;;
-  *)
-    echo "unknown Developer component capability: $server" >&2
-    exit 126
-    ;;
-esac
-"#;
-    let mut launcher_args = vec![
-        "-c".to_string(),
-        script.to_string(),
-        "developer-component".to_string(),
-        config.to_string_lossy().into_owned(),
-        server.to_string(),
-        node.to_string_lossy().into_owned(),
-        primary.to_string_lossy().into_owned(),
-        secondary.to_string_lossy().into_owned(),
-    ];
-    launcher_args.extend_from_slice(args);
-    crate::execution_target::wsl_stdio_command(
-        distribution,
-        repository,
-        "/bin/sh",
-        &launcher_args,
-        environment,
-    )
 }
 
 pub(crate) fn parse_logical_command(command: &str) -> Option<(&str, &str)> {
@@ -948,30 +826,5 @@ mod tests {
                 "Developer Browser must attach to normal Chrome without debug-launch flags: {forbidden}"
             );
         }
-    }
-
-    #[test]
-    fn browser_is_not_a_wsl_release_capability() {
-        let config = std::env::temp_dir().join(format!(
-            "developer-browser-host-only-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&config).unwrap();
-        let error = wsl_stdio(
-            &config,
-            "Ubuntu-24.04",
-            "/mnt/c/repo",
-            "browser",
-            &"0".repeat(64),
-            &[],
-            &BTreeMap::new(),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unknown Developer WSL component capability")
-        );
-        std::fs::remove_dir_all(config).unwrap();
     }
 }

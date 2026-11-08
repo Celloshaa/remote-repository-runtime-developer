@@ -126,10 +126,9 @@ Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $ComponentOutput -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Work,$ComponentOutput|Out-Null
 
-$node=New-ComponentBundle "node-runtime" "Node runtime" "Shared Node runtime used by Developer-managed JavaScript capabilities." "recommended" @() @("gitnexus","shrimp","lsp","chrome-devtools","terminal") @(
-  @{Source=(Join-Path $Stage "runtime/node");Relative="node"},
-  @{Source=(Join-Path $Stage "runtime/wsl/x64/node");Relative="wsl/x64/node"}
-) @{node="node/node.exe";wsl_node="wsl/x64/node"} $null @("https://nodejs.org/dist/")
+$node=New-ComponentBundle "node-runtime" "Node runtime" "Shared Windows Node runtime used by Developer-managed JavaScript capabilities." "recommended" @() @("gitnexus","shrimp","lsp","chrome-devtools","terminal") @(
+  @{Source=(Join-Path $Stage "runtime/node");Relative="node"}
+) @{node="node/node.exe"} $null @("https://nodejs.org/dist/")
 
 $gitProbe=[ordered]@{
   resource="git"
@@ -157,12 +156,10 @@ $shrimp=New-ComponentBundle "shrimp" "Task planner" "Shrimp task-state provider 
   @{Source=(Join-Path $Stage "runtime/node-tools/shrimp");Relative="node-tools"}
 ) @{entry="node-tools/node_modules/mcp-shrimp-task-manager/dist/index.js"} $null @("https://registry.npmjs.org/mcp-shrimp-task-manager")
 
-$lspCore=New-ComponentBundle "lsp-core" "Language intelligence core" "mcpls broker used by installable language packs." "recommended" @() @("lsp") @(
-  @{Source=(Join-Path $Stage "runtime/mcpls.exe");Relative="mcpls.exe"},
-  @{Source=(Join-Path $Stage "runtime/wsl/x64/mcpls");Relative="wsl/x64/mcpls"}
+$lspCore=New-ComponentBundle "lsp-core" "Language intelligence core" "Windows mcpls broker used by installable language packs." "recommended" @() @("lsp") @(
+  @{Source=(Join-Path $Stage "runtime/mcpls.exe");Relative="mcpls.exe"}
 ) @{
   mcpls="mcpls.exe"
-  wsl_mcpls="wsl/x64/mcpls"
 } $null @("https://github.com/bug-ops/mcpls/releases")
 
 $lspPython=New-ComponentBundle "lsp-python" "Python language pack" "Pyright language server pack for Python repositories." "recommended" @("lsp-core","node-runtime") @("lsp") @(
@@ -181,12 +178,10 @@ $octofs=New-ComponentBundle "octofs" "Host file tools" "Host-native Octofs provi
   @{Source=(Join-Path $Stage "runtime/octofs");Relative="octofs"}
 ) @{exe="octofs/octofs.exe"} $null @("https://github.com/Muvon/octofs/releases")
 
-$terminal=New-ComponentBundle "terminal" "Interactive terminal (PTY)" "Interactive PTY provider with pinned node-pty runtimes for Windows and WSL." "recommended" @("node-runtime") @("terminal") @(
-  @{Source=(Join-Path $Stage "runtime/terminal");Relative="terminal"},
-  @{Source=(Join-Path $Stage "runtime/wsl/x64/terminal");Relative="wsl/x64/terminal"}
+$terminal=New-ComponentBundle "terminal" "Interactive terminal (PTY)" "Interactive PTY provider with the pinned Windows node-pty runtime." "recommended" @("node-runtime") @("terminal") @(
+  @{Source=(Join-Path $Stage "runtime/terminal");Relative="terminal"}
 ) @{
   entry="terminal/dist/index.js"
-  wsl_entry="wsl/x64/terminal/dist/index.js"
 } $null @("https://registry.npmjs.org/@mako10k/mcp-shell-server","https://registry.npmjs.org/node-pty")
 
 $remote=New-ComponentBundle "remote-access" "Remote access" "Proxy-aware cloudflared runtime used only when remote access is configured." "optional" @() @("remote-access") @(
