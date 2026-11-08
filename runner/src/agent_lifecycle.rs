@@ -144,6 +144,53 @@ fn connection_health_ready(health: &serde_json::Value, runner: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
+const REMOTE_ACTIVATION_HEALTH_ATTEMPTS: usize = 6;
+#[cfg(any(windows, test))]
+const REMOTE_ACTIVATION_HEALTH_PROBE_TIMEOUT_SECS: u64 = 8;
+#[cfg(any(windows, test))]
+const REMOTE_ACTIVATION_HEALTH_RETRY_DELAY_SECS: u64 = 2;
+
+#[cfg(windows)]
+async fn wait_for_stable_public_health(config_dir: &Path, runner: &str) -> Result<()> {
+    let mut last = "public health has not been observed yet".to_string();
+    for attempt in 1..=REMOTE_ACTIVATION_HEALTH_ATTEMPTS {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(REMOTE_ACTIVATION_HEALTH_PROBE_TIMEOUT_SECS),
+            crate::observability::owner_connection_health(config_dir, runner),
+        )
+        .await
+        {
+            Ok(Ok(health)) if connection_health_ready(&health, runner) => return Ok(()),
+            Ok(Ok(health)) => {
+                let state = health
+                    .get("state")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown");
+                last = format!("public health reported state {state}");
+            }
+            Ok(Err(error)) => {
+                last = format!("public health probe failed: {error:#}");
+            }
+            Err(_) => {
+                last =
+                    "public health probe timed out while provider changes were converging".into();
+            }
+        }
+
+        if attempt < REMOTE_ACTIVATION_HEALTH_ATTEMPTS {
+            tokio::time::sleep(std::time::Duration::from_secs(
+                REMOTE_ACTIVATION_HEALTH_RETRY_DELAY_SECS,
+            ))
+            .await;
+        }
+    }
+
+    bail!(
+        "stable Developer public path did not reach the required online/ready state after bounded provider convergence: {last}"
+    )
+}
+
+#[cfg(any(windows, test))]
 fn token_matches(expected: &str, actual: &str) -> bool {
     if expected.len() != actual.len() {
         return false;
@@ -641,20 +688,11 @@ mod windows {
                     activate
                 };
                 let activation = match reconnect {
-                    Ok(()) => match crate::observability::owner_connection_health(
-                        &runner.config_dir,
-                        &runner.slug,
-                    )
-                    .await
-                    {
-                        Ok(health) if connection_health_ready(&health, &runner.slug) => Ok(()),
-                        Ok(_) => Err(anyhow::anyhow!(
-                            "stable Developer public path did not reach the required online/ready state"
-                        )),
-                        Err(error) => Err(error.context(
+                    Ok(()) => wait_for_stable_public_health(&runner.config_dir, &runner.slug)
+                        .await
+                        .context(
                             "stable Developer public path verification failed after Tunnel reconnect",
-                        )),
-                    },
+                        ),
                     Err(error) => Err(error),
                 };
                 match activation {

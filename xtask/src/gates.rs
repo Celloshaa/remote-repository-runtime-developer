@@ -998,6 +998,10 @@ pub fn verify_source_boundaries(root: &Path, pins: &Pins) -> Result<()> {
     for required in [
         "owner_connection_health(",
         "connection_health_ready(",
+        "wait_for_stable_public_health(",
+        "REMOTE_ACTIVATION_HEALTH_ATTEMPTS",
+        "tokio::time::timeout(",
+        "tokio::time::sleep(",
         "prepared.commit();",
         "legacy provider resources remain untouched",
         "Some(\"provisioned\")",
