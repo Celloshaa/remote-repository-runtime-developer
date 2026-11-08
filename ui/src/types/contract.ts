@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b9d3415cec3c96b87c76a2510901a405ed246cf2bb727a35ec81e24870652bf1
+// sha256: b89aafaf7fe3e12e4a08cd34b29ac41520b24c40ca3b23f51375016b9a6cc08c
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "b9d3415cec3c96b87c76a2510901a405ed246cf2bb727a35ec81e24870652bf1";
+export const CONTRACT_SHA256 = "b89aafaf7fe3e12e4a08cd34b29ac41520b24c40ca3b23f51375016b9a6cc08c";
 export const RELEASE_VERSION = "8.0.1";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -65,7 +65,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Pre-lease calls name the Runner. Check manage_artifacts before acquisition; manage_projects for repository work, manage_mcp for MCPs, manage_workspaces for Workspaces. Use open_repository for registered repos and open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke/close_repository. Shell is only for short bounded commands; builds/tests/packages/installs use manage_execution run. After open, discover_tools exposes leased schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close.",
+  "instructions": "Call tools/list. Pre-lease calls name the Runner. Check manage_artifacts before acquisition; manage_projects for repository work, manage_mcp for MCPs, manage_workspaces for Workspaces. Use open_repository for registered repos and open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke/close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"

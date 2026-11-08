@@ -29,7 +29,7 @@ enum Action {
         config_dir: PathBuf,
         install_root: PathBuf,
         media_root: Option<PathBuf>,
-        relocation: desktop_bootstrap::RelocationRoots,
+        relocation: Box<desktop_bootstrap::RelocationRoots>,
     },
     DesktopOnboarding {
         config_dir: PathBuf,
@@ -78,7 +78,7 @@ where
                 config_dir,
                 install_root,
                 media_root,
-                relocation,
+                relocation: Box::new(relocation),
             })
         }
         "desktop-onboarding" => {
