@@ -5,7 +5,7 @@
       "id": "node-runtime",
       "name": "Node runtime",
       "description": "Shared Windows Node runtime used by Developer-managed JavaScript capabilities.",
-      "class": "recommended",
+      "class": "baseline",
       "dependencies": [],
       "providers": [
         "gitnexus",
@@ -23,6 +23,9 @@
       "resources": {
         "node": "node/node.exe"
       },
+      "path_resources": [
+        "node"
+      ],
       "upstream": [
         "https://nodejs.org/dist/"
       ]
@@ -46,18 +49,6 @@
       "path_resources": [
         "git"
       ],
-      "system_probe": {
-        "resource": "git",
-        "commands": [
-          "git"
-        ],
-        "args": [
-          "--version"
-        ],
-        "version_prefix": "git version ",
-        "min_version": "2.40.0",
-        "max_version_exclusive": "3.0.0"
-      },
       "upstream": [
         "https://github.com/git-for-windows/git/releases"
       ]

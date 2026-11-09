@@ -142,6 +142,13 @@ test('Windows package freezes core only and emits signed component artifacts', (
   ]) {
     assert.match(manifest, new RegExp(`"id"\\s*:\\s*"${id}"`));
   }
+
+  const nodeBlock = manifest.slice(manifest.indexOf('"id": "node-runtime"'), manifest.indexOf('"id": "git"'));
+  const gitBlock = manifest.slice(manifest.indexOf('"id": "git"'), manifest.indexOf('"id": "ripgrep"'));
+  assert.match(nodeBlock, /"class"\s*:\s*"baseline"/);
+  assert.match(nodeBlock, /"path_resources"\s*:\s*\[[\s\S]*"node"/);
+  assert.doesNotMatch(gitBlock, /"system_probe"/);
+  assert.match(gitBlock, /"path_resources"\s*:\s*\[[\s\S]*"git"/);
   assert.match(components, /Remove-Item -LiteralPath \(Join-Path \$Stage "runtime"\)/);
   assert.match(components, /component_catalog_public_key/);
   assert.match(components, /component_catalog_uri/);
