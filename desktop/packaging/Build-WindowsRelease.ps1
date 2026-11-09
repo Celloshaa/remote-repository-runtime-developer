@@ -29,6 +29,18 @@ $env:DEVELOPER_BUILD_ROOT=$BuildRoot
 $Work=Join-Path $BuildRoot ("windows-release/"+$SourceSnapshotName)
 $MsbuildRoot=Join-Path $BuildRoot ("windows-release-msbuild/"+$SourceSnapshotName)
 
+$releaseMutex=[Threading.Mutex]::new($false,"Local\OpenAI.Developer.WindowsRelease")
+$releaseMutexAcquired=$false
+try {
+  $releaseMutexAcquired=$releaseMutex.WaitOne(0)
+} catch [Threading.AbandonedMutexException] {
+  $releaseMutexAcquired=$true
+}
+if(-not $releaseMutexAcquired) {
+  $releaseMutex.Dispose()
+  throw "Another Developer Windows release build is already running; release staging is single-writer."
+}
+
 function Read-Pins([string]$Path) {
   $result=@{}; $section=""
   foreach($raw in Get-Content -LiteralPath $Path) {
@@ -1120,5 +1132,7 @@ Write-Host "  $identityPackage"
 Write-Host "  $releasePath"
 Write-Host "  $mediaRoot"
 
+if($releaseMutexAcquired){$releaseMutex.ReleaseMutex()}
+$releaseMutex.Dispose()
 
 

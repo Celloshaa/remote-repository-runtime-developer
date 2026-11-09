@@ -137,7 +137,9 @@ try {
   Check ($scriptText -match '\$env:PYTHON=Resolve-PythonBuildTool') "Windows terminal node-gyp configure must receive the resolved Python executable explicitly"
   Check ($scriptText -match '\$env:PYTHON=\$previousPython') "Windows terminal build must restore caller PYTHON state"
   $componentScriptText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Build-ComponentCatalog.ps1"))
-  Check ($componentScriptText -match 'Developer-owned Google Chrome Stable') "Browser component must describe the Chrome Stable attach lifecycle"
+  $componentManifest=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "components.manifest.json")|ConvertFrom-Json
+  $browserComponent=@($componentManifest.components)|Where-Object {$_.id -eq "browser"}|Select-Object -First 1
+  Check ($browserComponent -and $browserComponent.description -match 'Developer-owned Google Chrome Stable') "Browser component must describe the Chrome Stable attach lifecycle"
   Check ($componentScriptText -notmatch 'chrome="browser/chrome\.exe"|runtime/browser|Chrome for Testing') "Browser component must package only the MCP runtime, not Chrome for Testing"
 
   Check ($scriptText -match 'ValidateSet\("Production","Preview","V7","V8"\)') "Release channel validation must include isolated V7 and V8 channels"
@@ -162,9 +164,11 @@ try {
   Check ($scriptText -match '\$installDirName=switch\(\$Channel\).*"V7"\{"Developer v7"\}.*"V8"\{"Developer D8"\}') "V7 and D8 install directories must remain independent"
   Check ($scriptText -match '\$setupOutputBaseName=switch\(\$Channel\).*"V8"\{"DeveloperSetup-D8"\}') "D8 installer artifact name must not overwrite D7"
   Check ($scriptText -match 'D8 release identity collides with V7') "D8 packaging must fail closed on local identity collision"
-  Check ($scriptText -match 'Developer D8 releases must be built from the single final source branch d8-final') "D8 packaging must require the d8-final branch"
+  Check ($scriptText -match 'Developer D8 releases must be built from the single final source branch main') "D8 packaging must require the main final source branch"
   Check ($scriptText -match 'Assert-SameTree \$onlineUi \$desktopUi "Desktop and Online UI"') "D8 packaging must compare exact Desktop and Online UI trees"
   Check ($scriptText -notmatch '"exec","vite","build"') "Windows release script must not run an independent second UI build"
+  Check ($scriptText -match 'Local\\OpenAI\.Developer\.WindowsRelease') "Windows release staging must be protected by a global single-writer mutex"
+  Check ($scriptText -match '\.WaitOne\(0\)') "Concurrent Windows release builds must fail fast before staging mutation"
   $issText=Get-Content -Raw (Join-Path $PSScriptRoot "DeveloperSetup.iss.in")
   Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
   Check ($issText -match 'OutputBaseFilename=__OUTPUT_BASE_FILENAME__') "Installer template must use channel-specific output artifact name"
