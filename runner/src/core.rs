@@ -99,6 +99,35 @@ impl CoreRuntime {
     pub async fn close(&self) {
         self.runtime.close().await;
     }
+    pub(crate) async fn update_child_task(
+        &self,
+        provider_name: &str,
+        downstream_task_id: &str,
+        input_responses: std::collections::BTreeMap<String, Value>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), CoreFailure> {
+        self.runtime
+            .update_child_task(
+                provider_name,
+                downstream_task_id,
+                input_responses,
+                cancellation,
+            )
+            .await
+            .map_err(map_execution_failure)
+    }
+
+    pub(crate) async fn cancel_child_task(
+        &self,
+        provider_name: &str,
+        downstream_task_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<(), CoreFailure> {
+        self.runtime
+            .cancel_child_task(provider_name, downstream_task_id, cancellation)
+            .await
+            .map_err(map_execution_failure)
+    }
 }
 
 #[derive(Debug)]

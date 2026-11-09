@@ -39,6 +39,41 @@ pub struct RuntimeConfig {
     pub projects: BTreeMap<String, ProjectConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ephemeral_workspaces: BTreeMap<String, EphemeralWorkspaceConfig>,
+    #[serde(default)]
+    pub task_policy: TaskPolicyConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPolicyConfig {
+    #[serde(default = "default_task_liveness_secs")]
+    pub liveness_secs: u64,
+    #[serde(default = "default_non_tasks_wait_timeout_secs")]
+    pub non_tasks_wait_timeout_secs: u64,
+    #[serde(default = "default_child_call_timeout_secs")]
+    pub child_call_timeout_secs: u64,
+}
+
+impl Default for TaskPolicyConfig {
+    fn default() -> Self {
+        Self {
+            liveness_secs: default_task_liveness_secs(),
+            non_tasks_wait_timeout_secs: default_non_tasks_wait_timeout_secs(),
+            child_call_timeout_secs: default_child_call_timeout_secs(),
+        }
+    }
+}
+
+fn default_task_liveness_secs() -> u64 {
+    30
+}
+
+fn default_non_tasks_wait_timeout_secs() -> u64 {
+    1_800
+}
+
+fn default_child_call_timeout_secs() -> u64 {
+    1_800
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,6 +346,15 @@ impl RuntimeConfig {
                     format!("ephemeral workspace {id:?} has an invalid execution target")
                 })?;
             }
+        }
+        if self.task_policy.liveness_secs == 0 {
+            bail!("task_policy.liveness_secs must be positive");
+        }
+        if self.task_policy.non_tasks_wait_timeout_secs == 0 {
+            bail!("task_policy.non_tasks_wait_timeout_secs must be positive");
+        }
+        if self.task_policy.child_call_timeout_secs == 0 {
+            bail!("task_policy.child_call_timeout_secs must be positive");
         }
         Ok(())
     }

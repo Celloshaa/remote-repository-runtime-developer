@@ -366,6 +366,7 @@ pub fn reset_minimal(config_dir: &Path) -> Result<Value> {
         removed_skills: Vec::new(),
         projects,
         ephemeral_workspaces: BTreeMap::new(),
+        task_policy: Default::default(),
     };
     config.validate()?;
     config.save(config_dir)?;

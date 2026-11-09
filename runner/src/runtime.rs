@@ -8,8 +8,9 @@ use futures_util::future::join_all;
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::ServiceExt;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientConfig, ContentBlock, ErrorCode, Implementation,
-    Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ClientCapabilities,
+    ClientConfig, ContentBlock, ErrorCode, GetTaskParams, Implementation, ServerNotification,
+    SubscriptionFilter, Tool, UpdateTaskParams,
 };
 use rmcp::service::{Peer, RoleClient, RunningService, ServiceError};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -434,36 +435,8 @@ impl Runtime {
                 );
                 let request = CallToolRequestParams::new(actual.to_owned())
                     .with_arguments(provider_arguments);
-                tokio::select! {
-                    _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
-                    result = provider.child.peer.call_tool(request) => {
-                        match result {
-                            Ok(result) => Ok(result),
-                            Err(error) => {
-                                if matches!(&error, ServiceError::TransportClosed) {
-                                    self.invalidate_provider_if_current(server_name, &provider).await;
-                                }
-                                if let ServiceError::McpError(mcp) = &error
-                                    && child_mcp_error_is_invalid_params(mcp)
-                                {
-                                    return Err(ExecutionFailure::Tool {
-                                        code: crate::contract::ToolErrorContentCode::InvalidConfig,
-                                        message: mcp.message.to_string(),
-                                        details: mcp
-                                            .data
-                                            .as_ref()
-                                            .and_then(|value| value.as_object().cloned()),
-                                    });
-                                }
-                                let error = anyhow::Error::new(error);
-                                let error = if self.providers.get(server_name).is_some_and(|provider| provider.config.url.is_some()) {
-                                    crate::network::classify_mcp_error(&self.config_dir, error)
-                                } else { error };
-                                Err(ExecutionFailure::Internal(error.context(format!("{server_name} tools/call failed"))))
-                            }
-                        }
-                    }
-                }
+                self.call_provider_tool(server_name, &provider, request, cancellation)
+                    .await
             }
         }
     }
@@ -490,6 +463,206 @@ impl Runtime {
         let mut state = provider.state.lock().await;
         if matches!(&*state, ProviderState::Ready(ready) if Arc::ptr_eq(ready, current)) {
             *state = ProviderState::NotStarted;
+        }
+    }
+    async fn call_provider_tool(
+        &self,
+        server_name: &str,
+        provider: &Arc<ProviderReady>,
+        request: CallToolRequestParams,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<CallToolResult, ExecutionFailure> {
+        let policy = RuntimeConfig::load(&self.config_dir)
+            .map_err(ExecutionFailure::Internal)?
+            .task_policy;
+        let tasks_supported = provider
+            .child
+            .peer
+            .peer_info()
+            .is_some_and(|info| info.capabilities.supports_tasks());
+        let call = async {
+            if tasks_supported {
+                provider.child.peer.call_tool_once(request).await
+            } else {
+                provider
+                    .child
+                    .peer
+                    .call_tool(request)
+                    .await
+                    .map(CallToolResponse::Complete)
+            }
+        };
+        let response = tokio::select! {
+            _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
+            result = tokio::time::timeout(
+                Duration::from_secs(policy.child_call_timeout_secs),
+                call,
+            ) => {
+                match result {
+                    Ok(result) => result,
+                    Err(_) => {
+                        self.invalidate_provider_if_current(server_name, provider).await;
+                        provider.child.close().await;
+                        return Ok(CallToolResult::structured(json!({
+                            "state": "timed_out",
+                            "classification": "child_mcp_call_timeout",
+                            "provider": server_name,
+                            "message": format!(
+                                "MCP provider did not produce a result or Task within {} seconds; the provider was detached so the model call cannot remain silent indefinitely",
+                                policy.child_call_timeout_secs
+                            )
+                        })));
+                    }
+                }
+            }
+        };
+
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                if matches!(&error, ServiceError::TransportClosed) {
+                    self.invalidate_provider_if_current(server_name, provider)
+                        .await;
+                }
+                if let ServiceError::McpError(mcp) = &error
+                    && child_mcp_error_is_invalid_params(mcp)
+                {
+                    return Err(ExecutionFailure::Tool {
+                        code: crate::contract::ToolErrorContentCode::InvalidConfig,
+                        message: mcp.message.to_string(),
+                        details: mcp
+                            .data
+                            .as_ref()
+                            .and_then(|value| value.as_object().cloned()),
+                    });
+                }
+                let error = anyhow::Error::new(error);
+                let error = if self
+                    .providers
+                    .get(server_name)
+                    .is_some_and(|provider| provider.config.url.is_some())
+                {
+                    crate::network::classify_mcp_error(&self.config_dir, error)
+                } else {
+                    error
+                };
+                return Err(ExecutionFailure::Internal(
+                    error.context(format!("{server_name} tools/call failed")),
+                ));
+            }
+        };
+
+        match response {
+            CallToolResponse::Complete(result) => Ok(result),
+            CallToolResponse::InputRequired(result) => Ok(CallToolResult::structured(json!({
+                "state": "input_required",
+                "classification": "child_mcp_mrtr_input_required",
+                "provider": server_name,
+                "input_required": serde_json::to_value(result)
+                    .unwrap_or_else(|_| json!({"message":"downstream input is required"})),
+                "message": "Downstream MCP requested interactive input outside a Task; Developer returned control instead of waiting silently"
+            }))),
+            CallToolResponse::Task(task) => {
+                let bridge = crate::task_bridge::create(
+                    &self.config_dir,
+                    &self.repository,
+                    server_name,
+                    &task.task,
+                )
+                .map_err(ExecutionFailure::Internal)?;
+                let operation_ref = crate::task_bridge::operation_ref(&bridge);
+                let config_dir = self.config_dir.clone();
+                let repository = self.repository.clone();
+                let bridge_id = bridge.bridge_id.clone();
+                let downstream_task_id = bridge.downstream_task_id.clone();
+                let peer = provider.child.peer.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = observe_child_task(
+                        &config_dir,
+                        &repository,
+                        &bridge_id,
+                        &downstream_task_id,
+                        peer,
+                    )
+                    .await
+                    {
+                        let _ = crate::task_bridge::fail(
+                            &config_dir,
+                            &repository,
+                            &bridge_id,
+                            format!("Downstream MCP task observation failed: {error:#}"),
+                        );
+                    }
+                });
+                Ok(CallToolResult::structured(json!({
+                    "state": "working",
+                    "operation_ref": operation_ref,
+                    "provider": server_name,
+                    "task_bridge": true
+                })))
+            }
+            _ => Err(ExecutionFailure::Internal(anyhow!(
+                "MCP provider returned an unsupported tools/call response variant"
+            ))),
+        }
+    }
+
+    pub(crate) async fn update_child_task(
+        &self,
+        provider_name: &str,
+        downstream_task_id: &str,
+        input_responses: std::collections::BTreeMap<String, Value>,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<(), ExecutionFailure> {
+        let provider = self.ensure_provider(provider_name, cancellation).await?;
+        let policy = RuntimeConfig::load(&self.config_dir)
+            .map_err(ExecutionFailure::Internal)?
+            .task_policy;
+        let request = UpdateTaskParams::new(downstream_task_id.to_string(), input_responses);
+        tokio::select! {
+            _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
+            result = tokio::time::timeout(
+                Duration::from_secs(policy.child_call_timeout_secs),
+                provider.child.peer.update_task(request),
+            ) => match result {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(ExecutionFailure::Internal(
+                    anyhow::Error::new(error)
+                        .context(format!("{provider_name} tasks/update failed")),
+                )),
+                Err(_) => Err(ExecutionFailure::Internal(anyhow!(
+                    "{provider_name} tasks/update exceeded the configured child call timeout"
+                ))),
+            }
+        }
+    }
+
+    pub(crate) async fn cancel_child_task(
+        &self,
+        provider_name: &str,
+        downstream_task_id: &str,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<(), ExecutionFailure> {
+        let provider = self.ensure_provider(provider_name, cancellation).await?;
+        let policy = RuntimeConfig::load(&self.config_dir)
+            .map_err(ExecutionFailure::Internal)?
+            .task_policy;
+        let request = CancelTaskParams::new(downstream_task_id.to_string());
+        tokio::select! {
+            _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
+            result = tokio::time::timeout(
+                Duration::from_secs(policy.child_call_timeout_secs),
+                provider.child.peer.cancel_task(request),
+            ) => match result {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => Err(ExecutionFailure::Internal(
+                    anyhow::Error::new(error)
+                        .context(format!("{provider_name} tasks/cancel failed")),
+                )),
+                Err(_) => Err(ExecutionFailure::Internal(anyhow!(
+                    "{provider_name} tasks/cancel exceeded the configured child call timeout"
+                ))),
+            }
         }
     }
 
@@ -1044,10 +1217,18 @@ impl Runtime {
             .get("max_output_bytes")
             .and_then(Value::as_u64)
             .unwrap_or(16_384) as usize;
+        let mut environment = BTreeMap::new();
+        if matches!(
+            self.execution.target,
+            crate::execution_target::ExecutionTarget::Native
+        ) {
+            crate::components::augment_tool_environment(&self.config_dir, &mut environment)
+                .map_err(ExecutionFailure::Internal)?;
+        }
         let child = self
             .execution
             .target
-            .spawn_captured_shell(command, &self.repository)
+            .spawn_captured_shell_with_environment(command, &self.repository, &environment)
             .await
             .with_context(|| {
                 format!(
@@ -1298,6 +1479,111 @@ pub(crate) async fn test_server(
     Ok(names)
 }
 
+async fn observe_child_task(
+    config_dir: &Path,
+    repository: &Path,
+    bridge_id: &str,
+    downstream_task_id: &str,
+    peer: Peer<RoleClient>,
+) -> Result<()> {
+    let initial = peer
+        .get_task(GetTaskParams::new(downstream_task_id.to_string()))
+        .await
+        .map_err(anyhow::Error::new)
+        .context("downstream tasks/get failed immediately after task creation")?;
+    let terminal = initial.task.status().is_terminal();
+    let mut poll_interval_ms = initial
+        .task
+        .task
+        .poll_interval_ms
+        .unwrap_or(2_000)
+        .clamp(250, 30_000);
+    crate::task_bridge::update(config_dir, repository, bridge_id, initial.task)?;
+    if terminal {
+        return Ok(());
+    }
+
+    let filter = SubscriptionFilter::builder()
+        .task_id(downstream_task_id.to_string())
+        .build();
+    let mut subscription = peer.listen(filter).await.ok();
+
+    loop {
+        if let Some(stream) = subscription.as_mut() {
+            tokio::select! {
+                next = stream.next() => {
+                    match next {
+                        Ok(Some(ServerNotification::TaskStatusNotification(notification))) => {
+                            let task = notification.params.task;
+                            if task.task.task_id != downstream_task_id {
+                                continue;
+                            }
+                            let terminal = task.status().is_terminal();
+                            poll_interval_ms = task
+                                .task
+                                .poll_interval_ms
+                                .unwrap_or(poll_interval_ms)
+                                .clamp(250, 30_000);
+                            crate::task_bridge::update(
+                                config_dir,
+                                repository,
+                                bridge_id,
+                                task,
+                            )?;
+                            if terminal {
+                                return Ok(());
+                            }
+                        }
+                        Ok(Some(_)) => {}
+                        Ok(None) | Err(_) => subscription = None,
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(poll_interval_ms)) => {
+                    let snapshot = peer
+                        .get_task(GetTaskParams::new(downstream_task_id.to_string()))
+                        .await
+                        .map_err(anyhow::Error::new)
+                        .context("downstream tasks/get watchdog failed")?;
+                    let terminal = snapshot.task.status().is_terminal();
+                    poll_interval_ms = snapshot
+                        .task
+                        .task
+                        .poll_interval_ms
+                        .unwrap_or(poll_interval_ms)
+                        .clamp(250, 30_000);
+                    crate::task_bridge::update(
+                        config_dir,
+                        repository,
+                        bridge_id,
+                        snapshot.task,
+                    )?;
+                    if terminal {
+                        return Ok(());
+                    }
+                }
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
+            let snapshot = peer
+                .get_task(GetTaskParams::new(downstream_task_id.to_string()))
+                .await
+                .map_err(anyhow::Error::new)
+                .context("downstream tasks/get fallback failed")?;
+            let terminal = snapshot.task.status().is_terminal();
+            poll_interval_ms = snapshot
+                .task
+                .task
+                .poll_interval_ms
+                .unwrap_or(poll_interval_ms)
+                .clamp(250, 30_000);
+            crate::task_bridge::update(config_dir, repository, bridge_id, snapshot.task)?;
+            if terminal {
+                return Ok(());
+            }
+        }
+    }
+}
+
 async fn start_child(
     config_dir: &Path,
     repository: &Path,
@@ -1306,7 +1592,7 @@ async fn start_child(
     config: &ServerConfig,
 ) -> Result<(Arc<Child>, Vec<Tool>)> {
     let client = ClientConfig::new(
-        Default::default(),
+        ClientCapabilities::builder().enable_tasks().build(),
         Implementation::new("developer-runtime", env!("CARGO_PKG_VERSION")),
     );
 

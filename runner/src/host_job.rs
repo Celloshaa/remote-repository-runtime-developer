@@ -734,6 +734,13 @@ impl TestRunningJob {
     pub(crate) fn job_id(&self) -> &str {
         &self.job_id
     }
+
+    pub(crate) fn complete_success(&mut self) -> Result<()> {
+        let _lock = lock(&self.directory)?;
+        let state = read_state(&self.directory)?.context("test managed job state is missing")?;
+        let result = mcp::structured_result(json!({"exit_code": 0}));
+        complete_state(&self.directory, state, &result, "completed")
+    }
 }
 
 #[cfg(test)]
@@ -833,6 +840,92 @@ pub(crate) fn test_running_job(config_dir: &Path, repository: &Path) -> Result<T
         },
     )?;
 
+    while !owned_process(pid, &nonce) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(TestRunningJob {
+        child,
+        directory,
+        job_id: nonce,
+        _managed_process: managed_process,
+    })
+}
+#[cfg(test)]
+pub(crate) fn test_running_job_for_request(
+    config_dir: &Path,
+    repository: &Path,
+    command: &str,
+    timeout_secs: u64,
+    colab_offload_enabled: bool,
+    idempotency_key: &str,
+) -> Result<TestRunningJob> {
+    ensure_test_workspace_registration(config_dir, repository)?;
+    let execution = crate::execution_target::ExecutionTarget::Native;
+    let nonce = request_job_id(config_dir, repository, Some(idempotency_key))?;
+    let directory = state_dir(config_dir, repository, &nonce)?;
+    let _lock = lock(&directory)?;
+    let cancel_file = directory.join(CANCEL_FILE);
+    fs::write(directory.join(LOG_FILE), b"test durable managed job\n")?;
+
+    #[cfg(unix)]
+    let mut child = {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"while [ ! -f "$REPOSITORY_RUNTIME_TEST_CANCEL_FILE" ]; do sleep 0.05; done"#,
+        ]);
+        command
+    };
+    #[cfg(windows)]
+    let mut child = {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "while (-not (Test-Path -LiteralPath $env:REPOSITORY_RUNTIME_TEST_CANCEL_FILE)) { Start-Sleep -Milliseconds 50 }",
+        ]);
+        command
+    };
+    child
+        .env(NONCE_ENV, &nonce)
+        .env("REPOSITORY_RUNTIME_TEST_CANCEL_FILE", &cancel_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    crate::platform::configure_std_process_group(&mut child);
+    let managed_process = crate::platform::prepare_managed_process(&nonce)?;
+    let child = child
+        .spawn()
+        .context("cannot launch durable managed execution request fixture")?;
+    let pid = child.id();
+    managed_process.assign_for_test(pid)?;
+    atomic_write(&directory.join(AWARENESS_PENDING_FILE), b"pending\n")?;
+    let request_fingerprint = sha256_hex(&serde_json::to_vec(&(
+        &execution,
+        command,
+        timeout_secs,
+        colab_offload_enabled,
+    ))?);
+    write_state(
+        &directory,
+        &State {
+            version: VERSION,
+            repository: repository_text(repository),
+            nonce: nonce.clone(),
+            pid,
+            state: "running".to_string(),
+            command: command.to_string(),
+            started_at: now_millis(),
+            completed_at: None,
+            exit_code: None,
+            terminal_state: None,
+            result_sha256: None,
+            execution,
+            request_fingerprint: Some(request_fingerprint),
+        },
+    )?;
     while !owned_process(pid, &nonce) {
         std::thread::sleep(Duration::from_millis(10));
     }

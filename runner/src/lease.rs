@@ -162,6 +162,9 @@ pub struct Lease {
     pub activity: Arc<crate::activity::Session>,
     /// Live semantic conversations sharing this repository runtime. History stays in Activity.
     pub sessions: Mutex<HashMap<String, Arc<crate::activity::Session>>>,
+    /// Explicit current semantic Work Session selected by open_repository(work_title=...).
+    /// Omitted work_session calls use this authority rather than timestamp inference.
+    pub current_session: Mutex<Option<String>>,
     /// Ephemeral execution handles only. Terminal lifecycle/result authority is Activity.
     /// A Runner restart intentionally drops these handles so persisted running records
     /// become explicit interrupted/unknown operations rather than being replayed.
@@ -191,6 +194,7 @@ impl Lease {
             execution: Arc::new(ExecutionState::default()),
             activity: Arc::new(crate::activity::Session::new()),
             sessions: Mutex::new(HashMap::new()),
+            current_session: Mutex::new(None),
             operations: Mutex::new(HashMap::new()),
             runtime,
         }

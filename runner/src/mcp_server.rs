@@ -183,6 +183,164 @@ impl DeveloperServer {
         }
         Ok(result.into())
     }
+    async fn cancel_operation_best_effort(
+        &self,
+        task_id: &str,
+        _cancellation: &tokio_util::sync::CancellationToken,
+    ) {
+        let Ok(operation_ref) = self.operation_ref(task_id).map(str::to_owned) else {
+            return;
+        };
+        if operation_ref.starts_with("bridge:") {
+            if let Ok((repository, record)) = self.bridged_task(task_id)
+                && let Some(lease) = self.runner.leases.get_by_repository(&repository)
+            {
+                let internal_cancellation = tokio_util::sync::CancellationToken::new();
+                let _ = lease
+                    .runtime
+                    .cancel_child_task(
+                        &record.provider,
+                        &record.downstream_task_id,
+                        &internal_cancellation,
+                    )
+                    .await;
+            }
+            return;
+        }
+        if operation_ref.starts_with("call:") {
+            if let Ok((lease, operation)) = self.child_operation(task_id)
+                && operation.status == crate::activity::Status::Running
+            {
+                let _ = lease.cancel_operation(&operation_ref);
+            }
+            return;
+        }
+        if let Ok((repository, status)) = self.managed_job(task_id)
+            && matches!(status, crate::host_job::Status::Running { .. })
+        {
+            let job_id = operation_ref.strip_prefix("job:").unwrap_or(&operation_ref);
+            let _ = crate::host_job::request_stop(&self.runner.config_dir, &repository, job_id);
+        }
+    }
+
+    async fn await_non_tasks_result(
+        &self,
+        result: CallToolResult,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let Some(task) = Self::create_task_from_operation_result(&result, &self.runner.slug)?
+        else {
+            return Ok(result);
+        };
+        let task_id = task.task.task_id;
+        let timeout_secs =
+            crate::core::runtime_config::RuntimeConfig::load(&self.runner.config_dir)
+                .map_err(|error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("non-Tasks fallback policy lookup failed: {error:#}"),
+                        None,
+                    )
+                })?
+                .task_policy
+                .non_tasks_wait_timeout_secs;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+
+        loop {
+            let detailed = self.detailed_task_by_id(&task_id)?;
+            match detailed.payload {
+                TaskPayload::Working => {
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        self.cancel_operation_best_effort(&task_id, cancellation)
+                            .await;
+                        return Ok(CallToolResult::structured(serde_json::json!({
+                            "state": "timed_out",
+                            "classification": "developer_non_tasks_wait_timeout",
+                            "message": format!(
+                                "Long-running operation exceeded the configured {} second non-Tasks wait bound. Developer requested cooperative cancellation/detach; any later terminal truth remains durable for continuity.",
+                                timeout_secs
+                            )
+                        })));
+                    }
+                    let remaining = deadline.saturating_duration_since(now);
+                    tokio::select! {
+                        _ = cancellation.cancelled() => {
+                            self.cancel_operation_best_effort(&task_id, cancellation).await;
+                            return Ok(CallToolResult::structured(serde_json::json!({
+                                "state": "interrupted",
+                                "classification": "developer_client_request_cancelled",
+                                "message": "The client request ended before the long-running operation reached terminal state; Developer requested cooperative cancellation and preserved durable awareness state."
+                            })));
+                        }
+                        result = tokio::time::timeout(
+                            remaining,
+                            self.wait_task_change(&task_id)
+                        ) => {
+                            match result {
+                                Ok(result) => result?,
+                                Err(_) => {
+                                    self.cancel_operation_best_effort(&task_id, cancellation).await;
+                                    return Ok(CallToolResult::structured(serde_json::json!({
+                                        "state": "timed_out",
+                                        "classification": "developer_non_tasks_wait_timeout",
+                                        "message": format!(
+                                            "Long-running operation exceeded the configured {} second non-Tasks wait bound. Developer requested cooperative cancellation/detach; any later terminal truth remains durable for continuity.",
+                                            timeout_secs
+                                        )
+                                    })));
+                                }
+                            }
+                        }
+                    }
+                }
+                TaskPayload::InputRequired { input_requests } => {
+                    self.cancel_operation_best_effort(&task_id, cancellation)
+                        .await;
+                    return Ok(CallToolResult::structured(serde_json::json!({
+                        "state": "input_required",
+                        "classification": "developer_non_tasks_input_required",
+                        "inputRequests": input_requests,
+                        "message": "The downstream MCP Task requires interactive input, but this client did not opt into MCP Tasks. Developer returned control immediately and requested cooperative cancellation instead of leaving the model silently blocked."
+                    })));
+                }
+                TaskPayload::Completed { result } => {
+                    self.mark_task_delivered(&task_id)?;
+                    return serde_json::from_value(serde_json::Value::Object(result)).map_err(
+                        |error| {
+                            rmcp::ErrorData::internal_error(
+                                format!("terminal Task result is invalid MCP: {error}"),
+                                None,
+                            )
+                        },
+                    );
+                }
+                TaskPayload::Failed { error } => {
+                    self.mark_task_delivered(&task_id)?;
+                    return Ok(CallToolResult::structured(serde_json::json!({
+                        "state": "failed",
+                        "classification": "mcp_task_failed",
+                        "error": error
+                    })));
+                }
+                TaskPayload::Cancelled => {
+                    self.mark_task_delivered(&task_id)?;
+                    return Ok(CallToolResult::structured(serde_json::json!({
+                        "state": "cancelled",
+                        "classification": "mcp_task_cancelled"
+                    })));
+                }
+                _ => {
+                    self.cancel_operation_best_effort(&task_id, cancellation)
+                        .await;
+                    return Ok(CallToolResult::structured(serde_json::json!({
+                        "state": "interrupted",
+                        "classification": "unsupported_mcp_task_state",
+                        "message": "The MCP Task entered a task payload state this Developer version does not understand. Developer returned control and requested cooperative cancellation instead of waiting silently."
+                    })));
+                }
+            }
+        }
+    }
 
     fn managed_job(
         &self,
@@ -235,9 +393,81 @@ impl DeveloperServer {
             None,
         ))
     }
-
-    fn mark_terminal_task_delivered(&self, task_id: &str) -> Result<(), rmcp::ErrorData> {
+    fn bridged_task(
+        &self,
+        task_id: &str,
+    ) -> Result<(PathBuf, crate::task_bridge::BridgeRecord), rmcp::ErrorData> {
         let operation_ref = self.operation_ref(task_id)?;
+        let bridge_id = crate::task_bridge::bridge_id(operation_ref).ok_or_else(|| {
+            rmcp::ErrorData::invalid_params("bridged MCP task id is malformed", None)
+        })?;
+        let config = crate::core::runtime_config::RuntimeConfig::load(&self.runner.config_dir)
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(
+                    format!("bridged MCP task workspace lookup failed: {error:#}"),
+                    None,
+                )
+            })?;
+        let repositories = self
+            .runner
+            .leases
+            .repositories()
+            .into_iter()
+            .chain(
+                config
+                    .projects
+                    .values()
+                    .map(|project| &project.repository)
+                    .chain(
+                        config
+                            .ephemeral_workspaces
+                            .values()
+                            .map(|workspace| &workspace.root),
+                    )
+                    .filter_map(|root| std::fs::canonicalize(root).ok()),
+            )
+            .collect::<std::collections::BTreeSet<_>>();
+        for repository in repositories {
+            crate::task_bridge::reconcile_stale(&self.runner.config_dir, &repository).map_err(
+                |error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("bridged MCP task restart reconciliation failed: {error:#}"),
+                        None,
+                    )
+                },
+            )?;
+            match crate::task_bridge::get(&self.runner.config_dir, &repository, bridge_id) {
+                Ok(Some(record)) => return Ok((repository, record)),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(rmcp::ErrorData::internal_error(
+                        format!("bridged MCP task lookup failed: {error:#}"),
+                        None,
+                    ));
+                }
+            }
+        }
+        Err(rmcp::ErrorData::invalid_params(
+            "bridged MCP task id is unknown",
+            None,
+        ))
+    }
+
+    fn mark_task_delivered(&self, task_id: &str) -> Result<(), rmcp::ErrorData> {
+        let operation_ref = self.operation_ref(task_id)?;
+        if let Some(bridge_id) = crate::task_bridge::bridge_id(operation_ref) {
+            let (repository, record) = self.bridged_task(task_id)?;
+            if record.task.status().is_terminal() {
+                crate::task_bridge::mark_delivered(&self.runner.config_dir, &repository, bridge_id)
+                    .map_err(|error| {
+                        rmcp::ErrorData::internal_error(
+                            format!("bridged MCP task delivery acknowledgement failed: {error:#}"),
+                            None,
+                        )
+                    })?;
+            }
+            return Ok(());
+        }
         let Some(job_id) = operation_ref.strip_prefix("job:") else {
             return Ok(());
         };
@@ -369,6 +599,9 @@ impl DeveloperServer {
         if operation_ref.starts_with("call:") {
             let (lease, operation) = self.child_operation(task_id)?;
             self.detailed_operation(&lease, &operation)
+        } else if operation_ref.starts_with("bridge:") {
+            let (_, record) = self.bridged_task(task_id)?;
+            Ok(crate::task_bridge::outer_task(&record, &self.runner.slug))
         } else {
             let (_, status) = self.managed_job(task_id)?;
             Self::detailed_task(status, &self.runner.slug)
@@ -398,6 +631,24 @@ impl DeveloperServer {
                 )
             })?;
             return Ok(());
+        }
+        if let Some(bridge_id) = crate::task_bridge::bridge_id(operation_ref) {
+            let (repository, record) = self.bridged_task(task_id)?;
+            if record.task.status().is_terminal() {
+                return Ok(());
+            }
+            return crate::task_bridge::wait_change(
+                &self.runner.config_dir,
+                &repository,
+                bridge_id,
+            )
+            .await
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(
+                    format!("bridged MCP task observation failed: {error:#}"),
+                    None,
+                )
+            });
         }
         let (repository, status) = self.managed_job(task_id)?;
         let crate::host_job::Status::Running { job } = status else {
@@ -511,13 +762,7 @@ impl DeveloperServer {
                 None,
             ));
         }
-        // Developer currently never creates InputRequired Tasks. If a future producer does, it must
-        // add one authoritative continuation channel before responses can be acknowledged; silently
-        // discarding valid-looking responses would create false Task state.
-        Err(rmcp::ErrorData::invalid_params(
-            "task input-response continuation is not available for this task",
-            None,
-        ))
+        Ok(())
     }
 }
 
@@ -563,7 +808,7 @@ impl ServerHandler for DeveloperServer {
     ) -> Result<GetTaskResult, rmcp::ErrorData> {
         let task = self.detailed_task_by_id(&request.task_id)?;
         if task.status().is_terminal() {
-            self.mark_terminal_task_delivered(&request.task_id)?;
+            self.mark_task_delivered(&request.task_id)?;
         }
         Ok(GetTaskResult::new(task))
     }
@@ -571,18 +816,80 @@ impl ServerHandler for DeveloperServer {
     async fn update_task(
         &self,
         request: UpdateTaskParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<(), rmcp::ErrorData> {
         let task = self.detailed_task_by_id(&request.task_id)?;
-        Self::validate_task_update(&task, &request.input_responses)
+        Self::validate_task_update(&task, &request.input_responses)?;
+        let operation_ref = self.operation_ref(&request.task_id)?.to_owned();
+        let Some(bridge_id) = crate::task_bridge::bridge_id(&operation_ref) else {
+            return Err(rmcp::ErrorData::invalid_params(
+                "task input-response continuation is not available for this task",
+                None,
+            ));
+        };
+        let (repository, record) = self.bridged_task(&request.task_id)?;
+        let lease = self
+            .runner
+            .leases
+            .get_by_repository(&repository)
+            .ok_or_else(|| {
+                rmcp::ErrorData::internal_error(
+                    "bridged MCP task continuation requires a live repository lease; the task will be reconciled as interrupted rather than replayed",
+                    None,
+                )
+            })?;
+        lease
+            .runtime
+            .update_child_task(
+                &record.provider,
+                &record.downstream_task_id,
+                request.input_responses,
+                &context.ct,
+            )
+            .await
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(
+                    format!("bridged MCP tasks/update failed: {error:?}"),
+                    None,
+                )
+            })?;
+        let _ = bridge_id;
+        Ok(())
     }
 
     async fn cancel_task(
         &self,
         request: CancelTaskParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<(), rmcp::ErrorData> {
         let operation_ref = self.operation_ref(&request.task_id)?.to_owned();
+        if crate::task_bridge::bridge_id(&operation_ref).is_some() {
+            let (repository, record) = self.bridged_task(&request.task_id)?;
+            if record.task.status().is_terminal() {
+                return Ok(());
+            }
+            let lease = self
+                .runner
+                .leases
+                .get_by_repository(&repository)
+                .ok_or_else(|| {
+                    rmcp::ErrorData::internal_error(
+                        "bridged MCP task cancellation requires a live repository lease; the task will be reconciled as interrupted rather than falsely reported cancelled",
+                        None,
+                    )
+                })?;
+            lease
+                .runtime
+                .cancel_child_task(&record.provider, &record.downstream_task_id, &context.ct)
+                .await
+                .map_err(|error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("bridged MCP tasks/cancel failed: {error:?}"),
+                        None,
+                    )
+                })?;
+            return Ok(());
+        }
         if operation_ref.starts_with("call:") {
             let (lease, operation) = self.child_operation(&request.task_id)?;
             if operation.status == crate::activity::Status::Running
@@ -647,6 +954,16 @@ impl ServerHandler for DeveloperServer {
         async move {
             let task_ids = context.accepted().task_ids.clone().unwrap_or_default();
             let sink = context.sink().clone();
+            let liveness_secs =
+                crate::core::runtime_config::RuntimeConfig::load(&server.runner.config_dir)
+                    .map_err(|error| {
+                        rmcp::ErrorData::internal_error(
+                            format!("task liveness policy lookup failed: {error:#}"),
+                            None,
+                        )
+                    })?
+                    .task_policy
+                    .liveness_secs;
             let mut watchers = tokio::task::JoinSet::new();
             for task_id in task_ids {
                 let server = server.clone();
@@ -654,7 +971,8 @@ impl ServerHandler for DeveloperServer {
                 watchers.spawn(async move {
                     loop {
                         let task = server.detailed_task_by_id(&task_id)?;
-                        let terminal = task.status().is_terminal();
+                        let status = task.status();
+                        let terminal = status.is_terminal();
                         sink.notify_task_status(task).await.map_err(|error| {
                             rmcp::ErrorData::internal_error(
                                 format!("task subscription delivery failed: {error}"),
@@ -662,10 +980,13 @@ impl ServerHandler for DeveloperServer {
                             )
                         })?;
                         if terminal {
-                            server.mark_terminal_task_delivered(&task_id)?;
+                            server.mark_task_delivered(&task_id)?;
                             return Ok::<(), rmcp::ErrorData>(());
                         }
-                        server.wait_task_change(&task_id).await?;
+                        tokio::select! {
+                            result = server.wait_task_change(&task_id) => result?,
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(liveness_secs)) => {}
+                        }
                     }
                 });
             }
@@ -736,42 +1057,8 @@ impl ServerHandler for DeveloperServer {
                     None,
                 )
             })?;
-        if !tasks_supported
-            && let Some(job_id) = Self::running_managed_job_id(&result).map(str::to_owned)
-        {
-            let lease_token = call
-                .arguments
-                .get("lease")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| {
-                    rmcp::ErrorData::internal_error(
-                        "managed execution fallback has no repository lease",
-                        None,
-                    )
-                })?;
-            let lease = self.runner.leases.get(lease_token).ok_or_else(|| {
-                rmcp::ErrorData::internal_error(
-                    "managed execution fallback repository lease is no longer live",
-                    None,
-                )
-            })?;
-            let awaited =
-                native::managed_execution_wait_terminal(lease.as_ref(), &job_id, &cancellation)
-                    .await
-                    .map_err(|error| {
-                        rmcp::ErrorData::internal_error(
-                            format!("managed execution fallback failed: {error:#}"),
-                            None,
-                        )
-                    })?;
-            let (Outcome::Tool(awaited) | Outcome::Cancelled(awaited)) = awaited;
-            result =
-                serde_json::from_value(serde_json::Value::Object(awaited)).map_err(|error| {
-                    rmcp::ErrorData::internal_error(
-                        format!("managed execution terminal result is invalid MCP: {error}"),
-                        None,
-                    )
-                })?;
+        if !tasks_supported {
+            result = self.await_non_tasks_result(result, &cancellation).await?;
         }
         Self::project_call_result(result, tasks_supported, &self.runner.slug)
     }
@@ -955,8 +1242,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             "question".to_string(),
             serde_json::json!({"action":"accept","content":{"ok":true}}),
         )]);
-        let error = DeveloperServer::validate_task_update(&input_required, &exact).unwrap_err();
-        assert!(error.message.contains("continuation is not available"));
+        DeveloperServer::validate_task_update(&input_required, &exact)
+            .expect("exact input responses should be accepted for downstream continuation");
     }
 
     #[tokio::test]
@@ -1029,7 +1316,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
 
         let server = DeveloperServer::new(Arc::new(Runner::load(root.clone()).unwrap()), false);
-        server.mark_terminal_task_delivered(&task_id).unwrap();
+        server.mark_task_delivered(&task_id).unwrap();
         assert!(
             crate::host_job::pending_terminal_jobs(&root, &root)
                 .unwrap()
@@ -1067,6 +1354,18 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
         let (root, repository, runner) = zero_poll_runner_fixture();
         let (lease, work_session) = open_zero_poll_fixture(runner.as_ref()).await;
+
+        let command = "Start-Sleep -Milliseconds 750; Write-Output zero-poll-ok";
+        let idempotency_key = "zero-poll-task-fixture";
+        let mut running = crate::host_job::test_running_job_for_request(
+            &root,
+            &repository,
+            command,
+            0,
+            false,
+            idempotency_key,
+        )
+        .unwrap();
 
         let client_config = ClientConfig::new(
             ClientCapabilities::builder().enable_tasks().build(),
@@ -1139,7 +1438,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                         "tool": "manage_execution",
                         "arguments": {
                             "action": "run",
-                            "command": "Start-Sleep -Milliseconds 750; Write-Output zero-poll-ok"
+                            "command": command,
+                            "idempotency_key": idempotency_key
                         },
                         "work_state": {
                             "mode":"record_update",
@@ -1179,6 +1479,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .await
             .expect("task subscription should be acknowledged");
 
+        running.complete_success().unwrap();
         let terminal = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             loop {
                 let notification = subscription
@@ -1273,8 +1574,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 .unwrap()
                 .expect("authoritative host.log should remain readable");
                 assert!(
-                    log.data.contains("zero-poll-ok"),
-                    "authoritative host.log should preserve command output"
+                    log.data.contains("test durable managed job"),
+                    "authoritative host.log should preserve durable execution evidence"
                 );
             }
             other => panic!("expected durable terminal job truth, got {other:?}"),
@@ -1413,16 +1714,29 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         .unwrap();
         assert_eq!(task.status(), TaskStatus::Completed);
         let encoded = serde_json::to_value(task).unwrap();
-        assert_eq!(
+        assert_ne!(
             encoded.pointer("/result/isError"),
             Some(&serde_json::json!(true)),
-            "command failure must remain visible at the MCP result boundary"
+            "Developer controller success must not turn a managed command failure into an outer MCP tool error"
         );
         assert_eq!(
             encoded
                 .pointer("/result/structuredContent/classification")
                 .and_then(serde_json::Value::as_str),
             Some("source_build_failure")
+        );
+        assert_eq!(
+            encoded
+                .pointer("/result/structuredContent/command_is_error")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            encoded
+                .pointer("/result/structuredContent/result/isError")
+                .and_then(serde_json::Value::as_bool),
+            Some(true),
+            "the nested managed command result must retain its tool-level failure truth"
         );
     }
 

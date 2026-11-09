@@ -334,6 +334,23 @@ mod imp {
         })
     }
 
+    pub(crate) async fn spawn_captured_shell_with_environment(
+        script: &str,
+        directory: &Path,
+        environment: &std::collections::BTreeMap<String, String>,
+    ) -> Result<ShellChild> {
+        let mut command = shell_command(script);
+        command
+            .current_dir(directory)
+            .envs(environment)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        Ok(ShellChild {
+            child: command.spawn().context("cannot launch shell command")?,
+        })
+    }
+
     pub(crate) async fn spawn_inherited_shell(
         script: &str,
         directory: &Path,

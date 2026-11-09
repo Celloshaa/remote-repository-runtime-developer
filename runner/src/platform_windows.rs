@@ -733,6 +733,7 @@ async fn spawn_shell(
     directory: &Path,
     capture_output: bool,
     helper_arguments: &[String],
+    environment: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<ShellChild> {
     let job = JobHandle::create(None, true)?;
     let executable = shell_host_executable()?;
@@ -752,6 +753,9 @@ async fn spawn_shell(
         .current_dir(helper_directory)
         .stdin(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(environment) = environment {
+        command.envs(environment);
+    }
     if capture_output {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     } else {
@@ -775,11 +779,19 @@ async fn spawn_shell(
 }
 
 pub(crate) async fn spawn_captured_shell(script: &str, directory: &Path) -> Result<ShellChild> {
-    spawn_shell(script, directory, true, &[]).await
+    spawn_shell(script, directory, true, &[], None).await
+}
+
+pub(crate) async fn spawn_captured_shell_with_environment(
+    script: &str,
+    directory: &Path,
+    environment: &std::collections::BTreeMap<String, String>,
+) -> Result<ShellChild> {
+    spawn_shell(script, directory, true, &[], Some(environment)).await
 }
 
 pub(crate) async fn spawn_inherited_shell(script: &str, directory: &Path) -> Result<ShellChild> {
-    spawn_shell(script, directory, false, &[]).await
+    spawn_shell(script, directory, false, &[], None).await
 }
 
 pub(crate) async fn spawn_captured_wsl_shell(
@@ -793,7 +805,7 @@ pub(crate) async fn spawn_captured_wsl_shell(
         distribution.to_string(),
         linux_directory.to_string(),
     ];
-    spawn_shell(script, host_directory, true, &arguments).await
+    spawn_shell(script, host_directory, true, &arguments, None).await
 }
 
 pub(crate) async fn spawn_inherited_wsl_shell(
@@ -807,7 +819,7 @@ pub(crate) async fn spawn_inherited_wsl_shell(
         distribution.to_string(),
         linux_directory.to_string(),
     ];
-    spawn_shell(script, host_directory, false, &arguments).await
+    spawn_shell(script, host_directory, false, &arguments, None).await
 }
 
 pub(crate) fn wsl_executable() -> Result<PathBuf> {

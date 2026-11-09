@@ -229,6 +229,28 @@ impl ExecutionTarget {
         }
     }
 
+    pub async fn spawn_captured_shell_with_environment(
+        &self,
+        script: &str,
+        host_repository: &Path,
+        environment: &std::collections::BTreeMap<String, String>,
+    ) -> Result<crate::platform::ShellChild> {
+        match self {
+            Self::Native => {
+                crate::platform::spawn_captured_shell_with_environment(
+                    script,
+                    host_repository,
+                    environment,
+                )
+                .await
+            }
+            Self::Wsl {
+                distribution,
+                repository,
+            } => spawn_wsl_shell(script, host_repository, distribution, repository, true).await,
+        }
+    }
+
     pub async fn spawn_inherited_shell(
         &self,
         script: &str,

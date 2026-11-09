@@ -670,6 +670,32 @@ fn terminal_completion_debts(lease: &Lease) -> Result<Vec<Value>> {
     })
     .collect())
 }
+fn bridged_task_awareness_debts(lease: &Lease) -> Result<Vec<Value>> {
+    crate::task_bridge::reconcile_stale(lease.runtime.config_dir(), &lease.canonical_repository)?;
+    Ok(crate::task_bridge::pending_awareness(
+        lease.runtime.config_dir(),
+        &lease.canonical_repository,
+    )?
+    .into_iter()
+    .map(|record| {
+        let status = serde_json::to_value(record.task.status())
+            .unwrap_or_else(|_| Value::String("unknown".into()));
+        let result_available = matches!(
+            record.task.payload,
+            rmcp::model::TaskPayload::Completed { .. }
+        );
+        let input_required = record.task.status() == rmcp::model::TaskStatus::InputRequired;
+        json!({
+            "operation_ref": crate::task_bridge::operation_ref(&record),
+            "provider": record.provider,
+            "status": status,
+            "result_available": result_available,
+            "input_required": input_required,
+            "acknowledgement": "pending"
+        })
+    })
+    .collect())
+}
 
 fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
     let plan = match crate::plan::continuity(&runner.config_dir, &lease.project_name) {
@@ -699,6 +725,7 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
     let material = crate::activity::continuity_material(&runner.config_dir, lease, plan_revision)?;
 
     let terminal_completions = terminal_completion_debts(lease)?;
+    let bridged_task_awareness = bridged_task_awareness_debts(lease)?;
     let mut do_not_repeat = plan["do_not_repeat"]
         .as_array()
         .cloned()
@@ -718,6 +745,23 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
             )));
         }
     }
+    for awareness in &bridged_task_awareness {
+        if let Some(operation_ref) = awareness["operation_ref"].as_str() {
+            do_not_repeat.push(Value::String(format!(
+                "Do not restart {operation_ref}; an existing bridged MCP Task already owns this work."
+            )));
+            if awareness["input_required"].as_bool() == Some(true) {
+                unresolved_items.push(Value::String(format!(
+                    "Bridged MCP Task {operation_ref} requires input; continue the existing Task rather than replaying its tool call."
+                )));
+            } else {
+                unresolved_items.push(Value::String(format!(
+                    "Bridged MCP Task {operation_ref} reached terminal state {}; inspect its existing result before continuing.",
+                    awareness["status"].as_str().unwrap_or("unknown")
+                )));
+            }
+        }
+    }
     let source = json!({
         "plan_revision": plan_revision,
         "history_revision": material.history_revision,
@@ -735,6 +779,7 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         "operations": material.operations,
         "running_jobs": running_jobs(lease)?,
         "terminal_completions": terminal_completions.clone(),
+        "bridged_task_awareness": bridged_task_awareness.clone(),
         "model_activity_enabled": runner.activity_enabled(),
         "execution_environment": lease.runtime.execution_target(),
         "execution_label": lease.runtime.execution_target().display_name(),
@@ -745,7 +790,7 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         &lease.canonical_repository,
         crate::activity::transport::current_host_session_hash().as_deref(),
     )?;
-    if suppressed && terminal_completions.is_empty() {
+    if suppressed && terminal_completions.is_empty() && bridged_task_awareness.is_empty() {
         return Ok(json!({
             "suppressed": true,
             "bootstrap_revision": bootstrap_revision,
@@ -770,12 +815,30 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
     Ok(continuity)
 }
 
+fn current_work_session(lease: &Arc<Lease>) -> Arc<crate::activity::Session> {
+    let current = lease
+        .current_session
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let Some(current) = current else {
+        return Arc::clone(&lease.activity);
+    };
+    lease
+        .sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&current)
+        .cloned()
+        .unwrap_or_else(|| Arc::clone(&lease.activity))
+}
+
 fn resolve_work_session(
     lease: &Arc<Lease>,
     requested: Option<&str>,
 ) -> std::result::Result<Arc<crate::activity::Session>, Outcome> {
     let Some(id) = requested else {
-        return Ok(Arc::clone(&lease.activity));
+        return Ok(current_work_session(lease));
     };
     if id == lease.activity.id {
         return Ok(Arc::clone(&lease.activity));
@@ -801,7 +864,7 @@ fn open_work_session(
 ) -> Result<(Arc<crate::activity::Session>, Value)> {
     let continuity = work_continuity(runner, lease)?;
     let Some(title) = title else {
-        return Ok((Arc::clone(&lease.activity), continuity));
+        return Ok((current_work_session(lease), continuity));
     };
     let title = title.trim();
     if title.is_empty() || title.chars().any(char::is_control) {
@@ -820,6 +883,10 @@ fn open_work_session(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(session.id.clone(), Arc::clone(&session));
+    *lease
+        .current_session
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.id.clone());
     lease.activity.changed.notify_waiters();
     Ok((session, continuity))
 }
@@ -1396,16 +1463,15 @@ pub(crate) fn managed_execution_outcome(status: crate::host_job::Status) -> Resu
         }
         crate::host_job::Status::Complete { job, result } => {
             let classification = managed_execution_classification(&job.state);
-            let failed = job.state != "completed"
+            let command_is_error = job.state != "completed"
                 || result.get("isError").and_then(Value::as_bool) == Some(true);
-            let mut outcome = mcp::structured_result(serde_json::json!({
+            Ok(Outcome::Tool(mcp::structured_result(serde_json::json!({
                 "state": "complete",
                 "classification": classification,
+                "command_is_error": command_is_error,
                 "job": job,
                 "result": result,
-            }));
-            outcome.insert("isError".into(), Value::Bool(failed));
-            Ok(Outcome::Tool(outcome))
+            }))))
         }
     }
 }
@@ -1955,6 +2021,68 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
 
         drop(running);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn omitted_work_session_routes_to_latest_opened_semantic_session() {
+        let (root, repository, runner) = runner_fixture();
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Routed semantic session"
+            }),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let opened = structured_content(&opened);
+        let lease_token = opened["lease"].as_str().unwrap().to_string();
+        let work_session = opened["work_session"].as_str().unwrap().to_string();
+
+        let recorded = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"},
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"verification",
+                    "text":"Omitted work_session follows the current semantic Work Session."
+                }
+            }),
+        )
+        .await;
+        assert_ne!(
+            recorded.get("isError"),
+            Some(&Value::Bool(true)),
+            "{recorded}"
+        );
+
+        let semantic =
+            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&work_session))
+                .unwrap();
+        assert_eq!(semantic["checkpoints"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            semantic["checkpoints"][0]["text"],
+            "Omitted work_session follows the current semantic Work Session."
+        );
+
+        let lease = runner.leases.get(&lease_token).unwrap();
+        let base =
+            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&lease.activity.id))
+                .unwrap();
+        assert!(
+            base["checkpoints"].as_array().unwrap().is_empty(),
+            "omitted work_session must not silently fall back to the lease base Activity session"
+        );
+        drop(lease);
+        drop(runner);
         let _ = std::fs::remove_dir_all(root);
     }
 

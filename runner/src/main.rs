@@ -38,6 +38,7 @@ mod resource_resolver;
 mod retrieval;
 mod server;
 mod skills;
+mod task_bridge;
 mod usage;
 mod vault;
 #[cfg(windows)]
