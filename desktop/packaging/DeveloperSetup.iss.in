@@ -43,15 +43,27 @@ var
   ArtifactRootPage: TInputDirWizardPage;
 
 function DefaultArtifactRoot(): String;
+var
+  SourceRoot: String;
+  PortableRoot: String;
 begin
-  Result := ExpandConstant('{src}');
+  SourceRoot := ExpandConstant('{src}');
+  if FileExists(AddBackslash(SourceRoot) + 'artifacts\manifest.json') then
+  begin
+    Result := SourceRoot;
+    exit;
+  end;
+
+  PortableRoot := AddBackslash(SourceRoot) + 'Developer-' + MyAppVersion + '-windows-x64';
+  if FileExists(AddBackslash(PortableRoot) + 'artifacts\manifest.json') then
+    Result := PortableRoot
+  else
+    Result := SourceRoot;
 end;
 
 function HasKnownArtifactRoot(Root: String): Boolean;
 begin
-  Result :=
-    FileExists(AddBackslash(Root) + 'artifacts\manifest.json') or
-    DirExists(AddBackslash(Root) + 'components');
+  Result := FileExists(AddBackslash(Root) + 'artifacts\manifest.json');
 end;
 
 procedure InitializeWizard;
