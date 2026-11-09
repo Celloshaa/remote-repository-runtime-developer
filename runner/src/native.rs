@@ -247,6 +247,23 @@ async fn manage_mcp(
             let _transition = runner.project_transition.write().await;
             crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
         }
+        "repair" | "reinstall" => {
+            let _transition = runner.project_transition.write().await;
+            let providers = runner
+                .leases
+                .live_leases()
+                .into_iter()
+                .flat_map(|lease| lease.runtime.owner_server_names().into_iter())
+                .collect::<std::collections::BTreeSet<_>>();
+            crate::mcp_lifecycle::repair_or_reinstall(
+                &runner.config_dir,
+                &name,
+                action == "reinstall",
+                &providers,
+                cancellation,
+            )
+            .await
+        }
         _ => unreachable!("validated manage_mcp action"),
     };
 
@@ -1828,8 +1845,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 },
                 "projects":{
                     "Fixture":{
-                        "repository":repository,
-                        "skills":[]
+                        "repository":repository
                     }
                 }
             }))
@@ -2537,8 +2553,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let runtime_config = serde_json::json!({
             "projects": {
                 "test": {
-                    "repository": repository.to_string_lossy(),
-                    "skills": []
+                    "repository": repository.to_string_lossy()
                 }
             }
         });

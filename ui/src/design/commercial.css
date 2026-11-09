@@ -1510,9 +1510,27 @@ select {
 
 .rr-token-card__editor {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(260px, .9fr) minmax(360px, 1.1fr);
   gap: 12px;
   align-items: end;
+}
+
+.rr-token-secret {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.rr-token-card__roles,
+.rr-token-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rr-token-card__actions {
+  justify-content: flex-end;
 }
 
 .rr-token-add {
@@ -1814,12 +1832,60 @@ select {
 
 .rr-desktop-network-grid {
   display: grid;
-  grid-template-columns: 110px minmax(14rem, 1fr) 120px;
   gap: 12px;
 }
 
-.rr-desktop-network-grid > .rr-field:nth-child(n + 4) {
-  grid-column: span 1;
+.rr-desktop-network-grid--endpoint {
+  grid-template-columns: 110px minmax(18rem, 1fr) 120px;
+}
+
+.rr-desktop-network-grid--credentials {
+  grid-template-columns: minmax(180px, .65fr) minmax(280px, 1.15fr) minmax(260px, 1fr);
+}
+
+.rr-desktop-network-primary {
+  display: grid;
+  grid-template-columns: minmax(220px, .65fr) minmax(360px, 1.35fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.rr-repository-root-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.rr-repository-root-row__path {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.rr-repository-root-row__path .rr-machine {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rr-connection-identity {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.rr-connection-identity > .rr-settings-card {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rr-connection-identity .rr-machine-inline {
+  overflow-wrap: anywhere;
 }
 
 .rr-context-callout--compact {
@@ -1887,6 +1953,21 @@ select {
     box-sizing: border-box;
     width: 100%;
     padding-inline: 24px;
+  }
+  .rr-desktop-network-primary,
+  .rr-desktop-network-grid--endpoint,
+  .rr-desktop-network-grid--credentials,
+  .rr-connection-identity {
+    grid-template-columns: 1fr;
+  }
+
+  .rr-repository-root-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .rr-repository-root-row > .rr-button {
+    align-self: flex-start;
   }
 }
 

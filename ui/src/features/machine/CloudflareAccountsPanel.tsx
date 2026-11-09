@@ -2,7 +2,7 @@ import { For, Show, createEffect, createSignal, untrack } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import { ownerCredentials } from '../../api/credentials';
-import { workersAiSettings, type WorkersAiSettings } from '../../api/workers-ai';
+import { workersAiSettings } from '../../api/workers-ai';
 import { desktopAvailable, type CloudflareCredentials } from '../../app/desktop';
 import { Panel } from '../../design/composites/Panel';
 import { Badge } from '../../design/primitives/Badge';
@@ -30,10 +30,10 @@ function validAccountId(value: string): boolean {
   return /^[0-9a-fA-F]{32}$/.test(value.trim());
 }
 
-export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: boolean }): JSX.Element {
+export function CloudflareAccountsPanel(props: { store: AppStore }): JSX.Element {
   const [pairs, setPairs] = createSignal<CloudflarePair[]>([{ account_id: '', api_token: '' }]);
   const [persistedPrimaryId, setPersistedPrimaryId] = createSignal('');
-  const [workersState, setWorkersState] = createSignal<WorkersAiSettings['state']>('draft');
+  const [revealed, setRevealed] = createSignal<Set<number>>(new Set());
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
@@ -59,12 +59,25 @@ export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: bo
       }));
       setPairs([{ account_id: settings.primary.account_id, api_token: main }, ...backups]);
       setPersistedPrimaryId(settings.primary.account_id);
-      setWorkersState(settings.state);
     } catch (cause) {
       if (current === generation) setError(cause instanceof Error ? cause.message : 'Cloudflare accounts are unavailable.');
     } finally {
       if (current === generation) setBusy(false);
     }
+  };
+
+  const remoteConfigured = (): boolean => Boolean(
+    props.store.state.onboarding?.requirements.remote_configured
+    || props.store.state.connectionHealth?.remote_configured,
+  );
+
+  const toggleReveal = (index: number): void => {
+    setRevealed(current => {
+      const next = new Set(current);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
   };
 
   createEffect(() => {
@@ -76,6 +89,7 @@ export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: bo
     setError('');
     setNotice('');
     setPromotion(null);
+    setRevealed(new Set<number>());
     if (runner) untrack(() => void load());
   });
 
@@ -105,15 +119,8 @@ export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: bo
       return;
     }
 
-    const remoteConfigured = Boolean(
-      props.store.state.onboarding?.requirements.remote_configured
-      || props.store.state.connectionHealth?.remote_configured,
-    );
-    if (index === 0 && remoteConfigured && pair.account_id.trim().toLowerCase() !== persistedPrimaryId().trim().toLowerCase()) {
-      if (props.setupMode) {
-        setError('Finish setup with the active Primary. Primary account migration is available in Tokens & proxy after setup.');
-        return;
-      }
+    const remoteConfiguredNow = remoteConfigured();
+    if (index === 0 && remoteConfiguredNow && pair.account_id.trim().toLowerCase() !== persistedPrimaryId().trim().toLowerCase()) {
       if (!desktopAvailable()) {
         setError('Changing the Primary Cloudflare account must be completed from Developer Desktop.');
         return;
@@ -147,7 +154,14 @@ export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: bo
       props.store.credentialsChanged();
       await Promise.all([props.store.loadOnboarding(), props.store.loadConnectionHealth(true)]);
       await load();
-      setNotice(index === 0 ? 'Primary Cloudflare credential saved.' : 'Cloudflare fallback saved.');
+      if (index === 0 && !remoteConfiguredNow && desktopAvailable()) {
+        setPromotion({ account_id: pair.account_id.trim(), api_token: pair.api_token.trim() });
+        setNotice('Primary Cloudflare credential saved. Set up remote access below using this same account.');
+      } else if (index === 0 && !remoteConfiguredNow) {
+        setNotice('Primary Cloudflare credential saved. Open Developer Desktop on this PC to set up remote access.');
+      } else {
+        setNotice(index === 0 ? 'Primary Cloudflare credential saved.' : 'Cloudflare fallback saved.');
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Cloudflare credential could not be saved.');
     } finally {
@@ -201,7 +215,7 @@ export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: bo
       props.store.loadOnboarding(),
       props.store.loadConnectionHealth(true),
     ]);
-    setNotice('Primary Cloudflare account changed successfully. The previous Primary is retained as a Workers AI fallback.');
+    setNotice('Primary Cloudflare account and remote access are active. The previous Primary is retained as a Workers AI fallback when applicable.');
   };
 
   return (
@@ -216,12 +230,13 @@ export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: bo
               <div class="rr-token-card__heading">
                 <div class="rr-item__actions">
                   <strong>{index() === 0 ? 'Primary' : 'Fallback ' + index()}</strong>
-                  <Badge tone={complete(pair) ? 'ok' : 'neutral'}>{index() === 0 ? 'Primary' : 'Fallback'}</Badge>
+                  <Badge tone={complete(pair) ? 'ok' : 'neutral'}>{complete(pair) ? 'Configured' : 'Incomplete'}</Badge>
                 </div>
                 <p>{index() === 0
-                  ? 'Used by the active Developer Worker/Tunnel path and tried first by Workers AI.'
+                  ? 'Used by Developer Remote Access and tried first by Workers AI.'
                   : 'Used only when Workers AI needs a fallback account.'}</p>
               </div>
+
               <div class="rr-token-card__editor">
                 <label class="rr-field">
                   <span class="rr-field__label">Cloudflare Account ID</span>
@@ -237,36 +252,50 @@ export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: bo
                     placeholder="32-character account ID"
                   />
                 </label>
-                <label class="rr-field">
+
+                <div class="rr-field">
                   <span class="rr-field__label">API token</span>
-                  <input
-                    class="rr-input rr-machine"
-                    dir="ltr"
-                    type="password"
-                    autocomplete="off"
-                    spellcheck={false}
-                    value={pair.api_token}
-                    disabled={busy()}
-                    onInput={event => updatePair(index(), { api_token: event.currentTarget.value })}
-                  />
-                </label>
-                <div class="rr-item__actions">
-                  <Show when={index() > 0}>
-                    <Show when={!props.setupMode}>
-                      <Button disabled={busy() || !complete(pair)} onClick={() => makePrimary(index())}>Make primary</Button>
-                    </Show>
-                    <Button disabled={busy()} onClick={() => void removeFallback(index())}>Remove</Button>
-                  </Show>
-                  <Button
-                    variant="primary"
-                    disabled={busy() || !complete(pair) || !validAccountId(pair.account_id)}
-                    onClick={() => void savePair(index())}
-                  >
-                    {index() === 0 && pair.account_id.trim().toLowerCase() !== persistedPrimaryId().trim().toLowerCase()
-                      ? 'Deploy as primary'
-                      : 'Save'}
-                  </Button>
+                  <div class="rr-token-secret">
+                    <input
+                      class="rr-input rr-machine"
+                      dir="ltr"
+                      type={revealed().has(index()) ? 'text' : 'password'}
+                      autocomplete="off"
+                      spellcheck={false}
+                      value={pair.api_token}
+                      disabled={busy()}
+                      onInput={event => updatePair(index(), { api_token: event.currentTarget.value })}
+                    />
+                    <Button disabled={busy() || !pair.api_token} onClick={() => toggleReveal(index())}>
+                      {revealed().has(index()) ? 'Hide' : 'Reveal'}
+                    </Button>
+                  </div>
                 </div>
+              </div>
+
+              <div class="rr-token-card__roles">
+                <Show when={index() === 0} fallback={<Badge>Workers AI · Fallback {index()}</Badge>}>
+                  <Badge tone={remoteConfigured() ? 'ok' : 'neutral'}>
+                    Remote access · {remoteConfigured() ? 'Active' : 'Not configured'}
+                  </Badge>
+                  <Badge tone="neutral">Workers AI · Primary</Badge>
+                </Show>
+              </div>
+
+              <div class="rr-item__actions rr-token-card__actions">
+                <Show when={index() > 0}>
+                  <Button disabled={busy() || !complete(pair)} onClick={() => makePrimary(index())}>Make primary</Button>
+                  <Button disabled={busy()} onClick={() => void removeFallback(index())}>Remove</Button>
+                </Show>
+                <Button
+                  variant="primary"
+                  disabled={busy() || !complete(pair) || !validAccountId(pair.account_id)}
+                  onClick={() => void savePair(index())}
+                >
+                  {index() === 0 && remoteConfigured() && pair.account_id.trim().toLowerCase() !== persistedPrimaryId().trim().toLowerCase()
+                    ? 'Deploy as primary'
+                    : 'Save changes'}
+                </Button>
               </div>
             </section>
           )}
@@ -293,9 +322,6 @@ export function CloudflareAccountsPanel(props: { store: AppStore; setupMode?: bo
 
         <Show when={notice()}>{message => <p role="status">{message()}</p>}</Show>
         <Show when={error()}>{message => <p role="alert" class="rr-empty">{message()}</p>}</Show>
-        <Show when={workersState() !== 'draft'}>
-          <p class="rr-item__detail">Workers AI state: {workersState().replaceAll('_', ' ')}.</p>
-        </Show>
       </div>
     </Panel>
   );

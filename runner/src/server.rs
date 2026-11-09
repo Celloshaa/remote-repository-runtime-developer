@@ -184,6 +184,36 @@ pub(crate) async fn serve_with_shutdown(
             .context("cannot reconcile packaged Developer engineering capabilities")?;
     }
     let runner = Arc::new(Runner::load(config_dir)?);
+
+    #[cfg(windows)]
+    {
+        let baseline_runner = Arc::clone(&runner);
+        tokio::spawn(async move {
+            let _transition = baseline_runner.project_transition.write().await;
+            let providers = active_provider_names(&baseline_runner);
+            match crate::components::mutate(
+                &baseline_runner.config_dir,
+                crate::components::MutationRequest {
+                    action: "install-baseline".into(),
+                    id: None,
+                },
+                &providers,
+            )
+            .await
+            {
+                Ok(_) => {
+                    if let Err(error) =
+                        crate::windows_release::reconcile(&baseline_runner.config_dir)
+                    {
+                        eprintln!("Developer baseline component reconciliation failed: {error:#}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Developer baseline component installation deferred: {error:#}");
+                }
+            }
+        });
+    }
     let listener = TcpListener::bind(&runner.listen)
         .await
         .with_context(|| format!("cannot bind {}", runner.listen))?;
@@ -984,7 +1014,7 @@ async fn capability_snapshot(
         mcp_servers.push(row);
     }
 
-    let inventory = crate::skills::inventory(&runner.config_dir, project)?;
+    let inventory = crate::skills::inventory(&runner.config_dir)?;
     let current_items = inventory
         .get("skills")
         .and_then(Value::as_array)
@@ -999,11 +1029,9 @@ async fn capability_snapshot(
             "name": name,
             "lifecycle_class": item["lifecycle_class"],
             "installed": item["installed"],
-            "configured_for_project": item["configured_for_project"],
+            "enabled": item["enabled"],
+            "removed": item["removed"],
             "active_in_current_lease": lease.as_ref().map(|_| active_skills.contains_key(name)),
-            "projects": if item["configured_for_project"].as_bool() == Some(true) { vec![project.to_string()] } else { Vec::<String>::new() },
-            "active_projects": if lease.as_ref().is_some_and(|_| active_skills.contains_key(name)) { vec![project.to_string()] } else { Vec::<String>::new() },
-            "default_for_new_projects": item["default_for_new_projects"],
             "dependency_complete": item["dependency_complete"],
             "allowed_actions": item["allowed_actions"],
             "blocked_actions": item["blocked_actions"],
@@ -1017,27 +1045,25 @@ async fn capability_snapshot(
     for (name, identity) in active_skills {
         skills.entry(name.clone()).or_insert_with(|| {
             let reason =
-                "This Skill remains in the current immutable lease but is absent from current Runner configuration.";
+                "This Skill remains in the current immutable lease but is absent from the current Runner registry.";
             json!({
                 "name": name,
                 "lifecycle_class": identity["lifecycle_class"],
                 "installed": false,
-                "configured_for_project": false,
+                "enabled": false,
+                "removed": true,
                 "active_in_current_lease": true,
-                "projects": [],
-                "active_projects": [project],
-                "default_for_new_projects": false,
                 "dependency_complete": true,
                 "allowed_actions": [],
                 "blocked_actions": [
                     {"action":"update","reason":reason},
                     {"action":"enable","reason":reason},
                     {"action":"disable","reason":reason},
-                    {"action":"set-default","reason":reason},
-                    {"action":"uninstall","reason":reason}
+                    {"action":"remove","reason":reason},
+                    {"action":"reinstall","reason":reason}
                 ],
                 "provenance": identity["provenance"],
-                "remediation": "Close/reopen the lease to drop the retained Skill, or install the alias again to configure it for a future lease."
+                "remediation": "Close/reopen the lease to drop the retained Skill, or reinstall the Skill for future leases."
             })
         });
     }
@@ -1064,7 +1090,30 @@ async fn global_capability_snapshot(
     projects.sort();
     let mut lease_active = false;
     let mut servers = std::collections::BTreeMap::<String, Value>::new();
+    let inventory = crate::skills::inventory(&runner.config_dir)?;
     let mut skills = std::collections::BTreeMap::<String, Value>::new();
+    for item in inventory["skills"].as_array().into_iter().flatten() {
+        let name = item["name"]
+            .as_str()
+            .context("Capability Skill name is unavailable")?
+            .to_string();
+        let mut row = json!({
+            "name": name,
+            "lifecycle_class": item["lifecycle_class"],
+            "installed": item["installed"],
+            "enabled": item["enabled"],
+            "removed": item["removed"],
+            "active_in_current_lease": false,
+            "dependency_complete": item["dependency_complete"],
+            "allowed_actions": item["allowed_actions"],
+            "blocked_actions": item["blocked_actions"],
+            "provenance": item["provenance"]
+        });
+        if let Some(remediation) = item.get("remediation") {
+            row["remediation"] = remediation.clone();
+        }
+        skills.insert(name, row);
+    }
 
     for (name, server) in &config.servers {
         let mut row = crate::mcp_lifecycle::safe_inventory(name, Some(server));
@@ -1130,53 +1179,9 @@ async fn global_capability_snapshot(
                 .as_str()
                 .context("Capability Skill name is unavailable")?
                 .to_string();
-            let entry = skills.entry(name).or_insert_with(|| {
-                let mut initial = row.clone();
-                initial["projects"] = json!([]);
-                initial["active_projects"] = json!([]);
-                initial["configured_for_project"] = json!(false);
-                initial["active_in_current_lease"] = json!(false);
-                initial["allowed_actions"] = json!([]);
-                initial["blocked_actions"] = json!([]);
-                initial
-            });
-            entry["installed"] = json!(
-                entry["installed"].as_bool().unwrap_or(false)
-                    || row["installed"].as_bool().unwrap_or(false)
-            );
-            entry["default_for_new_projects"] = json!(
-                entry["default_for_new_projects"].as_bool().unwrap_or(false)
-                    || row["default_for_new_projects"].as_bool().unwrap_or(false)
-            );
-            entry["dependency_complete"] = json!(
-                entry["dependency_complete"].as_bool().unwrap_or(true)
-                    && row["dependency_complete"].as_bool().unwrap_or(true)
-            );
-            if row["configured_for_project"].as_bool() == Some(true) {
-                entry["configured_for_project"] = json!(true);
-                if let Some(array) = entry["projects"].as_array_mut() {
-                    array.push(json!(project));
-                }
-            }
+            let entry = skills.entry(name).or_insert_with(|| row.clone());
             if row["active_in_current_lease"].as_bool() == Some(true) {
                 entry["active_in_current_lease"] = json!(true);
-                if let Some(array) = entry["active_projects"].as_array_mut() {
-                    array.push(json!(project));
-                }
-            }
-            for action in row["allowed_actions"].as_array().into_iter().flatten() {
-                if let Some(array) = entry["allowed_actions"].as_array_mut()
-                    && !array.contains(action)
-                {
-                    array.push(action.clone());
-                }
-            }
-            for blocked in row["blocked_actions"].as_array().into_iter().flatten() {
-                if let Some(array) = entry["blocked_actions"].as_array_mut()
-                    && !array.contains(blocked)
-                {
-                    array.push(blocked.clone());
-                }
             }
         }
     }
@@ -1804,14 +1809,34 @@ async fn mcp_capability_operation(
     project: &str,
     operation: &Map<String, Value>,
     action: &str,
+    cancellation: &CancellationToken,
 ) -> Result<Value> {
     async fn perform(
         runner: &Runner,
         project: &str,
         operation: &Map<String, Value>,
         action: &str,
+        cancellation: &CancellationToken,
     ) -> Result<Value> {
-        let result = crate::mcp_lifecycle::manage(&runner.config_dir, project, operation).await?;
+        let result = if action == "install-mcp" {
+            crate::mcp_lifecycle::install_npm(&runner.config_dir, operation, cancellation).await?
+        } else if matches!(action, "repair-mcp" | "reinstall-mcp") {
+            let name = operation
+                .get("name")
+                .and_then(Value::as_str)
+                .context("MCP name is required")?;
+            let providers = active_provider_names(runner);
+            crate::mcp_lifecycle::repair_or_reinstall(
+                &runner.config_dir,
+                name,
+                action == "reinstall-mcp",
+                &providers,
+                cancellation,
+            )
+            .await?
+        } else {
+            crate::mcp_lifecycle::manage(&runner.config_dir, project, operation).await?
+        };
         let requires_lease_reopen =
             result.changed && !runner.leases.repositories().is_empty() && action != "test-mcp";
         let mut response =
@@ -1824,10 +1849,10 @@ async fn mcp_capability_operation(
 
     if action == "test-mcp" {
         let _transition = runner.project_transition.read().await;
-        perform(runner, project, operation, action).await
+        perform(runner, project, operation, action, cancellation).await
     } else {
         let _transition = runner.project_transition.write().await;
-        perform(runner, project, operation, action).await
+        perform(runner, project, operation, action, cancellation).await
     }
 }
 
@@ -2017,7 +2042,8 @@ async fn capabilities_route(
             .context("Capability name is required")?
             .to_string();
         if crate::mcp_lifecycle::is_action(&action) {
-            return mcp_capability_operation(&runner, &project, &operation, &action).await;
+            return mcp_capability_operation(&runner, &project, &operation, &action, cancellation)
+                .await;
         }
         if matches!(action.as_str(), "install" | "update") {
             let source_path = operation
@@ -2025,22 +2051,15 @@ async fn capabilities_route(
                 .context("Runner source path is required")?;
             operation.insert("source_path".into(), source_path);
         }
+
         let _transition = runner.project_transition.write().await;
-        let config = crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir)?;
-        let project_config = config
-            .projects
-            .get(&project)
-            .with_context(|| format!("project {project:?} is unavailable"))?;
-        let repository = std::fs::canonicalize(&project_config.repository).with_context(|| {
-            format!("repository {:?} is unavailable", project_config.repository)
-        })?;
-        let lease = runner.leases.get_by_repository(&repository);
-        let active_before = lease
-            .as_ref()
-            .map(|lease| lease.runtime.owner_skill_identities().contains_key(&name))
-            .unwrap_or(false);
+        let active_before = runner
+            .leases
+            .live_leases()
+            .iter()
+            .any(|lease| lease.runtime.owner_skill_identities().contains_key(&name));
         let before_package_sha256 = if action == "update" {
-            crate::skills::inventory(&runner.config_dir, &project)?
+            crate::skills::inventory(&runner.config_dir)?
                 .get("skills")
                 .and_then(Value::as_array)
                 .and_then(|skills| {
@@ -2055,7 +2074,7 @@ async fn capabilities_route(
             None
         };
 
-        let domain = crate::skills::manage(&runner.config_dir, &project, &operation)?;
+        let domain = crate::skills::manage(&runner.config_dir, &operation)?;
         let changed = domain
             .get("changed")
             .and_then(Value::as_bool)
@@ -2069,14 +2088,9 @@ async fn capabilities_route(
                     true
                 }
             });
-        let requires_lease_reopen = changed
-            && lease.is_some()
-            && match action.as_str() {
-                "enable" => !active_before,
-                "disable" | "install" | "update" | "uninstall" => active_before,
-                "set-default" => false,
-                _ => false,
-            };
+        let active_after_expected = matches!(action.as_str(), "enable" | "install" | "reinstall")
+            || (active_before && !matches!(action.as_str(), "disable" | "remove"));
+        let requires_lease_reopen = changed && active_before != active_after_expected;
         Ok::<Value, anyhow::Error>(json!({
             "changed": changed,
             "requires_lease_reopen": requires_lease_reopen
@@ -2817,7 +2831,7 @@ mod tests {
             br#"{"slug":"fixture","lease_owner":"fixture-user","listen":"127.0.0.1:57123"}"#,
         )
         .unwrap();
-        std::fs::write(root.join("runtime.json"),br#"{"servers":{"gitnexus":{"command":"missing-provider","args":["mcp"]}},"projects":{}}"#).unwrap();
+        std::fs::write(root.join("runtime.json"),br#"{"servers":{"gitnexus":{"lifecycle":"owner","execution_binding":"repository","command":"missing-provider","args":["mcp"]}},"enabled_skills":[],"removed_skills":[],"projects":{}}"#).unwrap();
         let runner = Runner::load(root.clone()).unwrap();
         let snapshot = global_capability_snapshot(&runner, &CancellationToken::new())
             .await
@@ -2846,6 +2860,7 @@ mod tests {
                 .as_object()
                 .unwrap(),
             "disable-mcp",
+            &CancellationToken::new(),
         )
         .await
         .unwrap();

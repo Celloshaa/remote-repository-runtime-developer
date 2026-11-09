@@ -32,20 +32,20 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub servers: BTreeMap<String, ServerConfig>,
     #[serde(default)]
-    pub default_skills: Vec<String>,
+    pub enabled_skills: Vec<String>,
+    #[serde(default)]
+    pub removed_skills: Vec<String>,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ephemeral_workspaces: BTreeMap<String, EphemeralWorkspaceConfig>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerLifecycle {
     Release,
     Owner,
-    #[default]
-    Unmanaged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +74,6 @@ pub struct ServerProvisioning {
 pub struct ServerConfig {
     #[serde(default = "default_server_enabled")]
     pub enabled: bool,
-    #[serde(default)]
     pub lifecycle: ServerLifecycle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisioning: Option<ServerProvisioning>,
@@ -112,10 +111,6 @@ pub struct ProjectConfig {
     pub visible: bool,
     #[serde(default)]
     pub instructions: String,
-    #[serde(default)]
-    pub skills: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disabled_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_target: Option<ExecutionTargetConfig>,
 }
@@ -130,8 +125,6 @@ pub struct EphemeralWorkspaceConfig {
     pub title: String,
     #[serde(default)]
     pub instructions: String,
-    #[serde(default)]
-    pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_target: Option<ExecutionTargetConfig>,
 }
@@ -140,83 +133,15 @@ fn default_server_enabled() -> bool {
     true
 }
 
-/// One-time migration from repository membership to the single Runner definition.
-/// The union preserves any previously enabled capability; definitions and secrets stay intact.
-pub(crate) fn migrate_provider_membership(root: &mut serde_json::Value) -> Result<bool> {
-    let mut legacy = root.get("default_servers").is_some();
-    let mut enabled = std::collections::BTreeSet::new();
-    fn collect(
-        value: &serde_json::Value,
-        enabled: &mut std::collections::BTreeSet<String>,
-    ) -> Result<()> {
-        for value in value
-            .as_array()
-            .context("legacy MCP membership must be an array")?
-        {
-            enabled.insert(
-                value
-                    .as_str()
-                    .context("legacy MCP membership must contain names")?
-                    .to_owned(),
-            );
-        }
-        Ok(())
-    }
-    if let Some(defaults) = root.get("default_servers") {
-        collect(defaults, &mut enabled)?;
-    }
-    if let Some(projects) = root.get("projects").and_then(serde_json::Value::as_object) {
-        for project in projects.values() {
-            if let Some(servers) = project.get("servers") {
-                legacy = true;
-                collect(servers, &mut enabled)?;
-            }
-        }
-    }
-    if !legacy {
-        return Ok(false);
-    }
-    if let Some(servers) = root
-        .get_mut("servers")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        for (name, server) in servers {
-            if let Some(server) = server.as_object_mut() {
-                server
-                    .entry("enabled")
-                    .or_insert_with(|| enabled.contains(name).into());
-            }
-        }
-    }
-    if let Some(root) = root.as_object_mut() {
-        root.remove("default_servers");
-    }
-    if let Some(projects) = root
-        .get_mut("projects")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        for project in projects.values_mut() {
-            if let Some(project) = project.as_object_mut() {
-                project.remove("servers");
-            }
-        }
-    }
-    Ok(true)
-}
-
 impl RuntimeConfig {
     pub fn load(config_dir: &Path) -> Result<Self> {
         let path = config_dir.join(FILE_NAME);
         let bytes = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-        let mut value: serde_json::Value = serde_json::from_slice(json_bytes(&bytes))
+        let value: serde_json::Value = serde_json::from_slice(json_bytes(&bytes))
             .with_context(|| format!("{} is invalid", path.display()))?;
-        let migrated = migrate_provider_membership(&mut value)?;
         let config: Self = serde_json::from_value(value)
             .with_context(|| format!("{} is invalid", path.display()))?;
         config.validate()?;
-        if migrated {
-            config.save(config_dir)?;
-        }
         Ok(config)
     }
 
@@ -271,11 +196,9 @@ impl RuntimeConfig {
                     if server.execution_binding == Some(ServerExecutionBinding::Remote) {
                         bail!("stdio server {name:?} cannot use remote execution binding");
                     }
-                    if server.lifecycle != ServerLifecycle::Unmanaged
-                        && server.execution_binding.is_none()
-                    {
+                    if server.execution_binding.is_none() {
                         bail!(
-                            "managed stdio server {name:?} must declare repository or host execution binding"
+                            "stdio server {name:?} must declare repository or host execution binding"
                         );
                     }
                 }
@@ -285,26 +208,21 @@ impl RuntimeConfig {
                     {
                         bail!("remote HTTP server {name:?} must use remote execution binding");
                     }
-                    if server.lifecycle != ServerLifecycle::Unmanaged
-                        && server.execution_binding != Some(ServerExecutionBinding::Remote)
-                    {
-                        bail!(
-                            "managed remote HTTP server {name:?} must declare remote execution binding"
-                        );
+                    if server.execution_binding != Some(ServerExecutionBinding::Remote) {
+                        bail!("remote HTTP server {name:?} must declare remote execution binding");
                     }
                     let parsed = reqwest::Url::parse(url)
                         .with_context(|| format!("remote MCP server {name:?} has invalid URL"))?;
                     if !matches!(parsed.scheme(), "http" | "https") {
                         bail!("remote MCP server {name:?} URL must use HTTP(S)");
                     }
-                    if server.lifecycle != ServerLifecycle::Unmanaged
-                        && (!parsed.username().is_empty()
-                            || parsed.password().is_some()
-                            || parsed.query().is_some()
-                            || parsed.fragment().is_some())
+                    if !parsed.username().is_empty()
+                        || parsed.password().is_some()
+                        || parsed.query().is_some()
+                        || parsed.fragment().is_some()
                     {
                         bail!(
-                            "managed remote MCP server {name:?} URL must not embed credentials, query, or fragment"
+                            "remote MCP server {name:?} URL must not embed credentials, query, or fragment"
                         );
                     }
                     if !server.args.is_empty()
@@ -329,13 +247,11 @@ impl RuntimeConfig {
                 }
             }
 
-            if server.lifecycle != ServerLifecycle::Unmanaged {
-                for variable in server.env.keys() {
-                    if crate::vault::credential_environment(variable) {
-                        bail!(
-                            "managed server {name:?} must use env_credentials for credential-bearing environment variable {variable:?}"
-                        );
-                    }
+            for variable in server.env.keys() {
+                if crate::vault::credential_environment(variable) {
+                    bail!(
+                        "server {name:?} must use env_credentials for credential-bearing environment variable {variable:?}"
+                    );
                 }
             }
             if server.http_header_credentials.keys().any(|key| {
@@ -356,8 +272,14 @@ impl RuntimeConfig {
                 }
             }
         }
-        for skill in &self.default_skills {
+        for skill in &self.enabled_skills {
             validate_name("skill", skill)?;
+        }
+        for skill in &self.removed_skills {
+            validate_name("skill", skill)?;
+            if self.enabled_skills.contains(skill) {
+                bail!("skill {skill:?} cannot be both enabled and removed");
+            }
         }
         for (name, project) in &self.projects {
             validate_name("project", name)?;
@@ -374,15 +296,6 @@ impl RuntimeConfig {
                     .validate()
                     .with_context(|| format!("project {name:?} has an invalid execution target"))?;
             }
-            for skill in &project.skills {
-                validate_name("skill", skill)?;
-            }
-            for skill in &project.disabled_skills {
-                validate_name("skill", skill)?;
-                if project.skills.contains(skill) {
-                    bail!("project {name:?} both enables and opts out of skill {skill:?}");
-                }
-            }
         }
         for (id, workspace) in &self.ephemeral_workspaces {
             crate::workspace::validate_id(id)
@@ -397,9 +310,6 @@ impl RuntimeConfig {
                 target.validate().with_context(|| {
                     format!("ephemeral workspace {id:?} has an invalid execution target")
                 })?;
-            }
-            for skill in &workspace.skills {
-                validate_name("skill", skill)?;
             }
         }
         Ok(())
@@ -520,7 +430,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut bytes = UTF8_BOM.to_vec();
         bytes.extend_from_slice(
-            br#"{"servers":{},"default_servers":[],"default_skills":[],"projects":{}}"#,
+            br#"{"servers":{},"enabled_skills":[],"removed_skills":[],"projects":{}}"#,
         );
         std::fs::write(root.join(FILE_NAME), bytes).unwrap();
         let loaded = RuntimeConfig::load(&root).unwrap();
@@ -529,74 +439,71 @@ mod tests {
     }
 
     #[test]
-    fn global_provider_migration_preserves_definitions_and_removes_membership() {
+    fn global_provider_configuration_round_trips_without_project_membership() {
         let root = std::env::temp_dir().join(format!(
-            "developer-global-provider-migration-{}",
+            "developer-global-provider-config-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let original = serde_json::json!({
+        let config = serde_json::json!({
             "servers": {
-                "first":{"command":"provider-one","args":["--stdio"],"env_credentials":{"TOKEN":"vault-reference"}},
-                "second":{"url":"https://example.test/mcp","http_headers":{"X-Client":"fixture"}},
-                "disabled":{"command":"provider-three"},
-                "explicit":{"command":"provider-four","enabled":false}
+                "first":{
+                    "lifecycle":"owner",
+                    "execution_binding":"repository",
+                    "command":"provider-one",
+                    "args":["--stdio"],
+                    "env_credentials":{"TOKEN":"vault-reference"}
+                },
+                "second":{
+                    "lifecycle":"owner",
+                    "execution_binding":"remote",
+                    "url":"https://example.test/mcp",
+                    "http_headers":{"X-Client":"fixture"}
+                }
             },
-            "default_servers":["first","explicit"],
+            "enabled_skills":["engineering-workflow"],
+            "removed_skills":[],
             "projects":{
-                "A":{"repository":"/repo-a","servers":["second"],"instructions":"retain me"},
-                "B":{"repository":"/repo-b","servers":[],"execution_target":{"kind":"wsl","distribution":"Ubuntu-24.04"}}
+                "A":{"repository":"/repo-a","instructions":"retain me"},
+                "B":{"repository":"/repo-b","execution_target":{"kind":"wsl","distribution":"Ubuntu-24.04"}}
             }
         });
-        std::fs::write(root.join(FILE_NAME), serde_json::to_vec(&original).unwrap()).unwrap();
-        let config = RuntimeConfig::load(&root).unwrap();
-        assert!(config.servers["first"].enabled);
-        assert!(config.servers["second"].enabled);
-        assert!(!config.servers["disabled"].enabled);
-        assert!(!config.servers["explicit"].enabled);
+        std::fs::write(root.join(FILE_NAME), serde_json::to_vec(&config).unwrap()).unwrap();
+
+        let loaded = RuntimeConfig::load(&root).unwrap();
+        assert!(loaded.servers["first"].enabled);
+        assert!(loaded.servers["second"].enabled);
         assert_eq!(
-            config.servers["first"].env_credentials["TOKEN"],
+            loaded.servers["first"].env_credentials["TOKEN"],
             "vault-reference"
         );
-        assert_eq!(config.servers["first"].args, ["--stdio"]);
-        assert_eq!(config.servers["second"].http_headers["X-Client"], "fixture");
-        assert_eq!(config.projects["A"].instructions, "retain me");
-        assert!(config.projects["B"].execution_target.is_some());
-        let bytes = std::fs::read(root.join(FILE_NAME)).unwrap();
-        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(loaded.servers["first"].args, ["--stdio"]);
+        assert_eq!(loaded.servers["second"].http_headers["X-Client"], "fixture");
+        assert_eq!(loaded.enabled_skills, ["engineering-workflow"]);
+        assert_eq!(loaded.projects["A"].instructions, "retain me");
+        assert!(loaded.projects["B"].execution_target.is_some());
+        let saved = serde_json::to_value(&loaded).unwrap();
         assert!(saved.get("default_servers").is_none());
-        for project in saved["projects"].as_object().unwrap().values() {
-            assert!(project.get("servers").is_none());
-        }
-        RuntimeConfig::load(&root).unwrap();
-        assert_eq!(
-            std::fs::read(root.join(FILE_NAME)).unwrap(),
-            bytes,
-            "migration is idempotent and modern loads do not rewrite settings"
-        );
-        let invalid = serde_json::json!({"projects":{"A":{"repository":"/a","servers":"invalid"}}});
-        std::fs::write(root.join(FILE_NAME), serde_json::to_vec(&invalid).unwrap()).unwrap();
-        let invalid_bytes = std::fs::read(root.join(FILE_NAME)).unwrap();
-        assert!(RuntimeConfig::load(&root).is_err());
-        assert_eq!(
-            std::fs::read(root.join(FILE_NAME)).unwrap(),
-            invalid_bytes,
-            "failed migration preserves original configuration"
-        );
+        assert!(saved["projects"]["A"].get("servers").is_none());
+        assert!(saved["projects"]["A"].get("skills").is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn server_tool_filter_is_opt_in() {
         let unfiltered: ServerConfig = serde_json::from_value(serde_json::json!({
-            "command": "server"
+            "lifecycle":"owner",
+            "execution_binding":"repository",
+            "command":"server"
         }))
         .unwrap();
         assert_eq!(unfiltered.tools, None);
 
         let filtered: ServerConfig = serde_json::from_value(serde_json::json!({
-            "command": "server",
-            "tools": ["list_tasks", "get_task_detail"]
+            "lifecycle":"owner",
+            "execution_binding":"repository",
+            "command":"server",
+            "tools":["list_tasks","get_task_detail"]
         }))
         .unwrap();
         assert_eq!(
@@ -611,10 +518,10 @@ mod tests {
     #[test]
     fn server_config_accepts_remote_http_with_headers() {
         let server: ServerConfig = serde_json::from_value(serde_json::json!({
-            "url": "https://example.test/mcp",
-            "http_headers": {
-                "X-Client-Name": "developer"
-            }
+            "lifecycle":"owner",
+            "execution_binding":"remote",
+            "url":"https://example.test/mcp",
+            "http_headers":{"X-Client-Name":"developer"}
         }))
         .unwrap();
         let mut config = RuntimeConfig::default();
@@ -623,29 +530,31 @@ mod tests {
     }
 
     #[test]
-    fn managed_servers_require_explicit_execution_binding_but_legacy_remains_compatible() {
-        let managed_stdio: ServerConfig = serde_json::from_value(serde_json::json!({
-            "lifecycle":"owner",
-            "command":"server"
-        }))
-        .unwrap();
-        let managed_http: ServerConfig = serde_json::from_value(serde_json::json!({
-            "lifecycle":"release",
-            "url":"https://example.test/mcp"
-        }))
-        .unwrap();
-        let legacy_stdio: ServerConfig =
-            serde_json::from_value(serde_json::json!({"command":"server"})).unwrap();
+    fn server_lifecycle_and_execution_binding_are_required() {
+        assert!(
+            serde_json::from_value::<ServerConfig>(serde_json::json!({
+                "execution_binding":"repository",
+                "command":"server"
+            }))
+            .is_err()
+        );
 
-        for server in [managed_stdio, managed_http] {
+        for server in [
+            serde_json::from_value::<ServerConfig>(serde_json::json!({
+                "lifecycle":"owner",
+                "command":"server"
+            }))
+            .unwrap(),
+            serde_json::from_value::<ServerConfig>(serde_json::json!({
+                "lifecycle":"release",
+                "url":"https://example.test/mcp"
+            }))
+            .unwrap(),
+        ] {
             let mut config = RuntimeConfig::default();
             config.servers.insert("managed".into(), server);
             assert!(config.validate().is_err());
         }
-
-        let mut legacy = RuntimeConfig::default();
-        legacy.servers.insert("legacy".into(), legacy_stdio);
-        legacy.validate().unwrap();
     }
 
     #[test]
@@ -664,11 +573,6 @@ mod tests {
             "env_credentials":{"API_TOKEN":"credential-id"}
         }))
         .unwrap();
-        let legacy: ServerConfig = serde_json::from_value(serde_json::json!({
-            "command":"server",
-            "env":{"API_TOKEN":"legacy-literal"}
-        }))
-        .unwrap();
 
         let mut rejected = RuntimeConfig::default();
         rejected.servers.insert("managed".into(), literal);
@@ -677,23 +581,8 @@ mod tests {
         let mut accepted = RuntimeConfig::default();
         accepted.servers.insert("managed".into(), reference);
         accepted.validate().unwrap();
-
-        let mut compatible = RuntimeConfig::default();
-        compatible.servers.insert("legacy".into(), legacy);
-        compatible.validate().unwrap();
         assert!(!crate::vault::credential_environment("MONKEY"));
         assert!(crate::vault::credential_environment("GitHubToken"));
-    }
-
-    #[test]
-    fn legacy_remote_url_with_query_remains_compatible() {
-        let server: ServerConfig = serde_json::from_value(serde_json::json!({
-            "url":"https://legacy:secret@example.test/mcp?token=old#fragment"
-        }))
-        .unwrap();
-        let mut config = RuntimeConfig::default();
-        config.servers.insert("legacy".into(), server);
-        config.validate().unwrap();
     }
 
     #[test]
@@ -721,11 +610,17 @@ mod tests {
     #[test]
     fn server_config_requires_exactly_one_transport() {
         let both: ServerConfig = serde_json::from_value(serde_json::json!({
-            "command": "server",
-            "url": "https://example.test/mcp"
+            "lifecycle":"owner",
+            "execution_binding":"repository",
+            "command":"server",
+            "url":"https://example.test/mcp"
         }))
         .unwrap();
-        let neither: ServerConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        let neither: ServerConfig = serde_json::from_value(serde_json::json!({
+            "lifecycle":"owner",
+            "execution_binding":"repository"
+        }))
+        .unwrap();
 
         for server in [both, neither] {
             let mut config = RuntimeConfig::default();
@@ -737,13 +632,17 @@ mod tests {
     #[test]
     fn transport_specific_fields_do_not_cross_boundaries() {
         let stdio_with_headers: ServerConfig = serde_json::from_value(serde_json::json!({
-            "command": "server",
-            "http_headers": {"X-Test": "value"}
+            "lifecycle":"owner",
+            "execution_binding":"repository",
+            "command":"server",
+            "http_headers":{"X-Test":"value"}
         }))
         .unwrap();
         let remote_with_process_fields: ServerConfig = serde_json::from_value(serde_json::json!({
-            "url": "https://example.test/mcp",
-            "args": ["--bad"]
+            "lifecycle":"owner",
+            "execution_binding":"remote",
+            "url":"https://example.test/mcp",
+            "args":["--bad"]
         }))
         .unwrap();
 

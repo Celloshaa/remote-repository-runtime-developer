@@ -10,6 +10,7 @@ export interface ManualProxyView {
   host: string;
   port: number;
   bypass: string[];
+  username?: string;
   authentication_configured: boolean;
 }
 

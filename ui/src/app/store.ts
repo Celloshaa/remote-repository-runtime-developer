@@ -1151,7 +1151,7 @@ export function createAppStore() {
 
   async function changeCapability(operation: OwnerCapabilityOperation, project: string): Promise<boolean> {
     const runner = state.selectedRunner;
-    const runnerWide = operation.action.endsWith('-mcp') && operation.action !== 'test-mcp';
+    const runnerWide = operation.action !== 'test-mcp';
     if (!runner || (!project && !runnerWide) || state.capabilitiesConnection === 'mutating') return false;
     const generation = ++capabilitiesGeneration;
     setState({
@@ -1166,14 +1166,14 @@ export function createAppStore() {
       const snapshot = await readCapabilities(runner);
       if (generation !== capabilitiesGeneration || state.selectedRunner !== runner) return false;
       const effect = runnerWide
-        ? result.changed ? 'Provider settings updated for this Runner. Active work keeps its current providers; end current work sessions to apply these changes.' : 'Provider settings already match the requested state.'
+        ? result.changed
+          ? result.requires_lease_reopen
+            ? 'Runner capability settings changed. Existing work keeps its captured capabilities; reopen active work to use the new state.'
+            : 'Runner capability settings updated.'
+          : 'Runner capability settings already match the requested state.'
         : result.test
-        ? `MCP test passed for ${project}: ${result.test.tool_count} tool(s) available through ${result.test.execution_binding} binding${result.test.repository_execution_target ? ` on ${result.test.repository_execution_target}` : ''}.`
-        : !result.changed
-          ? 'Capability configuration already matched the requested state.'
-          : result.requires_lease_reopen
-            ? `Capability configuration changed for ${project}. Close and reopen that repository lease to activate the new membership.`
-            : `Capability configuration changed for ${project}.`;
+          ? `MCP test passed for ${project}: ${result.test.tool_count} tool(s) available through ${result.test.execution_binding} binding${result.test.repository_execution_target ? ` on ${result.test.repository_execution_target}` : ''}.`
+          : 'MCP test completed.';
       setState({
         capabilities: snapshot,
         capabilitiesConnection: 'ready',

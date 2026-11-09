@@ -113,6 +113,9 @@ public sealed class DesktopBridge : IDisposable
             case "agent.reconnectTunnel":
                 return await _agent.SendAsync("reconnect_tunnel");
 
+
+            case "agent.reconcileRemoteRelease":
+                return await _agent.SendAsync("reconcile_remote_release");
             case "agent.restart":
             {
                 var response = await _agent.SendAsync("restart_agent");

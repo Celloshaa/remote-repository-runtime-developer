@@ -4,6 +4,7 @@ import {
   desktopAvailable,
   readDesktopCredentialStatus,
   reconnectDesktopTunnel,
+  reconcileDesktopRemoteRelease,
   type DesktopCredentialStatus,
 } from '../../app/desktop';
 import { Panel } from '../../design/composites/Panel';
@@ -11,6 +12,7 @@ import { Badge } from '../../design/primitives/Badge';
 import { Button } from '../../design/primitives/Button';
 import type { AppStore } from '../../app/store';
 import type { ConnectionState, HealthLayer } from '../../api/connection';
+import { workersAiSettings } from '../../api/workers-ai';
 
 const LABELS: Record<ConnectionState, string> = {
   online: 'Online',
@@ -66,8 +68,10 @@ export function ConnectionHealthPanel(props: {
   const state = props.store.state;
   const health = () => state.connectionHealth;
   const [reconnecting, setReconnecting] = createSignal(false);
+  const [repairing, setRepairing] = createSignal(false);
   const [reconnectError, setReconnectError] = createSignal<string | null>(null);
   const [credentials, setCredentials] = createSignal<DesktopCredentialStatus | null>(null);
+  const [primaryAccountId, setPrimaryAccountId] = createSignal('');
 
   const loadCredentialStatus = async (): Promise<void> => {
     if (!desktopAvailable()) return;
@@ -76,6 +80,27 @@ export function ConnectionHealthPanel(props: {
     } catch {
       setCredentials(null);
     }
+  };
+
+  const loadPrimaryAccount = async (): Promise<void> => {
+    const runner = state.selectedRunner;
+    if (!runner) {
+      setPrimaryAccountId('');
+      return;
+    }
+    try {
+      const settings = await workersAiSettings(runner);
+      setPrimaryAccountId(settings.primary.account_id);
+    } catch {
+      setPrimaryAccountId('');
+    }
+  };
+
+  const publicOrigin = (): string => {
+    const fromDesktop = credentials()?.metadata.public_origin?.trim();
+    if (fromDesktop) return fromDesktop;
+    if (!desktopAvailable() && typeof window !== 'undefined') return window.location.origin;
+    return '';
   };
 
   const reconnectTunnel = async (): Promise<void> => {
@@ -93,13 +118,28 @@ export function ConnectionHealthPanel(props: {
     }
   };
 
+  const repairRemote = async (): Promise<void> => {
+    if (repairing()) return;
+    setRepairing(true);
+    setReconnectError(null);
+    try {
+      await reconcileDesktopRemoteRelease();
+      await props.store.loadConnectionHealth(true);
+      await loadCredentialStatus();
+    } catch (cause) {
+      setReconnectError(cause instanceof Error ? cause.message : 'Remote access could not be reconciled.');
+    } finally {
+      setRepairing(false);
+    }
+  };
+
   const remoteConfigured = (): boolean => Boolean(
     state.onboarding?.requirements.remote_configured ?? health()?.remote_configured,
   );
 
   onMount(() => {
     if (remoteConfigured() && !health()) void props.store.loadConnectionHealth();
-    void loadCredentialStatus();
+    void Promise.all([loadCredentialStatus(), loadPrimaryAccount()]);
   });
 
   const checkedAt = (): string | null => {
@@ -133,6 +173,11 @@ export function ConnectionHealthPanel(props: {
               {reconnecting() ? 'Reconnecting…' : 'Reconnect Tunnel'}
             </Button>
           </Show>
+          <Show when={desktopAvailable() && remoteConfigured()}>
+            <Button disabled={repairing()} onClick={() => void repairRemote()}>
+              {repairing() ? 'Repairing…' : 'Repair / reconcile'}
+            </Button>
+          </Show>
           <Show when={health()?.actions.includes('diagnose')}>
             <Button onClick={() => props.store.navigate('deployment', null)}>Diagnostics</Button>
           </Show>
@@ -144,7 +189,7 @@ export function ConnectionHealthPanel(props: {
         fallback={
           <p class="rr-empty" role={state.connectionHealthError ? 'alert' : undefined}>
             {!remoteConfigured()
-              ? 'Remote access is not configured yet. Complete Cloudflare setup before checking connection health.'
+              ? 'Remote access is not configured yet. Configure the Primary account and remote access in Tokens & proxy.'
               : state.connectionHealthError && /(HTTP 401|HTTP 403|unauthori[sz]ed|forbidden|authentication)/i.test(state.connectionHealthError)
                 ? 'The public endpoint is reachable, but authentication is required.'
                 : state.connectionHealthError ?? 'Connection health has not been checked yet.'}
@@ -183,6 +228,19 @@ export function ConnectionHealthPanel(props: {
               {(error) => <p class="rr-empty" role="alert">{error()}</p>}
             </Show>
 
+
+            <Show when={props.detail}>
+              <div class="rr-connection-identity">
+                <div class="rr-settings-card">
+                  <span class="rr-item__detail">Public URL</span>
+                  <strong><bdi class="rr-machine-inline" dir="ltr">{publicOrigin() || 'Not reported'}</bdi></strong>
+                </div>
+                <div class="rr-settings-card">
+                  <span class="rr-item__detail">Primary account</span>
+                  <strong><bdi class="rr-machine-inline" dir="ltr">{primaryAccountId() || 'Not configured'}</bdi></strong>
+                </div>
+              </div>
+            </Show>
             <Show when={props.detail}>
               <div class="rr-settings-card" aria-label="Live connection evidence">
                 <div class="rr-settings-row">
@@ -208,25 +266,21 @@ export function ConnectionHealthPanel(props: {
 
               <Show when={desktopAvailable() && credentials()}>
                 {(credentialStatus) => (
-                  <div class="rr-settings-card" aria-label="Credential health">
+                  <div class="rr-settings-card" aria-label="Remote access credential status">
                     <div class="rr-settings-row">
                       <div>
-                        <strong>Credential health</strong>
-                        <span>Presence of the existing credential authorities; values remain hidden.</span>
+                        <strong>Credential status</strong>
+                        <span>Credential values remain owned by Tokens & proxy.</span>
+                      </div>
+                      <div class="rr-item__actions">
+                        <Badge tone={credentialTone(credentialStatus().credentials.cloudflare_api.state)}>
+                          Cloudflare API · {credentialLabel(credentialStatus().credentials.cloudflare_api.state)}
+                        </Badge>
+                        <Badge tone={credentialTone(credentialStatus().credentials.tunnel.state)}>
+                          Tunnel · {credentialLabel(credentialStatus().credentials.tunnel.state)}
+                        </Badge>
                       </div>
                     </div>
-                    <For each={[
-                      ['GitHub', credentialStatus().credentials.github.state],
-                      ['Cloudflare API', credentialStatus().credentials.cloudflare_api.state],
-                      ['Tunnel', credentialStatus().credentials.tunnel.state],
-                    ] as const}>
-                      {([label, credentialState]) => (
-                        <div class="rr-settings-row">
-                          <strong>{label}</strong>
-                          <Badge tone={credentialTone(credentialState)}>{credentialLabel(credentialState)}</Badge>
-                        </div>
-                      )}
-                    </For>
                   </div>
                 )}
               </Show>
@@ -272,13 +326,20 @@ export function ConnectionHealthPanel(props: {
                     <strong>Recommended action</strong>
                     <p>
                       {needsCredentialAction()
-                        ? 'Review the saved Cloudflare credential and authentication settings.'
+                        ? 'Review the saved Cloudflare credential in Tokens & proxy.'
                         : current().layers.runtime.state === 'needs_attention'
                           ? 'Review the repository execution environment that needs attention.'
-                          : 'Configure Cloudflare remote access when this machine should be reachable remotely.'}
+                          : 'Configure the Primary Cloudflare account and remote access in Tokens & proxy.'}
                     </p>
                   </div>
-                  <Button onClick={() => props.store.navigate('environment', null)}>Open environment</Button>
+                  <Button
+                    onClick={() => {
+                      if (needsCredentialAction() || !current().remote_configured) props.store.openCredentials();
+                      else props.store.navigate('environment', null);
+                    }}
+                  >
+                    {needsCredentialAction() || !current().remote_configured ? 'Open Tokens & proxy' : 'Open environment'}
+                  </Button>
                 </div>
               </Show>
             </Show>

@@ -206,21 +206,21 @@ pub(crate) fn lifecycle_class(
     config_dir: &Path,
     alias: &str,
     _package: Option<&PathBuf>,
-) -> &'static str {
+) -> Result<&'static str> {
     if SYSTEM.contains(&alias) {
-        return "system";
+        return Ok("system");
     }
     if CORE.contains(&alias) {
-        return "core";
+        return Ok("core");
     }
-    let developer_managed = managed_alias_package(config_dir, alias)
-        .ok()
-        .flatten()
-        .is_some_and(|path| path.join(ORIGIN).is_file());
+    let developer_managed =
+        managed_alias_package(config_dir, alias)?.is_some_and(|path| path.join(ORIGIN).is_file());
     if developer_managed {
-        "imported"
+        Ok("imported")
     } else {
-        "unmanaged"
+        bail!(
+            "Skill {alias:?} has no declared package provenance; install it through the Runner Skill manager"
+        )
     }
 }
 
@@ -237,12 +237,12 @@ fn provenance(class: &str, package: Option<&PathBuf>) -> Result<Value> {
                 "package_sha256":origin["sha256"]
             })
         }
-        _ => json!({"kind":"unmanaged"}),
+        _ => bail!("unsupported Skill lifecycle class {class:?}"),
     })
 }
 
 pub(crate) fn lease_identity(config_dir: &Path, alias: &str, package: &PathBuf) -> Result<Value> {
-    let class = lifecycle_class(config_dir, alias, Some(package));
+    let class = lifecycle_class(config_dir, alias, Some(package))?;
     Ok(json!({
         "lifecycle_class": class,
         "provenance": provenance(class, Some(package))?
@@ -276,44 +276,36 @@ fn blocked(action: &str, reason: impl Into<String>) -> Value {
     json!({"action":action,"reason":reason.into()})
 }
 
-pub fn inventory(config_dir: &Path, project: &str) -> Result<Value> {
+pub fn inventory(config_dir: &Path) -> Result<Value> {
     let config = RuntimeConfig::load(config_dir)?;
-    let project_config = config
-        .projects
-        .get(project)
-        .context("project is unavailable")?;
     let installed = snapshot_paths(config_dir)?;
     let mut aliases = installed.keys().cloned().collect::<BTreeSet<_>>();
+    aliases.extend(CORE.iter().map(|name| (*name).to_string()));
     aliases.extend(SYSTEM.iter().map(|name| (*name).to_string()));
+    aliases.extend(config.removed_skills.iter().cloned());
 
-    let globally_enabled = config
-        .default_skills
+    let enabled = config
+        .enabled_skills
         .iter()
-        .chain(
-            config
-                .projects
-                .values()
-                .flat_map(|project| project.skills.iter()),
-        )
         .cloned()
         .collect::<BTreeSet<_>>();
-
     let mut items = Vec::new();
     for alias in aliases {
         let package = installed.get(&alias);
-        let class = lifecycle_class(config_dir, &alias, package);
-        let configured_for_project = class == "system" || project_config.skills.contains(&alias);
-        let default_for_new_projects = config.default_skills.contains(&alias);
+        let class = lifecycle_class(config_dir, &alias, package)?;
+        let removed = config.removed_skills.contains(&alias);
+        let installed_now = !removed && (package.is_some() || class == "system");
+        let enabled_now = installed_now && enabled.contains(&alias);
+
         let dependency = package
             .map(|path| {
                 dependencies(path, &installed).and_then(|deps| {
-                    if deps
-                        .values()
-                        .any(|name| !project_config.skills.contains(name))
+                    if enabled_now
+                        && deps.values().any(|name| {
+                            !enabled.contains(name) || config.removed_skills.contains(name)
+                        })
                     {
-                        bail!(
-                            "required sibling Skill is disabled for this project; enable the parent to reconcile its closure"
-                        );
+                        bail!("required sibling Skill is unavailable or disabled globally");
                     }
                     Ok(deps)
                 })
@@ -324,85 +316,43 @@ pub fn inventory(config_dir: &Path, project: &str) -> Result<Value> {
             Err(error) => (false, Some(error.to_string())),
         };
 
-        let project_dependents = dependent_names(project_config.skills.iter(), &installed, &alias)?;
-        let global_dependents = dependent_names(globally_enabled.iter(), &installed, &alias)?;
-        let default_dependents = dependent_names(config.default_skills.iter(), &installed, &alias)?;
-
+        let dependents = dependent_names(config.enabled_skills.iter(), &installed, &alias)?;
         let mut allowed_actions = Vec::<&str>::new();
         let mut blocked_actions = Vec::<Value>::new();
-        if class == "system" {
-            blocked_actions.push(blocked(
-                "disable",
-                "system Skill is universally available and is not controlled by project membership",
-            ));
-            blocked_actions.push(blocked(
-                "set-default",
-                "system Skill is universally available and does not need default membership",
-            ));
-            blocked_actions.push(blocked("update", "system Skill is release-managed"));
-            blocked_actions.push(blocked("uninstall", "system Skill is release-managed"));
+
+        if removed {
+            allowed_actions.push("reinstall");
         } else {
-            if configured_for_project {
-                if project_dependents.is_empty() {
+            if enabled_now {
+                if dependents.is_empty() {
                     allowed_actions.push("disable");
                 } else {
                     blocked_actions.push(blocked(
                         "disable",
-                        format!(
-                            "required by enabled Skill(s): {}",
-                            project_dependents.join(", ")
-                        ),
+                        format!("required by enabled Skill(s): {}", dependents.join(", ")),
                     ));
                 }
             } else {
                 allowed_actions.push("enable");
             }
 
-            if default_for_new_projects && !default_dependents.is_empty() {
-                blocked_actions.push(blocked(
-                    "set-default",
-                    format!(
-                        "required by default Skill(s): {}",
-                        default_dependents.join(", ")
-                    ),
-                ));
+            if dependents.is_empty() {
+                allowed_actions.push("remove");
             } else {
-                allowed_actions.push("set-default");
+                blocked_actions.push(blocked(
+                    "remove",
+                    format!("required by enabled Skill(s): {}", dependents.join(", ")),
+                ));
             }
 
-            match class {
-                "imported" => {
-                    allowed_actions.push("update");
-                    if global_dependents.is_empty() {
-                        allowed_actions.push("uninstall");
-                    } else {
-                        blocked_actions.push(blocked(
-                            "uninstall",
-                            format!(
-                                "required by enabled/default Skill(s): {}",
-                                global_dependents.join(", ")
-                            ),
-                        ));
-                    }
-                }
-                "core" => {
-                    blocked_actions.push(blocked("update", "core Skill is release-managed"));
-                    blocked_actions.push(blocked("uninstall", "core Skill is release-managed"));
-                }
-                _ => {
-                    blocked_actions.push(blocked(
-                        "update",
-                        "unmanaged Skill is not owned by Developer",
-                    ));
-                    blocked_actions.push(blocked(
-                        "uninstall",
-                        "unmanaged Skill is preserved by Developer",
-                    ));
-                }
+            if class == "imported" {
+                allowed_actions.extend(["update", "reinstall"]);
+            } else if class == "core" || class == "system" {
+                allowed_actions.push("reinstall");
             }
         }
 
-        let legacy_origin = if let Some(path) = package {
+        let origin = if let Some(path) = package {
             if path.join(ORIGIN).is_file() {
                 serde_json::from_slice::<Value>(&fs::read(path.join(ORIGIN))?)?
             } else {
@@ -411,16 +361,15 @@ pub fn inventory(config_dir: &Path, project: &str) -> Result<Value> {
         } else {
             json!({"source":"release-embedded system skill"})
         };
+
         let mut item = json!({
             "name":alias,
-            "installed":package.is_some() || class == "system",
-            "enabled":configured_for_project,
-            "baseline":default_for_new_projects,
-            "configured_for_project":configured_for_project,
-            "default_for_new_projects":default_for_new_projects,
+            "installed":installed_now,
+            "enabled":enabled_now,
+            "removed":removed,
             "lifecycle_class":class,
             "dependency_complete":dependency_complete,
-            "origin":legacy_origin,
+            "origin":origin,
             "provenance":provenance(class, package)?,
             "allowed_actions":allowed_actions,
             "blocked_actions":blocked_actions
@@ -433,7 +382,9 @@ pub fn inventory(config_dir: &Path, project: &str) -> Result<Value> {
         }
         items.push(item);
     }
-    Ok(json!({"skills":items,"membership_effect":"new leases only"}))
+    Ok(
+        json!({"skills":items,"membership_effect":"Runner-global; changes apply to new leases only"}),
+    )
 }
 
 fn snapshot_paths(config_dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
@@ -676,151 +627,154 @@ pub fn update(
     )
 }
 
-fn set_default(config_dir: &Path, alias: &str, enabled: bool) -> Result<Value> {
+fn removed_stash(config_dir: &Path, alias: &str) -> PathBuf {
+    config_dir.join("removed-skills").join(alias)
+}
+
+fn set_enabled(config_dir: &Path, alias: &str, enabled: bool) -> Result<Value> {
     name(alias)?;
-    if SYSTEM.contains(&alias) {
-        bail!("system Skill is universally available and does not use default membership");
-    }
-    let mut config = RuntimeConfig::load(config_dir)?;
     let installed = snapshot_paths(config_dir)?;
-    let changed = if enabled {
-        let selected = closure(config_dir, &[alias.to_string()])?;
-        let mut changed = false;
-        for selected in selected {
-            if !config.default_skills.contains(&selected) {
-                config.default_skills.push(selected);
-                changed = true;
+    let mut config = RuntimeConfig::load(config_dir)?;
+    if config.removed_skills.contains(&alias.to_string()) {
+        bail!("skill is removed; reinstall it before enabling");
+    }
+    if !installed.contains_key(alias) && !SYSTEM.contains(&alias) {
+        bail!("skill is not installed");
+    }
+
+    let before = config.enabled_skills.clone();
+    if enabled {
+        for selected in closure(config_dir, &[alias.to_string()])? {
+            if config.removed_skills.contains(&selected) {
+                bail!("required Skill {selected:?} is removed; reinstall it first");
+            }
+            if !config.enabled_skills.contains(&selected) {
+                config.enabled_skills.push(selected);
             }
         }
-        changed
     } else {
-        let dependents = dependent_names(config.default_skills.iter(), &installed, alias)?;
+        let dependents = dependent_names(config.enabled_skills.iter(), &installed, alias)?;
         if !dependents.is_empty() {
             bail!(
-                "cannot remove default Skill required by default Skill(s): {}",
+                "cannot disable a required dependency of enabled Skill(s): {}",
                 dependents.join(", ")
             );
         }
-        let before = config.default_skills.len();
-        config.default_skills.retain(|skill| skill != alias);
-        before != config.default_skills.len()
-    };
+        config.enabled_skills.retain(|skill| skill != alias);
+    }
+    let changed = config.enabled_skills != before;
     if changed {
         config.save(config_dir)?;
     }
-    Ok(json!({
-        "changed": changed,
-        "membership_effect": "default membership applies to newly registered projects only; existing project membership and current leases are unchanged"
-    }))
+    Ok(
+        json!({"changed":changed,"membership_effect":"new leases use the Runner-global enabled Skill set; existing leases are unchanged"}),
+    )
 }
 
-fn uninstall(config_dir: &Path, alias: &str) -> Result<Value> {
+fn remove_skill(config_dir: &Path, alias: &str) -> Result<Value> {
     name(alias)?;
-    if CORE.contains(&alias) {
-        bail!("release-owned core skills cannot be uninstalled");
+    let installed = snapshot_paths(config_dir)?;
+    let mut config = RuntimeConfig::load(config_dir)?;
+    if config.removed_skills.contains(&alias.to_string()) {
+        return Ok(json!({"changed":false}));
     }
-    let current = config_dir.join(SKILLS_DIR).join(alias);
-    let package = managed_alias_package(config_dir, alias)?
-        .context("existing unmanaged capability is preserved; only Developer-imported skills can be uninstalled")?;
-    if !package.join(ORIGIN).is_file() {
+    let dependents = dependent_names(config.enabled_skills.iter(), &installed, alias)?;
+    if !dependents.is_empty() {
         bail!(
-            "existing unmanaged capability is preserved; only Developer-imported skills can be uninstalled"
+            "cannot remove a required dependency of enabled Skill(s): {}",
+            dependents.join(", ")
         );
     }
-    let installed = snapshot_paths(config_dir)?;
 
-    let config = RuntimeConfig::load(config_dir)?;
-    let enabled = config
-        .default_skills
-        .iter()
-        .chain(
-            config
-                .projects
-                .values()
-                .flat_map(|project| project.skills.iter()),
-        )
-        .filter(|candidate| candidate.as_str() != alias)
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    for candidate in enabled {
-        let Some(root) = installed.get(&candidate) else {
-            continue;
-        };
-        if dependencies(root, &installed)?
-            .into_values()
-            .any(|dependency| dependency == alias)
-        {
-            bail!(
-                "cannot uninstall a required dependency of enabled Skill {candidate:?}; disable or uninstall the parent first"
-            );
+    config.enabled_skills.retain(|skill| skill != alias);
+    if !config.removed_skills.contains(&alias.to_string()) {
+        config.removed_skills.push(alias.to_string());
+    }
+
+    let current = config_dir.join(SKILLS_DIR).join(alias);
+    let stash = removed_stash(config_dir, alias);
+    let moved = current.exists();
+    if moved {
+        if let Some(parent) = stash.parent() {
+            fs::create_dir_all(parent)?;
         }
+        if stash.exists() {
+            if stash.is_dir() {
+                fs::remove_dir_all(&stash)?;
+            } else {
+                fs::remove_file(&stash)?;
+            }
+        }
+        fs::rename(&current, &stash)?;
     }
-
-    let mut updated = config.clone();
-    updated.default_skills.retain(|skill| skill != alias);
-    for project in updated.projects.values_mut() {
-        project.skills.retain(|skill| skill != alias);
-        project.disabled_skills.retain(|skill| skill != alias);
-    }
-
-    // Stage outside SKILLS_DIR so a post-commit cleanup failure can never
-    // reappear as an installed alias during inventory/snapshot enumeration.
-    let staged = config_dir.join(format!(".skill-uninstall-{}", uuid::Uuid::new_v4()));
-    fs::rename(&current, &staged)?;
-    if let Err(error) = updated.save(config_dir) {
-        if let Err(rollback) = fs::rename(&staged, &current) {
-            bail!(
-                "uninstall configuration commit failed ({error}); alias rollback also failed ({rollback})"
-            );
+    if let Err(error) = config.save(config_dir) {
+        if moved {
+            let _ = fs::rename(&stash, &current);
         }
         return Err(error);
     }
-    // Configuration + alias removal are now durably committed. Cleanup is
-    // best-effort and must not turn a committed uninstall into a false failure.
-    if let Ok(metadata) = fs::symlink_metadata(&staged) {
-        if metadata.is_dir() && !metadata.file_type().is_symlink() {
-            let _ = fs::remove_dir_all(&staged);
-        } else {
-            let _ = fs::remove_file(&staged);
-        }
-    }
-    Ok(json!({
-        "changed": true,
-        "membership_effect": "Skill uninstalled from Runner membership for future leases; immutable package history is retained and existing leases are unchanged"
-    }))
+    Ok(
+        json!({"changed":true,"membership_effect":"Skill removed from the Runner for future leases; immutable package history and existing leases are unchanged"}),
+    )
 }
 
-pub fn manage(config_dir: &Path, project: &str, args: &Map<String, Value>) -> Result<Value> {
+fn reinstall_skill(config_dir: &Path, alias: &str) -> Result<Value> {
+    name(alias)?;
+    let mut config = RuntimeConfig::load(config_dir)?;
+    let stash = removed_stash(config_dir, alias);
+    let current = config_dir.join(SKILLS_DIR).join(alias);
+    let was_removed = config.removed_skills.contains(&alias.to_string());
+
+    if stash.exists() {
+        if current.exists() {
+            bail!("cannot reinstall Skill because an active alias already exists");
+        }
+        fs::create_dir_all(current.parent().expect("skills alias has a parent"))?;
+        fs::rename(&stash, &current)?;
+    } else if !snapshot_paths(config_dir)?.contains_key(alias)
+        && !CORE.contains(&alias)
+        && !SYSTEM.contains(&alias)
+    {
+        bail!("removed Skill package is unavailable; install it again from its source");
+    }
+
+    config.removed_skills.retain(|skill| skill != alias);
+    if !config.enabled_skills.contains(&alias.to_string()) {
+        config.enabled_skills.push(alias.to_string());
+    }
+    config.save(config_dir)?;
+    Ok(
+        json!({"changed":was_removed,"membership_effect":"Skill restored and enabled globally for new leases"}),
+    )
+}
+
+pub fn manage(config_dir: &Path, args: &Map<String, Value>) -> Result<Value> {
     let action = required(args, "action")?;
     let allowed: &[&str] = match action {
         "list" => &["action"],
-        "import" | "install" | "update" => {
-            &["action", "name", "source_path", "source_url", "version"]
-        }
-        "enable" | "disable" | "uninstall" => &["action", "name"],
-        "set-default" => &["action", "name", "enabled"],
+        "install" | "update" => &["action", "name", "source_path", "source_url", "version"],
+        "enable" | "disable" | "remove" | "reinstall" => &["action", "name"],
         "baseline" => &["action", "names"],
         _ => bail!("invalid manage_skills action"),
     };
     if args.keys().any(|key| !allowed.contains(&key.as_str())) {
         bail!("unexpected manage_skills argument");
     }
+
     match action {
-        "list" => inventory(config_dir, project),
-        "import" => import(
-            config_dir,
-            required(args, "name")?,
-            Path::new(required(args, "source_path")?),
-            required(args, "source_url")?,
-            required(args, "version")?,
-        ),
-        "install" => install(
-            config_dir,
-            required(args, "name")?,
-            Path::new(required(args, "source_path")?),
-            required(args, "source_url")?,
-            required(args, "version")?,
-        ),
+        "list" => inventory(config_dir),
+        "install" => {
+            let alias = required(args, "name")?;
+            let result = install(
+                config_dir,
+                alias,
+                Path::new(required(args, "source_path")?),
+                required(args, "source_url")?,
+                required(args, "version")?,
+            )?;
+            let _ = set_enabled(config_dir, alias, true)?;
+            Ok(result)
+        }
         "update" => update(
             config_dir,
             required(args, "name")?,
@@ -828,15 +782,8 @@ pub fn manage(config_dir: &Path, project: &str, args: &Map<String, Value>) -> Re
             required(args, "source_url")?,
             required(args, "version")?,
         ),
-        "set-default" => {
-            let alias = required(args, "name")?;
-            let enabled = args
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .context("set-default requires boolean enabled")?;
-            set_default(config_dir, alias, enabled)
-        }
-        "uninstall" => uninstall(config_dir, required(args, "name")?),
+        "remove" => remove_skill(config_dir, required(args, "name")?),
+        "reinstall" => reinstall_skill(config_dir, required(args, "name")?),
         "baseline" => {
             let aliases = args
                 .get("names")
@@ -853,86 +800,18 @@ pub fn manage(config_dir: &Path, project: &str, args: &Map<String, Value>) -> Re
             if aliases.is_empty() {
                 bail!("baseline requires at least one approved Skill");
             }
-            for alias in &aliases {
-                name(alias)?;
-            }
-            let selected = closure(config_dir, &aliases)?;
-            let mut config = RuntimeConfig::load(config_dir)?;
-            for alias in selected {
-                if !config.default_skills.contains(&alias) {
-                    config.default_skills.push(alias.clone());
-                }
-                let required = closure(config_dir, std::slice::from_ref(&alias))?;
-                for project in config.projects.values_mut() {
-                    let blocked = required
-                        .iter()
-                        .any(|dependency| project.disabled_skills.contains(dependency));
-                    if blocked && project.skills.contains(&alias) {
-                        bail!(
-                            "enabled Skill {alias:?} conflicts with a required dependency opt-out; explicitly enable its closure or disable the parent first"
-                        );
-                    }
-                    if !blocked && !project.skills.contains(&alias) {
-                        project.skills.push(alias.clone());
-                    }
-                }
-            }
-            config.save(config_dir)?;
-            Ok(
-                json!({"changed":true,"membership_effect":"approved defaults and existing Projects reconciled additively; explicit opt-outs and current leases preserved"}),
-            )
-        }
-        "enable" | "disable" => {
-            let alias = required(args, "name")?;
-            name(alias)?;
-            if SYSTEM.contains(&alias) {
-                bail!(
-                    "system Skill is universally available and is not controlled by project membership"
-                );
-            }
-            let mut config = RuntimeConfig::load(config_dir)?;
-            let selected = if action == "enable" {
-                closure(config_dir, &[alias.to_string()])?
-            } else {
-                vec![alias.to_string()]
-            };
-            let project = config
-                .projects
-                .get_mut(project)
-                .context("project is unavailable")?;
-            let before_skills = project.skills.clone();
-            let before_disabled = project.disabled_skills.clone();
-            if args["action"] == "enable" {
-                if !snapshot_paths(config_dir)?.contains_key(alias) {
-                    bail!("skill is not installed");
-                }
-                for alias in selected {
-                    project.disabled_skills.retain(|s| s != &alias);
-                    if !project.skills.contains(&alias) {
-                        project.skills.push(alias);
-                    }
-                }
-            } else {
-                let mut remaining = project.skills.clone();
-                remaining.retain(|s| s != alias);
-                snapshot(config_dir, &remaining).context("cannot disable a required dependency of an enabled Skill; disable the parent first")?;
-                project.skills.retain(|s| s != alias);
-                if !project.disabled_skills.contains(&alias.to_string()) {
-                    project.disabled_skills.push(alias.to_string());
-                }
-            }
-            let changed =
-                project.skills != before_skills || project.disabled_skills != before_disabled;
-            if changed {
-                config.save(config_dir)?;
+            let mut changed = false;
+            for alias in closure(config_dir, &aliases)? {
+                let result = set_enabled(config_dir, &alias, true)?;
+                changed |= result["changed"].as_bool().unwrap_or(false);
             }
             Ok(
-                json!({"changed":changed,"membership_effect":"close/reopen repository when configured membership differs from the current lease; existing lease is unchanged"}),
+                json!({"changed":changed,"membership_effect":"approved Skills are enabled globally for new leases"}),
             )
         }
-        _ => bail!(
-            "manage_skills action must be list, import, install, update, enable, disable, set-default, uninstall or baseline"
-        ),
+        "enable" => set_enabled(config_dir, required(args, "name")?, true),
+        "disable" => set_enabled(config_dir, required(args, "name")?, false),
+        _ => unreachable!(),
     }
 }
 
@@ -940,491 +819,283 @@ pub fn manage(config_dir: &Path, project: &str, args: &Map<String, Value>) -> Re
 mod tests {
     use super::*;
 
+    fn source(root: &Path, alias: &str, body: &str) -> PathBuf {
+        let path = root.join(alias);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("SKILL.md"),
+            format!("---\nname: {alias}\ndescription: fixture\n---\n{body}"),
+        )
+        .unwrap();
+        path
+    }
+
+    fn initialize(config_dir: &Path) {
+        fs::create_dir_all(config_dir).unwrap();
+        RuntimeConfig::default().save(config_dir).unwrap();
+    }
+
     #[test]
-    fn preflight_keeps_repository_without_optional_skill_directory_available() {
-        let root = std::env::temp_dir().join(format!("no-skills-{}", uuid::Uuid::new_v4()));
-        let mut config = RuntimeConfig::default();
-        config.projects.insert(
-            "project".into(),
-            crate::core::runtime_config::ProjectConfig {
-                execution_target: None,
-                repository: root.to_string_lossy().into_owned(),
-                workspace_id: None,
-                visible: true,
-                instructions: String::new(),
-                skills: vec![],
-                disabled_skills: vec![],
-            },
+    fn inventory_reports_runner_global_state_without_project_membership() {
+        let root =
+            std::env::temp_dir().join(format!("skill-inventory-global-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        RuntimeConfig::default().save(&root).unwrap();
+
+        let inventory = inventory(&root).unwrap();
+        assert_eq!(
+            inventory["membership_effect"],
+            "Runner-global; changes apply to new leases only"
         );
-        config.save(&root).unwrap();
-        let inventory = inventory(&root, "project").unwrap();
-        let skills = inventory["skills"].as_array().unwrap();
-        assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0]["name"], "engineering-workflow");
-        assert_eq!(skills[0]["lifecycle_class"], "system");
-        assert_eq!(skills[0]["configured_for_project"], true);
-        assert_eq!(skills[0]["provenance"]["kind"], "release");
-        assert!(
-            !skills[0]["allowed_actions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|action| action.as_str() == Some("disable"))
-        );
-        assert!(snapshot(&root, &[]).unwrap().is_empty());
-        assert!(!crate::engineering::bootstrap_instructions("").is_empty());
-        assert!(crate::engineering::resource("engineering-workflow").is_some());
+        let encoded = serde_json::to_string(&inventory).unwrap();
+        assert!(!encoded.contains("configured_for_project"));
+        assert!(!encoded.contains("default_for_new_projects"));
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[tokio::test]
-    async fn approved_baseline_preserves_projects_optouts_and_resolves_official_siblings() {
-        let root = std::env::temp_dir().join(format!("baseline-{}", uuid::Uuid::new_v4()));
-        let config_dir = root.join("config");
-        for (alias, upstream, body) in [
-            ("official-parent", "parent", "Use ../child/SKILL.md"),
-            ("official-child", "child", "Original child"),
-        ] {
-            let source = root.join(alias);
-            fs::create_dir_all(&source).unwrap();
-            fs::write(
-                source.join("SKILL.md"),
-                format!("---\nname: {upstream}\ndescription: official test\n---\n{body}"),
-            )
-            .unwrap();
-            import(
-                &config_dir,
-                alias,
-                &source,
-                "https://example.test/official",
-                "same-release",
-            )
-            .unwrap();
-        }
-        let mut config = RuntimeConfig::default();
-        for name in ["first", "owner-critical", "optout"] {
-            config.projects.insert(
-                name.into(),
-                crate::core::runtime_config::ProjectConfig {
-                    execution_target: None,
-                    repository: format!("/owner/{name}"),
-                    workspace_id: None,
-                    visible: true,
-                    instructions: "owner instructions".into(),
-                    skills: vec!["unknown-owner-skill".into()],
-                    disabled_skills: if name == "optout" {
-                        vec!["official-parent".into()]
-                    } else {
-                        vec![]
-                    },
-                },
-            );
-        }
-        config
-            .projects
-            .get_mut("owner-critical")
-            .unwrap()
-            .disabled_skills
-            .push("official-child".into());
-        config.save(&config_dir).unwrap();
-        let call = |args: Value| manage(&config_dir, "first", args.as_object().unwrap());
-        call(json!({"action":"baseline","names":["official-parent"]})).unwrap();
-        let after = RuntimeConfig::load(&config_dir).unwrap();
-        assert_eq!(after.projects.len(), 3);
-        assert_eq!(after.default_skills, ["official-parent", "official-child"]);
-        for (name, project) in &after.projects {
-            assert_eq!(project.repository, format!("/owner/{name}"));
-            assert_eq!(project.instructions, "owner instructions");
-            assert!(project.skills.contains(&"unknown-owner-skill".into()));
-        }
-        assert!(
-            !after.projects["optout"]
-                .skills
-                .contains(&"official-parent".into())
-        );
-        assert!(
-            !after.projects["owner-critical"]
-                .skills
-                .contains(&"official-parent".into())
-        );
-        assert!(
-            !after.projects["owner-critical"]
-                .skills
-                .contains(&"official-child".into())
-        );
-        let lease = snapshot(&config_dir, &after.default_skills).unwrap();
-        assert_eq!(
-            dependencies(&lease["official-parent"], &lease).unwrap()["child"],
-            "official-child"
-        );
-        assert!(snapshot(&config_dir, &["official-parent".into()]).is_err());
-        let repository = root.join("new-project");
-        fs::create_dir_all(&repository).unwrap();
-        assert!(
-            std::process::Command::new("git")
-                .args(["init", "--quiet"])
-                .arg(&repository)
-                .output()
-                .unwrap()
-                .status
-                .success(),
-            "repository registration fixture must satisfy the existing Git-root contract"
-        );
-        let create: crate::contract::ManageProjectsInput = serde_json::from_value(
-            json!({"action":"create","project":"newly-registered","working_dirs":[repository]}),
-        )
-        .unwrap();
-        let crate::contract::ManageProjectsInput::Create(create) = create else {
-            panic!("expected create input");
-        };
-        let canonical_repository = fs::canonicalize(&repository).unwrap();
-        crate::core::projects::register_ready_repository(
+    #[test]
+    fn install_disable_remove_and_reinstall_are_runner_global() {
+        let root =
+            std::env::temp_dir().join(format!("skill-global-lifecycle-{}", uuid::Uuid::new_v4()));
+        let config_dir = root.join("instance");
+        let source = source(&root, "example", "hello");
+        initialize(&config_dir);
+
+        let install_args = json!({
+            "action":"install",
+            "name":"example",
+            "source_path":source,
+            "source_url":"https://example.test/example",
+            "version":"v1"
+        });
+        manage(&config_dir, install_args.as_object().unwrap()).unwrap();
+
+        let after_install = RuntimeConfig::load(&config_dir).unwrap();
+        assert_eq!(after_install.enabled_skills, ["example"]);
+        assert!(after_install.removed_skills.is_empty());
+        let lease = snapshot(&config_dir, &after_install.enabled_skills).unwrap();
+        assert!(lease.contains_key("example"));
+
+        manage(
             &config_dir,
-            create,
-            &canonical_repository,
-            &crate::lease::LeaseMap::default(),
-        )
-        .unwrap();
-        let registered = RuntimeConfig::load(&config_dir).unwrap();
-        assert_eq!(
-            registered.projects["newly-registered"].skills,
-            vec!["official-parent".to_string(), "official-child".to_string()]
-        );
-        assert_eq!(registered.projects.len(), 4);
-        let runtime =
-            crate::core::component_fixture_runtime(&config_dir, &repository, "newly-registered")
-                .await
-                .unwrap();
-        let loaded = crate::core::execute(
-            &runtime,
-            "load_skill",
-            json!({"name":"official-parent/../child/SKILL.md"})
+            json!({"action":"disable","name":"example"})
                 .as_object()
                 .unwrap(),
-            &tokio_util::sync::CancellationToken::new(),
         )
-        .await
         .unwrap();
+        let disabled = RuntimeConfig::load(&config_dir).unwrap();
+        assert!(disabled.enabled_skills.is_empty());
         assert!(
-            serde_json::to_string(&loaded)
+            snapshot(&config_dir, &disabled.enabled_skills)
                 .unwrap()
-                .contains("Original child")
+                .is_empty()
         );
-        runtime.close().await;
-        // Disabling a dependency must not silently break an enabled workflow.
-        let mut valid = RuntimeConfig::load(&config_dir).unwrap();
-        valid.projects.get_mut("first").unwrap().skills = after.default_skills.clone();
-        valid.save(&config_dir).unwrap();
-        assert!(call(json!({"action":"disable","name":"official-child"})).is_err());
-        call(json!({"action":"disable","name":"official-parent"})).unwrap();
-        call(json!({"action":"baseline","names":["official-parent"]})).unwrap();
-        assert!(
-            !RuntimeConfig::load(&config_dir).unwrap().projects["first"]
-                .skills
-                .contains(&"official-parent".into())
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-    #[test]
-    fn set_default_changes_future_defaults_without_rewriting_existing_projects() {
-        let root = std::env::temp_dir().join(format!("skill-default-{}", uuid::Uuid::new_v4()));
-        let config_dir = root.join("instance");
-        let source = root.join("source");
-        fs::create_dir_all(&source).unwrap();
-        fs::write(
-            source.join("SKILL.md"),
-            "---\nname: future-default\ndescription: fixture\n---\n",
-        )
-        .unwrap();
-        install(
+
+        manage(
             &config_dir,
-            "future-default",
-            &source,
-            "https://example.test/future-default",
-            "commit-one",
+            json!({"action":"remove","name":"example"})
+                .as_object()
+                .unwrap(),
         )
         .unwrap();
-        let mut config = RuntimeConfig::default();
-        config.projects.insert(
-            "existing".into(),
-            crate::core::runtime_config::ProjectConfig {
-                execution_target: None,
-                repository: "/owner/existing".into(),
-                workspace_id: None,
-                visible: true,
-                instructions: String::new(),
-                skills: vec![],
-                disabled_skills: vec![],
-            },
-        );
-        config.save(&config_dir).unwrap();
+        let removed = RuntimeConfig::load(&config_dir).unwrap();
+        assert!(removed.removed_skills.contains(&"example".into()));
+        assert!(!config_dir.join(SKILLS_DIR).join("example").exists());
+        assert!(lease.contains_key("example"));
 
-        assert_eq!(
-            set_default(&config_dir, "future-default", true).unwrap()["changed"],
-            true
-        );
-        let after = RuntimeConfig::load(&config_dir).unwrap();
-        assert!(after.default_skills.contains(&"future-default".into()));
-        assert!(
-            !after.projects["existing"]
-                .skills
-                .contains(&"future-default".into())
-        );
+        manage(
+            &config_dir,
+            json!({"action":"reinstall","name":"example"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let restored = RuntimeConfig::load(&config_dir).unwrap();
+        assert_eq!(restored.enabled_skills, ["example"]);
+        assert!(restored.removed_skills.is_empty());
+        assert!(config_dir.join(SKILLS_DIR).join("example").exists());
 
-        assert_eq!(
-            set_default(&config_dir, "future-default", false).unwrap()["changed"],
-            true
-        );
-        let after = RuntimeConfig::load(&config_dir).unwrap();
-        assert!(!after.default_skills.contains(&"future-default".into()));
-        assert!(after.projects["existing"].skills.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn intact_import_update_and_membership_preserve_lease_resources() {
-        let root = std::env::temp_dir().join(format!("developer-skills-{}", uuid::Uuid::new_v4()));
-        let source = root.join("upstream");
+    fn dependency_safety_blocks_disabling_or_removing_required_global_skill() {
+        let root = std::env::temp_dir().join(format!("skill-global-deps-{}", uuid::Uuid::new_v4()));
         let config_dir = root.join("instance");
-        fs::create_dir_all(source.join("references")).unwrap();
-        fs::write(
-            source.join("SKILL.md"),
-            "---\nname: example\ndescription: verified fixture\n---\nSee references/details.md",
-        )
-        .unwrap();
-        fs::write(
-            source.join("references/details.md"),
-            "original nested reference",
-        )
-        .unwrap();
-        let mut config = RuntimeConfig::default();
-        config.projects.insert(
-            "project".into(),
-            crate::core::runtime_config::ProjectConfig {
-                execution_target: None,
-                disabled_skills: Vec::new(),
-                repository: root.to_string_lossy().into_owned(),
-                workspace_id: None,
-                visible: true,
-                instructions: String::new(),
-                skills: vec![],
-            },
-        );
-        config.save(&config_dir).unwrap();
-        install(
-            &config_dir,
-            "example",
-            &source,
-            "https://example.test/official",
-            "commit-one",
-        )
-        .unwrap();
-        assert!(
-            install(
-                &config_dir,
-                "example",
-                &source,
-                "https://example.test/official",
-                "duplicate-install",
-            )
-            .is_err()
-        );
-        let call = |args: Value| manage(&config_dir, "project", args.as_object().unwrap());
-        call(json!({"action":"enable","name":"example"})).unwrap();
-        let before = RuntimeConfig::load(&config_dir).unwrap();
-        let lease = snapshot(&config_dir, &before.projects["project"].skills).unwrap();
-        assert_eq!(
-            read(&lease["example"], "references/details.md").unwrap(),
-            "original nested reference"
-        );
-        fs::write(source.join("references/details.md"), "updated reference").unwrap();
-        assert!(
-            update(
-                &config_dir,
-                "example",
-                &source,
-                "https://other.example.test/official",
-                "wrong-source",
-            )
-            .is_err()
-        );
-        update(
-            &config_dir,
-            "example",
-            &source,
-            "https://example.test/official",
-            "commit-two",
-        )
-        .unwrap();
-        call(json!({"action":"disable","name":"example"})).unwrap();
-        assert_eq!(
-            read(&lease["example"], "references/details.md").unwrap(),
-            "original nested reference"
-        );
-        assert!(
-            snapshot(
-                &config_dir,
-                &RuntimeConfig::load(&config_dir).unwrap().projects["project"].skills
-            )
-            .unwrap()
-            .is_empty()
-        );
-        call(json!({"action":"enable","name":"example"})).unwrap();
-        let reopened = snapshot(
-            &config_dir,
-            &RuntimeConfig::load(&config_dir).unwrap().projects["project"].skills,
-        )
-        .unwrap();
-        assert_eq!(
-            read(&reopened["example"], "references/details.md").unwrap(),
-            "updated reference"
-        );
-        assert!(read(&lease["example"], "../escape").is_err());
-        assert!(
-            import(
-                &config_dir,
-                "engineering-workflow",
-                &source,
-                "https://example.test/official",
-                "bad"
-            )
-            .is_err()
-        );
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&source, source.join("loop")).unwrap();
-            assert!(
-                import(
-                    &config_dir,
-                    "cycle",
-                    &source,
-                    "https://example.test/official",
-                    "bad"
-                )
-                .is_err()
-            );
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
+        let child = source(&root, "child", "child");
+        initialize(&config_dir);
+        let parent = source(&root, "parent", "Use ../child/SKILL.md");
 
-    #[test]
-    fn uninstall_protects_dependencies_and_reconciles_only_imported_aliases() {
-        let root = std::env::temp_dir().join(format!("skill-uninstall-{}", uuid::Uuid::new_v4()));
-        let config_dir = root.join("instance");
-        let solo_source = root.join("solo");
-        let child_source = root.join("child");
-        let parent_source = root.join("parent");
-        let unmanaged = config_dir.join(SKILLS_DIR).join("manual");
-        for source in [&solo_source, &child_source, &parent_source] {
-            fs::create_dir_all(source).unwrap();
-        }
-        fs::write(
-            solo_source.join("SKILL.md"),
-            "---\nname: solo\ndescription: removable\n---\nsolo",
-        )
-        .unwrap();
-        fs::write(
-            child_source.join("SKILL.md"),
-            "---\nname: child\ndescription: dependency\n---\nchild",
-        )
-        .unwrap();
-        fs::write(
-            parent_source.join("SKILL.md"),
-            "---\nname: parent\ndescription: parent\n---\nUse ../child/SKILL.md",
-        )
-        .unwrap();
-        let solo_origin = import(
-            &config_dir,
-            "solo",
-            &solo_source,
-            "https://example.test/solo",
-            "v1",
-        )
-        .unwrap();
-        for (alias, source) in [("child", &child_source), ("parent", &parent_source)] {
-            import(
+        for (alias, path) in [("child", child), ("parent", parent)] {
+            manage(
                 &config_dir,
-                alias,
-                source,
-                "https://example.test/dependency-set",
-                "v1",
+                json!({
+                    "action":"install",
+                    "name":alias,
+                    "source_path":path,
+                    "source_url":"https://example.test/dependency-set",
+                    "version":"v1"
+                })
+                .as_object()
+                .unwrap(),
             )
             .unwrap();
         }
-        fs::create_dir_all(&unmanaged).unwrap();
+
+        assert!(
+            manage(
+                &config_dir,
+                json!({"action":"disable","name":"child"})
+                    .as_object()
+                    .unwrap()
+            )
+            .is_err()
+        );
+        assert!(
+            manage(
+                &config_dir,
+                json!({"action":"remove","name":"child"})
+                    .as_object()
+                    .unwrap()
+            )
+            .is_err()
+        );
+
+        manage(
+            &config_dir,
+            json!({"action":"disable","name":"parent"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        manage(
+            &config_dir,
+            json!({"action":"disable","name":"child"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            RuntimeConfig::load(&config_dir)
+                .unwrap()
+                .enabled_skills
+                .is_empty()
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_preserves_existing_lease_snapshot_and_new_lease_gets_new_package() {
+        let root =
+            std::env::temp_dir().join(format!("skill-global-update-{}", uuid::Uuid::new_v4()));
+        let config_dir = root.join("instance");
+        let source = source(&root, "example", "old body");
+        initialize(&config_dir);
+
+        manage(
+            &config_dir,
+            json!({
+                "action":"install",
+                "name":"example",
+                "source_path":source,
+                "source_url":"https://example.test/example",
+                "version":"v1"
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+        let enabled = RuntimeConfig::load(&config_dir).unwrap().enabled_skills;
+        let old_lease = snapshot(&config_dir, &enabled).unwrap();
+        assert!(
+            read(&old_lease["example"], "SKILL.md")
+                .unwrap()
+                .contains("old body")
+        );
+
         fs::write(
-            unmanaged.join("SKILL.md"),
-            "---\nname: manual\ndescription: unmanaged\n---\nmanual",
+            root.join("example").join("SKILL.md"),
+            "---\nname: example\ndescription: fixture\n---\nnew body",
+        )
+        .unwrap();
+        manage(
+            &config_dir,
+            json!({
+                "action":"update",
+                "name":"example",
+                "source_path":root.join("example"),
+                "source_url":"https://example.test/example",
+                "version":"v2"
+            })
+            .as_object()
+            .unwrap(),
         )
         .unwrap();
 
-        let mut config = RuntimeConfig {
-            default_skills: vec!["solo".into()],
-            ..RuntimeConfig::default()
-        };
-        config.projects.insert(
-            "project".into(),
-            crate::core::runtime_config::ProjectConfig {
-                execution_target: None,
-                repository: "/repo".into(),
-                workspace_id: None,
-                visible: true,
-                instructions: String::new(),
-                skills: vec!["solo".into(), "parent".into(), "child".into()],
-                disabled_skills: vec![],
-            },
-        );
-        config.projects.insert(
-            "disabled".into(),
-            crate::core::runtime_config::ProjectConfig {
-                execution_target: None,
-                repository: "/disabled".into(),
-                workspace_id: None,
-                visible: true,
-                instructions: String::new(),
-                skills: vec![],
-                disabled_skills: vec!["solo".into()],
-            },
-        );
-        config.save(&config_dir).unwrap();
-
-        let call = |args: Value| manage(&config_dir, "project", args.as_object().unwrap());
-        assert!(call(json!({"action":"uninstall","name":"engineering-workflow"})).is_err());
-        assert!(call(json!({"action":"uninstall","name":"manual"})).is_err());
-        assert!(call(json!({"action":"uninstall","name":"child"})).is_err());
-
-        let old_lease = snapshot(&config_dir, &["solo".into()]).unwrap();
-        let old_package = old_lease["solo"].clone();
-        let result = call(json!({"action":"uninstall","name":"solo"})).unwrap();
-        assert_eq!(result["changed"], true);
-        assert!(!config_dir.join(SKILLS_DIR).join("solo").exists());
-        assert!(old_package.exists());
-        assert_eq!(
-            old_package,
-            fs::canonicalize(
-                config_dir
-                    .join("skill-packages")
-                    .join("solo")
-                    .join(solo_origin["sha256"].as_str().unwrap())
-            )
-            .unwrap()
-        );
         assert!(
-            read(&old_lease["solo"], "SKILL.md")
+            read(&old_lease["example"], "SKILL.md")
                 .unwrap()
-                .contains("removable")
+                .contains("old body")
+        );
+        let current = RuntimeConfig::load(&config_dir).unwrap();
+        let new_lease = snapshot(&config_dir, &current.enabled_skills).unwrap();
+        assert!(
+            read(&new_lease["example"], "SKILL.md")
+                .unwrap()
+                .contains("new body")
+        );
+        assert!(read(&new_lease["example"], "../escape").is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shipped_system_skill_can_be_removed_and_reinstalled_from_global_skill_state() {
+        let root =
+            std::env::temp_dir().join(format!("skill-system-remove-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut config = RuntimeConfig::default();
+        config.enabled_skills.push("engineering-workflow".into());
+        config.save(&root).unwrap();
+
+        manage(
+            &root,
+            json!({"action":"remove","name":"engineering-workflow"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let removed = RuntimeConfig::load(&root).unwrap();
+        assert!(
+            !removed
+                .enabled_skills
+                .contains(&"engineering-workflow".into())
+        );
+        assert!(
+            removed
+                .removed_skills
+                .contains(&"engineering-workflow".into())
         );
 
-        let after = RuntimeConfig::load(&config_dir).unwrap();
-        assert!(!after.default_skills.contains(&"solo".into()));
-        assert!(!after.projects["project"].skills.contains(&"solo".into()));
+        manage(
+            &root,
+            json!({"action":"reinstall","name":"engineering-workflow"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let restored = RuntimeConfig::load(&root).unwrap();
         assert!(
-            !after.projects["disabled"]
-                .disabled_skills
-                .contains(&"solo".into())
+            restored
+                .enabled_skills
+                .contains(&"engineering-workflow".into())
         );
-        assert!(after.projects["project"].skills.contains(&"parent".into()));
-        assert!(after.projects["project"].skills.contains(&"child".into()));
+        assert!(
+            !restored
+                .removed_skills
+                .contains(&"engineering-workflow".into())
+        );
 
         fs::remove_dir_all(root).unwrap();
     }

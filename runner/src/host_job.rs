@@ -4,6 +4,7 @@
 //! represented by owner-only host files plus an independent helper process. A
 //! later Runner process can rediscover the same PID/nonce record without replaying the command.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -679,6 +680,11 @@ pub fn start(
         .arg("--colab-offload-enabled")
         .arg(colab_offload_enabled.to_string())
         .env(NONCE_ENV, &nonce)
+        .envs({
+            let mut environment = BTreeMap::new();
+            crate::components::augment_tool_environment(config_dir, &mut environment)?;
+            environment
+        })
         .stdin(Stdio::piped())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_stderr));
@@ -753,8 +759,6 @@ fn ensure_test_workspace_registration(config_dir: &Path, repository: &Path) -> R
             workspace_id: None,
             visible: true,
             instructions: String::new(),
-            skills: Vec::new(),
-            disabled_skills: Vec::new(),
             execution_target: None,
         },
     );

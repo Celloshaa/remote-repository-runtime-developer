@@ -49,18 +49,9 @@ fn skill_available(config_dir: &Path, name: &str) -> bool {
 
 fn configured_skill_issues(config_dir: &Path, config: &RuntimeConfig) -> Vec<String> {
     let mut issues = Vec::new();
-    for skill in &config.default_skills {
+    for skill in &config.enabled_skills {
         if !skill_available(config_dir, skill) {
-            issues.push(format!("default skill {skill:?} is unavailable"));
-        }
-    }
-    for (project_name, project) in &config.projects {
-        for skill in &project.skills {
-            if !skill_available(config_dir, skill) {
-                issues.push(format!(
-                    "project {project_name:?} references unavailable skill {skill:?}"
-                ));
-            }
+            issues.push(format!("enabled global skill {skill:?} is unavailable"));
         }
     }
     issues
@@ -123,7 +114,7 @@ fn report(
     match bytes.as_deref() {
         None => {}
         Some(bytes) => {
-            let mut value: Value = match serde_json::from_slice(json_bytes(bytes)) {
+            let value: Value = match serde_json::from_slice(json_bytes(bytes)) {
                 Ok(value) => value,
                 Err(error) => {
                     json_valid = false;
@@ -133,10 +124,6 @@ fn report(
                 }
             };
             if json_valid {
-                if let Err(error) = super::runtime_config::migrate_provider_membership(&mut value) {
-                    issues.push(error.to_string());
-                    config_valid = false;
-                }
                 match serde_json::from_value::<RuntimeConfig>(value) {
                     Ok(config) => {
                         if let Err(error) = config.validate() {
@@ -205,27 +192,10 @@ fn clean_string_array(value: &mut Value, keep: impl Fn(&str) -> bool, changed: &
     *changed |= items.len() != before;
 }
 
-fn clean_project(
-    config_dir: &Path,
-    project_name: &str,
-    value: &Value,
-    changed: &mut bool,
-) -> Result<Value> {
+fn clean_project(project_name: &str, value: &Value, changed: &mut bool) -> Result<Value> {
     let mut project: ProjectConfig = serde_json::from_value(value.clone()).with_context(|| {
         format!("project {project_name:?} cannot be auto-repaired; use reset_runtime")
     })?;
-
-    let before_skills = project.skills.len();
-    project
-        .skills
-        .retain(|name| validate_name("skill", name).is_ok() && skill_available(config_dir, name));
-    *changed |= project.skills.len() != before_skills;
-
-    let before_disabled = project.disabled_skills.len();
-    project
-        .disabled_skills
-        .retain(|name| validate_name("skill", name).is_ok() && !project.skills.contains(name));
-    *changed |= project.disabled_skills.len() != before_disabled;
 
     if project
         .execution_target
@@ -246,13 +216,18 @@ pub fn repair(config_dir: &Path) -> Result<Value> {
     let bom = has_bom(&bytes);
     let mut root: Value = serde_json::from_slice(json_bytes(&bytes))
         .context("runtime.json JSON is invalid; use reset_runtime for emergency recovery")?;
-    let migrated = super::runtime_config::migrate_provider_membership(&mut root)?;
     let object = root
         .as_object_mut()
         .context("runtime.json root must be an object; use reset_runtime")?;
-    let mut changed = bom || migrated;
+    let mut changed = bom;
 
-    const ALLOWED: &[&str] = &["servers", "default_skills", "projects"];
+    const ALLOWED: &[&str] = &[
+        "servers",
+        "enabled_skills",
+        "removed_skills",
+        "projects",
+        "ephemeral_workspaces",
+    ];
     let before_keys = object.len();
     object.retain(|key, _| ALLOWED.contains(&key.as_str()));
     changed |= object.len() != before_keys;
@@ -265,7 +240,15 @@ pub fn repair(config_dir: &Path) -> Result<Value> {
         object.insert("projects".into(), json!({}));
         changed = true;
     }
-    object.entry("default_skills").or_insert_with(|| json!([]));
+    if !object
+        .get("ephemeral_workspaces")
+        .is_some_and(Value::is_object)
+    {
+        object.insert("ephemeral_workspaces".into(), json!({}));
+        changed = true;
+    }
+    object.entry("enabled_skills").or_insert_with(|| json!([]));
+    object.entry("removed_skills").or_insert_with(|| json!([]));
 
     let servers = object
         .get_mut("servers")
@@ -288,8 +271,25 @@ pub fn repair(config_dir: &Path) -> Result<Value> {
         }
     }
     clean_string_array(
-        object.get_mut("default_skills").expect("inserted above"),
+        object
+            .get_mut("enabled_skills")
+            .expect("enabled_skills inserted above"),
         |name| validate_name("skill", name).is_ok() && skill_available(config_dir, name),
+        &mut changed,
+    );
+    let enabled = object
+        .get("enabled_skills")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>();
+    clean_string_array(
+        object
+            .get_mut("removed_skills")
+            .expect("removed_skills inserted above"),
+        |name| validate_name("skill", name).is_ok() && !enabled.contains(name),
         &mut changed,
     );
 
@@ -302,7 +302,7 @@ pub fn repair(config_dir: &Path) -> Result<Value> {
         if validate_name("project", &name).is_err() {
             bail!("project name {name:?} cannot be auto-repaired; use reset_runtime");
         }
-        let cleaned = clean_project(config_dir, &name, &value, &mut changed)?;
+        let cleaned = clean_project(&name, &value, &mut changed)?;
         projects.insert(name, cleaned);
     }
 
@@ -344,8 +344,6 @@ pub fn reset_minimal(config_dir: &Path) -> Result<Value> {
             }
             match serde_json::from_value::<ProjectConfig>(value) {
                 Ok(mut project) if !project.repository.trim().is_empty() => {
-                    project.skills.clear();
-                    project.disabled_skills.clear();
                     if project
                         .execution_target
                         .as_ref()
@@ -364,7 +362,8 @@ pub fn reset_minimal(config_dir: &Path) -> Result<Value> {
 
     let config = RuntimeConfig {
         servers: BTreeMap::new(),
-        default_skills: Vec::new(),
+        enabled_skills: Vec::new(),
+        removed_skills: Vec::new(),
         projects,
         ephemeral_workspaces: BTreeMap::new(),
     };
@@ -382,22 +381,20 @@ mod tests {
     }
 
     #[test]
-    fn repair_removes_dangling_server_and_missing_skill_with_backup() {
+    fn repair_removes_missing_global_skill_and_preserves_project_registration_with_backup() {
         let root = root();
         fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join(FILE_NAME),
             br#"{
               "servers": {},
-              "default_servers": ["missing"],
-              "default_skills": ["missing-skill"],
+              "enabled_skills": ["missing-skill"],
+              "removed_skills": [],
               "projects": {
                 "p": {
                   "repository": "C:\\repo",
                   "visible": true,
-                  "instructions": "",
-                  "servers": ["missing"],
-                  "skills": ["missing-skill"]
+                  "instructions": ""
                 }
               }
             }"#,
@@ -408,20 +405,15 @@ mod tests {
         assert_eq!(result["changed"], true);
         assert!(result["backup"].as_str().is_some());
         let config = RuntimeConfig::load(&root).unwrap();
-        assert!(
-            serde_json::to_value(&config)
-                .unwrap()
-                .get("default_servers")
-                .is_none()
-        );
-        assert!(config.default_skills.is_empty());
+        assert!(config.enabled_skills.is_empty());
+        assert!(config.removed_skills.is_empty());
+        assert_eq!(config.projects["p"].repository, "C:\\repo");
         assert!(
             serde_json::to_value(&config.projects["p"])
                 .unwrap()
-                .get("servers")
+                .get("skills")
                 .is_none()
         );
-        assert!(config.projects["p"].skills.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -432,16 +424,18 @@ mod tests {
         fs::write(
             root.join(FILE_NAME),
             br#"{
-              "servers": {"bad": {"command": ""}},
-              "default_servers": ["bad"],
-              "default_skills": [],
+              "servers": {"bad": {
+                "lifecycle":"owner",
+                "execution_binding":"repository",
+                "command":""
+              }},
+              "enabled_skills": [],
+              "removed_skills": [],
               "projects": {
                 "p": {
                   "repository": "C:\\repo",
                   "visible": true,
-                  "instructions": "keep",
-                  "servers": ["bad"],
-                  "skills": []
+                  "instructions": "keep"
                 }
               }
             }"#,

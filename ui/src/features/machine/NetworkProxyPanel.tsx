@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onMount } from 'solid-js';
+import { For, Show, createEffect, createSignal, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import type { NetworkMode, NetworkTestLayer, NetworkTestState, ProxyScheme, TunnelProtocol } from '../../api/network';
@@ -39,11 +39,9 @@ const TEST_LAYERS = [
 export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
   const settings = () => state.networkSettings;
-  const [editing, setEditing] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [mode, setMode] = createSignal<NetworkMode>('system');
   const [tunnelProtocol, setTunnelProtocol] = createSignal<TunnelProtocol>('auto');
-  const [replaceManual, setReplaceManual] = createSignal(false);
   const [scheme, setScheme] = createSignal<ProxyScheme>('http');
   const [host, setHost] = createSignal('');
   const [port, setPort] = createSignal('8080');
@@ -57,22 +55,24 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
     if (!settings() && state.networkConnection !== 'loading') void props.store.loadNetworkSettings();
   });
 
-  const beginEdit = (): void => {
+  const hydrateEditor = (): void => {
     const current = settings();
     if (!current) return;
     setMode(current.mode);
     setTunnelProtocol(current.tunnel_protocol);
-    setReplaceManual(!current.manual);
     setScheme(current.manual?.scheme ?? 'http');
     setHost(current.manual?.host ?? '');
     setPort(String(current.manual?.port ?? 8080));
-    setUsername('');
+    setUsername(current.manual?.username ?? '');
     setPassword('');
     setBypass(current.manual?.bypass.join(', ') ?? '');
     setSaveError(null);
-    setSaveNotice(null);
-    setEditing(true);
   };
+
+  createEffect(() => {
+    void settings();
+    if (!saving()) hydrateEditor();
+  });
 
   const saveDesktopSettings = async (): Promise<void> => {
     const current = settings();
@@ -84,12 +84,6 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
         mode: mode(),
         tunnel_protocol: tunnelProtocol(),
         preserve_manual: Boolean(current.manual),
-      };
-    } else if (current.manual && !replaceManual()) {
-      mutation = {
-        mode: 'manual',
-        tunnel_protocol: tunnelProtocol() === 'quic' ? 'auto' : tunnelProtocol(),
-        preserve_manual: true,
       };
     } else {
       const parsedPort = Number.parseInt(port(), 10);
@@ -148,7 +142,6 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
         await props.store.runNetworkTest();
         await props.store.loadConnectionHealth(true);
       }
-      setEditing(false);
       setPassword('');
       setSaveNotice(remoteConfigured
         ? tunnelReconnected
@@ -185,162 +178,128 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
       >
         {(current) => (
           <div class="rr-stack">
-            <div class="rr-item">
-              <div class="rr-item__main">
-                <div class="rr-item__actions">
-                  <strong>Connection mode</strong>
-                  <Badge tone="neutral">{MODE_LABELS[current().mode]}</Badge>
-                </div>
-                <span class="rr-item__detail">
-                  {current().mode === 'system' && 'Developer follows the proxy settings available to this Windows user.'}
-                  {current().mode === 'direct' && 'Developer application HTTP bypasses configured proxies.'}
-                  {current().mode === 'manual' && 'Developer application HTTP uses the saved manual proxy.'}
-                </span>
-                <span class="rr-item__detail">Cloudflare Tunnel protocol: {current().mode === 'manual' && current().tunnel_protocol === 'auto' ? 'Auto → HTTP/2' : current().tunnel_protocol === 'http2' ? 'HTTP/2' : current().tunnel_protocol === 'quic' ? 'QUIC' : 'Auto'}</span>
-              </div>
-              <Show when={desktopAvailable() && !editing()}>
-                <div class="rr-item__actions">
-                  <Button onClick={beginEdit}>Change</Button>
-                </div>
-              </Show>
-            </div>
-
-            <Show when={current().manual}>
-              {(manual) => (
-                <div class="rr-item">
-                  <div class="rr-item__main">
-                    <strong>Saved manual proxy</strong>
-                    <span class="rr-item__detail rr-machine">
-                      {manual().scheme}://{manual().host}:{manual().port}
-                    </span>
-                    <span class="rr-item__detail">
-                      Authentication: {manual().authentication_configured ? 'saved securely' : 'not configured'}
-                    </span>
-                    <Show when={manual().bypass.length > 0}>
+            <Show
+              when={desktopAvailable()}
+              fallback={
+                <>
+                  <div class="rr-item">
+                    <div class="rr-item__main">
+                      <div class="rr-item__actions">
+                        <strong>Connection mode</strong>
+                        <Badge tone="neutral">{MODE_LABELS[current().mode]}</Badge>
+                      </div>
                       <span class="rr-item__detail">
-                        Bypass: <bdi dir="ltr" class="rr-machine-inline">{manual().bypass.join(', ')}</bdi>
+                        Cloudflare Tunnel protocol: {current().mode === 'manual' && current().tunnel_protocol === 'auto'
+                          ? 'Auto → HTTP/2'
+                          : current().tunnel_protocol === 'http2'
+                            ? 'HTTP/2'
+                            : current().tunnel_protocol === 'quic'
+                              ? 'QUIC'
+                              : 'Auto'}
                       </span>
-                    </Show>
+                    </div>
                   </div>
+                  <Show when={current().mode === 'manual' && current().manual}>
+                    {manual => (
+                      <div class="rr-item">
+                        <div class="rr-item__main">
+                          <strong>Manual proxy</strong>
+                          <span class="rr-item__detail rr-machine">{manual().scheme}://{manual().host}:{manual().port}</span>
+                          <Show when={manual().username}>
+                            {value => <span class="rr-item__detail">Username: <bdi dir="ltr">{value()}</bdi></span>}
+                          </Show>
+                          <Show when={manual().bypass.length > 0}>
+                            <span class="rr-item__detail">Bypass: <bdi dir="ltr">{manual().bypass.join(', ')}</bdi></span>
+                          </Show>
+                        </div>
+                      </div>
+                    )}
+                  </Show>
+                  <p class="rr-local-only">Network changes are available in Developer Desktop on this PC.</p>
+                </>
+              }
+            >
+              <section class="rr-desktop-network-editor" aria-label="Application network settings">
+                <div class="rr-desktop-network-primary">
+                  <label class="rr-field">
+                    <span class="rr-field__label">Connection mode</span>
+                    <select
+                      class="rr-select"
+                      value={mode()}
+                      disabled={saving()}
+                      onChange={event => {
+                        const next = event.currentTarget.value as NetworkMode;
+                        setMode(next);
+                        if (next === 'manual' && tunnelProtocol() === 'quic') setTunnelProtocol('auto');
+                      }}
+                    >
+                      <option value="system">System proxy</option>
+                      <option value="direct">Direct connection</option>
+                      <option value="manual">Manual proxy</option>
+                    </select>
+                  </label>
+
+                  <label class="rr-field">
+                    <span class="rr-field__label">Cloudflare Tunnel protocol</span>
+                    <select
+                      class="rr-select"
+                      value={tunnelProtocol()}
+                      disabled={saving()}
+                      onChange={event => setTunnelProtocol(event.currentTarget.value as TunnelProtocol)}
+                    >
+                      <option value="auto">Auto (recommended)</option>
+                      <option value="http2">HTTP/2</option>
+                      <option value="quic" disabled={mode() === 'manual'}>QUIC</option>
+                    </select>
+                    <span class="rr-field__hint">
+                      {mode() === 'manual'
+                        ? 'Manual proxy uses the signed TCP edge proxy, so Auto resolves to HTTP/2 and QUIC is unavailable.'
+                        : 'Auto lets cloudflared choose the transport.'}
+                    </span>
+                  </label>
                 </div>
-              )}
-            </Show>
-
-            <Show when={desktopAvailable() && editing()}>
-              <section class="rr-desktop-network-editor" aria-label="Change application network settings">
-                <div class="rr-settings-group__intro">
-                  <h3>Change application network</h3>
-                  <p>This local Desktop action updates Developer HTTP. If remote access is already configured, Save also reconnects the Agent-owned Cloudflare Tunnel so the selected path takes effect immediately. Repository runtimes and running jobs are not restarted.</p>
-                </div>
-
-                <label class="rr-field">
-                  <span class="rr-field__label">Connection mode</span>
-                  <select
-                    class="rr-select"
-                    value={mode()}
-                    disabled={saving()}
-                    onChange={event => {
-                      const next = event.currentTarget.value as NetworkMode;
-                      setMode(next);
-                      if (next === 'manual' && tunnelProtocol() === 'quic') setTunnelProtocol('auto');
-                    }}
-                  >
-                    <option value="system">System proxy</option>
-                    <option value="direct">Direct connection</option>
-                    <option value="manual">Manual proxy</option>
-                  </select>
-                </label>
-
-                <label class="rr-field">
-                  <span class="rr-field__label">Cloudflare Tunnel protocol</span>
-                  <select
-                    class="rr-select"
-                    value={tunnelProtocol()}
-                    disabled={saving()}
-                    onChange={event => setTunnelProtocol(event.currentTarget.value as TunnelProtocol)}
-                  >
-                    <option value="auto">Auto (recommended)</option>
-                    <option value="http2">HTTP/2</option>
-                    <option value="quic" disabled={mode() === 'manual'}>QUIC</option>
-                  </select>
-                  <span class="rr-field__hint">
-                    {mode() === 'manual'
-                      ? 'Manual proxy uses the signed TCP edge proxy, so Auto resolves to HTTP/2 and QUIC is unavailable.'
-                      : 'Auto lets cloudflared choose the transport. Use an explicit protocol only for network compatibility or troubleshooting.'}
-                  </span>
-                </label>
 
                 <Show when={mode() === 'manual'}>
-                  <Show when={current().manual && !replaceManual()}>
-                    <div class="rr-context-callout rr-context-callout--compact">
-                      <div>
-                        <strong>Use the saved manual proxy</strong>
-                        <p>The existing host, bypass list, username and protected password remain unchanged.</p>
-                      </div>
-                      <Button disabled={saving()} onClick={() => setReplaceManual(true)}>
-                        Replace profile
-                      </Button>
-                    </div>
-                  </Show>
-
-                  <Show when={!current().manual || replaceManual()}>
-                    <div class="rr-desktop-network-grid">
-                      <label class="rr-field">
-                        <span class="rr-field__label">Scheme</span>
-                        <select
-                          class="rr-select"
-                          value={scheme()}
-                          disabled={saving()}
-                          onChange={event => setScheme(event.currentTarget.value as ProxyScheme)}
-                        >
-                          <option value="http">HTTP</option>
-                          <option value="https">HTTPS</option>
-                        </select>
-                      </label>
-                      <TextInput label="Host" value={host()} onValue={setHost} direction="ltr" placeholder="proxy.example" />
-                      <TextInput label="Port" value={port()} onValue={setPort} direction="ltr" placeholder="8080" />
-                      <TextInput label="Username (optional)" value={username()} onValue={setUsername} direction="ltr" autocomplete="username" />
-                      <TextInput label="Password (optional)" value={password()} onValue={setPassword} direction="ltr" type="password" autocomplete="current-password" />
-                      <TextInput label="Bypass (comma-separated)" value={bypass()} onValue={setBypass} direction="ltr" placeholder="localhost, internal.example" />
-                    </div>
-                    <p class="rr-item__detail">
-                      Passwords are sent only through the authenticated local Agent bridge and remain DPAPI-protected in Developer Vault. Re-enter the username to keep an existing saved password while replacing the profile.
-                    </p>
-                  </Show>
+                  <div class="rr-desktop-network-grid rr-desktop-network-grid--endpoint">
+                    <label class="rr-field">
+                      <span class="rr-field__label">Scheme</span>
+                      <select
+                        class="rr-select"
+                        value={scheme()}
+                        disabled={saving()}
+                        onChange={event => setScheme(event.currentTarget.value as ProxyScheme)}
+                      >
+                        <option value="http">HTTP</option>
+                        <option value="https">HTTPS</option>
+                      </select>
+                    </label>
+                    <TextInput label="Host" value={host()} onValue={setHost} direction="ltr" placeholder="proxy.example" />
+                    <TextInput label="Port" value={port()} onValue={setPort} direction="ltr" placeholder="8080" />
+                  </div>
+                  <div class="rr-desktop-network-grid rr-desktop-network-grid--credentials">
+                    <TextInput label="Username (optional)" value={username()} onValue={setUsername} direction="ltr" autocomplete="username" />
+                    <TextInput
+                      label="Password (optional)"
+                      value={password()}
+                      onValue={setPassword}
+                      direction="ltr"
+                      type="password"
+                      autocomplete="current-password"
+                      placeholder={current().manual?.authentication_configured ? 'Saved — leave blank to keep' : undefined}
+                    />
+                    <TextInput label="Bypass" value={bypass()} onValue={setBypass} direction="ltr" placeholder="localhost, 127.0.0.1" />
+                  </div>
                 </Show>
 
                 <Show when={saveError()}>{error => <p class="rr-empty" role="alert">{error()}</p>}</Show>
                 <div class="rr-row">
-                  <Button disabled={saving()} onClick={() => setEditing(false)}>Cancel</Button>
                   <Button variant="primary" disabled={saving()} onClick={() => void saveDesktopSettings()}>
-                    {saving() ? 'Saving…' : 'Save'}
+                    {saving() ? 'Saving…' : 'Save network'}
                   </Button>
                 </div>
               </section>
             </Show>
 
-            <div class="rr-item">
-              <div class="rr-item__main">
-                <strong>Where changes are made</strong>
-                <span class="rr-item__detail">
-                  <Show
-                    when={desktopAvailable()}
-                    fallback={<>Proxy changes are available only in Developer Desktop on this PC. Online access is read-only so a remote setting cannot disconnect the machine you are managing.</>}
-                  >
-                    Developer Desktop applies changes through the authenticated local Agent on this PC. Online access remains read-only for this lockout-sensitive setting.
-                  </Show>
-                </span>
-              </div>
-            </div>
-
-            <div class="rr-item">
-              <div class="rr-item__main">
-                <strong>Connection scope</strong>
-                <span class="rr-item__detail">
-                  The setting above applies to Developer HTTP requests and remote MCP servers. In Manual mode, the Agent explicitly projects the same proxy to Developer's signed proxy-aware Cloudflare Tunnel edge dialer. WSL network settings are not rewritten.
-                </span>
-              </div>
-            </div>
 
             <Show when={saveNotice()}>{notice => <p class="rr-empty" role="status">{notice()}</p>}</Show>
             <Show when={state.networkError}>

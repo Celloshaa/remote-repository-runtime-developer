@@ -8,9 +8,6 @@ import { Badge } from '../../design/primitives/Badge';
 import { WorkspacePanel } from '../workspace/WorkspacePanel';
 import { ExecutionEnvironmentPanel } from '../execution/ExecutionEnvironmentPanel';
 import { ComponentsPanel } from '../machine/ComponentsPanel';
-import { CloudflareOnboardingPanel } from '../machine/CloudflareOnboardingPanel';
-import { CloudflareAccountsPanel } from '../machine/CloudflareAccountsPanel';
-import { GitHubTokenPanel } from '../machine/GitHubTokenPanel';
 import { NetworkProxyPanel } from '../machine/NetworkProxyPanel';
 import { requiredComponentsReady as componentsReady } from '../../api/components';
 
@@ -223,18 +220,19 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
             <section class="rr-stack" aria-labelledby="setup-cloudflare-title">
               <div class="rr-settings-group__intro">
                 <h2 id="setup-cloudflare-title">Cloudflare remote access</h2>
-                <p>
-                  Required. Validate the Cloudflare owner token and finish provisioning before any remote
-                  connection or later integration is treated as available.
-                </p>
+                <p>Cloudflare credentials are owned only by Tokens & proxy. Setup checks readiness and waits for the Primary account to finish remote-access provisioning.</p>
               </div>
-              <CloudflareAccountsPanel store={props.store} setupMode />
-              <CloudflareOnboardingPanel store={props.store} />
-              <Show when={requirements().cloudflare_credential_ready && !requirements().remote_configured}>
-                <p role="status">Cloudflare credentials are saved, but remote access is not provisioned yet.</p>
-              </Show>
+              <div class="rr-settings-card rr-settings-row">
+                <div>
+                  <strong>{requirements().cloudflare_credential_ready ? 'Cloudflare credential configured' : 'Cloudflare credential required'}</strong>
+                  <span>{requirements().remote_configured
+                    ? 'Primary account and remote access are configured.'
+                    : 'Open Tokens & proxy to configure the Primary account and set up remote access.'}</span>
+                </div>
+                <Button variant="primary" onClick={() => props.store.openCredentials()}>Open Tokens & proxy</Button>
+              </div>
               <Show when={!desktopAvailable()}>
-                <p class="rr-item__detail">Provisioning must be completed from Developer Desktop on the Windows host.</p>
+                <p class="rr-item__detail">Credential editing and remote-access provisioning must be completed from Developer Desktop on the Windows host.</p>
               </Show>
             </section>
           </Match>
@@ -243,12 +241,17 @@ export function SetupWizard(props: { store: AppStore }): JSX.Element {
             <section class="rr-stack" aria-labelledby="setup-github-title">
               <div class="rr-settings-group__intro">
                 <h2 id="setup-github-title">GitHub access</h2>
-                <p>
-                  Required for the private component release and repository workflows. The token is validated
-                  against GitHub before the next stage unlocks.
-                </p>
+                <p>GitHub credentials are owned only by Tokens & proxy. Setup checks whether the validated credential is ready.</p>
               </div>
-              <GitHubTokenPanel store={props.store} />
+              <div class="rr-settings-card rr-settings-row">
+                <div>
+                  <strong>{requirements().github_credential_ready ? 'GitHub credential configured' : 'GitHub credential required'}</strong>
+                  <span>{requirements().github_credential_ready
+                    ? 'Repository access can use the saved owner credential.'
+                    : 'Open Tokens & proxy to add and validate the GitHub token.'}</span>
+                </div>
+                <Button variant="primary" onClick={() => props.store.openCredentials()}>Open Tokens & proxy</Button>
+              </div>
             </section>
           </Match>
 

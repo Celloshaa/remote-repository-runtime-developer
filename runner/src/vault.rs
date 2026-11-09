@@ -475,14 +475,28 @@ pub fn read(config_dir: &Path, id: &str) -> Result<String> {
         .into_iter()
         .find(|c| c.id == id)
         .with_context(|| format!("credential {id:?} is not registered in Vault"))?;
-    private_file(&credential.source_path)?;
+    #[cfg(windows)]
+    let source_path = if credential.source_path.is_file() {
+        credential.source_path.clone()
+    } else {
+        let relocated = windows_secret_path(config_dir, id);
+        if relocated.is_file() {
+            relocated
+        } else {
+            credential.source_path.clone()
+        }
+    };
+    #[cfg(unix)]
+    let source_path = credential.source_path.clone();
+
+    private_file(&source_path)?;
 
     #[cfg(unix)]
-    let bytes = fs::read(&credential.source_path).context("cannot read credential source")?;
+    let bytes = fs::read(&source_path).context("cannot read credential source")?;
     #[cfg(windows)]
     let bytes = {
-        let protected = fs::read(&credential.source_path)
-            .context("cannot read Windows protected credential")?;
+        let protected =
+            fs::read(&source_path).context("cannot read Windows protected credential")?;
         crate::platform::unprotect_secret(&protected)?
     };
 
@@ -640,6 +654,31 @@ mod tests {
             .is_err()
         );
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn relocated_windows_vault_reads_canonical_secret_without_rewriting_metadata() {
+        let root = std::env::temp_dir().join(format!("vault-relocated-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let id = "relocated.example";
+        set_owner_value(
+            &root,
+            id,
+            "example",
+            "Relocated credential",
+            b"secret-sentinel",
+        )
+        .unwrap();
+
+        let mut entries = list(&root).unwrap();
+        entries[0].source_path = root.join("old-location").join(format!("{id}.dpapi"));
+        write_index(&root, &entries).unwrap();
+        let metadata_before = fs::read(root.join(INDEX)).unwrap();
+
+        assert_eq!(read(&root, id).unwrap(), "secret-sentinel");
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), metadata_before);
         fs::remove_dir_all(root).unwrap();
     }
 

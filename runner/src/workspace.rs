@@ -30,7 +30,6 @@ pub(crate) struct Workspace {
     pub source_identity: Option<String>,
     pub title: String,
     pub instructions: String,
-    pub skills: Vec<String>,
     pub execution_target: Option<ExecutionTargetConfig>,
 }
 
@@ -107,7 +106,6 @@ pub(crate) fn repository(config_dir: &Path, project: &str, root: &Path) -> Resul
         source_identity: Some(project.to_string()),
         title: project.to_string(),
         instructions: project_config.instructions.clone(),
-        skills: project_config.skills.clone(),
         execution_target: project_config.execution_target.clone(),
     })
 }
@@ -187,7 +185,6 @@ fn ephemeral_from_entry(
         source_identity: None,
         title: entry.title.clone(),
         instructions: entry.instructions.clone(),
-        skills: entry.skills.clone(),
         execution_target: entry.execution_target.clone(),
     })
 }
@@ -215,7 +212,6 @@ pub(crate) fn create_ephemeral(config_dir: &Path, title: Option<&str>) -> Result
         archived: false,
         title: title.to_string(),
         instructions: String::new(),
-        skills: config.default_skills.clone(),
         execution_target: None,
     };
     config
@@ -374,8 +370,6 @@ mod tests {
             workspace_id: None,
             visible: true,
             instructions: String::new(),
-            skills: Vec::new(),
-            disabled_skills: Vec::new(),
             execution_target: None,
         };
         let first = repository_workspace_id("Alpha", &config).unwrap();
@@ -405,8 +399,6 @@ mod tests {
                     workspace_id: None,
                     visible: true,
                     instructions: String::new(),
-                    skills: Vec::new(),
-                    disabled_skills: Vec::new(),
                     execution_target: None,
                 },
             );
@@ -531,8 +523,6 @@ mod tests {
                 workspace_id: None,
                 visible: true,
                 instructions: String::new(),
-                skills: Vec::new(),
-                disabled_skills: Vec::new(),
                 execution_target: None,
             },
         );

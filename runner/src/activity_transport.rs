@@ -655,8 +655,6 @@ mod tests_additional {
                 workspace_id: None,
                 visible: true,
                 instructions: String::new(),
-                skills: Vec::new(),
-                disabled_skills: Vec::new(),
                 execution_target: None,
             },
         );
@@ -905,8 +903,6 @@ mod tests_obs1 {
                 workspace_id: None,
                 visible: true,
                 instructions: String::new(),
-                skills: Vec::new(),
-                disabled_skills: Vec::new(),
                 execution_target: None,
             },
         );

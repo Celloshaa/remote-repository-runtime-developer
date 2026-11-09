@@ -97,7 +97,7 @@ export function CredentialCenterPanel(props: { store: AppStore }): JSX.Element {
               </label>
               <div class="rr-item__actions">
                 <Button disabled={busy() || !draft().trim()} onClick={() => setRevealed(value => !value)}>
-                  {revealed() ? 'Hide' : 'Show'}
+                  {revealed() ? 'Hide' : 'Reveal'}
                 </Button>
                 <Button
                   variant="primary"

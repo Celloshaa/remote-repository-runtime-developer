@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 23a3e9a9c7bb2986cd1309c55798374a405b56f53f5b710c708d2e20ae244910
+// sha256: fd0bf6296d1767dbcbdc6b4ab134c62a8827f58c23ba630cad72688b9acdada8
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "23a3e9a9c7bb2986cd1309c55798374a405b56f53f5b710c708d2e20ae244910";
-pub const RELEASE_VERSION: &str = "8.0.3";
+    "fd0bf6296d1767dbcbdc6b4ab134c62a8827f58c23ba630cad72688b9acdada8";
+pub const RELEASE_VERSION: &str = "8.0.4";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
 pub const NODE_BUILD_VERSION: &str = "24.18.1";
@@ -133,7 +133,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.3"
+      "version": "8.0.4"
     }
   },
   "cacheScope": "private",
@@ -1540,7 +1540,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
+    "description": "Manage Runner-global MCP servers. list returns canonical non-secret configuration, provisioning metadata, tool exposure, lifecycle state and backend-derived actions. install provisions an exact npm package/version into Developer-managed storage. register/edit manage owner definitions. test initializes the provider in a selected repository execution context. enable/disable are Runner-global for new leases. repair validates or repairs the owning Developer component/managed artifact. reinstall force-restores the exact managed package/component. remove is available only for owner-managed third-party MCPs. Release/baseline MCPs are non-removable. Existing leases remain immutable.",
     "inputSchema": {
       "oneOf": [
         {
@@ -2046,6 +2046,52 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "name"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "repair"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "reinstall"
+            },
+            "name": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
         }
       ],
       "type": "object"
@@ -2066,10 +2112,568 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "boolean"
             },
             "server": {
+              "additionalProperties": false,
+              "properties": {
+                "allowed_actions": {
+                  "items": {
+                    "enum": [
+                      "test",
+                      "edit",
+                      "enable",
+                      "disable",
+                      "repair",
+                      "reinstall",
+                      "remove"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "binding_explicit": {
+                  "type": "boolean"
+                },
+                "blocked_actions": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "enum": [
+                          "test",
+                          "edit",
+                          "enable",
+                          "disable",
+                          "repair",
+                          "reinstall",
+                          "remove"
+                        ],
+                        "type": "string"
+                      },
+                      "reason": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "reason"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "configuration": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "args": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "command": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "env": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "env_credentials": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "credential": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "credential"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "http_header_credentials": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "credential": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "credential"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "http_headers": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "tools": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "url",
+                    "args",
+                    "env",
+                    "env_credentials",
+                    "http_headers",
+                    "http_header_credentials",
+                    "tools"
+                  ],
+                  "type": "object"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "execution_binding": {
+                  "enum": [
+                    "repository",
+                    "host",
+                    "remote",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "lifecycle_class": {
+                  "enum": [
+                    "release",
+                    "owner",
+                    "missing"
+                  ],
+                  "type": "string"
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "provisioning": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "entry": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "install_scripts": {
+                          "type": "boolean"
+                        },
+                        "integrity": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "lockfile_sha256": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "package": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "source": {
+                          "const": "npm"
+                        },
+                        "version": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "package",
+                        "version",
+                        "integrity",
+                        "entry",
+                        "lockfile_sha256",
+                        "install_scripts"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "transport": {
+                  "enum": [
+                    "stdio",
+                    "http",
+                    "unknown"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "lifecycle_class",
+                "transport",
+                "execution_binding",
+                "binding_explicit",
+                "enabled",
+                "allowed_actions",
+                "blocked_actions",
+                "configuration"
+              ],
               "type": "object"
             },
             "servers": {
               "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "allowed_actions": {
+                    "items": {
+                      "enum": [
+                        "test",
+                        "edit",
+                        "enable",
+                        "disable",
+                        "repair",
+                        "reinstall",
+                        "remove"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "binding_explicit": {
+                    "type": "boolean"
+                  },
+                  "blocked_actions": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "action": {
+                          "enum": [
+                            "test",
+                            "edit",
+                            "enable",
+                            "disable",
+                            "repair",
+                            "reinstall",
+                            "remove"
+                          ],
+                          "type": "string"
+                        },
+                        "reason": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "reason"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "configuration": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "args": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "command": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "env": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "env_credentials": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "credential": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "credential"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "http_header_credentials": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "credential": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "credential"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "http_headers": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "name": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "tools": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "url": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "command",
+                      "url",
+                      "args",
+                      "env",
+                      "env_credentials",
+                      "http_headers",
+                      "http_header_credentials",
+                      "tools"
+                    ],
+                    "type": "object"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "execution_binding": {
+                    "enum": [
+                      "repository",
+                      "host",
+                      "remote",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  },
+                  "lifecycle_class": {
+                    "enum": [
+                      "release",
+                      "owner",
+                      "missing"
+                    ],
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "provisioning": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "entry": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "install_scripts": {
+                            "type": "boolean"
+                          },
+                          "integrity": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "lockfile_sha256": {
+                            "pattern": "^[0-9a-f]{64}$",
+                            "type": "string"
+                          },
+                          "package": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "source": {
+                            "const": "npm"
+                          },
+                          "version": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "source",
+                          "package",
+                          "version",
+                          "integrity",
+                          "entry",
+                          "lockfile_sha256",
+                          "install_scripts"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transport": {
+                    "enum": [
+                      "stdio",
+                      "http",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "lifecycle_class",
+                  "transport",
+                  "execution_binding",
+                  "binding_explicit",
+                  "enabled",
+                  "allowed_actions",
+                  "blocked_actions",
+                  "configuration"
+                ],
                 "type": "object"
               },
               "type": "array"
@@ -3771,6 +4375,66 @@ impl ManageMcpInputRemove {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputRepairAction {
+    #[default]
+    #[serde(rename = "repair")]
+    Repair,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputRepair {
+    pub action: ManageMcpInputRepairAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageMcpInputRepair {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpInputReinstallAction {
+    #[default]
+    #[serde(rename = "reinstall")]
+    Reinstall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpInputReinstall {
+    pub action: ManageMcpInputReinstallAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageMcpInputReinstall {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ManageMcpInput {
@@ -3782,6 +4446,8 @@ pub enum ManageMcpInput {
     Enable(ManageMcpInputEnable),
     Disable(ManageMcpInputDisable),
     Remove(ManageMcpInputRemove),
+    Repair(ManageMcpInputRepair),
+    Reinstall(ManageMcpInputReinstall),
 }
 
 impl ManageMcpInput {
@@ -3795,7 +4461,554 @@ impl ManageMcpInput {
             ManageMcpInput::Enable(inner) => inner.validate(),
             ManageMcpInput::Disable(inner) => inner.validate(),
             ManageMcpInput::Remove(inner) => inner.validate(),
+            ManageMcpInput::Repair(inner) => inner.validate(),
+            ManageMcpInput::Reinstall(inner) => inner.validate(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServerAllowedActionsItem {
+    #[default]
+    #[serde(rename = "test")]
+    Test,
+    #[serde(rename = "edit")]
+    Edit,
+    #[serde(rename = "enable")]
+    Enable,
+    #[serde(rename = "disable")]
+    Disable,
+    #[serde(rename = "repair")]
+    Repair,
+    #[serde(rename = "reinstall")]
+    Reinstall,
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServerBlockedActionsItemAction {
+    #[default]
+    #[serde(rename = "test")]
+    Test,
+    #[serde(rename = "edit")]
+    Edit,
+    #[serde(rename = "enable")]
+    Enable,
+    #[serde(rename = "disable")]
+    Disable,
+    #[serde(rename = "repair")]
+    Repair,
+    #[serde(rename = "reinstall")]
+    Reinstall,
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServerBlockedActionsItem {
+    pub action: ManageMcpOutputServerBlockedActionsItemAction,
+    pub reason: String,
+}
+
+impl ManageMcpOutputServerBlockedActionsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.reason.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "reason"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServerConfigurationEnvItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpOutputServerConfigurationEnvItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServerConfigurationEnvCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpOutputServerConfigurationEnvCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServerConfigurationHttpHeaderCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpOutputServerConfigurationHttpHeaderCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServerConfigurationHttpHeadersItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpOutputServerConfigurationHttpHeadersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServerConfiguration {
+    pub args: Vec<String>,
+    pub command: Option<String>,
+    pub env: Vec<ManageMcpOutputServerConfigurationEnvItem>,
+    pub env_credentials: Vec<ManageMcpOutputServerConfigurationEnvCredentialsItem>,
+    pub http_header_credentials: Vec<ManageMcpOutputServerConfigurationHttpHeaderCredentialsItem>,
+    pub http_headers: Vec<ManageMcpOutputServerConfigurationHttpHeadersItem>,
+    pub tools: Option<Vec<String>>,
+    pub url: Option<String>,
+}
+
+impl ManageMcpOutputServerConfiguration {
+    pub fn validate(&self) -> Result<(), String> {
+        for item0 in self.env.iter() {
+            item0.validate()?;
+        }
+        for item0 in self.env_credentials.iter() {
+            item0.validate()?;
+        }
+        for item0 in self.http_header_credentials.iter() {
+            item0.validate()?;
+        }
+        for item0 in self.http_headers.iter() {
+            item0.validate()?;
+        }
+        if let Some(value0) = self.tools.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "tools"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServerExecutionBinding {
+    #[default]
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "host")]
+    Host,
+    #[serde(rename = "remote")]
+    Remote,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServerLifecycleClass {
+    #[default]
+    #[serde(rename = "release")]
+    Release,
+    #[serde(rename = "owner")]
+    Owner,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServerProvisioningSource {
+    #[default]
+    #[serde(rename = "npm")]
+    Npm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServerProvisioning {
+    pub entry: String,
+    pub install_scripts: bool,
+    pub integrity: String,
+    pub lockfile_sha256: String,
+    pub package: String,
+    pub source: ManageMcpOutputServerProvisioningSource,
+    pub version: String,
+}
+
+impl ManageMcpOutputServerProvisioning {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.entry.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "entry"));
+        }
+        if self.integrity.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "integrity"));
+        }
+        if self.package.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "package"));
+        }
+        if self.version.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "version"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServerTransport {
+    #[default]
+    #[serde(rename = "stdio")]
+    Stdio,
+    #[serde(rename = "http")]
+    Http,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServer {
+    pub allowed_actions: Vec<ManageMcpOutputServerAllowedActionsItem>,
+    pub binding_explicit: bool,
+    pub blocked_actions: Vec<ManageMcpOutputServerBlockedActionsItem>,
+    pub configuration: ManageMcpOutputServerConfiguration,
+    pub enabled: bool,
+    pub execution_binding: ManageMcpOutputServerExecutionBinding,
+    pub lifecycle_class: ManageMcpOutputServerLifecycleClass,
+    pub name: String,
+    #[serde(default)]
+    pub provisioning: Option<ManageMcpOutputServerProvisioning>,
+    pub transport: ManageMcpOutputServerTransport,
+}
+
+impl ManageMcpOutputServer {
+    pub fn validate(&self) -> Result<(), String> {
+        for item0 in self.blocked_actions.iter() {
+            item0.validate()?;
+        }
+        self.configuration.validate()?;
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.provisioning.as_ref() {
+            value0.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServersItemAllowedActionsItem {
+    #[default]
+    #[serde(rename = "test")]
+    Test,
+    #[serde(rename = "edit")]
+    Edit,
+    #[serde(rename = "enable")]
+    Enable,
+    #[serde(rename = "disable")]
+    Disable,
+    #[serde(rename = "repair")]
+    Repair,
+    #[serde(rename = "reinstall")]
+    Reinstall,
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServersItemBlockedActionsItemAction {
+    #[default]
+    #[serde(rename = "test")]
+    Test,
+    #[serde(rename = "edit")]
+    Edit,
+    #[serde(rename = "enable")]
+    Enable,
+    #[serde(rename = "disable")]
+    Disable,
+    #[serde(rename = "repair")]
+    Repair,
+    #[serde(rename = "reinstall")]
+    Reinstall,
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServersItemBlockedActionsItem {
+    pub action: ManageMcpOutputServersItemBlockedActionsItemAction,
+    pub reason: String,
+}
+
+impl ManageMcpOutputServersItemBlockedActionsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.reason.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "reason"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServersItemConfigurationEnvItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpOutputServersItemConfigurationEnvItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServersItemConfigurationEnvCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpOutputServersItemConfigurationEnvCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServersItemConfigurationHttpHeaderCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl ManageMcpOutputServersItemConfigurationHttpHeaderCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServersItemConfigurationHttpHeadersItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl ManageMcpOutputServersItemConfigurationHttpHeadersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServersItemConfiguration {
+    pub args: Vec<String>,
+    pub command: Option<String>,
+    pub env: Vec<ManageMcpOutputServersItemConfigurationEnvItem>,
+    pub env_credentials: Vec<ManageMcpOutputServersItemConfigurationEnvCredentialsItem>,
+    pub http_header_credentials:
+        Vec<ManageMcpOutputServersItemConfigurationHttpHeaderCredentialsItem>,
+    pub http_headers: Vec<ManageMcpOutputServersItemConfigurationHttpHeadersItem>,
+    pub tools: Option<Vec<String>>,
+    pub url: Option<String>,
+}
+
+impl ManageMcpOutputServersItemConfiguration {
+    pub fn validate(&self) -> Result<(), String> {
+        for item0 in self.env.iter() {
+            item0.validate()?;
+        }
+        for item0 in self.env_credentials.iter() {
+            item0.validate()?;
+        }
+        for item0 in self.http_header_credentials.iter() {
+            item0.validate()?;
+        }
+        for item0 in self.http_headers.iter() {
+            item0.validate()?;
+        }
+        if let Some(value0) = self.tools.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "tools"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServersItemExecutionBinding {
+    #[default]
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "host")]
+    Host,
+    #[serde(rename = "remote")]
+    Remote,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServersItemLifecycleClass {
+    #[default]
+    #[serde(rename = "release")]
+    Release,
+    #[serde(rename = "owner")]
+    Owner,
+    #[serde(rename = "missing")]
+    Missing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServersItemProvisioningSource {
+    #[default]
+    #[serde(rename = "npm")]
+    Npm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServersItemProvisioning {
+    pub entry: String,
+    pub install_scripts: bool,
+    pub integrity: String,
+    pub lockfile_sha256: String,
+    pub package: String,
+    pub source: ManageMcpOutputServersItemProvisioningSource,
+    pub version: String,
+}
+
+impl ManageMcpOutputServersItemProvisioning {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.entry.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "entry"));
+        }
+        if self.integrity.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "integrity"));
+        }
+        if self.package.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "package"));
+        }
+        if self.version.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "version"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageMcpOutputServersItemTransport {
+    #[default]
+    #[serde(rename = "stdio")]
+    Stdio,
+    #[serde(rename = "http")]
+    Http,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageMcpOutputServersItem {
+    pub allowed_actions: Vec<ManageMcpOutputServersItemAllowedActionsItem>,
+    pub binding_explicit: bool,
+    pub blocked_actions: Vec<ManageMcpOutputServersItemBlockedActionsItem>,
+    pub configuration: ManageMcpOutputServersItemConfiguration,
+    pub enabled: bool,
+    pub execution_binding: ManageMcpOutputServersItemExecutionBinding,
+    pub lifecycle_class: ManageMcpOutputServersItemLifecycleClass,
+    pub name: String,
+    #[serde(default)]
+    pub provisioning: Option<ManageMcpOutputServersItemProvisioning>,
+    pub transport: ManageMcpOutputServersItemTransport,
+}
+
+impl ManageMcpOutputServersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        for item0 in self.blocked_actions.iter() {
+            item0.validate()?;
+        }
+        self.configuration.validate()?;
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.provisioning.as_ref() {
+            value0.validate()?;
+        }
+        Ok(())
     }
 }
 
@@ -3809,11 +5022,25 @@ pub struct ManageMcpOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_lease_reopen: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server: Option<JsonObject>,
+    pub server: Option<ManageMcpOutputServer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub servers: Option<Vec<JsonObject>>,
+    pub servers: Option<Vec<ManageMcpOutputServersItem>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<JsonObject>,
+}
+
+impl ManageMcpOutput {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.server.as_ref() {
+            value0.validate()?;
+        }
+        if let Some(value0) = self.servers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -5671,47 +6898,6 @@ pub struct ManageSkillsInputList {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputImportAction {
-    #[default]
-    #[serde(rename = "import")]
-    Import,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputImport {
-    pub action: ManageSkillsInputImportAction,
-    pub name: String,
-    pub source_path: String,
-    pub source_url: String,
-    pub version: String,
-}
-
-impl ManageSkillsInputImport {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.name.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        if self.source_path.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "source_path"
-            ));
-        }
-        if self.source_url.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "source_url"
-            ));
-        }
-        if self.version.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "version"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageSkillsInputInstallAction {
     #[default]
     #[serde(rename = "install")]
@@ -5840,21 +7026,20 @@ impl ManageSkillsInputDisable {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputSetDefaultAction {
+pub enum ManageSkillsInputRemoveAction {
     #[default]
-    #[serde(rename = "set-default")]
-    SetDefault,
+    #[serde(rename = "remove")]
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputSetDefault {
-    pub action: ManageSkillsInputSetDefaultAction,
-    pub enabled: bool,
+pub struct ManageSkillsInputRemove {
+    pub action: ManageSkillsInputRemoveAction,
     pub name: String,
 }
 
-impl ManageSkillsInputSetDefault {
+impl ManageSkillsInputRemove {
     pub fn validate(&self) -> Result<(), String> {
         if self.name.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "name"));
@@ -5864,20 +7049,20 @@ impl ManageSkillsInputSetDefault {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputUninstallAction {
+pub enum ManageSkillsInputReinstallAction {
     #[default]
-    #[serde(rename = "uninstall")]
-    Uninstall,
+    #[serde(rename = "reinstall")]
+    Reinstall,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputUninstall {
-    pub action: ManageSkillsInputUninstallAction,
+pub struct ManageSkillsInputReinstall {
+    pub action: ManageSkillsInputReinstallAction,
     pub name: String,
 }
 
-impl ManageSkillsInputUninstall {
+impl ManageSkillsInputReinstall {
     pub fn validate(&self) -> Result<(), String> {
         if self.name.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "name"));
@@ -5931,13 +7116,12 @@ pub struct ManageSkillsInputPreflight {
 #[serde(untagged)]
 pub enum ManageSkillsInput {
     List(ManageSkillsInputList),
-    Import(ManageSkillsInputImport),
     Install(ManageSkillsInputInstall),
     Update(ManageSkillsInputUpdate),
     Enable(ManageSkillsInputEnable),
     Disable(ManageSkillsInputDisable),
-    SetDefault(ManageSkillsInputSetDefault),
-    Uninstall(ManageSkillsInputUninstall),
+    Remove(ManageSkillsInputRemove),
+    Reinstall(ManageSkillsInputReinstall),
     Baseline(ManageSkillsInputBaseline),
     Preflight(ManageSkillsInputPreflight),
 }
@@ -5946,13 +7130,12 @@ impl ManageSkillsInput {
     pub fn validate(&self) -> Result<(), String> {
         match self {
             ManageSkillsInput::List(_) => Ok(()),
-            ManageSkillsInput::Import(inner) => inner.validate(),
             ManageSkillsInput::Install(inner) => inner.validate(),
             ManageSkillsInput::Update(inner) => inner.validate(),
             ManageSkillsInput::Enable(inner) => inner.validate(),
             ManageSkillsInput::Disable(inner) => inner.validate(),
-            ManageSkillsInput::SetDefault(inner) => inner.validate(),
-            ManageSkillsInput::Uninstall(inner) => inner.validate(),
+            ManageSkillsInput::Remove(inner) => inner.validate(),
+            ManageSkillsInput::Reinstall(inner) => inner.validate(),
             ManageSkillsInput::Baseline(inner) => inner.validate(),
             ManageSkillsInput::Preflight(_) => Ok(()),
         }
@@ -5968,10 +7151,10 @@ pub enum ManageSkillsOutputVariant1SkillsItemAllowedActionsItem {
     Enable,
     #[serde(rename = "disable")]
     Disable,
-    #[serde(rename = "set-default")]
-    SetDefault,
-    #[serde(rename = "uninstall")]
-    Uninstall,
+    #[serde(rename = "remove")]
+    Remove,
+    #[serde(rename = "reinstall")]
+    Reinstall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -5983,10 +7166,10 @@ pub enum ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction {
     Enable,
     #[serde(rename = "disable")]
     Disable,
-    #[serde(rename = "set-default")]
-    SetDefault,
-    #[serde(rename = "uninstall")]
-    Uninstall,
+    #[serde(rename = "remove")]
+    Remove,
+    #[serde(rename = "reinstall")]
+    Reinstall,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6012,8 +7195,6 @@ pub enum ManageSkillsOutputVariant1SkillsItemLifecycleClass {
     System,
     #[serde(rename = "core")]
     Core,
-    #[serde(rename = "unmanaged")]
-    Unmanaged,
     #[serde(rename = "imported")]
     Imported,
 }
@@ -6023,8 +7204,6 @@ pub enum ManageSkillsOutputVariant1SkillsItemProvenanceKind {
     #[default]
     #[serde(rename = "release")]
     Release,
-    #[serde(rename = "unmanaged")]
-    Unmanaged,
     #[serde(rename = "declared")]
     Declared,
 }
@@ -6045,10 +7224,7 @@ pub struct ManageSkillsOutputVariant1SkillsItemProvenance {
 #[serde(deny_unknown_fields)]
 pub struct ManageSkillsOutputVariant1SkillsItem {
     pub allowed_actions: Vec<ManageSkillsOutputVariant1SkillsItemAllowedActionsItem>,
-    pub baseline: bool,
     pub blocked_actions: Vec<ManageSkillsOutputVariant1SkillsItemBlockedActionsItem>,
-    pub configured_for_project: bool,
-    pub default_for_new_projects: bool,
     pub dependency_complete: bool,
     pub enabled: bool,
     pub installed: bool,
@@ -6060,6 +7236,7 @@ pub struct ManageSkillsOutputVariant1SkillsItem {
     pub provenance: ManageSkillsOutputVariant1SkillsItemProvenance,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remediation: Option<String>,
+    pub removed: bool,
 }
 
 impl ManageSkillsOutputVariant1SkillsItem {
@@ -6179,6 +7356,10 @@ pub enum OwnerCapabilitiesResponseMcpServersItemAllowedActionsItem {
     Enable,
     #[serde(rename = "disable")]
     Disable,
+    #[serde(rename = "repair")]
+    Repair,
+    #[serde(rename = "reinstall")]
+    Reinstall,
     #[serde(rename = "remove")]
     Remove,
 }
@@ -6194,8 +7375,10 @@ pub enum OwnerCapabilitiesResponseMcpServersItemBlockedActionsItemAction {
     Enable,
     #[serde(rename = "disable")]
     Disable,
-    #[serde(rename = "set-default")]
-    SetDefault,
+    #[serde(rename = "repair")]
+    Repair,
+    #[serde(rename = "reinstall")]
+    Reinstall,
     #[serde(rename = "remove")]
     Remove,
 }
@@ -6218,12 +7401,31 @@ impl OwnerCapabilitiesResponseMcpServersItemBlockedActionsItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OwnerCapabilitiesResponseMcpServersItemConfigurationEnvironmentCredentialRefsItem {
+pub struct OwnerCapabilitiesResponseMcpServersItemConfigurationEnvItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl OwnerCapabilitiesResponseMcpServersItemConfigurationEnvItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if self.value.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "value"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilitiesResponseMcpServersItemConfigurationEnvCredentialsItem {
     pub credential: String,
     pub name: String,
 }
 
-impl OwnerCapabilitiesResponseMcpServersItemConfigurationEnvironmentCredentialRefsItem {
+impl OwnerCapabilitiesResponseMcpServersItemConfigurationEnvCredentialsItem {
     pub fn validate(&self) -> Result<(), String> {
         if self.credential.chars().count() < 1 {
             return Err(format!(
@@ -6240,12 +7442,12 @@ impl OwnerCapabilitiesResponseMcpServersItemConfigurationEnvironmentCredentialRe
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeaderCredentialRefsItem {
+pub struct OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeaderCredentialsItem {
     pub credential: String,
     pub name: String,
 }
 
-impl OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeaderCredentialRefsItem {
+impl OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeaderCredentialsItem {
     pub fn validate(&self) -> Result<(), String> {
         if self.credential.chars().count() < 1 {
             return Err(format!(
@@ -6255,6 +7457,25 @@ impl OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeaderCredentialRef
         }
         if self.name.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeadersItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeadersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if self.value.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "value"));
         }
         Ok(())
     }
@@ -6263,50 +7484,37 @@ impl OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeaderCredentialRef
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerCapabilitiesResponseMcpServersItemConfiguration {
-    pub argument_count: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Vec<String>,
     pub command: Option<String>,
-    pub environment_credential_refs:
-        Vec<OwnerCapabilitiesResponseMcpServersItemConfigurationEnvironmentCredentialRefsItem>,
-    pub environment_names: Vec<String>,
-    pub http_header_credential_refs:
-        Vec<OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeaderCredentialRefsItem>,
-    pub http_header_names: Vec<String>,
-    pub tool_filter: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Vec<OwnerCapabilitiesResponseMcpServersItemConfigurationEnvItem>,
+    pub env_credentials:
+        Vec<OwnerCapabilitiesResponseMcpServersItemConfigurationEnvCredentialsItem>,
+    pub http_header_credentials:
+        Vec<OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeaderCredentialsItem>,
+    pub http_headers: Vec<OwnerCapabilitiesResponseMcpServersItemConfigurationHttpHeadersItem>,
+    pub tools: Option<Vec<String>>,
     pub url: Option<String>,
 }
 
 impl OwnerCapabilitiesResponseMcpServersItemConfiguration {
     pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.environment_credential_refs.iter() {
+        for item0 in self.env.iter() {
             item0.validate()?;
         }
-        for item0 in self.environment_names.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "environment_names"
-                ));
-            }
-        }
-        for item0 in self.http_header_credential_refs.iter() {
+        for item0 in self.env_credentials.iter() {
             item0.validate()?;
         }
-        for item0 in self.http_header_names.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "http_header_names"
-                ));
-            }
+        for item0 in self.http_header_credentials.iter() {
+            item0.validate()?;
         }
-        for item0 in self.tool_filter.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "tool_filter"
-                ));
+        for item0 in self.http_headers.iter() {
+            item0.validate()?;
+        }
+        if let Some(value0) = self.tools.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "tools"));
+                }
             }
         }
         Ok(())
@@ -6333,8 +7541,6 @@ pub enum OwnerCapabilitiesResponseMcpServersItemLifecycleClass {
     Release,
     #[serde(rename = "owner")]
     Owner,
-    #[serde(rename = "unmanaged")]
-    Unmanaged,
     #[serde(rename = "missing")]
     Missing,
 }
@@ -6466,10 +7672,10 @@ pub enum OwnerCapabilitiesResponseSkillsItemAllowedActionsItem {
     Enable,
     #[serde(rename = "disable")]
     Disable,
-    #[serde(rename = "set-default")]
-    SetDefault,
-    #[serde(rename = "uninstall")]
-    Uninstall,
+    #[serde(rename = "remove")]
+    Remove,
+    #[serde(rename = "reinstall")]
+    Reinstall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -6481,10 +7687,10 @@ pub enum OwnerCapabilitiesResponseSkillsItemBlockedActionsItemAction {
     Enable,
     #[serde(rename = "disable")]
     Disable,
-    #[serde(rename = "set-default")]
-    SetDefault,
-    #[serde(rename = "uninstall")]
-    Uninstall,
+    #[serde(rename = "remove")]
+    Remove,
+    #[serde(rename = "reinstall")]
+    Reinstall,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6510,8 +7716,6 @@ pub enum OwnerCapabilitiesResponseSkillsItemLifecycleClass {
     System,
     #[serde(rename = "core")]
     Core,
-    #[serde(rename = "unmanaged")]
-    Unmanaged,
     #[serde(rename = "imported")]
     Imported,
 }
@@ -6521,8 +7725,6 @@ pub enum OwnerCapabilitiesResponseSkillsItemProvenanceKind {
     #[default]
     #[serde(rename = "release")]
     Release,
-    #[serde(rename = "unmanaged")]
-    Unmanaged,
     #[serde(rename = "declared")]
     Declared,
 }
@@ -6543,32 +7745,22 @@ pub struct OwnerCapabilitiesResponseSkillsItemProvenance {
 #[serde(deny_unknown_fields)]
 pub struct OwnerCapabilitiesResponseSkillsItem {
     pub active_in_current_lease: Option<bool>,
-    pub active_projects: Vec<String>,
     pub allowed_actions: Vec<OwnerCapabilitiesResponseSkillsItemAllowedActionsItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_actions: Option<Vec<OwnerCapabilitiesResponseSkillsItemBlockedActionsItem>>,
-    pub configured_for_project: bool,
-    pub default_for_new_projects: bool,
     pub dependency_complete: bool,
+    pub enabled: bool,
     pub installed: bool,
     pub lifecycle_class: OwnerCapabilitiesResponseSkillsItemLifecycleClass,
     pub name: String,
-    pub projects: Vec<String>,
     pub provenance: OwnerCapabilitiesResponseSkillsItemProvenance,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remediation: Option<String>,
+    pub removed: bool,
 }
 
 impl OwnerCapabilitiesResponseSkillsItem {
     pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.active_projects.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "active_projects"
-                ));
-            }
-        }
         if let Some(value0) = self.blocked_actions.as_ref() {
             for item1 in value0.iter() {
                 item1.validate()?;
@@ -6576,11 +7768,6 @@ impl OwnerCapabilitiesResponseSkillsItem {
         }
         if self.name.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        for item0 in self.projects.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!("{} must have at least 1 character(s)", "projects"));
-            }
         }
         Ok(())
     }
@@ -6745,21 +7932,20 @@ impl OwnerCapabilityMutationRequestOperationDisable {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum OwnerCapabilityMutationRequestOperationSetDefaultAction {
+pub enum OwnerCapabilityMutationRequestOperationReinstallAction {
     #[default]
-    #[serde(rename = "set-default")]
-    SetDefault,
+    #[serde(rename = "reinstall")]
+    Reinstall,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OwnerCapabilityMutationRequestOperationSetDefault {
-    pub action: OwnerCapabilityMutationRequestOperationSetDefaultAction,
-    pub enabled: bool,
+pub struct OwnerCapabilityMutationRequestOperationReinstall {
+    pub action: OwnerCapabilityMutationRequestOperationReinstallAction,
     pub name: String,
 }
 
-impl OwnerCapabilityMutationRequestOperationSetDefault {
+impl OwnerCapabilityMutationRequestOperationReinstall {
     pub fn validate(&self) -> Result<(), String> {
         if self.name.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "name"));
@@ -6769,20 +7955,20 @@ impl OwnerCapabilityMutationRequestOperationSetDefault {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum OwnerCapabilityMutationRequestOperationUninstallAction {
+pub enum OwnerCapabilityMutationRequestOperationRemoveAction {
     #[default]
-    #[serde(rename = "uninstall")]
-    Uninstall,
+    #[serde(rename = "remove")]
+    Remove,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OwnerCapabilityMutationRequestOperationUninstall {
-    pub action: OwnerCapabilityMutationRequestOperationUninstallAction,
+pub struct OwnerCapabilityMutationRequestOperationRemove {
+    pub action: OwnerCapabilityMutationRequestOperationRemoveAction,
     pub name: String,
 }
 
-impl OwnerCapabilityMutationRequestOperationUninstall {
+impl OwnerCapabilityMutationRequestOperationRemove {
     pub fn validate(&self) -> Result<(), String> {
         if self.name.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "name"));
@@ -7267,6 +8453,169 @@ impl OwnerCapabilityMutationRequestOperationRemoveMcp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OwnerCapabilityMutationRequestOperationRepairMcpAction {
+    #[default]
+    #[serde(rename = "repair-mcp")]
+    RepairMcp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilityMutationRequestOperationRepairMcp {
+    pub action: OwnerCapabilityMutationRequestOperationRepairMcpAction,
+    pub name: String,
+}
+
+impl OwnerCapabilityMutationRequestOperationRepairMcp {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OwnerCapabilityMutationRequestOperationReinstallMcpAction {
+    #[default]
+    #[serde(rename = "reinstall-mcp")]
+    ReinstallMcp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilityMutationRequestOperationReinstallMcp {
+    pub action: OwnerCapabilityMutationRequestOperationReinstallMcpAction,
+    pub name: String,
+}
+
+impl OwnerCapabilityMutationRequestOperationReinstallMcp {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OwnerCapabilityMutationRequestOperationInstallMcpHostNpmAction {
+    #[default]
+    #[serde(rename = "install-mcp")]
+    InstallMcp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OwnerCapabilityMutationRequestOperationInstallMcpHostNpmBinding {
+    #[default]
+    #[serde(rename = "host")]
+    Host,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilityMutationRequestOperationInstallMcpHostNpmEnvItem {
+    pub name: String,
+    pub value: String,
+}
+
+impl OwnerCapabilityMutationRequestOperationInstallMcpHostNpmEnvItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilityMutationRequestOperationInstallMcpHostNpmEnvCredentialsItem {
+    pub credential: String,
+    pub name: String,
+}
+
+impl OwnerCapabilityMutationRequestOperationInstallMcpHostNpmEnvCredentialsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.credential.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "credential"
+            ));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OwnerCapabilityMutationRequestOperationInstallMcpHostNpmSource {
+    #[default]
+    #[serde(rename = "npm")]
+    Npm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilityMutationRequestOperationInstallMcpHostNpm {
+    pub action: OwnerCapabilityMutationRequestOperationInstallMcpHostNpmAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    pub binding: OwnerCapabilityMutationRequestOperationInstallMcpHostNpmBinding,
+    pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<OwnerCapabilityMutationRequestOperationInstallMcpHostNpmEnvItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_credentials:
+        Option<Vec<OwnerCapabilityMutationRequestOperationInstallMcpHostNpmEnvCredentialsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_scripts: Option<bool>,
+    pub name: String,
+    pub package: String,
+    pub source: OwnerCapabilityMutationRequestOperationInstallMcpHostNpmSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    pub version: String,
+}
+
+impl OwnerCapabilityMutationRequestOperationInstallMcpHostNpm {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.entry.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "entry"));
+        }
+        if let Some(value0) = self.env.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.env_credentials.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if self.package.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "package"));
+        }
+        if let Some(value0) = self.tools.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "tools"));
+                }
+            }
+        }
+        if self.version.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "version"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OwnerCapabilityMutationRequestOperation {
@@ -7274,14 +8623,17 @@ pub enum OwnerCapabilityMutationRequestOperation {
     Update(OwnerCapabilityMutationRequestOperationUpdate),
     Enable(OwnerCapabilityMutationRequestOperationEnable),
     Disable(OwnerCapabilityMutationRequestOperationDisable),
-    SetDefault(OwnerCapabilityMutationRequestOperationSetDefault),
-    Uninstall(OwnerCapabilityMutationRequestOperationUninstall),
+    Reinstall(OwnerCapabilityMutationRequestOperationReinstall),
+    Remove(OwnerCapabilityMutationRequestOperationRemove),
     AddMcp(OwnerCapabilityMutationRequestOperationAddMcp),
     EditMcp(OwnerCapabilityMutationRequestOperationEditMcp),
     TestMcp(OwnerCapabilityMutationRequestOperationTestMcp),
     EnableMcp(OwnerCapabilityMutationRequestOperationEnableMcp),
     DisableMcp(OwnerCapabilityMutationRequestOperationDisableMcp),
     RemoveMcp(OwnerCapabilityMutationRequestOperationRemoveMcp),
+    RepairMcp(OwnerCapabilityMutationRequestOperationRepairMcp),
+    ReinstallMcp(OwnerCapabilityMutationRequestOperationReinstallMcp),
+    InstallMcpHostNpm(OwnerCapabilityMutationRequestOperationInstallMcpHostNpm),
 }
 
 impl OwnerCapabilityMutationRequestOperation {
@@ -7291,14 +8643,17 @@ impl OwnerCapabilityMutationRequestOperation {
             OwnerCapabilityMutationRequestOperation::Update(inner) => inner.validate(),
             OwnerCapabilityMutationRequestOperation::Enable(inner) => inner.validate(),
             OwnerCapabilityMutationRequestOperation::Disable(inner) => inner.validate(),
-            OwnerCapabilityMutationRequestOperation::SetDefault(inner) => inner.validate(),
-            OwnerCapabilityMutationRequestOperation::Uninstall(inner) => inner.validate(),
+            OwnerCapabilityMutationRequestOperation::Reinstall(inner) => inner.validate(),
+            OwnerCapabilityMutationRequestOperation::Remove(inner) => inner.validate(),
             OwnerCapabilityMutationRequestOperation::AddMcp(inner) => inner.validate(),
             OwnerCapabilityMutationRequestOperation::EditMcp(inner) => inner.validate(),
             OwnerCapabilityMutationRequestOperation::TestMcp(inner) => inner.validate(),
             OwnerCapabilityMutationRequestOperation::EnableMcp(inner) => inner.validate(),
             OwnerCapabilityMutationRequestOperation::DisableMcp(inner) => inner.validate(),
             OwnerCapabilityMutationRequestOperation::RemoveMcp(inner) => inner.validate(),
+            OwnerCapabilityMutationRequestOperation::RepairMcp(inner) => inner.validate(),
+            OwnerCapabilityMutationRequestOperation::ReinstallMcp(inner) => inner.validate(),
+            OwnerCapabilityMutationRequestOperation::InstallMcpHostNpm(inner) => inner.validate(),
         }
     }
 }
@@ -7396,8 +8751,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "8.0.3")]
-    V803,
+    #[serde(rename = "8.0.4")]
+    V804,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

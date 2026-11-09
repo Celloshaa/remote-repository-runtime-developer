@@ -45,6 +45,7 @@ pub(crate) struct Catalog {
 pub(crate) enum ComponentClass {
     Core,
     Recommended,
+    Baseline,
     Optional,
 }
 
@@ -64,6 +65,8 @@ pub(crate) struct CatalogComponent {
     pub dependencies: Vec<String>,
     #[serde(default)]
     pub providers: Vec<String>,
+    #[serde(default)]
+    pub path_resources: Vec<String>,
     pub core_min: String,
     pub core_max_exclusive: String,
     #[serde(default)]
@@ -138,6 +141,8 @@ pub(crate) struct Receipt {
     pub artifact_sha256: Option<String>,
     pub installed_at: u64,
     pub resources: BTreeMap<String, String>,
+    #[serde(default)]
+    pub path_resources: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -749,7 +754,7 @@ fn selected(selection: &Selection, component: &CatalogComponent) -> bool {
         .copied()
         .unwrap_or(matches!(
             component.class,
-            ComponentClass::Core | ComponentClass::Recommended
+            ComponentClass::Core | ComponentClass::Baseline | ComponentClass::Recommended
         ))
 }
 
@@ -829,6 +834,7 @@ fn system_receipt(catalog_version: &str, component: &CatalogComponent) -> Result
                 probe.resource.clone(),
                 executable.to_string_lossy().into_owned(),
             )]),
+            path_resources: component.path_resources.clone(),
         }));
     }
     Ok(None)
@@ -1100,6 +1106,7 @@ fn install_remote_mcp(
             artifact_sha256: None,
             installed_at: now_millis(),
             resources: BTreeMap::new(),
+            path_resources: item.path_resources.clone(),
         },
     )
 }
@@ -1188,6 +1195,7 @@ async fn install_component(
             artifact_sha256: Some(asset.sha256.to_ascii_lowercase()),
             installed_at: now_millis(),
             resources,
+            path_resources: item.path_resources.clone(),
         };
         persist_receipt(config_dir, &receipt)?;
         activated.push(id.to_owned());
@@ -1222,6 +1230,7 @@ async fn install_component(
         artifact_sha256: Some(asset.sha256.to_ascii_lowercase()),
         installed_at: now_millis(),
         resources,
+        path_resources: item.path_resources.clone(),
     };
     persist_receipt(config_dir, &receipt)?;
     activated.push(id.to_owned());
@@ -1317,8 +1326,9 @@ pub(crate) fn snapshot(config_dir: &Path, active_providers: &BTreeSet<String>) -
     rows.sort_by(|left, right| {
         let rank = |class: &ComponentClass| match class {
             ComponentClass::Core => 0,
-            ComponentClass::Recommended => 1,
-            ComponentClass::Optional => 2,
+            ComponentClass::Baseline => 1,
+            ComponentClass::Recommended => 2,
+            ComponentClass::Optional => 3,
         };
         rank(&left.class)
             .cmp(&rank(&right.class))
@@ -1428,6 +1438,23 @@ pub(crate) async fn mutate(
             }
             changed = !activated.is_empty();
         }
+        "install-baseline" => {
+            for item in &catalog.components {
+                if item.class == ComponentClass::Baseline {
+                    install_component(
+                        config_dir,
+                        &catalog,
+                        &item.id,
+                        &mut BTreeSet::new(),
+                        &mut downloaded,
+                        &mut reused,
+                        &mut activated,
+                    )
+                    .await?;
+                }
+            }
+            changed = !activated.is_empty();
+        }
         "update-all" => {
             for item in &catalog.components {
                 let update = active_receipt(config_dir, &item.id).is_some_and(|receipt| {
@@ -1484,8 +1511,8 @@ pub(crate) async fn mutate(
         "remove" => {
             let id = request.id.as_deref().context("component id is required")?;
             let item = component(&catalog, id)?;
-            if item.class == ComponentClass::Core {
-                bail!("core components cannot be removed");
+            if matches!(item.class, ComponentClass::Core | ComponentClass::Baseline) {
+                bail!("core and baseline components cannot be removed");
             }
             if provider_in_use(item, active_providers) {
                 bail!("component is in use by active work; close that work before removal");
@@ -1571,6 +1598,67 @@ pub(crate) fn read_activation(config_dir: &Path, digest: &str) -> Result<Activat
     Ok(activation)
 }
 
+pub(crate) fn provider_component_id(config_dir: &Path, provider: &str) -> Result<Option<String>> {
+    let catalog = load_catalog(config_dir)?;
+    Ok(catalog
+        .components
+        .iter()
+        .find(|component| {
+            component.id == provider
+                || component
+                    .providers
+                    .iter()
+                    .any(|candidate| candidate == provider)
+        })
+        .map(|component| component.id.clone()))
+}
+
+pub(crate) fn augment_tool_environment(
+    config_dir: &Path,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let selection = read_selection(config_dir);
+    let mut directories = Vec::<PathBuf>::new();
+    let active_dir = components_root(config_dir).join("active");
+    if active_dir.is_dir() {
+        for entry in fs::read_dir(&active_dir)
+            .with_context(|| format!("cannot read {}", active_dir.display()))?
+        {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let Some(receipt) = read_receipt(&entry.path()) else {
+                continue;
+            };
+            if selection.overrides.get(&receipt.id) == Some(&false) {
+                continue;
+            }
+            for key in &receipt.path_resources {
+                let Some(resource) = receipt.resources.get(key) else {
+                    continue;
+                };
+                let path = PathBuf::from(resource);
+                if let Some(parent) = path.parent()
+                    && !directories.iter().any(|existing| existing == parent)
+                {
+                    directories.push(parent.to_path_buf());
+                }
+            }
+        }
+    }
+    let existing = environment
+        .get("PATH")
+        .cloned()
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    directories.extend(std::env::split_paths(&existing));
+    let joined = std::env::join_paths(directories)
+        .map_err(|error| anyhow::anyhow!("cannot construct Developer component PATH: {error}"))?;
+    environment.insert("PATH".into(), joined.to_string_lossy().into_owned());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1614,6 +1702,7 @@ mod tests {
                     dependencies: vec![],
                     providers: vec![],
                     core_min: "0.1.0".into(),
+                    path_resources: vec![],
                     core_max_exclusive: "99.0.0".into(),
                     assets: vec![ComponentAsset {
                         os: "windows".into(),
@@ -1640,6 +1729,7 @@ mod tests {
                     dependencies: vec!["node-runtime".into()],
                     providers: vec!["gitnexus".into()],
                     core_min: "0.1.0".into(),
+                    path_resources: vec![],
                     core_max_exclusive: "99.0.0".into(),
                     assets: vec![],
                     remote_mcp: Some(RemoteMcp {
@@ -1925,6 +2015,7 @@ mod tests {
                 dependencies: Vec::new(),
                 providers: vec!["fixture".into()],
                 core_min: "0.1.0".into(),
+                path_resources: vec![],
                 core_max_exclusive: "99.0.0".into(),
                 assets: vec![ComponentAsset {
                     os: "windows".into(),

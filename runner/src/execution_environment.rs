@@ -956,8 +956,6 @@ mod tests {
                 workspace_id: None,
                 visible: true,
                 instructions: String::new(),
-                skills: Vec::new(),
-                disabled_skills: Vec::new(),
                 execution_target: None,
             },
         );

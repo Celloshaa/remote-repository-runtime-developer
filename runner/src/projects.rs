@@ -939,16 +939,13 @@ pub(crate) fn register_ready_repository(
         )));
     }
     ensure_unique_registration(&config, &input.project, repository)?;
-    let default_skills = config.default_skills.clone();
     config.projects.insert(
         input.project,
         ProjectConfig {
-            disabled_skills: Vec::new(),
             repository: repository.to_string_lossy().into_owned(),
             workspace_id: None,
             visible: true,
             instructions: String::new(),
-            skills: default_skills,
             execution_target: None,
         },
     );
@@ -1087,8 +1084,6 @@ pub fn promote_ephemeral_workspace(
             workspace_id: Some(workspace_id.to_string()),
             visible: true,
             instructions: ephemeral.instructions,
-            skills: ephemeral.skills,
-            disabled_skills: Vec::new(),
             execution_target: ephemeral.execution_target,
         },
     );
@@ -2501,16 +2496,13 @@ fn ensure_materialized_project(
             project.repository = repository.to_string_lossy().into_owned();
         }
         None => {
-            let default_skills = config.default_skills.clone();
             config.projects.insert(
                 project_name.to_string(),
                 ProjectConfig {
-                    disabled_skills: Vec::new(),
                     repository: repository.to_string_lossy().into_owned(),
                     workspace_id: None,
                     visible: true,
                     instructions: String::new(),
-                    skills: default_skills,
                     execution_target: None,
                 },
             );
@@ -2652,12 +2644,12 @@ mod tests {
             config_dir.join("runtime.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "servers": {
-                    "gitnexus": {"command":"gitnexus","args":["mcp"]},
-                    "shrimp": {"command":"shrimp"},
-                    "lsp": {"command":"mcpls"}
+                    "gitnexus": {"lifecycle":"owner","execution_binding":"repository","command":"gitnexus","args":["mcp"]},
+                    "shrimp": {"lifecycle":"owner","execution_binding":"repository","command":"shrimp"},
+                    "lsp": {"lifecycle":"owner","execution_binding":"repository","command":"mcpls"}
                 },
-                "default_servers": ["gitnexus","shrimp","lsp"],
-                "default_skills": ["engineering-workflow"],
+                "enabled_skills": ["engineering-workflow"],
+                "removed_skills": [],
                 "projects": {}
             }))
             .unwrap(),
@@ -2679,7 +2671,7 @@ mod tests {
                 .get("servers")
                 .is_none()
         );
-        assert_eq!(project.skills, vec!["engineering-workflow"]);
+        assert_eq!(config.enabled_skills, vec!["engineering-workflow"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2959,8 +2951,8 @@ mod tests {
         std::fs::write(
             config_dir.join("runtime.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
-                "servers": {}, "default_servers": [], "default_skills": [],
-                "projects": {"sample":{"repository":repository,"servers":[],"skills":[]}}
+                "servers": {}, "enabled_skills": [], "removed_skills": [],
+                "projects": {"sample":{"repository":repository}}
             }))
             .unwrap(),
         )
@@ -2988,20 +2980,16 @@ mod tests {
             config_dir.join("runtime.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "servers": {},
-                "default_servers": [],
-                "default_skills": [],
+                "enabled_skills": [],
+                "removed_skills": [],
                 "projects": {
                     "visible": {
                         "repository": visible_repo,
-                        "visible": true,
-                        "servers": [],
-                        "skills": []
+                        "visible": true
                     },
                     "hidden": {
                         "repository": hidden_repo,
-                        "visible": false,
-                        "servers": [],
-                        "skills": []
+                        "visible": false
                     }
                 }
             }))
@@ -3054,8 +3042,13 @@ mod tests {
         let mut config = RuntimeConfig::default();
         config.servers.insert(
             BROWSER_SERVER.into(),
-            serde_json::from_value(serde_json::json!({"command":"fixture-browser","enabled":true}))
-                .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "lifecycle":"owner",
+                "execution_binding":"host",
+                "command":"fixture-browser",
+                "enabled":true
+            }))
+            .unwrap(),
         );
         assert!(browser_enabled(&config));
         config.servers.get_mut(BROWSER_SERVER).unwrap().enabled = false;

@@ -294,7 +294,6 @@ fn merge_legacy_projects_from(
         {
             continue;
         }
-        let default_skills = config.default_skills.clone();
         config.projects.insert(
             name.clone(),
             crate::core::runtime_config::ProjectConfig {
@@ -309,8 +308,6 @@ fn merge_legacy_projects_from(
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                skills: default_skills,
-                disabled_skills: Vec::new(),
                 execution_target: None,
             },
         );
@@ -368,12 +365,180 @@ fn import_d7_repository_root(config_dir: &Path) -> Result<bool> {
         .map_err(|failure| anyhow::anyhow!("cannot import D7 repository root: {failure:?}"))?;
     Ok(true)
 }
+fn import_d7_cloudflare_accounts(config_dir: &Path) -> Result<bool> {
+    let install = crate::observability::install(config_dir)?;
+    if install.slug != "d8" {
+        return Ok(false);
+    }
+    let Some(source) = d7_config_dir() else {
+        return Ok(false);
+    };
+    if source == config_dir {
+        return Ok(false);
+    }
+    crate::retrieval::import_legacy_accounts(
+        config_dir,
+        &source,
+        install
+            .account_id
+            .as_deref()
+            .filter(|account_id| !account_id.trim().is_empty()),
+    )
+}
+
+fn migrate_runtime_schema_v804(config_dir: &Path) -> Result<()> {
+    let path = config_dir.join(crate::core::runtime_config::FILE_NAME);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let bytes = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut value: serde_json::Value =
+        serde_json::from_slice(crate::core::runtime_config::json_bytes(&bytes))
+            .with_context(|| format!("{} is invalid", path.display()))?;
+    let object = value
+        .as_object_mut()
+        .context("runtime.json root must be an object")?;
+
+    let legacy = object.contains_key("default_skills")
+        || object.contains_key("default_servers")
+        || object
+            .get("projects")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|projects| {
+                projects.values().any(|project| {
+                    project.get("skills").is_some()
+                        || project.get("disabled_skills").is_some()
+                        || project.get("servers").is_some()
+                })
+            })
+        || object
+            .get("ephemeral_workspaces")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|workspaces| {
+                workspaces
+                    .values()
+                    .any(|workspace| workspace.get("skills").is_some())
+            });
+    if !legacy && object.contains_key("enabled_skills") && object.contains_key("removed_skills") {
+        return Ok(());
+    }
+
+    let mut enabled_skills = std::collections::BTreeSet::<String>::new();
+    let mut enabled_servers = std::collections::BTreeSet::<String>::new();
+    let collect = |entry: Option<&serde_json::Value>,
+                   target: &mut std::collections::BTreeSet<String>|
+     -> Result<()> {
+        if let Some(values) = entry {
+            for value in values
+                .as_array()
+                .context("legacy membership must be an array")?
+            {
+                target.insert(
+                    value
+                        .as_str()
+                        .context("legacy membership values must be strings")?
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
+    };
+
+    collect(object.get("default_skills"), &mut enabled_skills)?;
+    collect(object.get("default_servers"), &mut enabled_servers)?;
+
+    if let Some(projects) = object
+        .get_mut("projects")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for project in projects.values_mut() {
+            if let Some(project) = project.as_object_mut() {
+                collect(project.get("skills"), &mut enabled_skills)?;
+                collect(project.get("servers"), &mut enabled_servers)?;
+                project.remove("skills");
+                project.remove("disabled_skills");
+                project.remove("servers");
+            }
+        }
+    }
+    if let Some(workspaces) = object
+        .get_mut("ephemeral_workspaces")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for workspace in workspaces.values_mut() {
+            if let Some(workspace) = workspace.as_object_mut() {
+                collect(workspace.get("skills"), &mut enabled_skills)?;
+                workspace.remove("skills");
+            }
+        }
+    }
+    if let Some(servers) = object
+        .get_mut("servers")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for (name, server) in servers {
+            if let Some(server) = server.as_object_mut() {
+                server.insert(
+                    "enabled".into(),
+                    serde_json::Value::Bool(
+                        enabled_servers.is_empty() || enabled_servers.contains(name),
+                    ),
+                );
+                let legacy_lifecycle = server
+                    .get("lifecycle")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(|value| value == "unmanaged");
+                if legacy_lifecycle {
+                    server.insert(
+                        "lifecycle".into(),
+                        serde_json::Value::String("owner".into()),
+                    );
+                }
+                if !server.contains_key("execution_binding") {
+                    let binding = if server
+                        .get("url")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|value| !value.trim().is_empty())
+                    {
+                        "remote"
+                    } else {
+                        "repository"
+                    };
+                    server.insert(
+                        "execution_binding".into(),
+                        serde_json::Value::String(binding.into()),
+                    );
+                }
+            }
+        }
+    }
+
+    object.remove("default_skills");
+    object.remove("default_servers");
+    object.insert(
+        "enabled_skills".into(),
+        serde_json::Value::Array(
+            enabled_skills
+                .into_iter()
+                .map(serde_json::Value::String)
+                .collect(),
+        ),
+    );
+    object.insert("removed_skills".into(), serde_json::json!([]));
+
+    let temporary = path.with_extension(format!("v804-{}.tmp", uuid::Uuid::new_v4()));
+    fs::write(&temporary, serde_json::to_vec_pretty(&value)?)?;
+    crate::platform::replace_file(&temporary, &path)?;
+    Ok(())
+}
+
 pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
     let resolver = crate::resource_resolver::Resolver::new(config_dir);
     resolver.startup("core.runner")?;
     resolver.startup("core.channel")?;
     resolver.startup("core.component-catalog")?;
 
+    migrate_runtime_schema_v804(config_dir)?;
     let mut config = match RuntimeConfig::load_or_default(config_dir) {
         Ok(config) => config,
         Err(error) => {
@@ -411,7 +576,7 @@ pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
         }
     }
 
-    merge_unique(&mut config.default_skills, "engineering-workflow");
+    merge_unique(&mut config.enabled_skills, "engineering-workflow");
 
     if let Err(error) = import_d7_projects(config_dir, &mut config) {
         eprintln!("Developer D7 project import skipped: {error:#}");
@@ -420,6 +585,9 @@ pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
         eprintln!("Developer D7 repository-root import skipped: {error:#}");
     }
 
+    if let Err(error) = import_d7_cloudflare_accounts(config_dir) {
+        eprintln!("Developer D7 Cloudflare account import skipped: {error:#}");
+    }
     if serde_json::to_vec(&config)? != before {
         config.save(config_dir)?;
     }
@@ -818,7 +986,7 @@ mod tests {
         std::fs::write(source.join("runtime.json"), &source_bytes).unwrap();
 
         let mut config = RuntimeConfig {
-            default_skills: vec!["engineering-workflow".into()],
+            enabled_skills: vec!["engineering-workflow".into()],
             ..RuntimeConfig::default()
         };
         config.projects.insert(
@@ -828,8 +996,6 @@ mod tests {
                 workspace_id: None,
                 visible: true,
                 instructions: String::new(),
-                skills: config.default_skills.clone(),
-                disabled_skills: Vec::new(),
                 execution_target: None,
             },
         );
@@ -842,7 +1008,7 @@ mod tests {
             imported.instructions,
             "legacy instructions must remain useful"
         );
-        assert_eq!(imported.skills, ["engineering-workflow"]);
+        assert_eq!(config.enabled_skills, ["engineering-workflow"]);
         assert!(!config.projects.contains_key("p3b-v7"));
         assert_eq!(
             std::fs::read(source.join("runtime.json")).unwrap(),

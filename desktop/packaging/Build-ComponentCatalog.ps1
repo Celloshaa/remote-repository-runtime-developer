@@ -53,6 +53,8 @@ function New-ComponentBundle(
   [string[]]$Providers,
   [hashtable[]]$Mappings,
   [hashtable]$Resources,
+  [string[]]$PathResources,
+  [object]$Health,
   [object]$SystemProbe,
   [string[]]$Upstream=@()
 ) {
@@ -86,6 +88,7 @@ function New-ComponentBundle(
     archive="tar.gz"
     resources=$Resources
   }
+  if($null -ne $Health){$asset.health=$Health}
 
   $entry=[ordered]@{
     id=$Id
@@ -98,6 +101,7 @@ function New-ComponentBundle(
     dependencies=@($Dependencies)
     providers=@($Providers)
     core_min=$CoreMin
+    path_resources=@($PathResources)
     core_max_exclusive=$CoreMax
     assets=@($asset)
   }
@@ -126,74 +130,32 @@ Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $ComponentOutput -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Work,$ComponentOutput|Out-Null
 
-$node=New-ComponentBundle "node-runtime" "Node runtime" "Shared Windows Node runtime used by Developer-managed JavaScript capabilities." "recommended" @() @("gitnexus","shrimp","lsp","chrome-devtools","terminal") @(
-  @{Source=(Join-Path $Stage "runtime/node");Relative="node"}
-) @{node="node/node.exe"} $null @("https://nodejs.org/dist/")
+$manifestPath=Join-Path $Root "desktop/packaging/components.manifest.json"
+if(-not(Test-Path -LiteralPath $manifestPath -PathType Leaf)){throw "Component manifest is missing: $manifestPath"}
+$manifest=Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+if($manifest.schema -ne 1 -or -not $manifest.components){throw "Component manifest schema is invalid"}
 
-$gitProbe=[ordered]@{
-  resource="git"
-  commands=@("git")
-  args=@("--version")
-  version_prefix="git version "
-  min_version="2.40.0"
-  max_version_exclusive="3.0.0"
+$components=@()
+foreach($definition in $manifest.components) {
+  $resources=@{}
+  foreach($property in $definition.resources.PSObject.Properties){$resources[$property.Name]=[string]$property.Value}
+  $mappings=@()
+  foreach($mapping in @($definition.mappings)){$mappings+=@{Source=(Join-Path $Stage ([string]$mapping.source));Relative=[string]$mapping.relative}}
+  $pathResources=@()
+  if($definition.PSObject.Properties.Name -contains "path_resources"){$pathResources=@($definition.path_resources)}
+  $health=$null
+  if($definition.PSObject.Properties.Name -contains "health"){$health=$definition.health}
+  $systemProbe=$null
+  if($definition.PSObject.Properties.Name -contains "system_probe"){$systemProbe=$definition.system_probe}
+  $components+=New-ComponentBundle ([string]$definition.id) ([string]$definition.name) ([string]$definition.description) ([string]$definition.class) @($definition.dependencies) @($definition.providers) $mappings $resources $pathResources $health $systemProbe @($definition.upstream)
 }
-$git=New-ComponentBundle "git" "Git" "Git client used for repository clone, fetch, pull, and product-managed repository operations." "recommended" @() @() @(
-  @{Source=(Join-Path $Stage "runtime/git");Relative="git"}
-) @{git="git/cmd/git.exe"} $gitProbe @("https://github.com/git-for-windows/git/releases")
-
-$browser=New-ComponentBundle "browser" "Browser automation" "Official Chrome DevTools MCP runtime attached to a Developer-owned Google Chrome Stable process and dedicated persistent profile." "recommended" @("node-runtime") @("chrome-devtools") @(
-  @{Source=(Join-Path $Stage "runtime/node-tools/chrome-devtools");Relative="node-tools"}
-) @{
-  entry="node-tools/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"
-} $null @("https://registry.npmjs.org/chrome-devtools-mcp","https://developer.chrome.com/docs/devtools/")
-
-$gitnexus=New-ComponentBundle "gitnexus" "GitNexus" "Repository graph and code-intelligence provider." "recommended" @("node-runtime","git") @("gitnexus") @(
-  @{Source=(Join-Path $Stage "runtime/node-tools/gitnexus");Relative="node-tools"}
-) @{entry="node-tools/node_modules/gitnexus/dist/cli/index.js"} $null @("https://registry.npmjs.org/gitnexus")
-
-$shrimp=New-ComponentBundle "shrimp" "Task planner" "Shrimp task-state provider used by Developer planning workflows." "recommended" @("node-runtime") @("shrimp") @(
-  @{Source=(Join-Path $Stage "runtime/node-tools/shrimp");Relative="node-tools"}
-) @{entry="node-tools/node_modules/mcp-shrimp-task-manager/dist/index.js"} $null @("https://registry.npmjs.org/mcp-shrimp-task-manager")
-
-$lspCore=New-ComponentBundle "lsp-core" "Language intelligence core" "Windows mcpls broker used by installable language packs." "recommended" @() @("lsp") @(
-  @{Source=(Join-Path $Stage "runtime/mcpls.exe");Relative="mcpls.exe"}
-) @{
-  mcpls="mcpls.exe"
-} $null @("https://github.com/bug-ops/mcpls/releases")
-
-$lspPython=New-ComponentBundle "lsp-python" "Python language pack" "Pyright language server pack for Python repositories." "recommended" @("lsp-core","node-runtime") @("lsp") @(
-  @{Source=(Join-Path $Stage "runtime/node-tools/pyright");Relative="node-tools"}
-) @{
-  pyright="node-tools/node_modules/pyright/langserver.index.js"
-} $null @("https://registry.npmjs.org/pyright")
-
-$lspRust=New-ComponentBundle "lsp-rust" "Rust language pack" "Managed rust-analyzer for clean Windows repositories." "recommended" @("lsp-core") @("lsp") @(
-  @{Source=(Join-Path $Stage "runtime/rust-analyzer");Relative="rust-analyzer"}
-) @{
-  rust_analyzer="rust-analyzer/rust-analyzer.exe"
-} $null @("https://static.rust-lang.org/")
-
-$octofs=New-ComponentBundle "octofs" "Host file tools" "Host-native Octofs provider for repository file reads and edits." "core" @() @("octofs") @(
-  @{Source=(Join-Path $Stage "runtime/octofs");Relative="octofs"}
-) @{exe="octofs/octofs.exe"} $null @("https://github.com/Muvon/octofs/releases")
-
-$terminal=New-ComponentBundle "terminal" "Interactive terminal (PTY)" "Interactive PTY provider with the pinned Windows node-pty runtime." "recommended" @("node-runtime") @("terminal") @(
-  @{Source=(Join-Path $Stage "runtime/terminal");Relative="terminal"}
-) @{
-  entry="terminal/dist/index.js"
-} $null @("https://registry.npmjs.org/@mako10k/mcp-shell-server","https://registry.npmjs.org/node-pty")
-
-$remote=New-ComponentBundle "remote-access" "Remote access" "Proxy-aware cloudflared runtime used only when remote access is configured." "optional" @() @("remote-access") @(
-  @{Source=(Join-Path $Stage "cloudflared.exe");Relative="cloudflared.exe"}
-) @{cloudflared="cloudflared.exe"} $null @("https://github.com/cloudflare/cloudflared")
 
 $catalog=[ordered]@{
   schema=1
   catalog_version=$Version
   core_min=$CoreMin
   core_max_exclusive=$CoreMax
-  components=@($node,$git,$browser,$gitnexus,$shrimp,$lspCore,$lspPython,$lspRust,$octofs,$terminal,$remote)
+  components=$components
 }
 
 $payload=Join-Path $Work "component-catalog.payload.json"

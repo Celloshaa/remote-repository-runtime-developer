@@ -353,6 +353,10 @@ export function reconnectDesktopTunnel(): Promise<unknown> {
   return request<unknown>('agent.reconnectTunnel');
 }
 
+export function reconcileDesktopRemoteRelease(): Promise<unknown> {
+  return request<unknown>('agent.reconcileRemoteRelease');
+}
+
 export function restartDesktopAgent(): Promise<unknown> {
   return request<unknown>('agent.restart');
 }

@@ -217,7 +217,7 @@ pub async fn browser(
 pub async fn preflight(
     config_dir: &Path,
     repository: &Path,
-    project: &str,
+    _project: &str,
     gitnexus: Value,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<Value> {
@@ -245,7 +245,7 @@ pub async fn preflight(
     let git_auth = json!({"configured":git.status.success() && !git.stdout.is_empty(),"state":"configured-not-auth-probed","remediation":"For a genuine remote Git task use git ls-remote origin HEAD to verify the existing helper; no token rotation or copying is required."});
     let servers = config.servers.iter().map(|(name, server)| json!({"name":name,"configured":server.enabled,"state":"configured-not-probed","remediation":"Use a representative read-only native tool when relevant; configuration is not live readiness."})).collect::<Vec<_>>();
     Ok(
-        json!({"gitnexus":gitnexus,"browser":browser,"git_auth":git_auth,"servers":servers,"skills":crate::skills::inventory(config_dir, project)?["skills"]}),
+        json!({"gitnexus":gitnexus,"browser":browser,"git_auth":git_auth,"servers":servers,"skills":crate::skills::inventory(config_dir)?["skills"]}),
     )
 }
 
@@ -264,7 +264,13 @@ mod tests {
     #[cfg(not(windows))]
     #[tokio::test]
     async fn browser_requires_managed_lifecycle_launcher() {
-        let old: ServerConfig = serde_json::from_value(json!({"command":"chrome-devtools-mcp","args":["--auto-connect","--user-data-dir","/nonexistent-profile"]})).unwrap();
+        let old: ServerConfig = serde_json::from_value(json!({
+            "lifecycle":"owner",
+            "execution_binding":"host",
+            "command":"chrome-devtools-mcp",
+            "args":["--auto-connect","--user-data-dir","/nonexistent-profile"]
+        }))
+        .unwrap();
         let old_result = browser(
             Path::new("/tmp"),
             Some(&old),
@@ -278,8 +284,13 @@ mod tests {
         let mcp_launcher = "/usr/local/bin/developer-browser-mcp-test";
         std::fs::write(launcher, b"#!/bin/sh\n").unwrap();
         std::fs::write(mcp_launcher, b"#!/bin/sh\n").unwrap();
-        let current: ServerConfig =
-            serde_json::from_value(json!({"command":mcp_launcher,"args":[]})).unwrap();
+        let current: ServerConfig = serde_json::from_value(json!({
+            "lifecycle":"release",
+            "execution_binding":"host",
+            "command":mcp_launcher,
+            "args":[]
+        }))
+        .unwrap();
         let current_result = browser(
             Path::new("/tmp"),
             Some(&current),
@@ -316,6 +327,7 @@ mod tests {
 
         let current: ServerConfig = serde_json::from_value(json!({
             "command": command,
+            "lifecycle":"release",
             "args": [],
             "execution_binding": "host"
         }))
@@ -332,6 +344,7 @@ mod tests {
 
         let repository_bound: ServerConfig = serde_json::from_value(json!({
             "command": crate::windows_release::logical_command("browser", &activation),
+            "lifecycle":"release",
             "args": [],
             "execution_binding": "repository"
         }))

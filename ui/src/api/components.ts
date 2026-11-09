@@ -1,6 +1,6 @@
 import { managedPath } from '../app/environment';
 
-export type ComponentClass = 'core' | 'recommended' | 'optional';
+export type ComponentClass = 'core' | 'baseline' | 'recommended' | 'optional';
 
 export interface DeveloperComponent {
   id: string;
@@ -39,7 +39,9 @@ export interface ComponentSnapshot {
 }
 
 export function requiredComponentsReady(snapshot: ComponentSnapshot | null): boolean {
-  return Boolean(snapshot && (!snapshot.supported || snapshot.components.filter(item => item.class === 'core').every(
+  return Boolean(snapshot && (!snapshot.supported || snapshot.components.filter(item =>
+    item.class === 'core' || item.class === 'baseline'
+  ).every(
     item => item.compatible && ['installed', 'provided_by_system', 'in_use', 'update_available'].includes(item.status),
   )));
 }
@@ -50,6 +52,7 @@ export type ComponentAction =
   | 'deselect'
   | 'install'
   | 'install-selected'
+  | 'install-baseline'
   | 'update-all'
   | 'repair'
   | 'remove';

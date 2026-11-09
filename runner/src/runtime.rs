@@ -168,15 +168,15 @@ impl Runtime {
             .project()
             .filter(|project| crate::readiness::project_has_gitnexus(&config, project))
             .and_then(|_| config.servers.get("gitnexus").cloned());
-        let project_skills = &workspace.skills;
-        let skill_descriptions = project_skills
+        let enabled_skills = &config.enabled_skills;
+        let skill_descriptions = enabled_skills
             .iter()
             .map(|name| {
                 crate::core::runtime_config::skill_description(config_dir, name)
                     .map(|description| (name.clone(), description))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let skills = crate::skills::snapshot(config_dir, project_skills)?;
+        let skills = crate::skills::snapshot(config_dir, enabled_skills)?;
         let skill_identities = skills
             .iter()
             .map(|(name, package)| {
@@ -359,12 +359,8 @@ impl Runtime {
             }
             let result = if tool == "manage_credentials" {
                 crate::vault::manage(&self.config_dir, arguments)
-            } else if let Some(project) = self.project.as_deref() {
-                crate::skills::manage(&self.config_dir, project, arguments)
             } else {
-                return Ok(CallToolResult::structured_error(json!({
-                    "message": "manage_skills is repository-Project-only; this ephemeral workspace has no Project"
-                })));
+                crate::skills::manage(&self.config_dir, arguments)
             };
             return Ok(match result {
                 Ok(value) => CallToolResult::structured(value),
@@ -1333,6 +1329,9 @@ async fn start_child(
             local_server_execution_target(execution, config.execution_binding, server_name)?;
         let release_component = config.lifecycle == ServerLifecycle::Release
             && crate::windows_release::parse_logical_command(command_name).is_some();
+        if matches!(execution, crate::execution_target::ExecutionTarget::Native) {
+            crate::components::augment_tool_environment(config_dir, &mut environment)?;
+        }
         if server_name == "terminal" {
             let workdir = if release_component {
                 repository.to_string_lossy().into_owned()
@@ -1919,7 +1918,12 @@ for line in sys.stdin:
         result={'content':[{'type':'text','text':str(pathlib.Path.cwd())}]}
     print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
 "#).unwrap();
-        let config = json!({"servers":{"shared":{"command":"python3","args":[script]}},"projects":{
+        let config = json!({"servers":{"shared":{
+            "lifecycle":"owner",
+            "execution_binding":"repository",
+            "command":"python3",
+            "args":[script]
+        }},"projects":{
             "A":{"repository":root.join("a")},"B":{"repository":root.join("b")}
         }});
         std::fs::write(
@@ -2020,15 +2024,23 @@ for line in sys.stdin:
     else: result = {}
     print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
 "#).unwrap();
-        let server = |name: &str, mode: &str| json!({"command":"python3","args":[script,name,mode,root],"tools":["echo"]});
+        let server = |name: &str, mode: &str| {
+            json!({
+                "lifecycle":"owner",
+                "execution_binding":"repository",
+                "command":"python3",
+                "args":[script,name,mode,root],
+                "tools":["echo"]
+            })
+        };
         let config = json!({"servers":{
             "healthy": server("healthy","ready"),
             "sibling": server("sibling","ready"),
             "malformed": server("malformed","malformed"),
             "hang": server("hang","hang"),
-            "missing":{"command":root.join("not-installed")},
-            "gitnexus":{"command":root.join("missing-gitnexus"),"args":["mcp"]}
-        }, "projects":{"Fixture":{"repository":root.join("repository"),"servers":["healthy","sibling","malformed","hang","missing","gitnexus"],"skills":[]}}});
+            "missing":{"lifecycle":"owner","execution_binding":"repository","command":root.join("not-installed")},
+            "gitnexus":{"lifecycle":"owner","execution_binding":"repository","command":root.join("missing-gitnexus"),"args":["mcp"]}
+        }, "projects":{"Fixture":{"repository":root.join("repository")}}});
         std::fs::write(
             root.join("runtime.json"),
             serde_json::to_vec(&config).unwrap(),
@@ -2431,8 +2443,7 @@ Start-Sleep -Seconds 600
             "servers":servers,
             "projects":{
                 "Fixture":{
-                    "repository":repository,
-                    "skills":[]
+                    "repository":repository
                 }
             }
         });
@@ -2693,6 +2704,8 @@ Start-Sleep -Seconds 600
         config.servers.insert(
             "shrimp".into(),
             serde_json::from_value(json!({
+                "lifecycle":"owner",
+                "execution_binding":"repository",
                 "command":"fixture-shrimp",
                 "env":{"DATA_DIR":".shrimp"}
             }))
@@ -2700,7 +2713,7 @@ Start-Sleep -Seconds 600
         );
         config.servers.insert(
             "gitnexus".into(),
-            serde_json::from_value(json!({"command":"fixture-gitnexus"})).unwrap(),
+            serde_json::from_value(json!({"lifecycle":"owner","execution_binding":"repository","command":"fixture-gitnexus"})).unwrap(),
         );
         config.save(&config_dir).unwrap();
 
@@ -2742,6 +2755,8 @@ Start-Sleep -Seconds 600
         fn provider(enabled: bool) -> Provider {
             Provider {
                 config: serde_json::from_value(json!({
+                    "lifecycle":"owner",
+                    "execution_binding":"repository",
                     "enabled": enabled,
                     "command": "fixture"
                 }))

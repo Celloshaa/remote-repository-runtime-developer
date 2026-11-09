@@ -17,6 +17,8 @@ const activityStreamBridge = readFileSync('desktop/Developer.Desktop/ActivityStr
 const credentialCenter = readFileSync('ui/src/features/machine/CredentialCenterPanel.tsx', 'utf8');
 const cloudflareAccounts = readFileSync('ui/src/features/machine/CloudflareAccountsPanel.tsx', 'utf8');
 const workersAi = readFileSync('ui/src/features/machine/WorkersAiPanel.tsx', 'utf8');
+const connectionHealth = readFileSync('ui/src/features/machine/ConnectionHealthPanel.tsx', 'utf8');
+const uiContract = readFileSync('docs/ui-contract-8.0.4.html', 'utf8');
 
 test('repository-first shell does not present local-only control as healthy model readiness', () => {
   assert.doesNotMatch(manage, /remote access is optional/i);
@@ -53,7 +55,7 @@ test('Runner control stays compact inside the fixed top bar', () => {
   assert.doesNotMatch(runnerPanel, /rr-item|rr-stack/);
 });
 
-test('Connection stays focused while the shared network editor lives in Tokens & proxy', () => {
+test('Connection is status and recovery only while Tokens & proxy owns Cloudflare configuration', () => {
   const connectionStart = manage.indexOf('function ConnectionView');
   const connectionEnd = manage.indexOf('function EnvironmentView', connectionStart);
   const accessStart = manage.indexOf('function AccessView');
@@ -63,9 +65,12 @@ test('Connection stays focused while the shared network editor lives in Tokens &
   const connection = manage.slice(connectionStart, connectionEnd);
   const access = manage.slice(accessStart, accessEnd);
   assert.match(connection, /<ConnectionHealthPanel store={props\.store} detail \/>/);
-  assert.match(connection, /<CloudflareOnboardingPanel store={props\.store} \/>/);
+  assert.doesNotMatch(connection, /CloudflareOnboardingPanel|CloudflareAccountsPanel|API token|Profile name|Saved Cloudflare profiles/);
   assert.doesNotMatch(connection, /<NetworkProxyPanel/);
+  assert.match(access, /<CredentialCenterPanel store={props\.store} \/>/);
   assert.match(access, /<NetworkProxyPanel store={props\.store} \/>/);
+  assert.match(connectionHealth, /reconcileDesktopRemoteRelease\(\)/);
+  assert.match(connectionHealth, /Repair \/ reconcile/);
 });
 
 test('Setup review completes from provisioned prerequisites without live connection verification', () => {
@@ -76,11 +81,17 @@ test('Setup review completes from provisioned prerequisites without live connect
   assert.doesNotMatch(store, /Setup cannot finish until Edge\/Worker|modelConnectivityReady\(state\.connectionHealth/);
 });
 
-test('Manual proxy save reconnects and retests an already configured remote path', () => {
+test('Manual proxy is direct, prefilled and has no profile replacement ceremony', () => {
+  assert.match(networkProxy, /setHost\(current\.manual\?\.host/);
+  assert.match(networkProxy, /setPort\(String\(current\.manual\?\.port/);
+  assert.match(networkProxy, /setUsername\(current\.manual\?\.username/);
+  assert.match(networkProxy, /setBypass\(current\.manual\?\.bypass\.join/);
+  assert.match(networkProxy, /<Show when={mode\(\) === 'manual'}>/);
+  assert.doesNotMatch(networkProxy, /Replace profile|Use the saved manual proxy|Where changes are made|Connection scope/);
+  assert.match(networkProxy, /Saved — leave blank to keep/);
   assert.match(networkProxy, /await reconnectDesktopTunnel\(\)/);
   assert.match(networkProxy, /await props\.store\.runNetworkTest\(\)/);
   assert.match(networkProxy, /await props\.store\.loadConnectionHealth\(true\)/);
-  assert.match(networkProxy, /Network settings saved, but the Cloudflare Tunnel could not reconnect/);
   assert.match(agentLifecycle, /cloudflared_protocol\(&self\.config_dir\)/);
   assert.match(agentLifecycle, /command\.env\("TUNNEL_EDGE_PROXY", proxy\)/);
 });
@@ -96,10 +107,41 @@ test('Desktop live streams never enter the buffered owner transport', () => {
   assert.match(desktopBridgeApi, /action: 'owner\.unsubscribe'/);
 });
 
-test('Setup and Tokens & proxy reuse one Cloudflare account editor', () => {
-  assert.match(setupWizard, /<CloudflareAccountsPanel store={props\.store} setupMode \/>/);
+test('Tokens & proxy is the sole credential editor and Setup only routes to it', () => {
   assert.match(credentialCenter, /<CloudflareAccountsPanel store={props\.store} \/>/);
   assert.match(cloudflareAccounts, /Make primary/);
   assert.match(cloudflareAccounts, /Add Cloudflare account/);
+  assert.match(cloudflareAccounts, /Reveal/);
+  assert.match(cloudflareAccounts, /Workers AI · Primary/);
+  assert.match(cloudflareAccounts, /Remote access ·/);
+  assert.doesNotMatch(setupWizard, /CloudflareAccountsPanel|CloudflareOnboardingPanel|GitHubTokenPanel/);
+  assert.doesNotMatch(setupWizard, /type="password"|Cloudflare Account ID.*<input|API token.*<input/s);
+  assert.match(setupWizard, /Open Tokens & proxy/);
+  assert.doesNotMatch(manage, /<WorkersAiPanel/);
   assert.doesNotMatch(workersAi, /type="password"|API token.*input|Cloudflare Account ID.*input/s);
+});
+
+test('the approved 8.0.4 HTML contract is versioned and remains the UI source of truth', () => {
+  assert.match(uiContract, /Developer 8\.0\.4/);
+  assert.match(uiContract, /SOLE CREDENTIAL OWNER/);
+  assert.match(uiContract, /Exactly one credential editor/);
+  assert.match(uiContract, /Connection is status\/recovery only/);
+  assert.match(uiContract, /Knowledge contains knowledge/);
+  assert.match(uiContract, /Setup never duplicates credential UI/);
+  assert.match(uiContract, /Desktop and Online share the same UI/);
+  assert.match(uiContract, /Unrelated product capabilities stay intact/);
+});
+
+test('contract refactor preserves unrelated primary product capabilities', () => {
+  assert.match(manage, /\{ id: 'plan', label: 'Plan' \}/);
+  assert.match(manage, /\{ id: 'activity', label: 'Activity' \}/);
+  assert.match(manage, /\{ id: 'executions', label: 'Runs' \}/);
+  assert.match(manage, /<PlanPanel store={props\.store} \/>/);
+  assert.match(manage, /<ActivityPanel store={props\.store} \/>/);
+  assert.match(manage, /<ExecutionsPanel store={props\.store} \/>/);
+  assert.match(manage, /title="Tools"/);
+  assert.match(manage, /<CapabilitiesPanel store={props\.store} \/>/);
+  assert.match(manage, /<LearningsPanel store={props\.store} \/>/);
+  assert.match(manage, /<RepositoriesView store={props\.store} \/>/);
+  assert.match(setupWizard, /<ComponentsPanel store={props\.store} \/>/);
 });

@@ -440,8 +440,8 @@ mod tests {
         fs::write(
             root.join("runtime.json"),
             serde_json::to_vec(&json!({
-                "servers":{"shrimp":{"command":"unused","env":{"DATA_DIR":"planner"}}},
-                "projects":{"test":{"repository":root,"servers":["shrimp"]}}
+                "servers":{"shrimp":{"lifecycle":"owner","execution_binding":"repository","command":"unused","env":{"DATA_DIR":"planner"}}},
+                "projects":{"test":{"repository":root}}
             }))
             .unwrap(),
         )

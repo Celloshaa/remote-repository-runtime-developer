@@ -28,6 +28,7 @@ function statusTone(component: DeveloperComponent): 'neutral' | 'ok' | 'warn' {
 function classLabel(component: DeveloperComponent): string {
   if (component.class === 'core') return 'Core';
   if (component.class === 'recommended') return 'Recommended';
+  if (component.class === 'baseline') return 'Baseline';
   return 'Optional';
 }
 
@@ -201,7 +202,7 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
                           )
                         }
                       />
-                      <span>Selected</span>
+                      <span>{component.selected ? 'Enabled' : 'Disabled'}</span>
                     </label>
                   </Show>
                 </div>
@@ -256,7 +257,7 @@ export function ComponentsPanel(props: { store: AppStore }): JSX.Element {
                       Repair
                     </Button>
                   </Show>
-                  <Show when={component.installed_version && component.class !== 'core'}>
+                  <Show when={component.installed_version && component.class !== 'core' && component.class !== 'baseline'}>
                     <Button
                       variant="danger"
                       disabled={busy() || component.in_use}

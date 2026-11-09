@@ -1,22 +1,17 @@
-import { For, Show, createMemo, createSignal, createEffect, onMount } from 'solid-js';
+import { For, Show, createEffect, createSignal } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import { ownerCredentials } from '../../api/credentials';
 import { workersAiSettings } from '../../api/workers-ai';
 import {
-  activateCloudflareProfile,
   desktopAvailable,
   discoverCloudflareAccount,
   previewCloudflareOnboarding,
   provisionCloudflareOnboarding,
-  readCloudflareOnboardingStatus,
-  readCloudflareProfiles,
   type CloudflareCandidate,
   type CloudflareCredentials,
-  type CloudflareCurrentRemote,
   type CloudflareDiscovery,
   type CloudflarePreview,
-  type CloudflareProfileSummary,
 } from '../../app/desktop';
 import { Panel } from '../../design/composites/Panel';
 import { Badge } from '../../design/primitives/Badge';
@@ -28,52 +23,50 @@ export function CloudflareOnboardingPanel(props: {
   credentialsOverride?: () => CloudflareCredentials | null;
   onProvisioned?: (accountId: string) => void | Promise<void>;
 }): JSX.Element {
-  const [current, setCurrent] = createSignal<CloudflareCurrentRemote | null>(null);
   const [accountId, setAccountId] = createSignal('');
   const [apiToken, setApiToken] = createSignal('');
-  let credentialGeneration = 0;
-  createEffect(() => {
-    const runner = props.store.state.selectedRunner;
-    void props.store.state.credentialsVersion;
-    const generation = ++credentialGeneration;
-    const override = props.credentialsOverride?.();
-    if (override) {
-      setAccountId(override.account_id);
-      setApiToken(override.api_token);
-      return;
-    }
-    setApiToken('');
-    if (runner) void Promise.all([
-      ownerCredentials(runner),
-      workersAiSettings(runner),
-    ]).then(([snapshot, settings]) => {
-      if (generation !== credentialGeneration) return;
-      setApiToken(snapshot.entries.find(entry => entry.id === 'cloudflare.owner')?.value ?? '');
-      setAccountId(settings.primary.account_id);
-    }).catch(() => {
-      if (generation === credentialGeneration) setError('Cloudflare credential unavailable. Open Tokens & proxy to review it.');
-    });
-  });
   const [discovery, setDiscovery] = createSignal<CloudflareDiscovery | null>(null);
   const [zoneId, setZoneId] = createSignal('');
   const [preview, setPreview] = createSignal<CloudflarePreview | null>(null);
   const [runnerOrigin, setRunnerOrigin] = createSignal('');
   const [tunnelName, setTunnelName] = createSignal('');
   const [tunnelId, setTunnelId] = createSignal('');
-  const [profiles, setProfiles] = createSignal<CloudflareProfileSummary[]>([]);
-  const [profileId, setProfileId] = createSignal(crypto.randomUUID());
-  const [profileLabel, setProfileLabel] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
+  let credentialGeneration = 0;
 
-  const changingAccount = createMemo(() => {
-    const before = current()?.account_id;
-    const after = discovery()?.account.id;
-    return Boolean(before && after && before.toLowerCase() !== after.toLowerCase());
+  createEffect(() => {
+    const runner = props.store.state.selectedRunner;
+    void props.store.state.credentialsVersion;
+    const generation = ++credentialGeneration;
+    const override = props.credentialsOverride?.();
+    setDiscovery(null);
+    setPreview(null);
+    setError(null);
+    setNotice(null);
+    if (override) {
+      setAccountId(override.account_id);
+      setApiToken(override.api_token);
+      return;
+    }
+    setAccountId('');
+    setApiToken('');
+    if (!runner) return;
+    void Promise.all([ownerCredentials(runner), workersAiSettings(runner)])
+      .then(([snapshot, settings]) => {
+        if (generation !== credentialGeneration) return;
+        setApiToken(snapshot.entries.find(entry => entry.id === 'cloudflare.owner')?.value ?? '');
+        setAccountId(settings.primary.account_id);
+      })
+      .catch(() => {
+        if (generation === credentialGeneration) {
+          setError('Primary Cloudflare credential is unavailable. Review Tokens & proxy.');
+        }
+      });
   });
 
-  const credentials = () => ({
+  const credentials = (): CloudflareCredentials => ({
     account_id: accountId().trim(),
     api_token: apiToken(),
   });
@@ -84,48 +77,10 @@ export function CloudflareOnboardingPanel(props: {
     ...(tunnelId().trim() ? { tunnel_id: tunnelId().trim() } : {}),
   });
 
-  const loadProfiles = async (): Promise<void> => {
-    if (!desktopAvailable()) return;
-    const result = await readCloudflareProfiles();
-    setProfiles(result.profiles);
-  };
-
-  const loadStatus = async (): Promise<void> => {
-    if (!desktopAvailable()) return;
-    try {
-      const [result] = await Promise.all([
-        readCloudflareOnboardingStatus(),
-        loadProfiles(),
-      ]);
-      setCurrent(result.current);
-      if (!accountId() && result.current.account_id) setAccountId(result.current.account_id);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Remote access status is unavailable.');
-    }
-  };
-
-  const activateProfile = async (id: string): Promise<void> => {
-    if (busy()) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await activateCloudflareProfile(id);
-      setProfiles(result.profiles);
-      await loadStatus();
-      setNotice('Cloudflare profile activated. The Agent and open repository leases stayed in place.');
-      await Promise.all([props.store.loadOnboarding(), props.store.loadConnectionHealth()]);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Cloudflare profile activation failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const verifyAccount = async (): Promise<void> => {
     if (busy()) return;
     if (!accountId().trim() || !apiToken()) {
-      setError('Set the Cloudflare Account ID and API token together in Tokens & proxy first.');
+      setError('Complete the Primary Account ID and API token in Tokens & proxy first.');
       return;
     }
     setBusy(true);
@@ -135,8 +90,6 @@ export function CloudflareOnboardingPanel(props: {
     try {
       const result = await discoverCloudflareAccount(credentials());
       setDiscovery(result);
-      setCurrent(result.current);
-      if (!profileLabel().trim()) setProfileLabel(result.account.name);
       const matching = result.current.zone_id
         ? result.zones.find(zone => zone.id.toLowerCase() === result.current.zone_id?.toLowerCase())
         : undefined;
@@ -144,8 +97,9 @@ export function CloudflareOnboardingPanel(props: {
       const ownedTunnel = result.tunnels.find(tunnel => tunnel.owned);
       setTunnelId(ownedTunnel?.id ?? '');
       setTunnelName(ownedTunnel?.name ?? '');
+      setRunnerOrigin(result.current.runner_origin ?? '');
       if (result.zones.length === 0) {
-        setError('This account has no active zones available to the supplied token.');
+        setError('This account has no active zones available to the saved token.');
       }
     } catch (cause) {
       setDiscovery(null);
@@ -179,39 +133,11 @@ export function CloudflareOnboardingPanel(props: {
     setError(null);
     setNotice(null);
     try {
-      const label = profileLabel().trim();
-      if (!label) {
-        setError('Give this Cloudflare profile a name before applying.');
-        return;
-      }
-      const result = await provisionCloudflareOnboarding(
-        credentials(),
-        zoneId(),
-        candidate(),
-        {
-          id: profileId(),
-          label,
-          account_name: discovery()?.account.name ?? label,
-        },
-      );
+      const result = await provisionCloudflareOnboarding(credentials(), zoneId(), candidate());
       setPreview(null);
       setDiscovery(null);
-      setCurrent({
-        configured: true,
-        account_id: result.account.id,
-        zone_id: result.zone.id,
-        zone_name: result.zone.name,
-        public_origin: result.plan.public_origin,
-        runner_origin: result.plan.runner_origin,
-        worker_script: result.plan.worker_script,
-        tunnel_name: result.plan.tunnel_name,
-      });
-      setAccountId(result.account.id);
-      setProfileId(crypto.randomUUID());
-      setProfileLabel('');
-      await loadProfiles();
-      setNotice('Remote access is configured and saved as a named profile. The local Agent and open repository leases stayed in place while the Tunnel moved to the selected Cloudflare account.');
-      await Promise.all([props.store.loadOnboarding(), props.store.loadConnectionHealth()]);
+      setNotice('Remote access is configured and verified for the selected Primary account.');
+      await Promise.all([props.store.loadOnboarding(), props.store.loadConnectionHealth(true)]);
       await props.onProvisioned?.(result.account.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Remote access setup failed.');
@@ -220,125 +146,40 @@ export function CloudflareOnboardingPanel(props: {
     }
   };
 
-  onMount(() => void loadStatus());
-
   if (!desktopAvailable()) {
     return (
-      <Panel
-        title="Cloudflare remote access"
-        hint="Remote-access provisioning is performed from Developer Desktop. The protected Online surface remains available for normal remote use."
-      >
-        <p class="rr-empty">Open Developer Desktop on the Windows machine to configure or move this Runner to another Cloudflare account.</p>
+      <Panel title="Remote access" hint="Remote-access provisioning is a local Desktop action.">
+        <p class="rr-local-only">Open Developer Desktop on this PC to set up, move, or repair remote access.</p>
       </Panel>
     );
   }
 
   return (
     <Panel
-      title="Cloudflare remote access"
-      hint="The public Edge/Worker and Cloudflare Tunnel path is required for model connectivity. Local controls remain available for setup and recovery."
-      actions={
-        <Show when={current()}>
-          {value => (
-            <Badge tone={value().configured ? 'ok' : 'neutral'}>
-              {value().configured ? 'Configured' : 'Public connectivity not configured'}
-            </Badge>
-          )}
-        </Show>
-      }
+      title="Remote access"
+      hint="Provision or repair the Developer Worker/Tunnel path using the selected Primary Cloudflare account. Credentials stay owned by Tokens & proxy."
     >
       <div class="rr-stack">
-        <Show when={current()?.configured}>
-          <div class="rr-item">
-            <div class="rr-item__main">
-              <strong>Current remote access</strong>
-              <span class="rr-item__detail">
-                {current()?.zone_name ?? 'Cloudflare zone'}
-                {' · '}
-                <bdi class="rr-machine-inline" dir="ltr">{current()?.public_origin ?? ''}</bdi>
-              </span>
-              <span class="rr-item__detail">
-                Account <bdi class="rr-machine-inline" dir="ltr">{current()?.account_id ?? ''}</bdi>
-              </span>
-            </div>
-          </div>
-        </Show>
-
-        <Show when={profiles().length > 0}>
-          <div class="rr-settings-card rr-stack" aria-label="Saved Cloudflare profiles">
-            <div>
-              <strong>Saved Cloudflare profiles</strong>
-              <p class="rr-item__detail">
-                Exactly one profile is active. Switching uses the DPAPI-protected credentials already saved on this Windows account.
-              </p>
-            </div>
-            <For each={profiles()}>
-              {(profile, index) => (
-                <div class="rr-item">
-                  <div class="rr-item__main">
-                    <div class="rr-item__actions">
-                      <strong>{profile.label}</strong>
-                      <Show when={profile.active}><Badge tone="ok">Active</Badge></Show>
-                      <Show when={profile.activation_ready === false}><span>Imported credentials; provision an isolated connection on this machine before activation.</span></Show>
-                    </div>
-                    <span class="rr-item__detail">Saved order {index() + 1} of {profiles().length}</span>
-                    <span class="rr-item__detail">
-                      {profile.account_name} · {profile.zone_name}
-                    </span>
-                    <span class="rr-item__detail">
-                      <bdi class="rr-machine-inline" dir="ltr">{profile.public_origin}</bdi>
-                    </span>
-                  </div>
-                  <Show when={!profile.active}>
-                    <Button disabled={busy() || profile.activation_ready === false} onClick={() => void activateProfile(profile.id)}>
-                      Activate
-                    </Button>
-                  </Show>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
-
-        <div class="rr-context-callout">
+        <div class="rr-settings-card rr-settings-row">
           <div>
-            <strong>{current()?.configured ? 'Change or repair remote access' : 'Set up remote access'}</strong>
-            <p>
-              The token is validated before any Cloudflare resource is changed. Developer then shows the account, active domains,
-              proposed hostnames and provider identities for review.
-            </p>
+            <strong>Primary Cloudflare account</strong>
+            <span>
+              <bdi class="rr-machine-inline" dir="ltr">{accountId() || 'Not configured'}</bdi>
+            </span>
           </div>
+          <Badge tone={accountId() && apiToken() ? 'ok' : 'neutral'}>
+            {accountId() && apiToken() ? 'Credential ready' : 'Credential required'}
+          </Badge>
         </div>
 
-        <div class="rr-settings-card">
-          <TextInput
-            label="Profile name"
-            value={profileLabel()}
-            onValue={setProfileLabel}
-            placeholder="Work, Personal, Production…"
-            hint="A local label for this remote-access profile. Cloudflare credentials are managed only in Tokens & proxy."
-            disabled={busy()}
-          />
-          <div class="rr-context-callout rr-context-callout--compact">
-            <div>
-              <strong>{accountId() && apiToken() ? 'Cloudflare credential ready' : 'Cloudflare credential required'}</strong>
-              <p>
-                {accountId() && apiToken()
-                  ? <>Using account <bdi class="rr-machine-inline" dir="ltr">{accountId()}</bdi> from Tokens & proxy. Verify it here only when setting up or repairing remote access.</>
-                  : 'Set the Cloudflare Account ID and API token together in Tokens & proxy first.'}
-              </p>
-            </div>
-            <Button onClick={() => props.store.openCredentials()}>Open Tokens & proxy</Button>
-          </div>
-          <div class="rr-item__actions">
-            <Button
-              variant="primary"
-              disabled={busy() || !accountId().trim() || !apiToken()}
-              onClick={() => void verifyAccount()}
-            >
-              {busy() ? 'Checking…' : 'Verify Cloudflare credential'}
-            </Button>
-          </div>
+        <div class="rr-item__actions">
+          <Button
+            variant="primary"
+            disabled={busy() || !accountId().trim() || !apiToken()}
+            onClick={() => void verifyAccount()}
+          >
+            {busy() ? 'Checking…' : 'Verify & discover'}
+          </Button>
         </div>
 
         <Show when={discovery()}>
@@ -348,7 +189,7 @@ export function CloudflareOnboardingPanel(props: {
                 <div class="rr-item__main">
                   <div class="rr-item__actions">
                     <strong>{verified().account.name}</strong>
-                    <Badge tone="ok">Token verified</Badge>
+                    <Badge tone="ok">Credential verified</Badge>
                   </div>
                   <span class="rr-item__detail">
                     Account <bdi class="rr-machine-inline" dir="ltr">{verified().account.id}</bdi>
@@ -375,7 +216,6 @@ export function CloudflareOnboardingPanel(props: {
                     {(zone) => <option value={zone.id}>{zone.name}</option>}
                   </For>
                 </select>
-                <span class="rr-field__hint">Only active zones visible to this token are listed.</span>
               </label>
 
               <label class="rr-field">
@@ -406,19 +246,19 @@ export function CloudflareOnboardingPanel(props: {
                     )}
                   </For>
                 </select>
-                <span class="rr-field__hint">
-                  Developer enumerates Tunnels before mutation. Existing Tunnels are reusable only when
-                  this instance already owns them or Cloudflare reports no hostname ingress rules.
-                </span>
               </label>
 
               <details class="rr-disclosure">
                 <summary>Machine provider identities</summary>
                 <div class="rr-disclosure__body rr-stack">
-                  <p class="rr-empty">
-                    The public Developer endpoint and Worker are stable product identities and do not change with app versions. Only this machine&apos;s Runner origin and Tunnel identity can be adjusted here.
-                  </p>
-                  <TextInput label="Runner origin" value={runnerOrigin()} onValue={(value) => { setRunnerOrigin(value); setPreview(null); }} direction="ltr" placeholder="https://runner-username.example.com" disabled={busy()} />
+                  <TextInput
+                    label="Runner origin"
+                    value={runnerOrigin()}
+                    onValue={(value) => { setRunnerOrigin(value); setPreview(null); }}
+                    direction="ltr"
+                    placeholder="https://runner-username.example.com"
+                    disabled={busy()}
+                  />
                   <TextInput
                     label="Tunnel name"
                     value={tunnelName()}
@@ -428,9 +268,6 @@ export function CloudflareOnboardingPanel(props: {
                       setPreview(null);
                     }}
                     direction="ltr"
-                    hint={tunnelId()
-                      ? 'The selected existing Tunnel name is fixed.'
-                      : 'Leave blank for Developer’s machine-specific suggested name.'}
                     disabled={busy() || Boolean(tunnelId())}
                   />
                 </div>
@@ -451,7 +288,7 @@ export function CloudflareOnboardingPanel(props: {
               <div class="rr-stack">
                 <div>
                   <strong>Ready to apply</strong>
-                  <p>Required Cloudflare permissions and existing-resource ownership checks passed. No provider changes have been made yet.</p>
+                  <p>Required permissions and existing-resource ownership checks passed. No provider changes have been made yet.</p>
                 </div>
                 <div class="rr-item">
                   <div class="rr-item__main">
@@ -461,16 +298,7 @@ export function CloudflareOnboardingPanel(props: {
                     <span class="rr-item__detail">Worker: <bdi class="rr-machine-inline" dir="ltr">{review().plan.worker_script}</bdi> · Tunnel: <bdi class="rr-machine-inline" dir="ltr">{review().plan.tunnel_name}</bdi></span>
                   </div>
                 </div>
-                <p>
-                  Applying keeps the native Agent, open repository leases, repositories and runtime settings in place.
-                  Existing Cloudflare resources from the previous account are not deleted automatically.
-                </p>
-                <Show when={changingAccount()}>
-                  <p class="rr-empty">
-                    You are moving to a different Cloudflare account. The central GitHub token cannot be copied out of the old Worker secret;
-                    set it again from Tokens & proxy after the new remote surface is reachable.
-                  </p>
-                </Show>
+                <p>Applying keeps the Agent, Activity history, open repository leases, repositories and runtime settings in place.</p>
                 <div class="rr-item__actions">
                   <Button disabled={busy()} onClick={() => setPreview(null)}>Back</Button>
                   <Button variant="primary" disabled={busy()} onClick={() => void apply()}>

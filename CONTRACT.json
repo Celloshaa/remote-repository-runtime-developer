@@ -60,7 +60,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.3",
+    "serverVersion": "8.0.4",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -211,6 +211,8 @@
                       "edit",
                       "enable",
                       "disable",
+                      "repair",
+                      "reinstall",
                       "remove"
                     ],
                     "type": "string"
@@ -230,7 +232,8 @@
                           "edit",
                           "enable",
                           "disable",
-                          "set-default",
+                          "repair",
+                          "reinstall",
                           "remove"
                         ],
                         "type": "string"
@@ -251,87 +254,140 @@
                 "configuration": {
                   "additionalProperties": false,
                   "properties": {
-                    "argument_count": {
-                      "minimum": 0,
-                      "type": "integer"
-                    },
                     "command": {
-                      "type": "string"
-                    },
-                    "environment_credential_refs": {
-                      "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "credential": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "name": {
-                            "minLength": 1,
-                            "type": "string"
-                          }
+                      "anyOf": [
+                        {
+                          "type": "string"
                         },
-                        "required": [
-                          "name",
-                          "credential"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "environment_names": {
-                      "items": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "http_header_credential_refs": {
-                      "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "credential": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "name": {
-                            "minLength": 1,
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "name",
-                          "credential"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "http_header_names": {
-                      "items": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "tool_filter": {
-                      "items": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "type": "array"
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "url": {
-                      "type": "string"
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "args": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "env": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "value": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "env_credentials": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "credential": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "credential"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "http_headers": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "value": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "http_header_credentials": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "credential": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "credential"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "tools": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
-                    "argument_count",
-                    "environment_names",
-                    "environment_credential_refs",
-                    "http_header_names",
-                    "http_header_credential_refs",
-                    "tool_filter"
+                    "command",
+                    "url",
+                    "args",
+                    "env",
+                    "env_credentials",
+                    "http_headers",
+                    "http_header_credentials",
+                    "tools"
                   ],
                   "type": "object"
                 },
@@ -354,7 +410,6 @@
                   "enum": [
                     "release",
                     "owner",
-                    "unmanaged",
                     "missing"
                   ],
                   "type": "string"
@@ -489,21 +544,14 @@
                     }
                   ]
                 },
-                "active_projects": {
-                  "items": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
                 "allowed_actions": {
                   "items": {
                     "enum": [
                       "update",
                       "enable",
                       "disable",
-                      "set-default",
-                      "uninstall"
+                      "remove",
+                      "reinstall"
                     ],
                     "type": "string"
                   },
@@ -518,8 +566,8 @@
                           "update",
                           "enable",
                           "disable",
-                          "set-default",
-                          "uninstall"
+                          "remove",
+                          "reinstall"
                         ],
                         "type": "string"
                       },
@@ -536,13 +584,10 @@
                   },
                   "type": "array"
                 },
-                "configured_for_project": {
-                  "type": "boolean"
-                },
-                "default_for_new_projects": {
-                  "type": "boolean"
-                },
                 "dependency_complete": {
+                  "type": "boolean"
+                },
+                "enabled": {
                   "type": "boolean"
                 },
                 "installed": {
@@ -552,7 +597,6 @@
                   "enum": [
                     "system",
                     "core",
-                    "unmanaged",
                     "imported"
                   ],
                   "type": "string"
@@ -561,20 +605,12 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "projects": {
-                  "items": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
                 "provenance": {
                   "additionalProperties": false,
                   "properties": {
                     "kind": {
                       "enum": [
                         "release",
-                        "unmanaged",
                         "declared"
                       ],
                       "type": "string"
@@ -596,17 +632,18 @@
                 },
                 "remediation": {
                   "type": "string"
+                },
+                "removed": {
+                  "type": "boolean"
                 }
               },
               "required": [
                 "name",
                 "lifecycle_class",
                 "installed",
-                "configured_for_project",
+                "enabled",
+                "removed",
                 "active_in_current_lease",
-                "projects",
-                "active_projects",
-                "default_for_new_projects",
                 "dependency_complete",
                 "allowed_actions",
                 "provenance"
@@ -737,10 +774,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "action": {
-                    "const": "set-default"
-                  },
-                  "enabled": {
-                    "type": "boolean"
+                    "const": "reinstall"
                   },
                   "name": {
                     "minLength": 1,
@@ -749,8 +783,7 @@
                 },
                 "required": [
                   "action",
-                  "name",
-                  "enabled"
+                  "name"
                 ],
                 "type": "object"
               },
@@ -758,7 +791,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "action": {
-                    "const": "uninstall"
+                    "const": "remove"
                   },
                   "name": {
                     "minLength": 1,
@@ -1120,6 +1153,138 @@
                 "required": [
                   "action",
                   "name"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "const": "repair-mcp"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "name"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "const": "reinstall-mcp"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "name"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "const": "install-mcp"
+                  },
+                  "args": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "binding": {
+                    "const": "host"
+                  },
+                  "entry": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "env": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "value"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "env_credentials": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "credential": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "credential"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "install_scripts": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z0-9_-]+$",
+                    "type": "string"
+                  },
+                  "package": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "source": {
+                    "const": "npm"
+                  },
+                  "tools": {
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "version": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "action",
+                  "source",
+                  "name",
+                  "package",
+                  "version",
+                  "entry",
+                  "binding"
                 ],
                 "type": "object"
               }
@@ -2424,7 +2589,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Manage intact Agent Skills under Developer's existing capability authority. list returns lifecycle/provenance/dependency state plus backend-derived allowed/blocked actions. install requires a new alias; update requires an existing Developer-imported alias and the same declared source_url; legacy import remains install-or-update compatibility. enable/disable changes only this project's future-lease membership. set-default changes default membership for newly registered Projects only and never silently rewrites existing Projects; legacy baseline remains the explicit additive default + existing-Project reconciliation operation. uninstall is Runner-global for the alias, removes only Developer-imported active aliases, reconciles all project/default references, retains immutable package history and existing leases, and rejects core, unmanaged, or required-dependency removal. Declared source_url/version are provenance claims; package_sha256 identifies the declared metadata plus imported package bytes. No marketplace/downloader is introduced. preflight remains read-only.",
+      "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. baseline enables an approved Skill closure globally. preflight is repository readiness only and does not change Skill ownership. Skills are never owned by Projects.",
       "inputSchema": {
         "oneOf": [
           {
@@ -2436,38 +2601,6 @@
             },
             "required": [
               "action"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "import"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "source_path": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "source_url": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "version": {
-                "minLength": 1,
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "name",
-              "source_path",
-              "source_url",
-              "version"
             ],
             "type": "object"
           },
@@ -2573,10 +2706,7 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "const": "set-default"
-              },
-              "enabled": {
-                "type": "boolean"
+                "const": "remove"
               },
               "name": {
                 "minLength": 1,
@@ -2585,8 +2715,7 @@
             },
             "required": [
               "action",
-              "name",
-              "enabled"
+              "name"
             ],
             "type": "object"
           },
@@ -2594,7 +2723,7 @@
             "additionalProperties": false,
             "properties": {
               "action": {
-                "const": "uninstall"
+                "const": "reinstall"
               },
               "name": {
                 "minLength": 1,
@@ -2663,15 +2792,12 @@
                           "update",
                           "enable",
                           "disable",
-                          "set-default",
-                          "uninstall"
+                          "remove",
+                          "reinstall"
                         ],
                         "type": "string"
                       },
                       "type": "array"
-                    },
-                    "baseline": {
-                      "type": "boolean"
                     },
                     "blocked_actions": {
                       "items": {
@@ -2682,8 +2808,8 @@
                               "update",
                               "enable",
                               "disable",
-                              "set-default",
-                              "uninstall"
+                              "remove",
+                              "reinstall"
                             ],
                             "type": "string"
                           },
@@ -2700,12 +2826,6 @@
                       },
                       "type": "array"
                     },
-                    "configured_for_project": {
-                      "type": "boolean"
-                    },
-                    "default_for_new_projects": {
-                      "type": "boolean"
-                    },
                     "dependency_complete": {
                       "type": "boolean"
                     },
@@ -2719,7 +2839,6 @@
                       "enum": [
                         "system",
                         "core",
-                        "unmanaged",
                         "imported"
                       ],
                       "type": "string"
@@ -2739,7 +2858,6 @@
                         "kind": {
                           "enum": [
                             "release",
-                            "unmanaged",
                             "declared"
                           ],
                           "type": "string"
@@ -2761,15 +2879,16 @@
                     },
                     "remediation": {
                       "type": "string"
+                    },
+                    "removed": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "name",
                     "installed",
                     "enabled",
-                    "baseline",
-                    "configured_for_project",
-                    "default_for_new_projects",
+                    "removed",
                     "lifecycle_class",
                     "dependency_complete",
                     "origin",
@@ -4243,7 +4362,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Model-facing owner MCP lifecycle on one Runner. list inventories built-in and owner-managed providers. install provisions and registers an exact-version third-party npm stdio MCP into isolated Runner state without using the signed built-in catalog or UI. register adds an already available stdio command or remote HTTP MCP. edit, test, enable, disable, and remove reuse the same runtime.json lifecycle authority. Exact npm versions are required; credentials are references, never literal secret values.",
+      "description": "Manage Runner-global MCP servers. list returns canonical non-secret configuration, provisioning metadata, tool exposure, lifecycle state and backend-derived actions. install provisions an exact npm package/version into Developer-managed storage. register/edit manage owner definitions. test initializes the provider in a selected repository execution context. enable/disable are Runner-global for new leases. repair validates or repairs the owning Developer component/managed artifact. reinstall force-restores the exact managed package/component. remove is available only for owner-managed third-party MCPs. Release/baseline MCPs are non-removable. Existing leases remain immutable.",
       "inputSchema": {
         "oneOf": [
           {
@@ -4749,6 +4868,52 @@
               "name"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "repair"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "reinstall"
+              },
+              "name": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
           }
         ],
         "type": "object"
@@ -4766,10 +4931,568 @@
             "type": "boolean"
           },
           "server": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lifecycle_class": {
+                "enum": [
+                  "release",
+                  "owner",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              "transport": {
+                "enum": [
+                  "stdio",
+                  "http",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "execution_binding": {
+                "enum": [
+                  "repository",
+                  "host",
+                  "remote",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "binding_explicit": {
+                "type": "boolean"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "allowed_actions": {
+                "items": {
+                  "enum": [
+                    "test",
+                    "edit",
+                    "enable",
+                    "disable",
+                    "repair",
+                    "reinstall",
+                    "remove"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "blocked_actions": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "test",
+                        "edit",
+                        "enable",
+                        "disable",
+                        "repair",
+                        "reinstall",
+                        "remove"
+                      ],
+                      "type": "string"
+                    },
+                    "reason": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "provisioning": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "source": {
+                        "const": "npm"
+                      },
+                      "package": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "version": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "integrity": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "entry": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "lockfile_sha256": {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "install_scripts": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "package",
+                      "version",
+                      "integrity",
+                      "entry",
+                      "lockfile_sha256",
+                      "install_scripts"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "configuration": {
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "url": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "args": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "env": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "value"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "env_credentials": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "credential": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "credential"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "http_headers": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "value"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "http_header_credentials": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "credential": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "credential"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "tools": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "command",
+                  "url",
+                  "args",
+                  "env",
+                  "env_credentials",
+                  "http_headers",
+                  "http_header_credentials",
+                  "tools"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "name",
+              "lifecycle_class",
+              "transport",
+              "execution_binding",
+              "binding_explicit",
+              "enabled",
+              "allowed_actions",
+              "blocked_actions",
+              "configuration"
+            ],
             "type": "object"
           },
           "servers": {
             "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "lifecycle_class": {
+                  "enum": [
+                    "release",
+                    "owner",
+                    "missing"
+                  ],
+                  "type": "string"
+                },
+                "transport": {
+                  "enum": [
+                    "stdio",
+                    "http",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "execution_binding": {
+                  "enum": [
+                    "repository",
+                    "host",
+                    "remote",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "binding_explicit": {
+                  "type": "boolean"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "allowed_actions": {
+                  "items": {
+                    "enum": [
+                      "test",
+                      "edit",
+                      "enable",
+                      "disable",
+                      "repair",
+                      "reinstall",
+                      "remove"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "blocked_actions": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "enum": [
+                          "test",
+                          "edit",
+                          "enable",
+                          "disable",
+                          "repair",
+                          "reinstall",
+                          "remove"
+                        ],
+                        "type": "string"
+                      },
+                      "reason": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "reason"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "provisioning": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "source": {
+                          "const": "npm"
+                        },
+                        "package": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "version": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "integrity": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "entry": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "lockfile_sha256": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "install_scripts": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "package",
+                        "version",
+                        "integrity",
+                        "entry",
+                        "lockfile_sha256",
+                        "install_scripts"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "configuration": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "args": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "env": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "env_credentials": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "credential": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "credential"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "http_headers": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "http_header_credentials": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "credential": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "credential"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "tools": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "url",
+                    "args",
+                    "env",
+                    "env_credentials",
+                    "http_headers",
+                    "http_header_credentials",
+                    "tools"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "name",
+                "lifecycle_class",
+                "transport",
+                "execution_binding",
+                "binding_explicit",
+                "enabled",
+                "allowed_actions",
+                "blocked_actions",
+                "configuration"
+              ],
               "type": "object"
             },
             "type": "array"
@@ -6806,7 +7529,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.3"
+          "version": "8.0.4"
         }
       },
       "cacheScope": "private",
@@ -6881,7 +7604,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.3"
+          "version": "8.0.4"
         }
       },
       "cacheScope": "private",
@@ -6896,7 +7619,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.3",
+  "version": "8.0.4",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -6913,7 +7636,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.3"
+          "const": "8.0.4"
         }
       },
       "required": [

@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from 'solid-js';
+import { For, Match, Show, Switch, createMemo, createSignal } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { Tabs } from '../design/composites/Tabs';
 import { Badge } from '../design/primitives/Badge';
@@ -10,9 +10,7 @@ import { CredentialCenterPanel } from '../features/machine/CredentialCenterPanel
 import { UsagePanel } from '../features/machine/UsagePanel';
 import { DeploymentPanel } from '../features/machine/DeploymentPanel';
 import { ConnectionHealthPanel } from '../features/machine/ConnectionHealthPanel';
-import { CloudflareOnboardingPanel } from '../features/machine/CloudflareOnboardingPanel';
 import { NetworkProxyPanel } from '../features/machine/NetworkProxyPanel';
-import { WorkersAiPanel } from '../features/machine/WorkersAiPanel';
 import { DesktopHostPanel } from '../features/machine/DesktopHostPanel';
 import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
@@ -170,49 +168,33 @@ function ConnectionView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page">
       <PageHeader
         title="Connection"
-        description={<>Current public reachability and Cloudflare remote-access configuration for this Developer machine. Status updates automatically.</>}
+        description={<>Current public reachability and recovery controls for this Developer machine. Credentials are managed only in Tokens & proxy.</>}
       />
       <ConnectionHealthPanel store={props.store} detail />
-      <Show when={desktopAvailable()}>
-        <CloudflareOnboardingPanel store={props.store} />
-      </Show>
     </div>
   );
 }
 
 function EnvironmentView(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
-  const [repositoryRootDraft, setRepositoryRootDraft] = createSignal(state.repositoryRoot ?? '');
   const [repositoryRootBusy, setRepositoryRootBusy] = createSignal(false);
   const [repositoryRootError, setRepositoryRootError] = createSignal<string | null>(null);
   const [repositoryRootNotice, setRepositoryRootNotice] = createSignal<string | null>(null);
-  createEffect(() => setRepositoryRootDraft(state.repositoryRoot ?? ''));
 
-  const browseRepositoryRoot = async (): Promise<void> => {
-    if (repositoryRootBusy()) return;
-    setRepositoryRootError(null);
-    try {
-      const selection = await pickRepositoryRoot();
-      if (selection) setRepositoryRootDraft(selection.path);
-    } catch (cause) {
-      setRepositoryRootError(cause instanceof Error ? cause.message : 'Repository root picker unavailable.');
-    }
-  };
-
-  const saveRepositoryRoot = async (): Promise<void> => {
+  const changeRepositoryRoot = async (): Promise<void> => {
     const runner = state.selectedRunner;
-    const root = repositoryRootDraft().trim();
-    if (!runner || !root || repositoryRootBusy()) return;
-    setRepositoryRootBusy(true);
+    if (!runner || repositoryRootBusy() || !desktopAvailable()) return;
     setRepositoryRootError(null);
     setRepositoryRootNotice(null);
     try {
-      const saved = await writeRepositoryRoot(runner, root);
-      setRepositoryRootDraft(saved);
+      const selection = await pickRepositoryRoot();
+      if (!selection || selection.path.trim() === '' || selection.path.trim() === (state.repositoryRoot ?? '')) return;
+      setRepositoryRootBusy(true);
+      await writeRepositoryRoot(runner, selection.path.trim());
       await props.store.listProjects();
-      setRepositoryRootNotice('Canonical host repository root updated. Existing repositories were not moved.');
+      setRepositoryRootNotice('Repository folder updated. Existing repositories were not moved.');
     } catch (cause) {
-      setRepositoryRootError(cause instanceof Error ? cause.message : 'Repository root change failed.');
+      setRepositoryRootError(cause instanceof Error ? cause.message : 'Repository folder could not be changed.');
     } finally {
       setRepositoryRootBusy(false);
     }
@@ -222,7 +204,7 @@ function EnvironmentView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page rr-page--settings">
       <PageHeader
         title="Environment"
-        description={<>Choose where Developer runs repository work and where repositories are stored.</>}
+        description={<>Choose where Developer runs repository work and where new repositories are created.</>}
       />
       <div class="rr-settings-list">
         <section class="rr-settings-group">
@@ -235,43 +217,25 @@ function EnvironmentView(props: { store: AppStore }): JSX.Element {
 
         <section class="rr-settings-group">
           <div class="rr-settings-group__intro">
-            <h2>Repository storage</h2>
-            <p>Choose the canonical host folder used for newly cloned repositories. Existing registrations are never moved automatically.</p>
+            <h2>Repository folder</h2>
+            <p>New repositories are created here. Existing repositories are never moved automatically.</p>
           </div>
-          <div class="rr-settings-card rr-stack">
-            <label class="rr-field">
-              <span class="rr-field__label">Canonical host repository root</span>
-              <input
-                class="rr-input"
-                dir="ltr"
-                spellcheck={false}
-                value={repositoryRootDraft()}
-                placeholder={state.executionEnvironment?.platform === 'linux' ? '/home/user/DeveloperRepositories' : 'D:\\DeveloperRepositories'}
-                disabled={repositoryRootBusy()}
-                onInput={event => setRepositoryRootDraft(event.currentTarget.value)}
-              />
-            </label>
-            <div class="rr-item__actions">
-              <Show when={desktopAvailable()}>
-                <Button disabled={repositoryRootBusy()} onClick={() => void browseRepositoryRoot()}>Browse…</Button>
-              </Show>
-              <Button
-                variant="primary"
-                disabled={repositoryRootBusy() || !state.selectedRunner || repositoryRootDraft().trim() === '' || repositoryRootDraft().trim() === (state.repositoryRoot ?? '')}
-                onClick={() => void saveRepositoryRoot()}
-              >
-                Save root
-              </Button>
+          <div class="rr-settings-card rr-repository-root-row">
+            <div class="rr-repository-root-row__path">
+              <Icon name="repositories" />
+              <bdi dir="ltr" class="rr-machine">{state.repositoryRoot ?? 'Not selected'}</bdi>
             </div>
-            <p class="rr-item__detail">
-              Repositories stay on the selected host filesystem and are never mirrored automatically.
-              {state.executionEnvironment?.platform === 'windows'
-                ? <> WSL execution translates the same Windows files to <code>/mnt/&lt;drive&gt;/...</code>; Developer never moves the selected storage root.</>
-                : <> Native execution uses the same host path directly.</>}
-            </p>
-            <Show when={repositoryRootNotice()}>{message => <p class="rr-item__detail" role="status">{message()}</p>}</Show>
-            <Show when={repositoryRootError()}>{message => <p class="rr-empty" role="alert">{message()}</p>}</Show>
+            <Show when={desktopAvailable()}>
+              <Button variant="primary" disabled={repositoryRootBusy() || !state.selectedRunner} onClick={() => void changeRepositoryRoot()}>
+                {repositoryRootBusy() ? 'Changing…' : 'Change…'}
+              </Button>
+            </Show>
           </div>
+          <Show when={!desktopAvailable()}>
+            <p class="rr-local-only">Repository-folder changes are available in Developer Desktop on this PC.</p>
+          </Show>
+          <Show when={repositoryRootNotice()}>{message => <p class="rr-item__detail" role="status">{message()}</p>}</Show>
+          <Show when={repositoryRootError()}>{message => <p class="rr-empty" role="alert">{message()}</p>}</Show>
         </section>
       </div>
     </div>
@@ -577,11 +541,8 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
           </Match>
           <Match when={state.view === 'learnings'}>
             <div class="rr-page">
-              <PageHeader title="Knowledge" description={<>Browse verified reusable Knowledge and configure optional semantic retrieval.</>} />
-              <div class="rr-stack">
-                <LearningsPanel store={props.store} />
-                <WorkersAiPanel store={props.store} />
-              </div>
+              <PageHeader title="Knowledge" description={<>Browse verified reusable Knowledge.</>} />
+              <LearningsPanel store={props.store} />
             </div>
           </Match>
           <Match when={state.view === 'connection'}><ConnectionView store={props.store} /></Match>

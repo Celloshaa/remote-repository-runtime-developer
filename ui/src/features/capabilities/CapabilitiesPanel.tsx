@@ -9,32 +9,24 @@ import { McpServersPanel } from './McpServersPanel';
 import type { AppStore } from '../../app/store';
 
 type Skill = NonNullable<AppStore['state']['capabilities']>['skills'][number];
-type SkillAction = 'update' | 'enable' | 'disable' | 'set-default' | 'uninstall';
+type SkillAction = Skill['allowed_actions'][number];
 
 function actionAllowed(skill: Skill, action: SkillAction): boolean {
-  return skill.allowed_actions.some((candidate) => candidate === action);
+  return skill.allowed_actions.includes(action);
 }
 
 function blockedReason(skill: Skill, action: SkillAction): string {
-  return skill.blocked_actions?.find((blocked) => blocked.action === action)?.reason ?? '';
+  return skill.blocked_actions?.find(blocked => blocked.action === action)?.reason ?? '';
 }
 
 function provenanceSummary(skill: Skill): string {
   const provenance = skill.provenance;
   if (provenance.kind === 'declared') {
-    const source = provenance.source_url
-      ? `Declared source: ${provenance.source_url}`
-      : 'Declared source unavailable';
-    const version = provenance.version ? `Declared version: ${provenance.version}` : '';
+    const source = provenance.source_url ? `Source: ${provenance.source_url}` : 'Declared source unavailable';
+    const version = provenance.version ? `Version: ${provenance.version}` : '';
     return [source, version].filter(Boolean).join(' · ');
   }
-  return provenance.kind === 'release'
-    ? 'Release-managed Skill'
-    : 'Existing unmanaged Skill';
-}
-
-function packageHash(skill: Skill): string {
-  return skill.provenance.package_sha256 ?? '';
+  return provenance.kind === 'release' ? 'Release-provided Skill' : 'Existing unmanaged Skill';
 }
 
 function lifecycleLabel(skill: Skill): string {
@@ -48,36 +40,35 @@ function lifecycleLabel(skill: Skill): string {
 
 export function CapabilitiesPanel(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
-  const [packageMode, setPackageMode] = createSignal<'install' | 'update'>('install');
+  const [targetProject, setTargetProject] = createSignal(
+    state.projects?.find(project => project.visible)?.name ?? state.projects?.[0]?.name ?? '',
+  );
+  const [skillFilter, setSkillFilter] = createSignal('');
+  const [packageMode, setPackageMode] = createSignal<'install' | 'update' | null>(null);
   const [name, setName] = createSignal('');
   const [sourcePath, setSourcePath] = createSignal('');
   const [sourceUrl, setSourceUrl] = createSignal('');
   const [version, setVersion] = createSignal('');
-  const [skillFilter, setSkillFilter] = createSignal('');
-  const [uninstallName, setUninstallName] = createSignal<string | null>(null);
-  const [uninstallConfirmation, setUninstallConfirmation] = createSignal('');
-  const [targetProject, setTargetProject] = createSignal(
-    state.projects?.find(project => project.visible)?.name ?? state.projects?.[0]?.name ?? '',
-  );
+  const [removeName, setRemoveName] = createSignal<string | null>(null);
+  const [removeConfirmation, setRemoveConfirmation] = createSignal('');
 
-  const capabilitiesBusy = () =>
+  const busy = () =>
     state.capabilitiesConnection === 'loading' || state.capabilitiesConnection === 'mutating';
 
-  const packageReady = () =>
-    name().trim().length > 0
-    && sourcePath().trim().length > 0
-    && sourceUrl().trim().length > 0
-    && version().trim().length > 0;
+  const removeSkill = () =>
+    state.capabilities?.skills.find(skill => skill.name === removeName()) ?? null;
 
-  const uninstallSkill = () =>
-    state.capabilities?.skills.find((skill) => skill.name === uninstallName()) ?? null;
-
-  function resetPackageForm(): void {
-    setPackageMode('install');
+  function resetPackageDialog(): void {
+    setPackageMode(null);
     setName('');
     setSourcePath('');
     setSourceUrl('');
     setVersion('');
+  }
+
+  function beginInstall(): void {
+    resetPackageDialog();
+    setPackageMode('install');
   }
 
   function beginUpdate(skill: Skill): void {
@@ -89,7 +80,7 @@ export function CapabilitiesPanel(props: { store: AppStore }): JSX.Element {
   }
 
   async function savePackage(): Promise<void> {
-    if (!packageReady()) return;
+    if (!packageMode() || !name().trim() || !sourcePath().trim() || !sourceUrl().trim() || !version().trim()) return;
     const common = {
       name: name().trim(),
       runner_source_path: sourcePath().trim(),
@@ -97,48 +88,53 @@ export function CapabilitiesPanel(props: { store: AppStore }): JSX.Element {
       version: version().trim(),
     };
     const ok = packageMode() === 'update'
-      ? await props.store.changeCapability({ action: 'update', ...common }, targetProject())
-      : await props.store.changeCapability({ action: 'install', ...common }, targetProject());
-    if (ok) resetPackageForm();
+      ? await props.store.changeCapability({ action: 'update', ...common }, '')
+      : await props.store.changeCapability({ action: 'install', ...common }, '');
+    if (ok) resetPackageDialog();
   }
 
-  function beginUninstall(skill: Skill): void {
-    setUninstallName(skill.name);
-    setUninstallConfirmation('');
+  async function changeSkill(skill: Skill, action: Extract<SkillAction, 'enable' | 'disable' | 'reinstall'>): Promise<void> {
+    await props.store.changeCapability({ action, name: skill.name }, '');
   }
 
-  function cancelUninstall(): void {
-    setUninstallName(null);
-    setUninstallConfirmation('');
+  function beginRemove(skill: Skill): void {
+    setRemoveName(skill.name);
+    setRemoveConfirmation('');
   }
 
-  async function confirmUninstall(): Promise<void> {
-    const skill = uninstallSkill();
-    if (!skill || uninstallConfirmation() !== skill.name) return;
-    const ok = await props.store.changeCapability({ action: 'uninstall', name: skill.name }, targetProject());
-    if (ok) cancelUninstall();
+  function cancelRemove(): void {
+    setRemoveName(null);
+    setRemoveConfirmation('');
+  }
+
+  async function confirmRemove(): Promise<void> {
+    const skill = removeSkill();
+    if (!skill || removeConfirmation() !== skill.name) return;
+    if (await props.store.changeCapability({ action: 'remove', name: skill.name }, '')) cancelRemove();
   }
 
   return (
     <div class="rr-stack">
       <Panel
         title="Capability scope"
-        hint="MCP providers are configured and enabled for the whole Runner. Choose a repository below for provider tests and repository-specific Skill actions."
+        hint="MCP servers and Skills are Runner-global. A repository is selected only when a live MCP test needs repository execution context."
       >
         <label class="rr-field">
-          <span class="rr-field__label">Repository for tests and Skills</span>
+          <span class="rr-field__label">Repository for MCP tests</span>
           <select
             class="rr-select"
             value={targetProject()}
-            disabled={capabilitiesBusy() || !state.projects?.length}
+            disabled={busy() || !state.projects?.length}
             onChange={event => setTargetProject(event.currentTarget.value)}
           >
-            <Show when={!state.projects?.length}><option value="">Add a repository to run provider tests</option></Show>
+            <Show when={!state.projects?.length}>
+              <option value="">Add a repository to run provider tests</option>
+            </Show>
             <For each={state.projects ?? []}>
               {project => <option value={project.name}>{project.name}{project.visible ? '' : ' · hidden from model'}</option>}
             </For>
           </select>
-          <span class="rr-field__hint">Provider configuration does not require a repository. Tests use the chosen repository and its execution environment.</span>
+          <span class="rr-field__hint">Changing this selection never enables or disables an MCP or Skill.</span>
         </label>
       </Panel>
 
@@ -146,255 +142,211 @@ export function CapabilitiesPanel(props: { store: AppStore }): JSX.Element {
 
       <Panel
         title="Skills"
-        hint="Every known Skill remains visible in one Runner-global inventory. Colored scope chips show Global or the exact repositories where each Skill applies. State updates automatically."
+        hint="Skills are installed and enabled once for this Runner. New leases capture the current global set; existing work keeps its immutable snapshot."
+        actions={<Button disabled={busy()} onClick={beginInstall}>Add Skill</Button>}
       >
+        <Show when={state.capabilitiesError}>
+          {error => <p class="rr-empty" role="alert">{error()}</p>}
+        </Show>
         <Show when={state.capabilities}>
-          {(snapshot) => (
-            <>
+          {snapshot => (
+            <div class="rr-stack">
               <div class={snapshot().lease_active ? 'rr-banner rr-banner--warn' : 'rr-banner rr-banner--notice'}>
                 <p class="rr-banner__text">
                   {snapshot().lease_active
-                    ? 'Active work keeps its captured Skills. End current work sessions before applying changed settings.'
-                    : 'No active work session. Saved Skill settings apply when work starts.'}
+                    ? 'Active work keeps its captured Skills. Runner-global changes apply to newly opened work.'
+                    : 'No active work is holding an older Skill snapshot.'}
                 </p>
               </div>
+
               <TextInput
                 label="Filter Skills"
                 value={skillFilter()}
                 onValue={setSkillFilter}
-                placeholder="Name, lifecycle class, or declared source"
+                placeholder="Name, lifecycle, or source"
                 hint={`${snapshot().skills.length} known Skill(s) on this Runner.`}
-                disabled={capabilitiesBusy()}
+                disabled={busy()}
               />
-              <Show
-                when={snapshot().skills.length > 0}
-                fallback={<p class="rr-empty">No Skill is available on this Runner.</p>}
-              >
-                <ul class="rr-list" aria-label="Skills available on this Runner">
-                  <For each={snapshot().skills.filter((skill) => {
+
+              <Show when={snapshot().skills.length > 0} fallback={<p class="rr-empty">No Skill is installed on this Runner.</p>}>
+                <ul class="rr-list" aria-label="Runner-global Skills">
+                  <For each={snapshot().skills.filter(skill => {
                     const query = skillFilter().trim().toLowerCase();
-                    if (!query) return true;
-                    return [
-                      skill.name,
-                      skill.lifecycle_class,
-                      provenanceSummary(skill),
-                    ].some((value) => value.toLowerCase().includes(query));
+                    return !query || [skill.name, skill.lifecycle_class, provenanceSummary(skill)]
+                      .some(value => value.toLowerCase().includes(query));
                   })}>
-                    {(skill) => {
-                      const enabledForTarget = () => skill.lifecycle_class === 'system' || skill.projects.includes(targetProject());
-                      const membershipAction = () => enabledForTarget() ? 'disable' as const : 'enable' as const;
-                      const membershipReason = () => blockedReason(skill, membershipAction());
-                      const defaultReason = () => blockedReason(skill, 'set-default');
-                      const updateReason = () => blockedReason(skill, 'update');
-                      const uninstallReason = () => blockedReason(skill, 'uninstall');
-                      return (
-                        <li class="rr-item">
-                          <div class="rr-item__main">
-                            <span class="rr-item__name rr-machine">{skill.name}</span>
-                            <span class="rr-item__detail" dir="auto">{provenanceSummary(skill)}</span>
-                            <Show when={packageHash(skill)}>
-                              {(hash) => <span class="rr-item__detail">Package identity SHA-256: <bdi class="rr-machine-inline" dir="ltr">{hash()}</bdi></span>}
-                            </Show>
-                            <Show when={skill.remediation}>
-                              {(message) => <span class="rr-item__detail" role="alert" dir="auto">{message()}</span>}
-                            </Show>
-                            <For each={skill.blocked_actions ?? []}>
-                              {(blocked) => (
-                                <span class="rr-item__detail">
-                                  {blocked.action} blocked: {blocked.reason}
-                                </span>
-                              )}
-                            </For>
-                          </div>
-                          <div class="rr-item__actions">
-                            <Badge>{lifecycleLabel(skill)}</Badge>
-                            <Show
-                              when={skill.lifecycle_class === 'system' || skill.projects.length > 0}
-                              fallback={<Badge>No repository scope</Badge>}
+                    {skill => (
+                      <li class="rr-item">
+                        <div class="rr-item__main">
+                          <span class="rr-item__name rr-machine">{skill.name}</span>
+                          <span class="rr-item__detail">{provenanceSummary(skill)}</span>
+                          <Show when={skill.provenance.package_sha256}>
+                            {hash => (
+                              <span class="rr-item__detail">
+                                Package SHA-256: <bdi class="rr-machine-inline" dir="ltr">{hash()}</bdi>
+                              </span>
+                            )}
+                          </Show>
+                          <Show when={skill.remediation}>
+                            {message => <span class="rr-item__detail" role="alert">{message()}</span>}
+                          </Show>
+                          <For each={skill.blocked_actions ?? []}>
+                            {blocked => <span class="rr-item__detail">{blocked.action} blocked: {blocked.reason}</span>}
+                          </For>
+                        </div>
+                        <div class="rr-item__actions">
+                          <Badge>{lifecycleLabel(skill)}</Badge>
+                          <Badge tone={skill.installed && !skill.removed ? 'ok' : 'warn'}>
+                            {skill.removed ? 'Removed' : skill.installed ? 'Installed' : 'Unavailable'}
+                          </Badge>
+                          <Badge tone={skill.enabled ? 'ok' : 'neutral'}>{skill.enabled ? 'Enabled' : 'Disabled'}</Badge>
+                          <Badge tone={skill.dependency_complete ? 'ok' : 'warn'}>
+                            {skill.dependency_complete ? 'Dependencies ready' : 'Dependencies blocked'}
+                          </Badge>
+                          <Badge tone={skill.active_in_current_lease === true ? 'ok' : 'neutral'}>
+                            {skill.active_in_current_lease === true
+                              ? 'Captured by active work'
+                              : skill.active_in_current_lease === false
+                                ? 'New work state'
+                                : 'No active work'}
+                          </Badge>
+
+                          <Show when={skill.enabled && actionAllowed(skill, 'disable')}>
+                            <Button
+                              disabled={busy()}
+                              title={blockedReason(skill, 'disable') || undefined}
+                              onClick={() => void changeSkill(skill, 'disable')}
                             >
-                              <Show
-                                when={skill.lifecycle_class === 'system' || (snapshot().projects.length > 0 && skill.projects.length === snapshot().projects.length)}
-                                fallback={<For each={skill.projects}>{project => <Badge tone="warn">{project}</Badge>}</For>}
-                              >
-                                <Badge tone="ok">Global</Badge>
-                              </Show>
-                            </Show>
-                            <Badge tone={skill.active_in_current_lease === true ? 'ok' : 'neutral'}>
-                              {skill.active_in_current_lease === null
-                                ? 'No active work'
-                                : skill.active_in_current_lease
-                                  ? 'Available to active work'
-                                  : 'Available to new work'}
-                            </Badge>
-                            <Badge>
-                              {skill.lifecycle_class === 'system'
-                                ? 'Future default: not applicable'
-                                : skill.default_for_new_projects
-                                  ? 'Future default: enabled'
-                                  : 'Future default: disabled'}
-                            </Badge>
-                            <Badge tone={skill.dependency_complete ? 'ok' : 'warn'}>
-                              {skill.dependency_complete ? 'Dependencies: complete' : 'Dependencies: blocked'}
-                            </Badge>
-
-                            <Show when={skill.lifecycle_class !== 'system'}>
-                              <Button
-                                disabled={capabilitiesBusy() || !targetProject() || !actionAllowed(skill, membershipAction())}
-                                title={membershipReason() || undefined}
-                                onClick={() => void props.store.changeCapability({
-                                  action: membershipAction(),
-                                  name: skill.name,
-                                }, targetProject())}
-                              >
-                                {enabledForTarget() ? 'Disable for repository' : 'Enable for repository'}
-                              </Button>
-                              <Button
-                                disabled={capabilitiesBusy() || !actionAllowed(skill, 'set-default')}
-                                title={defaultReason() || undefined}
-                                onClick={() => void props.store.changeCapability({
-                                  action: 'set-default',
-                                  name: skill.name,
-                                  enabled: !skill.default_for_new_projects,
-                                }, targetProject())}
-                              >
-                                {skill.default_for_new_projects ? 'Remove future default' : 'Make future default'}
-                              </Button>
-                            </Show>
-
-                            <Show when={skill.lifecycle_class === 'imported'}>
-                              <Button
-                                disabled={capabilitiesBusy() || !actionAllowed(skill, 'update')}
-                                title={updateReason() || undefined}
-                                onClick={() => beginUpdate(skill)}
-                              >
-                                Update package
-                              </Button>
-                              <Button
-                                variant="danger"
-                                disabled={capabilitiesBusy() || !actionAllowed(skill, 'uninstall')}
-                                title={uninstallReason() || undefined}
-                                onClick={() => beginUninstall(skill)}
-                              >
-                                Uninstall from Runner
-                              </Button>
-                            </Show>
-
-                            <Show when={skill.lifecycle_class === 'core' || skill.lifecycle_class === 'unmanaged'}>
-                              <Badge>
-                                {skill.lifecycle_class === 'core' ? 'Release protected' : 'Developer does not own package'}
-                              </Badge>
-                            </Show>
-                          </div>
-                        </li>
-                      );
-                    }}
+                              Disable
+                            </Button>
+                          </Show>
+                          <Show when={!skill.enabled && !skill.removed && actionAllowed(skill, 'enable')}>
+                            <Button
+                              disabled={busy()}
+                              title={blockedReason(skill, 'enable') || undefined}
+                              onClick={() => void changeSkill(skill, 'enable')}
+                            >
+                              Enable
+                            </Button>
+                          </Show>
+                          <Show when={actionAllowed(skill, 'reinstall')}>
+                            <Button
+                              disabled={busy()}
+                              title={blockedReason(skill, 'reinstall') || undefined}
+                              onClick={() => void changeSkill(skill, 'reinstall')}
+                            >
+                              {skill.removed ? 'Reinstall' : 'Repair / reinstall'}
+                            </Button>
+                          </Show>
+                          <Show when={skill.lifecycle_class === 'imported' && actionAllowed(skill, 'update') && !skill.removed}>
+                            <Button
+                              disabled={busy()}
+                              title={blockedReason(skill, 'update') || undefined}
+                              onClick={() => beginUpdate(skill)}
+                            >
+                              Update
+                            </Button>
+                          </Show>
+                          <Show when={actionAllowed(skill, 'remove') && !skill.removed}>
+                            <Button
+                              variant="danger"
+                              disabled={busy()}
+                              title={blockedReason(skill, 'remove') || undefined}
+                              onClick={() => beginRemove(skill)}
+                            >
+                              Remove
+                            </Button>
+                          </Show>
+                        </div>
+                      </li>
+                    )}
                   </For>
                 </ul>
               </Show>
-            </>
+            </div>
           )}
         </Show>
       </Panel>
 
-      <Panel
-        title={packageMode() === 'update' ? 'Update Skill package' : 'Install Skill package'}
-        hint={
-          packageMode() === 'update'
-            ? 'Update an existing Developer-managed alias from a Runner-local package directory. The declared source URL must remain the same; version/commit and package identity may change.'
-            : 'Install an intact package from a directory on the selected Runner. Developer records the declared credential-free source URL, version/commit, and immutable package identity.'
-        }
-      >
-        <div class="rr-row">
-          <TextInput
-            label="Skill alias"
-            value={name()}
-            onValue={setName}
-            placeholder="my-skill"
-            direction="ltr"
-            hint={packageMode() === 'update' ? 'Alias is fixed while updating.' : 'New Developer-managed alias.'}
-            disabled={capabilitiesBusy() || packageMode() === 'update'}
-          />
-          <TextInput
-            label="Advanced: Runner-local package directory"
-            value={sourcePath()}
-            onValue={setSourcePath}
-            placeholder="/path/on/runner/to/skill"
-            direction="ltr"
-            hint="This path is resolved on the selected Runner, not on the browser device."
-            disabled={capabilitiesBusy()}
-          />
-        </div>
-        <div class="rr-row">
-          <TextInput
-            label="Declared source URL"
-            value={sourceUrl()}
-            onValue={setSourceUrl}
-            placeholder="https://github.com/owner/repository"
-            direction="ltr"
-            hint={
-              packageMode() === 'update'
-                ? 'Must match the source URL recorded for the installed alias.'
-                : 'Credential-free canonical HTTPS source claim; Developer does not independently fetch or verify this URL.'
-            }
-            disabled={capabilitiesBusy() || packageMode() === 'update'}
-          />
-          <TextInput
-            label="Declared version or commit"
-            value={version()}
-            onValue={setVersion}
-            placeholder="v1.2.3 or commit SHA"
-            direction="ltr"
-            hint="Recorded as declared provenance; the package SHA-256 identifies the exact imported payload plus declared metadata."
-            disabled={capabilitiesBusy()}
-          />
-        </div>
-        <div class="rr-row">
-          <Button
-            variant="primary"
-            disabled={capabilitiesBusy() || !packageReady()}
-            onClick={() => void savePackage()}
-          >
-            {packageMode() === 'update' ? 'Update package' : 'Install package'}
-          </Button>
-          <Show when={packageMode() === 'update'}>
-            <Button disabled={capabilitiesBusy()} onClick={resetPackageForm}>
-              Cancel update
-            </Button>
-          </Show>
-          <span class="rr-field__hint">
-            Installing a package does not automatically enable it for a repository or interrupt active work.
-          </span>
-        </div>
-      </Panel>
+      <Show when={packageMode()}>
+        {mode => (
+          <Dialog title={mode() === 'update' ? `Update ${name()}` : 'Add Skill'} onClose={resetPackageDialog}>
+            <div class="rr-stack">
+              <TextInput
+                label="Skill alias"
+                value={name()}
+                onValue={setName}
+                direction="ltr"
+                placeholder="my-skill"
+                disabled={busy() || mode() === 'update'}
+              />
+              <TextInput
+                label="Runner-local package directory"
+                value={sourcePath()}
+                onValue={setSourcePath}
+                direction="ltr"
+                placeholder="D:\path\to\skill"
+                hint="The directory must contain the complete Skill package on this Runner."
+                disabled={busy()}
+              />
+              <TextInput
+                label="Declared source URL"
+                value={sourceUrl()}
+                onValue={setSourceUrl}
+                direction="ltr"
+                placeholder="https://github.com/owner/repository"
+                disabled={busy() || mode() === 'update'}
+              />
+              <TextInput
+                label="Version or commit"
+                value={version()}
+                onValue={setVersion}
+                direction="ltr"
+                placeholder="v1.2.3 or commit SHA"
+                disabled={busy()}
+              />
+              <div class="rr-item__actions">
+                <Button disabled={busy()} onClick={resetPackageDialog}>Cancel</Button>
+                <Button
+                  variant="primary"
+                  disabled={busy() || !name().trim() || !sourcePath().trim() || !sourceUrl().trim() || !version().trim()}
+                  onClick={() => void savePackage()}
+                >
+                  {mode() === 'update' ? 'Update Skill' : 'Install Skill'}
+                </Button>
+              </div>
+            </div>
+          </Dialog>
+        )}
+      </Show>
 
-      <Show when={uninstallSkill()}>
-        {(skill) => (
-          <Dialog title={`Uninstall ${skill().name} from this Runner?`} onClose={cancelUninstall}>
+      <Show when={removeSkill()}>
+        {skill => (
+          <Dialog title={`Remove ${skill().name} from this Runner?`} onClose={cancelRemove}>
             <div class="rr-stack">
               <p>
-                This is Runner-global. It removes the active alias from this Runner and removes that alias from every project and future-project default membership. Immutable package history and already-open leases remain unchanged.
+                The Skill will disappear from new Runner leases. Existing work keeps its immutable snapshot.
+                Reinstall remains available from the Runner registry/package history.
               </p>
               <p>
                 Type <strong><bdi class="rr-machine-inline" dir="ltr">{skill().name}</bdi></strong> to confirm.
               </p>
               <TextInput
                 label="Confirm Skill name"
-                value={uninstallConfirmation()}
-                onValue={setUninstallConfirmation}
-                placeholder={skill().name}
+                value={removeConfirmation()}
+                onValue={setRemoveConfirmation}
                 direction="ltr"
-                disabled={capabilitiesBusy()}
+                placeholder={skill().name}
+                disabled={busy()}
               />
-              <div class="rr-row">
+              <div class="rr-item__actions">
+                <Button disabled={busy()} onClick={cancelRemove}>Cancel</Button>
                 <Button
                   variant="danger"
-                  disabled={capabilitiesBusy() || uninstallConfirmation() !== skill().name}
-                  onClick={() => void confirmUninstall()}
+                  disabled={busy() || removeConfirmation() !== skill().name}
+                  onClick={() => void confirmRemove()}
                 >
-                  Uninstall from Runner
-                </Button>
-                <Button disabled={capabilitiesBusy()} onClick={cancelUninstall}>
-                  Cancel
+                  Remove Skill
                 </Button>
               </div>
             </div>

@@ -918,11 +918,11 @@ mod tests {
             root.join("runtime.json"),
             serde_json::to_vec_pretty(&json!({
                 "servers": {},
-                "default_servers": [],
-                "default_skills": [],
+                "enabled_skills": [],
+                "removed_skills": [],
                 "projects": {
-                    "repo-a": {"repository":"/repo-a","servers":[],"skills":[]},
-                    "repo-b": {"repository":"/repo-b","servers":[],"skills":[]}
+                    "repo-a": {"repository":"/repo-a"},
+                    "repo-b": {"repository":"/repo-b"}
                 }
             }))
             .unwrap(),

@@ -863,8 +863,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 },
                 "projects":{
                     "Fixture":{
-                        "repository":repository,
-                        "skills":[]
+                        "repository":repository
                     }
                 }
             }))

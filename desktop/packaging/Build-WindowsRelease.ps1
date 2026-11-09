@@ -281,6 +281,46 @@ function Git-Minig([string]$Version,[string]$Arch,[string]$ExpectedSha,[string]$
   }
 }
 
+function Stage-ManifestDownloads([string]$Root,[object]$Manifest,[string]$Arch,[string]$Stage,[hashtable]$Pins) {
+  foreach($component in @($Manifest.components)) {
+    if(-not ($component.PSObject.Properties.Name -contains "download")){continue}
+    $download=$component.download
+    $versionKey=[string]$download.version_pin
+    $version=[string]$Pins[$versionKey]
+    if([string]::IsNullOrWhiteSpace($version)){throw "Missing release pin $versionKey for component $($component.id)"}
+    $asset=$download.$Arch
+    if($null -eq $asset){throw "Component $($component.id) has no $Arch download definition"}
+    $shaKey=[string]$asset.sha_pin
+    $expected=[string]$Pins[$shaKey]
+    if($expected -notmatch '^[0-9a-fA-F]{64}$'){throw "Missing SHA-256 pin $shaKey for component $($component.id)"}
+    $uri=([string]$asset.url_template).Replace("{version}",$version)
+    $destination=Join-Path $Stage ([string]$download.stage)
+    Remove-Item -LiteralPath $destination -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $destination|Out-Null
+    $leaf=[IO.Path]::GetFileName(([Uri]$uri).AbsolutePath)
+    $payload=Join-Path $Work ("baseline-"+$component.id+"-"+$Arch+"-"+$leaf)
+    Download $uri $payload $expected
+    $archive=[string]$asset.archive
+    if($archive -eq "file") {
+      $file=@($download.files)[0]
+      if($null -eq $file){throw "Component $($component.id) file download has no target mapping"}
+      Copy-Item -LiteralPath $payload -Destination (Join-Path $destination ([string]$file.target)) -Force
+      continue
+    }
+    if($archive -ne "zip"){throw "Unsupported baseline component archive $archive for $($component.id)"}
+    $expanded=Join-Path $Work ("baseline-expand-"+$component.id+"-"+$Arch)
+    Remove-Item -LiteralPath $expanded -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $expanded|Out-Null
+    Expand-Archive -LiteralPath $payload -DestinationPath $expanded -Force
+    foreach($file in @($download.files)) {
+      $find=if($file.PSObject.Properties.Name -contains "find"){[string]$file.find}else{[string]$file.target}
+      $source=Get-ChildItem -LiteralPath $expanded -Recurse -File -Filter $find|Select-Object -First 1
+      if(-not $source){throw "Component $($component.id) archive does not contain $find"}
+      Copy-Item -LiteralPath $source.FullName -Destination (Join-Path $destination ([string]$file.target)) -Force
+    }
+    Remove-Item -LiteralPath $expanded -Recurse -Force
+  }
+}
 function Mcpls([string]$Version,[string]$Asset,[string]$Destination) {
   $base="https://github.com/bug-ops/mcpls/releases/download/v$Version"
   $assetPath=Join-Path $Work $Asset
@@ -681,6 +721,7 @@ if((& node --version).TrimStart("v") -ne $NodeVersion){throw "Release requires N
 if((& pnpm --version).Trim() -ne $PnpmVersion){throw "Release requires pnpm $PnpmVersion."}
 $toolingManifest=Get-Content -Raw (Join-Path $Root "setup/tooling/package.json")|ConvertFrom-Json
 $toolingOverrides=$toolingManifest.overrides
+$componentManifest=Get-Content -Raw (Join-Path $Root "desktop/packaging/components.manifest.json")|ConvertFrom-Json
 
 Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
 # Keep MSBuild intermediates across release attempts. MSBuild's own incremental graph invalidates
@@ -814,6 +855,7 @@ foreach($row in $rows){
   $gitSha=if($arch -eq "x64"){$GitForWindowsX64Sha}else{$GitForWindowsArm64Sha}
   Git-Minig $GitForWindowsVersion $arch $gitSha (Join-Path $stage "runtime/git")
 
+  Stage-ManifestDownloads $Root $componentManifest $arch $stage $pins
   # Storage-bound file operations remain host-native in this Windows-only release.
   $octofsTarget=if($arch -eq "x64"){"x86_64-pc-windows-msvc"}else{"aarch64-pc-windows-msvc"}
   $octofsSha=if($arch -eq "x64"){$OctofsWindowsX64Sha}else{$OctofsWindowsArm64Sha}

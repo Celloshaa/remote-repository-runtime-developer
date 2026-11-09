@@ -4,7 +4,7 @@
 //! runtime.json, enablement is Runner-global, contextual instances retain captured definitions,
 //! live leases remain immutable, and live testing is an observation rather than persisted health.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -21,11 +21,14 @@ use crate::core::runtime_config::{
 
 const ACTIONS: &[&str] = &[
     "add-mcp",
+    "install-mcp",
     "edit-mcp",
     "test-mcp",
     "enable-mcp",
     "disable-mcp",
     "remove-mcp",
+    "repair-mcp",
+    "reinstall-mcp",
 ];
 
 #[derive(Debug)]
@@ -408,6 +411,193 @@ pub async fn install_npm(
     })
 }
 
+async fn reinstall_npm_artifact(
+    config_dir: &Path,
+    name: &str,
+    server: &ServerConfig,
+    cancellation: &CancellationToken,
+) -> Result<()> {
+    let receipt = server
+        .provisioning
+        .as_ref()
+        .context("MCP has no managed provisioning receipt")?;
+    if receipt.source != "npm" {
+        bail!(
+            "unsupported managed MCP provisioning source {:?}",
+            receipt.source
+        );
+    }
+
+    let root = third_party_mcp_root(config_dir);
+    let final_dir = provisioned_dir(config_dir, name);
+    let staging = root.join(format!(".repair-{name}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&staging)
+        .with_context(|| format!("cannot create {}", staging.display()))?;
+
+    let provision_result: Result<()> = async {
+        std::fs::write(
+            staging.join("package.json"),
+            serde_json::to_vec_pretty(&json!({
+                "name":"developer-third-party-mcp",
+                "version":"0.0.0",
+                "private":true
+            }))?,
+        )?;
+
+        let node = node_runtime(config_dir)?;
+        let npm = npm_cli(&node)?;
+        let mut command = Command::new(&node);
+        command
+            .arg(&npm)
+            .arg("install")
+            .arg(format!("{}@{}", receipt.package, receipt.version))
+            .arg("--save-exact")
+            .arg("--package-lock=true")
+            .arg("--omit=dev")
+            .arg("--no-audit")
+            .arg("--no-fund")
+            .current_dir(&staging)
+            .kill_on_drop(true);
+        if !receipt.install_scripts {
+            command.arg("--ignore-scripts");
+        }
+        let output = tokio::select! {
+            _ = cancellation.cancelled() => bail!("third-party MCP repair was cancelled"),
+            result = command.output() => result.context("cannot start npm installer")?,
+        };
+        if !output.status.success() {
+            return Err(process_failure("npm install", &output));
+        }
+
+        let lock_path = staging.join("package-lock.json");
+        let lock: Value = serde_json::from_slice(
+            &std::fs::read(&lock_path).context("npm did not produce package-lock.json")?,
+        )
+        .context("npm package-lock.json is invalid")?;
+        let package_key = format!("node_modules/{}", receipt.package);
+        let installed = lock
+            .pointer(&format!(
+                "/packages/{}",
+                package_key.replace('~', "~0").replace('/', "~1")
+            ))
+            .with_context(|| format!("package-lock.json is missing {package_key}"))?;
+        if installed.get("version").and_then(Value::as_str) != Some(receipt.version.as_str()) {
+            bail!("npm repair resolved a different package version");
+        }
+        if installed.get("integrity").and_then(Value::as_str) != Some(receipt.integrity.as_str()) {
+            bail!("npm repair resolved package integrity different from the recorded receipt");
+        }
+        let entry = npm_package_dir(&staging, &receipt.package).join(&receipt.entry);
+        if !entry.is_file() {
+            bail!("npm repair package is missing the recorded MCP entry");
+        }
+        let lockfile_sha256 = sha256_file(&lock_path)?;
+        if lockfile_sha256 != receipt.lockfile_sha256 {
+            bail!("npm repair lockfile differs from the recorded immutable receipt");
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(error) = provision_result {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+
+    let backup = root.join(format!(".previous-{name}-{}", uuid::Uuid::new_v4()));
+    let had_previous = final_dir.exists();
+    if had_previous {
+        std::fs::rename(&final_dir, &backup).with_context(|| {
+            format!(
+                "cannot deactivate existing MCP artifact {}",
+                final_dir.display()
+            )
+        })?;
+    }
+    if let Err(error) = std::fs::rename(&staging, &final_dir) {
+        if had_previous {
+            let _ = std::fs::rename(&backup, &final_dir);
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error).with_context(|| {
+            format!(
+                "cannot activate repaired MCP artifact {}",
+                final_dir.display()
+            )
+        });
+    }
+    if had_previous {
+        std::fs::remove_dir_all(&backup).with_context(|| {
+            format!(
+                "repaired MCP activated but previous artifact cleanup failed at {}",
+                backup.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+pub async fn repair_or_reinstall(
+    config_dir: &Path,
+    name: &str,
+    force_reinstall: bool,
+    active_providers: &BTreeSet<String>,
+    cancellation: &CancellationToken,
+) -> Result<OperationResult> {
+    validate_name("server", name)?;
+    let config = RuntimeConfig::load(config_dir)?;
+    let server = config
+        .servers
+        .get(name)
+        .with_context(|| format!("MCP server {name:?} is unavailable"))?
+        .clone();
+
+    match server.lifecycle {
+        ServerLifecycle::Release => {
+            let component_id = crate::components::provider_component_id(config_dir, name)?
+                .with_context(|| {
+                    format!("release MCP {name:?} has no owning component in the signed catalog")
+                })?;
+            crate::components::mutate(
+                config_dir,
+                crate::components::MutationRequest {
+                    action: "repair".into(),
+                    id: Some(component_id),
+                },
+                active_providers,
+            )
+            .await?;
+            #[cfg(windows)]
+            crate::windows_release::reconcile(config_dir)?;
+            Ok(OperationResult {
+                changed: true,
+                test: None,
+            })
+        }
+        ServerLifecycle::Owner => {
+            if server.provisioning.is_some() {
+                reinstall_npm_artifact(config_dir, name, &server, cancellation).await?;
+                Ok(OperationResult {
+                    changed: true,
+                    test: None,
+                })
+            } else if force_reinstall {
+                bail!(
+                    "manual owner-managed MCPs have no managed package to reinstall; edit or repair the definition instead"
+                )
+            } else {
+                Ok(OperationResult {
+                    changed: false,
+                    test: Some(json!({
+                        "state":"valid",
+                        "message":"Definition is structurally valid. Use Test with a repository context for live initialization."
+                    })),
+                })
+            }
+        }
+    }
+}
+
 fn owner_definition(operation: &Map<String, Value>) -> Result<ServerConfig> {
     let transport = required_string(operation, "transport")?;
     let binding = requested_binding(operation)?.context("binding is required")?;
@@ -669,20 +859,22 @@ pub fn safe_inventory(name: &str, config: Option<&ServerConfig>) -> Value {
             "allowed_actions":[],
             "blocked_actions":[],
             "configuration": {
-                "argument_count":0,
-                "environment_names":[],
-                "environment_credential_refs":[],
-                "http_header_names":[],
-                "http_header_credential_refs":[],
-                "tool_filter":[]
-            }
+                "command":null,
+                "url":null,
+                "args":[],
+                "env":[],
+                "env_credentials":[],
+                "http_headers":[],
+                "http_header_credentials":[],
+                "tools":null
+            },
+            "provisioning":null
         });
     };
 
     let lifecycle = match config.lifecycle {
         ServerLifecycle::Release => "release",
         ServerLifecycle::Owner => "owner",
-        ServerLifecycle::Unmanaged => "unmanaged",
     };
     let transport = if config.command.is_some() {
         "stdio"
@@ -701,26 +893,44 @@ pub fn safe_inventory(name: &str, config: Option<&ServerConfig>) -> Value {
     let mut allowed = vec!["test", "enable", "disable"];
     let mut blocked = Vec::new();
     if config.lifecycle == ServerLifecycle::Owner {
-        allowed.extend(["edit", "remove"]);
+        allowed.extend(["edit", "repair", "remove"]);
+        if config.provisioning.is_some() {
+            allowed.push("reinstall");
+        } else {
+            blocked.push(json!({
+                "action":"reinstall",
+                "reason":"This owner-managed MCP has no managed provisioning receipt. Repair validates/tests it; reinstall requires a managed package source."
+            }));
+        }
     } else if config.lifecycle == ServerLifecycle::Release {
-        allowed.push("edit");
+        allowed.extend(["edit", "repair", "reinstall"]);
         blocked.push(json!({
             "action":"remove",
-            "reason":"This MCP definition is component-managed. Remove its component from Marketplace instead of deleting runtime.json state."
+            "reason":"This MCP belongs to a non-removable Developer component. Disable it or repair/reinstall the owning component."
         }));
     } else {
-        let reason = "This MCP definition predates owner lifecycle metadata. Developer will not take ownership implicitly; recreate it as an owner-managed MCP to edit or remove it.";
+        let reason = "This legacy unmanaged MCP must be converted to an owner-managed definition by the 8.0.4 schema migration.";
         blocked.push(json!({"action":"edit","reason":reason}));
+        blocked.push(json!({"action":"repair","reason":reason}));
+        blocked.push(json!({"action":"reinstall","reason":reason}));
         blocked.push(json!({"action":"remove","reason":reason}));
     }
 
-    let environment_names = config.env.keys().cloned().collect::<Vec<_>>();
+    let environment = config
+        .env
+        .iter()
+        .map(|(name, value)| json!({"name":name,"value":value}))
+        .collect::<Vec<_>>();
     let environment_credential_refs = config
         .env_credentials
         .iter()
         .map(|(name, credential)| json!({"name":name,"credential":credential}))
         .collect::<Vec<_>>();
-    let http_header_names = config.http_headers.keys().cloned().collect::<Vec<_>>();
+    let http_headers = config
+        .http_headers
+        .iter()
+        .map(|(name, value)| json!({"name":name,"value":value}))
+        .collect::<Vec<_>>();
     let http_header_credential_refs = config
         .http_header_credentials
         .iter()
@@ -737,10 +947,11 @@ pub fn safe_inventory(name: &str, config: Option<&ServerConfig>) -> Value {
             "install_scripts": value.install_scripts
         })
     });
-    let argument_count = config
-        .args
-        .len()
-        .saturating_sub(usize::from(config.provisioning.is_some()));
+    let arguments = if config.provisioning.is_some() {
+        config.args.iter().skip(1).cloned().collect::<Vec<_>>()
+    } else {
+        config.args.clone()
+    };
 
     json!({
         "lifecycle_class":lifecycle,
@@ -754,12 +965,12 @@ pub fn safe_inventory(name: &str, config: Option<&ServerConfig>) -> Value {
         "configuration":{
             "command":config.command,
             "url":safe_remote_url(config.url.as_deref()),
-            "argument_count":argument_count,
-            "environment_names":environment_names,
-            "environment_credential_refs":environment_credential_refs,
-            "http_header_names":http_header_names,
-            "http_header_credential_refs":http_header_credential_refs,
-            "tool_filter":config.tools.clone().unwrap_or_default()
+            "args":arguments,
+            "env":environment,
+            "env_credentials":environment_credential_refs,
+            "http_headers":http_headers,
+            "http_header_credentials":http_header_credential_refs,
+            "tools":config.tools
         },
         "name":name
     })
@@ -801,9 +1012,6 @@ pub async fn manage(
                 ServerLifecycle::Owner => patch_owner_definition(&existing, operation)?,
                 ServerLifecycle::Release => {
                     patch_release_configuration(&name, &existing, operation)?
-                }
-                ServerLifecycle::Unmanaged => {
-                    bail!("legacy unmanaged MCP definitions cannot be edited in place")
                 }
             };
             let changed = serde_json::to_value(&existing)? != serde_json::to_value(&next)?;
@@ -945,8 +1153,6 @@ mod tests {
             workspace_id: None,
             visible: true,
             instructions: String::new(),
-            skills: Vec::new(),
-            disabled_skills: Vec::new(),
             execution_target: None,
         }
     }
@@ -1071,12 +1277,8 @@ mod tests {
             }))
             .unwrap(),
         );
-        config.servers.insert(
-            "legacy".into(),
-            serde_json::from_value(json!({"command":"legacy-mcp"})).unwrap(),
-        );
-        config.save(&config_dir).unwrap();
 
+        config.save(&config_dir).unwrap();
         let configure = json!({
             "action":"edit-mcp",
             "name":"gitnexus",
@@ -1113,37 +1315,26 @@ mod tests {
                 .is_err()
         );
 
-        let edit_legacy = json!({"action":"edit-mcp","name":"legacy","command":"replacement"});
-        assert!(
-            manage(&config_dir, "repo", edit_legacy.as_object().unwrap())
-                .await
-                .is_err()
-        );
-        let remove_legacy = json!({"action":"remove-mcp","name":"legacy"});
-        assert!(
-            manage(&config_dir, "repo", remove_legacy.as_object().unwrap())
-                .await
-                .is_err()
-        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn legacy_remote_inventory_strips_url_credentials_query_and_fragment() {
+    fn owner_remote_inventory_strips_query_and_fragment() {
         let server: ServerConfig = serde_json::from_value(json!({
-            "url":"https://legacy:secret@example.test/mcp?token=old#fragment"
+            "lifecycle":"owner",
+            "execution_binding":"remote",
+            "url":"https://example.test/mcp?token=old#fragment"
         }))
         .unwrap();
-        let inventory = safe_inventory("legacy", Some(&server));
+        let inventory = safe_inventory("remote", Some(&server));
         let url = inventory["configuration"]["url"].as_str().unwrap();
         assert_eq!(url, "https://example.test/mcp");
-        for secret in ["legacy:", "secret", "token=old", "fragment"] {
-            assert!(!url.contains(secret));
-        }
+        assert!(!url.contains("token=old"));
+        assert!(!url.contains("fragment"));
     }
 
     #[test]
-    fn safe_inventory_never_exposes_literal_env_or_header_values() {
+    fn safe_inventory_exposes_non_secret_literals_and_only_credential_references() {
         let server: ServerConfig = serde_json::from_value(json!({
             "lifecycle":"owner",
             "execution_binding":"remote",
@@ -1154,7 +1345,7 @@ mod tests {
         .unwrap();
         let safe = safe_inventory("remote", Some(&server));
         let encoded = serde_json::to_string(&safe).unwrap();
-        assert!(!encoded.contains("literal-value"));
+        assert!(encoded.contains("literal-value"));
         assert!(encoded.contains("X-Mode"));
         assert!(encoded.contains("vault-ref"));
         assert!(!encoded.contains("Authorization: vault-ref"));

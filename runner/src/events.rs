@@ -1510,9 +1510,7 @@ mod tests {
             serde_json::to_vec(&json!({
                 "projects":{
                     "Fixture":{
-                        "repository":repository,
-                        "servers":[],
-                        "skills":[]
+                        "repository":repository
                     }
                 }
             }))

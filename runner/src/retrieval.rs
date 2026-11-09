@@ -327,6 +327,139 @@ pub fn import_settings(config: &Path, settings: &Settings) -> Result<()> {
     persist_settings(config, settings)
 }
 
+pub fn import_legacy_accounts(
+    target: &Path,
+    source: &Path,
+    preferred_primary_account_id: Option<&str>,
+) -> Result<bool> {
+    if target == source {
+        return Ok(false);
+    }
+
+    let legacy = load(source)?;
+    if legacy.primary.account_id.is_empty() && legacy.backups.is_empty() {
+        return Ok(false);
+    }
+
+    let mut current = load(target)?;
+    let before_primary = current.primary.account_id.clone();
+    let before_backups = current
+        .backups
+        .iter()
+        .map(|account| account.account_id.clone())
+        .collect::<Vec<_>>();
+    let before_state = current.state.clone();
+    let was_active = before_state != State::Draft || legacy.state != State::Draft;
+
+    let legacy_accounts = std::iter::once(&legacy.primary)
+        .chain(legacy.backups.iter())
+        .filter(|account| account.complete())
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if current.primary.account_id.is_empty() {
+        if let Some(account_id) = preferred_primary_account_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let api_token = if crate::vault::contains(target, PRIMARY_CREDENTIAL)? {
+                crate::vault::read(target, PRIMARY_CREDENTIAL)?
+            } else {
+                legacy_accounts
+                    .iter()
+                    .find(|account| account.account_id.eq_ignore_ascii_case(account_id))
+                    .map(|account| account.api_token.clone())
+                    .unwrap_or_default()
+            };
+            current.primary = Account {
+                account_id: account_id.to_string(),
+                api_token,
+            };
+        } else if legacy.primary.complete() {
+            current.primary = legacy.primary.clone();
+        }
+    }
+
+    if current.primary.api_token.is_empty() && crate::vault::contains(target, PRIMARY_CREDENTIAL)? {
+        current.primary.api_token = crate::vault::read(target, PRIMARY_CREDENTIAL)?;
+    }
+    if current.primary.api_token.is_empty()
+        && let Some(legacy_match) = legacy_accounts.iter().find(|account| {
+            account
+                .account_id
+                .eq_ignore_ascii_case(&current.primary.account_id)
+        })
+    {
+        current.primary.api_token = legacy_match.api_token.clone();
+    }
+
+    for existing in &mut current.backups {
+        if existing.api_token.is_empty()
+            && let Some(legacy_match) = legacy_accounts.iter().find(|account| {
+                account
+                    .account_id
+                    .eq_ignore_ascii_case(&existing.account_id)
+            })
+        {
+            existing.api_token = legacy_match.api_token.clone();
+        }
+    }
+
+    for account in legacy_accounts {
+        if account
+            .account_id
+            .eq_ignore_ascii_case(&current.primary.account_id)
+            || current.backups.iter().any(|existing| {
+                existing
+                    .account_id
+                    .eq_ignore_ascii_case(&account.account_id)
+            })
+        {
+            continue;
+        }
+        current.backups.push(account);
+    }
+
+    current.state = if !was_active
+        || !current.primary.complete()
+        || current.backups.iter().any(|account| !account.complete())
+    {
+        State::Draft
+    } else if current.backups.is_empty() {
+        State::ActivePrimaryOnly
+    } else {
+        State::ActiveWithBackup
+    };
+    current.validate()?;
+    let mut missing_backup_credential = false;
+    for (index, account) in current.backups.iter().enumerate() {
+        if !account.api_token.is_empty()
+            && !crate::vault::contains(target, &backup_credential_id(index))?
+        {
+            missing_backup_credential = true;
+            break;
+        }
+    }
+
+    let changed = before_primary != current.primary.account_id
+        || before_backups
+            != current
+                .backups
+                .iter()
+                .map(|account| account.account_id.clone())
+                .collect::<Vec<_>>()
+        || before_state != current.state
+        || (!current.primary.account_id.is_empty()
+            && !crate::vault::contains(target, PRIMARY_CREDENTIAL)?)
+        || missing_backup_credential;
+    if !changed {
+        return Ok(false);
+    }
+
+    persist_settings(target, &current)?;
+    Ok(true)
+}
+
 fn persist_settings(config: &Path, settings: &Settings) -> Result<()> {
     fs::create_dir_all(config)?;
     if !settings.primary.api_token.is_empty()
@@ -1462,6 +1595,146 @@ mod tests {
         .await;
         assert_eq!(r.order, vec![0]);
         assert_eq!(r.state["reason"], "disclosure_not_admitted");
+    }
+
+    #[test]
+    fn legacy_account_import_preserves_active_primary_and_adds_missing_fallbacks_idempotently() {
+        let root = std::env::temp_dir().join(format!("workers-ai-import-{}", uuid::Uuid::new_v4()));
+        let source = root.join("source");
+        let target = root.join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+
+        let primary_id = "a".repeat(32);
+        let backup_id = "b".repeat(32);
+        let source_settings = Settings {
+            primary: Account {
+                account_id: primary_id.clone(),
+                api_token: "legacy-primary".into(),
+            },
+            backups: vec![Account {
+                account_id: backup_id.clone(),
+                api_token: "legacy-backup".into(),
+            }],
+            state: State::ActiveWithBackup,
+        };
+        persist_settings(&source, &source_settings).unwrap();
+        let mut source_vault_entries = crate::vault::list(&source).unwrap();
+        for entry in &mut source_vault_entries {
+            entry.source_path = source
+                .join("old-relocated-location")
+                .join(entry.source_path.file_name().unwrap());
+        }
+        fs::write(
+            source.join("vault.json"),
+            serde_json::to_vec_pretty(&source_vault_entries).unwrap(),
+        )
+        .unwrap();
+        let source_settings_before = fs::read(source.join(FILE)).unwrap();
+        let source_vault_before = fs::read(source.join("vault.json")).unwrap();
+
+        crate::vault::set_owner_value(
+            &target,
+            PRIMARY_CREDENTIAL,
+            "cloudflare",
+            "Cloudflare main API token",
+            b"target-primary",
+        )
+        .unwrap();
+
+        assert!(import_legacy_accounts(&target, &source, Some(&primary_id)).unwrap());
+        let imported = load(&target).unwrap();
+        assert_eq!(imported.primary.account_id, primary_id);
+        assert_eq!(imported.primary.api_token, "target-primary");
+        assert_eq!(imported.backups.len(), 1);
+        assert_eq!(imported.backups[0].account_id, backup_id);
+        assert_eq!(imported.backups[0].api_token, "legacy-backup");
+        assert!(matches!(imported.state, State::ActiveWithBackup));
+        assert!(
+            !import_legacy_accounts(&target, &source, Some(&imported.primary.account_id)).unwrap()
+        );
+        assert_eq!(fs::read(source.join(FILE)).unwrap(), source_settings_before);
+        assert_eq!(
+            fs::read(source.join("vault.json")).unwrap(),
+            source_vault_before
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_account_import_keeps_a_different_current_primary_and_appends_legacy_accounts() {
+        let root = std::env::temp_dir().join(format!(
+            "workers-ai-import-different-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let source = root.join("source");
+        let target = root.join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+
+        persist_settings(
+            &source,
+            &Settings {
+                primary: account('a'),
+                backups: vec![account('b')],
+                state: State::ActiveWithBackup,
+            },
+        )
+        .unwrap();
+        persist_settings(
+            &target,
+            &Settings {
+                primary: Account {
+                    account_id: "c".repeat(32),
+                    api_token: "target-c".into(),
+                },
+                backups: Vec::new(),
+                state: State::ActivePrimaryOnly,
+            },
+        )
+        .unwrap();
+
+        assert!(import_legacy_accounts(&target, &source, Some(&"c".repeat(32))).unwrap());
+        let imported = load(&target).unwrap();
+        assert_eq!(imported.primary.account_id, "c".repeat(32));
+        assert_eq!(imported.primary.api_token, "target-c");
+        assert_eq!(
+            imported
+                .backups
+                .iter()
+                .map(|entry| entry.account_id.clone())
+                .collect::<Vec<_>>(),
+            vec!["a".repeat(32), "b".repeat(32)]
+        );
+        assert!(matches!(imported.state, State::ActiveWithBackup));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_account_import_does_not_activate_a_draft_configuration() {
+        let root =
+            std::env::temp_dir().join(format!("workers-ai-import-draft-{}", uuid::Uuid::new_v4()));
+        let source = root.join("source");
+        let target = root.join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+
+        persist_settings(
+            &source,
+            &Settings {
+                primary: account('a'),
+                backups: vec![account('b')],
+                state: State::Draft,
+            },
+        )
+        .unwrap();
+
+        assert!(import_legacy_accounts(&target, &source, None).unwrap());
+        let imported = load(&target).unwrap();
+        assert!(matches!(imported.state, State::Draft));
+        assert_eq!(imported.primary.account_id, "a".repeat(32));
+        assert_eq!(imported.backups[0].account_id, "b".repeat(32));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

@@ -179,6 +179,8 @@ pub struct ManualProxyView {
     pub host: String,
     pub port: u16,
     pub bypass: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
     pub authentication_configured: bool,
 }
 
@@ -362,6 +364,7 @@ pub fn snapshot(config_dir: &Path) -> Result<NetworkSnapshot> {
         scheme: manual.scheme,
         host: manual.host.clone(),
         port: manual.port,
+        username: manual.username.clone(),
         bypass: manual.bypass.clone(),
         authentication_configured: manual.username.is_some() && credential_saved,
     });
@@ -820,20 +823,16 @@ mod tests {
             root.join(crate::core::runtime_config::FILE_NAME),
             br#"{
   "servers": {},
-  "default_servers": [],
-  "default_skills": [],
+  "enabled_skills": [],
+  "removed_skills": [],
   "projects": {
     "one": {
       "repository": "C:\\repo-one",
-      "servers": [],
-      "skills": [],
       "execution_target": { "kind": "wsl", "distribution": "Debian" }
     },
     "two": {
       "repository": "C:\\repo-two",
-      "servers": [],
-      "skills": [],
-      "execution_target": { "kind": "windows" }
+      "execution_target": { "kind": "native" }
     }
   }
 }"#,
@@ -873,7 +872,7 @@ mod tests {
         );
         let encoded = serde_json::to_string(&snapshot(&root).unwrap()).unwrap();
         assert!(!encoded.contains("secret-sentinel"));
-        assert!(!encoded.contains("alice"));
+        assert!(encoded.contains("alice"));
     }
 
     #[test]
@@ -944,7 +943,7 @@ mod tests {
         assert!(!projected.contains("s e/c?ret"));
 
         let visible = serde_json::to_string(&snapshot(&root).unwrap()).unwrap();
-        assert!(!visible.contains("alice@example.com"));
+        assert!(visible.contains("alice@example.com"));
         assert!(!visible.contains("s e/c?ret"));
     }
 
