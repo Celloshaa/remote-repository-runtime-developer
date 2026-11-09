@@ -339,12 +339,32 @@ fn refresh_known_roots(config_dir: &Path, inventory: &mut Inventory) {
     if let Some(media) = installer_media_root(config_dir) {
         roots.push(media);
     }
+
     let mut seen = BTreeSet::new();
+    let mut valid = Vec::new();
     for (path, provenance) in roots {
         let key = path.to_string_lossy().to_string();
-        if !seen.insert(key) || !path.join(PORTABLE_MANIFEST).is_file() {
+        if !seen.insert(key.clone()) || !path.is_dir() {
             continue;
         }
+        valid.push((key, path, provenance));
+    }
+
+    let valid_roots = valid
+        .iter()
+        .map(|(key, _, _)| key.clone())
+        .collect::<BTreeSet<_>>();
+    inventory
+        .roots
+        .retain(|root| valid_roots.contains(&root.root));
+    inventory.artifacts.retain(|artifact| {
+        artifact
+            .source_root
+            .as_ref()
+            .is_none_or(|root| valid_roots.contains(root))
+    });
+
+    for (_, path, provenance) in valid {
         let _ = index_root_into(inventory, &path, &provenance);
     }
 }
@@ -735,6 +755,78 @@ mod tests {
         )
         .unwrap();
         assert_eq!(find_exact(&config, &digest).unwrap(), file);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn refresh_prunes_deleted_roots_and_preserves_explicit_registrations() {
+        let root = temp_root("prune-stale");
+        let config = root.join("config");
+        let valid = root.join("valid-media");
+        let stale = root.join("deleted-media");
+        let explicit = root.join("owner.bin");
+        fs::create_dir_all(valid.join("artifacts")).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(&explicit, b"owner").unwrap();
+        fs::write(
+            valid.join(PORTABLE_MANIFEST),
+            serde_json::to_vec_pretty(&PortableManifest {
+                schema: SCHEMA,
+                artifacts: Vec::new(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let valid_text = valid.to_string_lossy().into_owned();
+        let stale_text = stale.to_string_lossy().into_owned();
+        let mut inventory = Inventory {
+            schema: SCHEMA,
+            roots: vec![
+                RootRecord {
+                    root: valid_text.clone(),
+                    provenance: "fixture".into(),
+                    indexed_at: 1,
+                },
+                RootRecord {
+                    root: stale_text.clone(),
+                    provenance: "fixture".into(),
+                    indexed_at: 1,
+                },
+            ],
+            artifacts: vec![
+                ArtifactRecord {
+                    id: "stale-rooted".into(),
+                    version: None,
+                    sha256: None,
+                    path: stale.join("tool.bin").to_string_lossy().into_owned(),
+                    package_type: "runtime".into(),
+                    provenance: "fixture".into(),
+                    source_root: Some(stale_text),
+                    relative_path: Some("tool.bin".into()),
+                    registered_at: 1,
+                },
+                ArtifactRecord {
+                    id: "explicit".into(),
+                    version: None,
+                    sha256: None,
+                    path: explicit.to_string_lossy().into_owned(),
+                    package_type: "generic".into(),
+                    provenance: "owner-registered".into(),
+                    source_root: None,
+                    relative_path: None,
+                    registered_at: 1,
+                },
+            ],
+        };
+
+        refresh_known_roots(&config, &mut inventory);
+        assert_eq!(inventory.roots.len(), 1);
+        assert_eq!(inventory.roots[0].root, valid_text);
+        assert_eq!(inventory.artifacts.len(), 1);
+        assert_eq!(inventory.artifacts[0].id, "explicit");
+        assert!(inventory.artifacts[0].source_root.is_none());
+
         let _ = fs::remove_dir_all(root);
     }
 }

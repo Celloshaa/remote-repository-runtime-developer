@@ -635,7 +635,7 @@ fn git_runtime_bin(git: &Path) -> Result<PathBuf> {
         .parent()
         .and_then(Path::parent)
         .context("packaged Git resource is not inside the expected component root")?;
-    for runtime in ["mingw64", "clangarm64", "mingw32"] {
+    for runtime in ["ucrt64", "mingw64", "clangarm64", "mingw32"] {
         let bin = root.join(runtime).join("bin");
         let Ok(entries) = std::fs::read_dir(&bin) else {
             continue;
@@ -687,11 +687,23 @@ pub(crate) fn augment_native_environment(
     Ok(())
 }
 
+fn native_windows_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return rest.to_owned();
+    }
+    text.into_owned()
+}
+
 fn ensure_native_lsp_config(
     config_dir: &Path,
+    repository: &Path,
     activation: &crate::components::Activation,
 ) -> Result<PathBuf> {
-    let mut text = String::from("[workspace]\nroots = []\n");
+    let root = serde_json::to_string(&native_windows_path(repository))?;
+    let mut text = format!("[workspace]\nroots = [{root}]\n");
     if let Some(rust_analyzer) = activation.resources.get("rust_analyzer") {
         let command = serde_json::to_string(rust_analyzer)?;
         text.push_str(&format!(
@@ -833,6 +845,7 @@ fn browser_mcp_arguments(entry: &Path, browser_url: &str, configured: &[String])
 
 pub(crate) fn native_stdio(
     config_dir: &Path,
+    repository: &Path,
     server: &str,
     activation_digest: &str,
     args: &[String],
@@ -851,7 +864,7 @@ pub(crate) fn native_stdio(
     }
     if server == "lsp" {
         let command = activation_resource(&activation, "mcpls")?;
-        let config = ensure_native_lsp_config(config_dir, &activation)?;
+        let config = ensure_native_lsp_config(config_dir, repository, &activation)?;
         let mut resolved = vec!["--config".into(), config.to_string_lossy().into_owned()];
         resolved.extend_from_slice(args);
         return Ok((command.to_string_lossy().into_owned(), resolved));
@@ -972,13 +985,13 @@ mod tests {
         assert!(disabled.contains(&"shell_set_default_workdir"));
     }
     #[test]
-    fn packaged_git_runtime_supplies_openssl_dll_search_directory() {
+    fn packaged_git_runtime_supports_current_mingit_ucrt64_openssl_layout() {
         let root = std::env::temp_dir().join(format!(
             "developer-git-runtime-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let git = root.join("cmd").join("git.exe");
-        let bin = root.join("mingw64").join("bin");
+        let bin = root.join("ucrt64").join("bin");
         std::fs::create_dir_all(git.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(&git, b"git").unwrap();
@@ -986,6 +999,34 @@ mod tests {
         std::fs::write(bin.join("libssl-3-x64.dll"), b"ssl").unwrap();
 
         assert_eq!(git_runtime_bin(&git).unwrap(), bin);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_lsp_config_uses_the_real_repository_root() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-lsp-config-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let config = root.join("config");
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+        let activation = crate::components::Activation {
+            schema: 1,
+            server: "lsp".into(),
+            resources: BTreeMap::new(),
+        };
+
+        let path = ensure_native_lsp_config(&config, &repository, &activation).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        let encoded_root = serde_json::to_string(&native_windows_path(&repository)).unwrap();
+        assert!(
+            text.contains(&format!("roots = [{encoded_root}]")),
+            "{text}"
+        );
+        assert!(!text.contains("roots = []"), "{text}");
+
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -728,6 +728,16 @@ fn shell_host_executable() -> Result<PathBuf> {
     Ok(current)
 }
 
+fn native_windows_directory(directory: &Path) -> String {
+    let text = directory.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return rest.to_owned();
+    }
+    text.into_owned()
+}
+
 async fn spawn_shell(
     script: &str,
     directory: &Path,
@@ -745,7 +755,7 @@ async fn spawn_shell(
     if helper_arguments.is_empty() {
         command
             .arg("--windows")
-            .arg(directory.to_string_lossy().as_ref());
+            .arg(native_windows_directory(directory));
     } else {
         command.args(helper_arguments);
     }
@@ -834,7 +844,7 @@ pub(crate) fn wsl_executable() -> Result<PathBuf> {
 fn windows_powershell_command(script: &str, windows_directory: &str) -> StdCommand {
     let escaped = windows_directory.replace('\'', "''");
     let script = format!(
-        "$ErrorActionPreference = 'Stop';\nSet-Location -LiteralPath '{escaped}';\n{script}"
+        "$ErrorActionPreference = 'Stop';\n$global:LASTEXITCODE = 0;\nSet-Location -LiteralPath '{escaped}';\n{script}\nif ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}"
     );
     let mut command = StdCommand::new("powershell.exe");
     command
@@ -1109,6 +1119,28 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(7), "{output:?}");
+
+        for code in [1, 7, 9, 127] {
+            let output = windows_powershell_command(
+                &format!("cmd.exe /d /s /c \"exit /b {code}\""),
+                directory_text.as_ref(),
+            )
+            .output()
+            .unwrap();
+            assert_eq!(output.status.code(), Some(code), "{output:?}");
+        }
+
+        let extended = format!(r"\\?\{}", directory_text);
+        let native = native_windows_directory(Path::new(&extended));
+        assert_eq!(native, directory_text.as_ref());
+        let output = windows_powershell_command("cmd.exe /d /s /c cd", &native)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            directory_text.as_ref()
+        );
 
         std::fs::remove_dir_all(directory).unwrap();
     }

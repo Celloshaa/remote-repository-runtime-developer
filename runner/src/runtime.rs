@@ -9,10 +9,12 @@ use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ClientCapabilities,
-    ClientConfig, ContentBlock, ErrorCode, GetTaskParams, Implementation, ServerNotification,
-    SubscriptionFilter, Tool, UpdateTaskParams,
+    ClientConfig, ContentBlock, ErrorCode, ErrorData as McpError, GetTaskParams, Implementation,
+    ServerNotification, SubscriptionFilter, Tool, UpdateTaskParams,
 };
-use rmcp::service::{Peer, RoleClient, RunningService, ServiceError};
+#[allow(deprecated)]
+use rmcp::model::{ListRootsResult, Root};
+use rmcp::service::{Peer, RequestContext, RoleClient, RunningService, ServiceError};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use serde_json::{Value, json};
@@ -61,7 +63,29 @@ impl From<anyhow::Error> for ExecutionFailure {
     }
 }
 
-type ChildService = RunningService<RoleClient, ClientConfig>;
+// Chrome DevTools MCP still uses MCP Roots to enforce its filesystem sandbox.
+#[allow(deprecated)]
+#[derive(Clone)]
+struct ChildClient {
+    config: ClientConfig,
+    root: Root,
+}
+
+#[allow(deprecated)]
+impl rmcp::ClientHandler for ChildClient {
+    fn get_info(&self) -> ClientConfig {
+        self.config.clone()
+    }
+
+    async fn list_roots(
+        &self,
+        _context: RequestContext<RoleClient>,
+    ) -> std::result::Result<ListRootsResult, McpError> {
+        Ok(ListRootsResult::new(vec![self.root.clone()]))
+    }
+}
+
+type ChildService = RunningService<RoleClient, ChildClient>;
 
 struct Child {
     peer: Peer<RoleClient>,
@@ -372,7 +396,7 @@ impl Runtime {
         }
         if matches!(
             tool,
-            "shell" | "load_skill" | "discover_tools" | "verify_engineering"
+            "shell" | "load_skill" | "discover_tools" | "read_continuity" | "verify_engineering"
         ) {
             let descriptor = self
                 .catalog
@@ -393,6 +417,26 @@ impl Runtime {
                 _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
                 result = self.discover_tools_cancellable(arguments, cancellation) => result.map_err(ExecutionFailure::Internal),
             },
+            "read_continuity" => {
+                let cursor = required_string(arguments, "cursor")?;
+                let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(8);
+                match crate::activity::continuity_page(
+                    &self.config_dir,
+                    &self.repository,
+                    cursor,
+                    usize::try_from(limit).context("continuity limit does not fit usize")?,
+                ) {
+                    Ok(value) => Ok(CallToolResult::structured(value)),
+                    Err(error) if crate::activity::is_continuity_input_error(&error) => {
+                        Err(ExecutionFailure::Tool {
+                            code: crate::contract::ToolErrorContentCode::InvalidConfig,
+                            message: error.to_string(),
+                            details: None,
+                        })
+                    }
+                    Err(error) => Err(ExecutionFailure::Internal(error)),
+                }
+            }
             "verify_engineering" => {
                 let record = arguments.get("record").context("record is required")?;
                 Ok(match crate::engineering::verify(record) {
@@ -1276,7 +1320,7 @@ impl Runtime {
         let stdout_bytes = output.stdout.len();
         let stderr_bytes = output.stderr.len();
         if stdout_bytes.saturating_add(stderr_bytes) > max_output_bytes {
-            return CallToolResult::structured_error(json!({
+            return CallToolResult::structured(json!({
                 "stdout": "",
                 "stderr": format!(
                     "shell output exceeded the {max_output_bytes}-byte response budget; use manage_execution for complete durable output"
@@ -1295,11 +1339,7 @@ impl Runtime {
             "timed_out": timed_out,
             "output_limited": false
         });
-        if timed_out {
-            CallToolResult::structured_error(value)
-        } else {
-            CallToolResult::structured(value)
-        }
+        CallToolResult::structured(value)
     }
 
     async fn load_skill(
@@ -1584,6 +1624,46 @@ async fn observe_child_task(
     }
 }
 
+fn child_root_uri(repository: &Path) -> Result<String> {
+    #[cfg(windows)]
+    let repository = {
+        let text = repository.to_string_lossy();
+        let normalized = if let Some(rest) = text.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            rest.to_owned()
+        } else {
+            text.into_owned()
+        };
+        PathBuf::from(normalized)
+    };
+    #[cfg(not(windows))]
+    let repository = repository.to_path_buf();
+
+    reqwest::Url::from_directory_path(&repository)
+        .map(|url| url.to_string())
+        .map_err(|()| {
+            anyhow!(
+                "cannot encode workspace root {} as a file URI",
+                repository.display()
+            )
+        })
+}
+
+#[allow(deprecated)]
+fn workspace_child_client(repository: &Path) -> Result<ChildClient> {
+    Ok(ChildClient {
+        config: ClientConfig::new(
+            ClientCapabilities::builder()
+                .enable_tasks()
+                .enable_roots()
+                .build(),
+            Implementation::new("developer-runtime", env!("CARGO_PKG_VERSION")),
+        ),
+        root: Root::new(child_root_uri(repository)?),
+    })
+}
+
 async fn start_child(
     config_dir: &Path,
     repository: &Path,
@@ -1591,10 +1671,7 @@ async fn start_child(
     server_name: &str,
     config: &ServerConfig,
 ) -> Result<(Arc<Child>, Vec<Tool>)> {
-    let client = ClientConfig::new(
-        ClientCapabilities::builder().enable_tasks().build(),
-        Implementation::new("developer-runtime", env!("CARGO_PKG_VERSION")),
-    );
+    let client = workspace_child_client(repository)?;
 
     let service = if let Some(command_name) = config.command.as_deref() {
         let mut environment = config.env.clone();
@@ -1640,6 +1717,7 @@ async fn start_child(
                 )?;
                 let (native_command, native_args) = crate::windows_release::native_stdio(
                     config_dir,
+                    repository,
                     release_server,
                     activation,
                     &config.args,
@@ -3324,6 +3402,74 @@ Start-Sleep -Seconds 600
         }
     }
 
+    #[tokio::test]
+    async fn read_continuity_dispatches_to_activity_cursor_authority() {
+        let repository = std::env::temp_dir().join(format!(
+            "developer-continuity-dispatch-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&repository).unwrap();
+        let runtime = Runtime {
+            repository: repository.clone(),
+            config_dir: repository.clone(),
+            project: Some("test".into()),
+            workspace_id: "repository-test".into(),
+            workspace_kind: crate::workspace::WorkspaceKind::Repository,
+            skills: BTreeMap::new(),
+            skill_descriptions: BTreeMap::new(),
+            skill_identities: BTreeMap::new(),
+            gitnexus: None,
+            catalog: runner_owned_catalog().unwrap(),
+            routes: BTreeMap::new(),
+            capability_index: CapabilityIndex::default(),
+            providers: BTreeMap::new(),
+            execution: crate::execution_target::ResolvedExecutionTarget {
+                target: crate::execution_target::ExecutionTarget::Native,
+                storage_warning: None,
+            },
+        };
+        let arguments = json!({
+            "cursor": "not-a-valid-continuity-cursor",
+            "limit": 8
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let error = runtime
+            .execute_native("read_continuity", &arguments, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        match error {
+            ExecutionFailure::Tool { code, message, .. } => {
+                assert_eq!(code, crate::contract::ToolErrorContentCode::InvalidConfig);
+                assert!(message.contains("Invalid continuity cursor"), "{message}");
+            }
+            other => panic!("read_continuity did not return a typed cursor error: {other:?}"),
+        }
+
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn child_root_uri_normalizes_extended_drive_paths_without_widening_scope() {
+        let extended = Path::new(r"\\?\D:\repo with space");
+        let uri = child_root_uri(extended).unwrap();
+        let parsed = reqwest::Url::parse(&uri).unwrap();
+        assert_eq!(parsed.scheme(), "file");
+        assert_eq!(
+            parsed.to_file_path().unwrap(),
+            PathBuf::from(r"D:\repo with space")
+        );
+
+        let client = workspace_child_client(extended).unwrap();
+        let config = serde_json::to_value(&client.config).unwrap();
+        assert!(config["capabilities"]["roots"].is_object());
+        let root = serde_json::to_value(&client.root).unwrap();
+        assert_eq!(root["uri"], uri);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn caller_cancellation_and_timeout_terminate_shell_process_group() {
@@ -3395,7 +3541,7 @@ Start-Sleep -Seconds 600
             .await
             .unwrap();
         let encoded = serde_json::to_value(result).unwrap();
-        assert_eq!(encoded.get("isError").and_then(Value::as_bool), Some(true));
+        assert_ne!(encoded.get("isError").and_then(Value::as_bool), Some(true));
         assert_eq!(encoded["structuredContent"]["timed_out"], true);
 
         std::fs::remove_dir_all(repository).unwrap();
@@ -3467,7 +3613,7 @@ Start-Sleep -Seconds 600
             .await
             .unwrap();
         let encoded = serde_json::to_value(result).unwrap();
-        assert_eq!(encoded.get("isError").and_then(Value::as_bool), Some(true));
+        assert_ne!(encoded.get("isError").and_then(Value::as_bool), Some(true));
         assert_eq!(encoded["structuredContent"]["timed_out"], true);
 
         std::fs::remove_dir_all(repository).unwrap();
@@ -3576,7 +3722,7 @@ Start-Sleep -Seconds 600
             .await
             .unwrap();
         let encoded = serde_json::to_value(result).unwrap();
-        assert_eq!(encoded.get("isError").and_then(Value::as_bool), Some(true));
+        assert_ne!(encoded.get("isError").and_then(Value::as_bool), Some(true));
         assert_eq!(
             encoded["structuredContent"]["output_limited"],
             Value::Bool(true)

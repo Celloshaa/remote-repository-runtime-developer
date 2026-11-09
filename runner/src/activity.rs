@@ -1548,18 +1548,41 @@ fn encode_cursor(cursor: &ContinuityCursor) -> Result<String> {
     Ok(encoded)
 }
 
+#[derive(Debug)]
+struct ContinuityInputError(String);
+
+impl std::fmt::Display for ContinuityInputError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ContinuityInputError {}
+
+fn continuity_input_error(message: &str) -> anyhow::Error {
+    anyhow::Error::new(ContinuityInputError(message.to_owned()))
+}
+
+pub(crate) fn is_continuity_input_error(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<ContinuityInputError>().is_some()
+}
+
 fn decode_cursor(value: &str) -> Result<ContinuityCursor> {
     if value.is_empty() || value.len() > 65_536 || !value.len().is_multiple_of(2) {
-        bail!("Invalid continuity cursor");
+        return Err(continuity_input_error("Invalid continuity cursor"));
     }
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len() / 2);
     for index in (0..bytes.len()).step_by(2) {
-        let pair = std::str::from_utf8(&bytes[index..index + 2])?;
-        decoded.push(u8::from_str_radix(pair, 16).context("Invalid continuity cursor")?);
+        let pair = std::str::from_utf8(&bytes[index..index + 2])
+            .map_err(|_| continuity_input_error("Invalid continuity cursor"))?;
+        decoded.push(
+            u8::from_str_radix(pair, 16)
+                .map_err(|_| continuity_input_error("Invalid continuity cursor"))?,
+        );
     }
-    let cursor: ContinuityCursor =
-        serde_json::from_slice(&decoded).context("Invalid continuity cursor")?;
+    let cursor: ContinuityCursor = serde_json::from_slice(&decoded)
+        .map_err(|_| continuity_input_error("Invalid continuity cursor"))?;
     if cursor.version != 1
         || cursor.bootstrap_revision.len() != 64
         || !cursor
@@ -1567,13 +1590,14 @@ fn decode_cursor(value: &str) -> Result<ContinuityCursor> {
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit())
     {
-        bail!("Invalid continuity cursor");
+        return Err(continuity_input_error("Invalid continuity cursor"));
     }
     let mut sessions = std::collections::HashSet::new();
     for bound in &cursor.bounds {
-        let session = Uuid::parse_str(&bound.session_id).context("Invalid continuity cursor")?;
+        let session = Uuid::parse_str(&bound.session_id)
+            .map_err(|_| continuity_input_error("Invalid continuity cursor"))?;
         if session.to_string() != bound.session_id || !sessions.insert(bound.session_id.clone()) {
-            bail!("Invalid continuity cursor");
+            return Err(continuity_input_error("Invalid continuity cursor"));
         }
     }
     Ok(cursor)
@@ -1607,11 +1631,15 @@ pub(crate) fn continuity_page(
     limit: usize,
 ) -> Result<Value> {
     if !(1..=20).contains(&limit) {
-        bail!("continuity page limit must be between 1 and 20");
+        return Err(continuity_input_error(
+            "continuity page limit must be between 1 and 20",
+        ));
     }
     let mut cursor = decode_cursor(cursor)?;
     if cursor.workspace != crate::workspace::id_for_root(config, repository)? {
-        bail!("continuity cursor belongs to another workspace");
+        return Err(continuity_input_error(
+            "continuity cursor belongs to another workspace",
+        ));
     }
 
     let bounds = cursor
@@ -2667,6 +2695,17 @@ mod tests {
             seen.iter().collect::<std::collections::HashSet<_>>().len(),
             seen.len()
         );
+
+        let other = config.join("other-repository");
+        register_repository(&config, &other);
+        let error = continuity_page(&config, &other, &cursor, 2).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("continuity cursor belongs to another workspace"),
+            "{error}"
+        );
+
         fs::remove_dir_all(config).unwrap();
     }
     #[test]

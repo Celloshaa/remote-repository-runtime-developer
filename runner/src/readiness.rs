@@ -54,6 +54,7 @@ pub async fn status(
             }
             match crate::windows_release::native_stdio(
                 config_dir,
+                repository,
                 release_server,
                 activation,
                 &args,
