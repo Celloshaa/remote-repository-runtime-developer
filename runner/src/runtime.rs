@@ -1438,6 +1438,22 @@ fn terminal_shell_request_error(
     None
 }
 
+#[cfg(windows)]
+fn normalize_windows_drive_file_uri(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file:///")?;
+    let bytes = rest.as_bytes();
+    if bytes.len() < 5
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b'%'
+        || bytes[2] != b'3'
+        || !matches!(bytes[3], b'a' | b'A')
+        || bytes[4] != b'/'
+    {
+        return None;
+    }
+    Some(format!("file:///{}:{}", &rest[..1], &rest[4..]))
+}
+
 fn provider_call_arguments(
     server_name: &str,
     actual: &str,
@@ -1464,6 +1480,25 @@ fn provider_call_arguments(
             // mcp-shell-server defaults to /bin/bash even on Windows; ConPTY sessions therefore
             // need an explicit native shell default.
             adapted.insert("shell_type".into(), Value::String("powershell".into()));
+        }
+    }
+    #[cfg(windows)]
+    if server_name == "lsp"
+        && matches!(actual, "get_incoming_calls" | "get_outgoing_calls")
+        && matches!(execution, crate::execution_target::ExecutionTarget::Native)
+    {
+        // mcpls 0.9.1 accepts a literal Windows drive colon here, but a prepared pyright
+        // hierarchy item can contain file:///c%3A/...; its call-hierarchy path resolver treats
+        // that encoded drive marker as a filesystem path. Normalize only that marker and keep
+        // every other URI escape unchanged before forwarding the item.
+        if let Some(item) = adapted.get_mut("item").and_then(Value::as_object_mut) {
+            let normalized = item
+                .get("uri")
+                .and_then(Value::as_str)
+                .and_then(normalize_windows_drive_file_uri);
+            if let Some(uri) = normalized {
+                item.insert("uri".into(), Value::String(uri));
+            }
         }
     }
     adapted
@@ -2183,6 +2218,69 @@ mod tests {
             ),
             requested,
             "host-native Octofs receives no repository-target argument rewriting"
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn lsp_call_hierarchy_arguments_normalize_only_native_windows_drive_colon() {
+        let repository = PathBuf::from(r"C:\Developer\repo");
+        let encoded = json!({
+            "item": {
+                "name": "twice",
+                "uri": "file:///c%3A/Work%20Space/%E2%9C%93.py"
+            }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        for tool in ["get_incoming_calls", "get_outgoing_calls"] {
+            let adapted = provider_call_arguments(
+                "lsp",
+                tool,
+                &encoded,
+                &crate::execution_target::ExecutionTarget::Native,
+                &repository,
+            );
+            assert_eq!(
+                adapted["item"]["uri"], "file:///c:/Work%20Space/%E2%9C%93.py",
+                "only the Windows drive colon is decoded"
+            );
+        }
+
+        let prepare = provider_call_arguments(
+            "lsp",
+            "prepare_call_hierarchy",
+            &encoded,
+            &crate::execution_target::ExecutionTarget::Native,
+            &repository,
+        );
+        assert_eq!(prepare, encoded, "other LSP tools are not rewritten");
+
+        let non_drive = json!({"item":{"uri":"file:///tmp/c%3A/file.py"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            provider_call_arguments(
+                "lsp",
+                "get_incoming_calls",
+                &non_drive,
+                &crate::execution_target::ExecutionTarget::Native,
+                &repository,
+            ),
+            non_drive,
+            "percent-encoded colons outside a Windows drive marker stay untouched"
+        );
+
+        let wsl = crate::execution_target::ExecutionTarget::Wsl {
+            distribution: "Ubuntu-24.04".into(),
+            repository: "/mnt/c/Developer/repo".into(),
+        };
+        assert_eq!(
+            provider_call_arguments("lsp", "get_incoming_calls", &encoded, &wsl, &repository),
+            encoded,
+            "WSL call hierarchy keeps its native URI semantics"
         );
     }
 

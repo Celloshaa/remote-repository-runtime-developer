@@ -1598,19 +1598,49 @@ pub(crate) fn read_activation(config_dir: &Path, digest: &str) -> Result<Activat
     Ok(activation)
 }
 
-pub(crate) fn provider_component_id(config_dir: &Path, provider: &str) -> Result<Option<String>> {
-    let catalog = load_catalog(config_dir)?;
-    Ok(catalog
+fn provider_component_id_from_catalog(catalog: &Catalog, provider: &str) -> Option<String> {
+    if let Some(exact) = catalog
         .components
         .iter()
-        .find(|component| {
-            component.id == provider
-                || component
+        .find(|component| component.id == provider)
+    {
+        return Some(exact.id.clone());
+    }
+
+    let release_owner = match provider {
+        "chrome-devtools" => Some("browser"),
+        "lsp" => Some("lsp-core"),
+        _ => None,
+    };
+    if let Some(owner) = release_owner
+        && let Some(component) = catalog.components.iter().find(|component| {
+            component.id == owner
+                && component
                     .providers
                     .iter()
                     .any(|candidate| candidate == provider)
         })
-        .map(|component| component.id.clone()))
+    {
+        return Some(component.id.clone());
+    }
+
+    let mut candidates = catalog.components.iter().filter(|component| {
+        component.class != ComponentClass::Baseline
+            && component
+                .providers
+                .iter()
+                .any(|candidate| candidate == provider)
+    });
+    let first = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    Some(first.id.clone())
+}
+
+pub(crate) fn provider_component_id(config_dir: &Path, provider: &str) -> Result<Option<String>> {
+    let catalog = load_catalog(config_dir)?;
+    Ok(provider_component_id_from_catalog(&catalog, provider))
 }
 
 pub(crate) fn augment_tool_environment(
@@ -1741,6 +1771,37 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn provider_component_owner_ignores_shared_runtime_provider_advertising() {
+        let mut exact = fixture_catalog("1.0.0");
+        exact.components[0].providers = vec!["gitnexus".into()];
+        assert_eq!(
+            provider_component_id_from_catalog(&exact, "gitnexus").as_deref(),
+            Some("gitnexus"),
+            "an exact component id owns its release MCP even when a shared runtime advertises the provider"
+        );
+
+        let mut lsp = fixture_catalog("1.0.0");
+        lsp.components[0].providers = vec!["lsp".into()];
+        lsp.components[1].id = "lsp-core".into();
+        lsp.components[1].providers = vec!["lsp".into()];
+        assert_eq!(
+            provider_component_id_from_catalog(&lsp, "lsp").as_deref(),
+            Some("lsp-core"),
+            "LSP repair targets the broker component, not node-runtime"
+        );
+
+        let mut browser = fixture_catalog("1.0.0");
+        browser.components[0].providers = vec!["chrome-devtools".into()];
+        browser.components[1].id = "browser".into();
+        browser.components[1].providers = vec!["chrome-devtools".into()];
+        assert_eq!(
+            provider_component_id_from_catalog(&browser, "chrome-devtools").as_deref(),
+            Some("browser"),
+            "Browser repair targets the Browser component, not node-runtime"
+        );
     }
 
     #[test]
