@@ -20,6 +20,8 @@ pub struct Install {
     pub public_origin: Option<String>,
     pub listen: String,
     #[serde(default)]
+    pub release: String,
+    #[serde(default)]
     pub account_id: Option<String>,
 }
 

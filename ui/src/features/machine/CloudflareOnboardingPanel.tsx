@@ -21,6 +21,7 @@ import { TextInput } from '../../design/primitives/TextInput';
 export function CloudflareOnboardingPanel(props: {
   store: AppStore;
   credentialsOverride?: () => CloudflareCredentials | null;
+  editableCredentials?: boolean;
   onProvisioned?: (accountId: string) => void | Promise<void>;
 }): JSX.Element {
   const [accountId, setAccountId] = createSignal('');
@@ -80,7 +81,9 @@ export function CloudflareOnboardingPanel(props: {
   const verifyAccount = async (): Promise<void> => {
     if (busy()) return;
     if (!accountId().trim() || !apiToken()) {
-      setError('Complete the Primary Account ID and API token in Tokens & proxy first.');
+      setError(props.editableCredentials
+        ? 'Enter the Cloudflare Account ID and API token.'
+        : 'Complete the Primary Account ID and API token in Tokens & proxy first.');
       return;
     }
     setBusy(true);
@@ -89,6 +92,16 @@ export function CloudflareOnboardingPanel(props: {
     setPreview(null);
     try {
       const result = await discoverCloudflareAccount(credentials());
+      if (props.editableCredentials) {
+        const runner = props.store.state.selectedRunner;
+        if (!runner) throw new Error('Runner is unavailable.');
+        await ownerCredentials(runner, {
+          action: 'save_cloudflare_primary',
+          account_id: accountId().trim(),
+          api_token: apiToken().trim(),
+        });
+        await props.store.loadOnboarding();
+      }
       setDiscovery(result);
       const matching = result.current.zone_id
         ? result.zones.find(zone => zone.id.toLowerCase() === result.current.zone_id?.toLowerCase())
@@ -157,9 +170,50 @@ export function CloudflareOnboardingPanel(props: {
   return (
     <Panel
       title="Remote access"
-      hint="Provision or repair the Developer Worker/Tunnel path using the selected Primary Cloudflare account. Credentials stay owned by Tokens & proxy."
+      hint={props.editableCredentials
+        ? 'Enter and verify the Primary Cloudflare credential, then provision the Developer Worker/Tunnel path.'
+        : 'Provision or repair the Developer Worker/Tunnel path using the selected Primary Cloudflare account. Ongoing credential editing stays in Tokens & proxy.'}
     >
       <div class="rr-stack">
+        <Show when={props.editableCredentials}>
+          <div class="rr-settings-card rr-token-card__editor">
+            <label class="rr-field">
+              <span class="rr-field__label">Cloudflare Account ID</span>
+              <input
+                class="rr-input rr-machine"
+                dir="ltr"
+                type="text"
+                autocomplete="off"
+                spellcheck={false}
+                value={accountId()}
+                disabled={busy()}
+                onInput={event => {
+                  setAccountId(event.currentTarget.value);
+                  setDiscovery(null);
+                  setPreview(null);
+                }}
+                placeholder="32-character account ID"
+              />
+            </label>
+            <label class="rr-field">
+              <span class="rr-field__label">API token</span>
+              <input
+                class="rr-input rr-machine"
+                dir="ltr"
+                type="text"
+                autocomplete="off"
+                spellcheck={false}
+                value={apiToken()}
+                disabled={busy()}
+                onInput={event => {
+                  setApiToken(event.currentTarget.value);
+                  setDiscovery(null);
+                  setPreview(null);
+                }}
+              />
+            </label>
+          </div>
+        </Show>
         <div class="rr-settings-card rr-settings-row">
           <div>
             <strong>Primary Cloudflare account</strong>

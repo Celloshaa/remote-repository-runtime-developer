@@ -62,10 +62,10 @@ test('inspection pages remain available without runtime-open ceremony', () => {
   assert.match(repositoryWorkspace, /ActivityPanel/);
   assert.match(repositoryWorkspace, /PlanPanel/);
   assert.match(repositoryWorkspace, /Runs/);
-  assert.match(repositoryWorkspace, /Repository settings/);
-  assert.doesNotMatch(repositoryWorkspace, />Open runtime</);
-  assert.match(repositoryWorkspace, />Start work session</);
-  assert.match(repositoryWorkspace, /Opening Runs did not start execution/);
+  assert.match(repositoryWorkspace, /Environment/);
+  assert.match(repositoryWorkspace, /Inspection only · no session started/);
+  assert.match(repositoryWorkspace, /Overview, Activity, Plan, Runs, and Environment remain available without starting execution/);
+  assert.doesNotMatch(repositoryWorkspace, />Open runtime|>Start work session/);
 });
 
 test('shared responsive CSS preserves the good v7 repository shell and Active work layouts', () => {

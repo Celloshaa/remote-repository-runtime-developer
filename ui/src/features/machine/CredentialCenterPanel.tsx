@@ -11,7 +11,6 @@ const GITHUB_OWNER = 'github.owner';
 export function CredentialCenterPanel(props: { store: AppStore }): JSX.Element {
   const [github, setGithub] = createSignal<OwnerCredential | null>(null);
   const [draft, setDraft] = createSignal('');
-  const [revealed, setRevealed] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
@@ -87,7 +86,7 @@ export function CredentialCenterPanel(props: { store: AppStore }): JSX.Element {
                 <input
                   class="rr-input rr-machine"
                   dir="ltr"
-                  type={revealed() ? 'text' : 'password'}
+                  type="text"
                   autocomplete="off"
                   spellcheck={false}
                   value={draft()}
@@ -96,9 +95,6 @@ export function CredentialCenterPanel(props: { store: AppStore }): JSX.Element {
                 />
               </label>
               <div class="rr-item__actions">
-                <Button disabled={busy() || !draft().trim()} onClick={() => setRevealed(value => !value)}>
-                  {revealed() ? 'Hide' : 'Reveal'}
-                </Button>
                 <Button
                   variant="primary"
                   disabled={busy() || !draft().trim() || draft().trim() === entry().value}

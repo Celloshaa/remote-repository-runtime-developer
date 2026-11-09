@@ -60,7 +60,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.5",
+    "serverVersion": "8.0.6",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -254,6 +254,12 @@
                 "configuration": {
                   "additionalProperties": false,
                   "properties": {
+                    "args": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "command": {
                       "anyOf": [
                         {
@@ -263,22 +269,6 @@
                           "type": "null"
                         }
                       ]
-                    },
-                    "url": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "args": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
                     },
                     "env": {
                       "items": {
@@ -305,11 +295,32 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
-                          "name": {
+                          "credential": {
                             "minLength": 1,
                             "type": "string"
                           },
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "credential"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "http_header_credentials": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
                           "credential": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "name": {
                             "minLength": 1,
                             "type": "string"
                           }
@@ -343,27 +354,6 @@
                       },
                       "type": "array"
                     },
-                    "http_header_credentials": {
-                      "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "name": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "credential": {
-                            "minLength": 1,
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "name",
-                          "credential"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
                     "tools": {
                       "anyOf": [
                         {
@@ -372,6 +362,16 @@
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
                         },
                         {
                           "type": "null"
@@ -4933,41 +4933,6 @@
           "server": {
             "additionalProperties": false,
             "properties": {
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "lifecycle_class": {
-                "enum": [
-                  "release",
-                  "owner",
-                  "missing"
-                ],
-                "type": "string"
-              },
-              "transport": {
-                "enum": [
-                  "stdio",
-                  "http",
-                  "unknown"
-                ],
-                "type": "string"
-              },
-              "execution_binding": {
-                "enum": [
-                  "repository",
-                  "host",
-                  "remote",
-                  "unknown"
-                ],
-                "type": "string"
-              },
-              "binding_explicit": {
-                "type": "boolean"
-              },
-              "enabled": {
-                "type": "boolean"
-              },
               "allowed_actions": {
                 "items": {
                   "enum": [
@@ -4982,6 +4947,9 @@
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "binding_explicit": {
+                "type": "boolean"
               },
               "blocked_actions": {
                 "items": {
@@ -5012,57 +4980,15 @@
                 },
                 "type": "array"
               },
-              "provisioning": {
-                "anyOf": [
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "source": {
-                        "const": "npm"
-                      },
-                      "package": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "version": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "integrity": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "entry": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "lockfile_sha256": {
-                        "pattern": "^[0-9a-f]{64}$",
-                        "type": "string"
-                      },
-                      "install_scripts": {
-                        "type": "boolean"
-                      }
-                    },
-                    "required": [
-                      "source",
-                      "package",
-                      "version",
-                      "integrity",
-                      "entry",
-                      "lockfile_sha256",
-                      "install_scripts"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "configuration": {
                 "additionalProperties": false,
                 "properties": {
+                  "args": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
                   "command": {
                     "anyOf": [
                       {
@@ -5072,22 +4998,6 @@
                         "type": "null"
                       }
                     ]
-                  },
-                  "url": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "args": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
                   },
                   "env": {
                     "items": {
@@ -5113,13 +5023,34 @@
                     "items": {
                       "additionalProperties": false,
                       "properties": {
-                        "name": {
+                        "credential": {
                           "minLength": 1,
                           "type": "string"
                         },
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "credential"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "http_header_credentials": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
                         "credential": {
-                          "type": "string",
-                          "minLength": 1
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "minLength": 1,
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -5150,27 +5081,6 @@
                     },
                     "type": "array"
                   },
-                  "http_header_credentials": {
-                    "items": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "name": {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "credential": {
-                          "type": "string",
-                          "minLength": 1
-                        }
-                      },
-                      "required": [
-                        "name",
-                        "credential"
-                      ],
-                      "type": "object"
-                    },
-                    "type": "array"
-                  },
                   "tools": {
                     "anyOf": [
                       {
@@ -5179,6 +5089,16 @@
                           "type": "string"
                         },
                         "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "url": {
+                    "anyOf": [
+                      {
+                        "type": "string"
                       },
                       {
                         "type": "null"
@@ -5197,6 +5117,86 @@
                   "tools"
                 ],
                 "type": "object"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "execution_binding": {
+                "enum": [
+                  "repository",
+                  "host",
+                  "remote",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "lifecycle_class": {
+                "enum": [
+                  "release",
+                  "owner",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "provisioning": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "entry": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "install_scripts": {
+                        "type": "boolean"
+                      },
+                      "integrity": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "lockfile_sha256": {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      "package": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "source": {
+                        "const": "npm"
+                      },
+                      "version": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "package",
+                      "version",
+                      "integrity",
+                      "entry",
+                      "lockfile_sha256",
+                      "install_scripts"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "transport": {
+                "enum": [
+                  "stdio",
+                  "http",
+                  "unknown"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -5216,41 +5216,6 @@
             "items": {
               "additionalProperties": false,
               "properties": {
-                "name": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "lifecycle_class": {
-                  "enum": [
-                    "release",
-                    "owner",
-                    "missing"
-                  ],
-                  "type": "string"
-                },
-                "transport": {
-                  "enum": [
-                    "stdio",
-                    "http",
-                    "unknown"
-                  ],
-                  "type": "string"
-                },
-                "execution_binding": {
-                  "enum": [
-                    "repository",
-                    "host",
-                    "remote",
-                    "unknown"
-                  ],
-                  "type": "string"
-                },
-                "binding_explicit": {
-                  "type": "boolean"
-                },
-                "enabled": {
-                  "type": "boolean"
-                },
                 "allowed_actions": {
                   "items": {
                     "enum": [
@@ -5265,6 +5230,9 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                "binding_explicit": {
+                  "type": "boolean"
                 },
                 "blocked_actions": {
                   "items": {
@@ -5295,57 +5263,15 @@
                   },
                   "type": "array"
                 },
-                "provisioning": {
-                  "anyOf": [
-                    {
-                      "additionalProperties": false,
-                      "properties": {
-                        "source": {
-                          "const": "npm"
-                        },
-                        "package": {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "version": {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "integrity": {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "entry": {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "lockfile_sha256": {
-                          "pattern": "^[0-9a-f]{64}$",
-                          "type": "string"
-                        },
-                        "install_scripts": {
-                          "type": "boolean"
-                        }
-                      },
-                      "required": [
-                        "source",
-                        "package",
-                        "version",
-                        "integrity",
-                        "entry",
-                        "lockfile_sha256",
-                        "install_scripts"
-                      ],
-                      "type": "object"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "configuration": {
                   "additionalProperties": false,
                   "properties": {
+                    "args": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "command": {
                       "anyOf": [
                         {
@@ -5355,22 +5281,6 @@
                           "type": "null"
                         }
                       ]
-                    },
-                    "url": {
-                      "anyOf": [
-                        {
-                          "type": "string"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "args": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
                     },
                     "env": {
                       "items": {
@@ -5396,13 +5306,34 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
-                          "name": {
+                          "credential": {
                             "minLength": 1,
                             "type": "string"
                           },
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "credential"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "http_header_credentials": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
                           "credential": {
-                            "type": "string",
-                            "minLength": 1
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "name": {
+                            "minLength": 1,
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -5433,27 +5364,6 @@
                       },
                       "type": "array"
                     },
-                    "http_header_credentials": {
-                      "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "name": {
-                            "minLength": 1,
-                            "type": "string"
-                          },
-                          "credential": {
-                            "type": "string",
-                            "minLength": 1
-                          }
-                        },
-                        "required": [
-                          "name",
-                          "credential"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
                     "tools": {
                       "anyOf": [
                         {
@@ -5462,6 +5372,16 @@
                             "type": "string"
                           },
                           "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
                         },
                         {
                           "type": "null"
@@ -5480,6 +5400,86 @@
                     "tools"
                   ],
                   "type": "object"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "execution_binding": {
+                  "enum": [
+                    "repository",
+                    "host",
+                    "remote",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "lifecycle_class": {
+                  "enum": [
+                    "release",
+                    "owner",
+                    "missing"
+                  ],
+                  "type": "string"
+                },
+                "name": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "provisioning": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "entry": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "install_scripts": {
+                          "type": "boolean"
+                        },
+                        "integrity": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "lockfile_sha256": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "type": "string"
+                        },
+                        "package": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "source": {
+                          "const": "npm"
+                        },
+                        "version": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "package",
+                        "version",
+                        "integrity",
+                        "entry",
+                        "lockfile_sha256",
+                        "install_scripts"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "transport": {
+                  "enum": [
+                    "stdio",
+                    "http",
+                    "unknown"
+                  ],
+                  "type": "string"
                 }
               },
               "required": [
@@ -7529,7 +7529,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.5"
+          "version": "8.0.6"
         }
       },
       "cacheScope": "private",
@@ -7604,7 +7604,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.5"
+          "version": "8.0.6"
         }
       },
       "cacheScope": "private",
@@ -7619,7 +7619,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.5",
+  "version": "8.0.6",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -7636,7 +7636,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.5"
+          "const": "8.0.6"
         }
       },
       "required": [

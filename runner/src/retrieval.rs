@@ -327,6 +327,45 @@ pub fn import_settings(config: &Path, settings: &Settings) -> Result<()> {
     persist_settings(config, settings)
 }
 
+pub fn sync_legacy_accounts_exact(target: &Path, source: &Path) -> Result<bool> {
+    if target == source {
+        return Ok(false);
+    }
+
+    let legacy = load(source)?;
+    if legacy.primary.account_id.is_empty() && legacy.backups.is_empty() {
+        return Ok(false);
+    }
+    legacy.validate()?;
+
+    let current = load(target)?;
+    let desired_backup_ids = (0..legacy.backups.len())
+        .map(backup_credential_id)
+        .collect::<BTreeSet<_>>();
+    let extra_backup_credentials = crate::vault::list(target)?.iter().any(|entry| {
+        (entry.id == BACKUP_CREDENTIAL || entry.id.starts_with(BACKUP_CREDENTIAL_PREFIX))
+            && !desired_backup_ids.contains(&entry.id)
+    });
+    let same_primary = current.primary.account_id == legacy.primary.account_id
+        && current.primary.api_token == legacy.primary.api_token;
+    let same_backups = current.backups.len() == legacy.backups.len()
+        && current
+            .backups
+            .iter()
+            .zip(legacy.backups.iter())
+            .all(|(left, right)| {
+                left.account_id == right.account_id && left.api_token == right.api_token
+            });
+    let changed =
+        !same_primary || !same_backups || current.state != legacy.state || extra_backup_credentials;
+    if !changed {
+        return Ok(false);
+    }
+
+    persist_settings(target, &legacy)?;
+    Ok(true)
+}
+
 pub fn import_legacy_accounts(
     target: &Path,
     source: &Path,
@@ -527,6 +566,21 @@ fn persist_settings(config: &Path, settings: &Settings) -> Result<()> {
     #[cfg(unix)]
     fs::File::open(config)?.sync_all()?;
     Ok(())
+}
+
+pub async fn replace_primary(config: &Path, primary: Account) -> Result<()> {
+    if !primary.complete() {
+        bail!("Complete primary account/token required");
+    }
+    primary.validate()?;
+    let mut settings = load(config)?;
+    settings.primary = primary;
+    settings.state = match (settings.state, settings.backups.is_empty()) {
+        (State::Draft, _) => State::Draft,
+        (_, true) => State::ActivePrimaryOnly,
+        (_, false) => State::ActiveWithBackup,
+    };
+    save(config, settings).await
 }
 
 pub async fn replace_backups(config: &Path, backups: Vec<Account>) -> Result<()> {
@@ -1595,6 +1649,80 @@ mod tests {
         .await;
         assert_eq!(r.order, vec![0]);
         assert_eq!(r.state["reason"], "disclosure_not_admitted");
+    }
+
+    #[test]
+    fn exact_legacy_sync_replaces_target_with_v7_registry_and_prunes_extras() {
+        let root =
+            std::env::temp_dir().join(format!("workers-ai-exact-sync-{}", uuid::Uuid::new_v4()));
+        let source = root.join("source");
+        let target = root.join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+
+        let source_settings = Settings {
+            primary: Account {
+                account_id: "a".repeat(32),
+                api_token: "v7-primary".into(),
+            },
+            backups: vec![Account {
+                account_id: "b".repeat(32),
+                api_token: "v7-backup".into(),
+            }],
+            state: State::ActiveWithBackup,
+        };
+        persist_settings(&source, &source_settings).unwrap();
+        let source_settings_before = fs::read(source.join(FILE)).unwrap();
+        let source_vault_before = fs::read(source.join("vault.json")).unwrap();
+
+        persist_settings(
+            &target,
+            &Settings {
+                primary: Account {
+                    account_id: "c".repeat(32),
+                    api_token: "d8-primary".into(),
+                },
+                backups: vec![
+                    Account {
+                        account_id: "d".repeat(32),
+                        api_token: "d8-backup-1".into(),
+                    },
+                    Account {
+                        account_id: "e".repeat(32),
+                        api_token: "d8-backup-2".into(),
+                    },
+                ],
+                state: State::ActiveWithBackup,
+            },
+        )
+        .unwrap();
+
+        assert!(sync_legacy_accounts_exact(&target, &source).unwrap());
+        let synced = load(&target).unwrap();
+        assert_eq!(
+            synced.primary.account_id,
+            source_settings.primary.account_id
+        );
+        assert_eq!(synced.primary.api_token, source_settings.primary.api_token);
+        assert_eq!(synced.backups.len(), 1);
+        assert_eq!(
+            synced.backups[0].account_id,
+            source_settings.backups[0].account_id
+        );
+        assert_eq!(
+            synced.backups[0].api_token,
+            source_settings.backups[0].api_token
+        );
+        assert!(synced.state == source_settings.state);
+        assert!(!crate::vault::contains(&target, &backup_credential_id(1)).unwrap());
+        assert!(!sync_legacy_accounts_exact(&target, &source).unwrap());
+
+        assert_eq!(fs::read(source.join(FILE)).unwrap(), source_settings_before);
+        assert_eq!(
+            fs::read(source.join("vault.json")).unwrap(),
+            source_vault_before
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

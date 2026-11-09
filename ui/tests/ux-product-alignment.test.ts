@@ -16,6 +16,8 @@ const localOwnerTransport = readFileSync('desktop/Developer.Desktop/LocalOwnerTr
 const activityStreamBridge = readFileSync('desktop/Developer.Desktop/ActivityStreamBridge.cs', 'utf8');
 const credentialCenter = readFileSync('ui/src/features/machine/CredentialCenterPanel.tsx', 'utf8');
 const cloudflareAccounts = readFileSync('ui/src/features/machine/CloudflareAccountsPanel.tsx', 'utf8');
+const cloudflareOnboarding = readFileSync('ui/src/features/machine/CloudflareOnboardingPanel.tsx', 'utf8');
+const githubTokenPanel = readFileSync('ui/src/features/machine/GitHubTokenPanel.tsx', 'utf8');
 const workersAi = readFileSync('ui/src/features/machine/WorkersAiPanel.tsx', 'utf8');
 const connectionHealth = readFileSync('ui/src/features/machine/ConnectionHealthPanel.tsx', 'utf8');
 const uiContract = readFileSync('docs/ui-contract-8.0.4.html', 'utf8');
@@ -107,21 +109,30 @@ test('Desktop live streams never enter the buffered owner transport', () => {
   assert.match(desktopBridgeApi, /action: 'owner\.unsubscribe'/);
 });
 
-test('Tokens & proxy is the sole credential editor and Setup only routes to it', () => {
+test('Tokens & proxy owns ongoing credentials while Setup captures first-run credentials directly', () => {
   assert.match(credentialCenter, /<CloudflareAccountsPanel store={props\.store} \/>/);
+  assert.match(credentialCenter, /type="text"/);
+  assert.doesNotMatch(credentialCenter, /Reveal|Hide|type=\{.*password/);
   assert.match(cloudflareAccounts, /Make primary/);
   assert.match(cloudflareAccounts, /Add Cloudflare account/);
-  assert.match(cloudflareAccounts, /Reveal/);
+  assert.doesNotMatch(cloudflareAccounts, /Reveal|Hide|type=\{.*password/);
   assert.match(cloudflareAccounts, /Workers AI · Primary/);
   assert.match(cloudflareAccounts, /Remote access ·/);
-  assert.doesNotMatch(setupWizard, /CloudflareAccountsPanel|CloudflareOnboardingPanel|GitHubTokenPanel/);
-  assert.doesNotMatch(setupWizard, /type="password"|Cloudflare Account ID.*<input|API token.*<input/s);
-  assert.match(setupWizard, /Open Tokens & proxy/);
+
+  assert.doesNotMatch(setupWizard, /CloudflareAccountsPanel/);
+  assert.match(setupWizard, /CloudflareOnboardingPanel store=\{props\.store\} editableCredentials/);
+  assert.match(setupWizard, /GitHubTokenPanel store=\{props\.store\}/);
+  assert.match(cloudflareOnboarding, /Cloudflare Account ID/);
+  assert.match(cloudflareOnboarding, /API token/);
+  assert.match(cloudflareOnboarding, /type="text"/);
+  assert.match(githubTokenPanel, /GitHub token/);
+  assert.match(githubTokenPanel, /Validate & save/);
+
   assert.doesNotMatch(manage, /<WorkersAiPanel/);
   assert.doesNotMatch(workersAi, /type="password"|API token.*input|Cloudflare Account ID.*input/s);
 });
 
-test('the approved 8.0.4 HTML contract is versioned and remains the UI source of truth', () => {
+test('the approved 8.0.4 HTML contract remains preserved while 8.0.5 carries the explicit first-run credential override', () => {
   assert.match(uiContract, /Developer 8\.0\.4/);
   assert.match(uiContract, /SOLE CREDENTIAL OWNER/);
   assert.match(uiContract, /Exactly one credential editor/);
@@ -130,6 +141,12 @@ test('the approved 8.0.4 HTML contract is versioned and remains the UI source of
   assert.match(uiContract, /Setup never duplicates credential UI/);
   assert.match(uiContract, /Desktop and Online share the same UI/);
   assert.match(uiContract, /Unrelated product capabilities stay intact/);
+
+  // Historical 8.0.4 contract stays immutable; the owner-approved 8.0.5 exception is
+  // direct first-run capture only. Ongoing credential editing remains in Tokens & proxy.
+  assert.match(setupWizard, /CloudflareOnboardingPanel store=\{props\.store\} editableCredentials/);
+  assert.match(setupWizard, /GitHubTokenPanel store=\{props\.store\}/);
+  assert.match(manage, /title="Tokens & proxy"/);
 });
 
 test('contract refactor preserves unrelated primary product capabilities', () => {

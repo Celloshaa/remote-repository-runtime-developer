@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { operationalHealth, observeConnectionHealth, type ConnectionHealthSnapshot } from '../src/api/connection.ts';
+import { readFileSync } from 'node:fs';
+import { operationalHealth, type ConnectionHealthSnapshot } from '../src/api/connection.ts';
 
 const health = (): ConnectionHealthSnapshot => ({
   kind:'connection_health',runner:'fixture',state:'online',summary:'Public MCP verified',remote_configured:true,
@@ -33,13 +34,15 @@ test('proxy, Tunnel/Edge and Runner/public MCP diagnoses stay distinct',()=>{
     assert.match(operationalHealth(value,null,false,null).detail,new RegExp(name+':'));
   }
 });
-test('shared observer retains one existing cadence and cleans up listeners',()=>{
-  const previousWindow=globalThis.window;const previousDocument=globalThis.document;
-  let callback:(()=>void)|undefined;let refreshed=0;let cleared=false;const listeners=new Map<string,()=>void>();
-  Object.assign(globalThis,{window:{setInterval:(fn:()=>void,ms:number)=>{assert.equal(ms,30_000);callback=fn;return 1;},clearInterval:()=>{cleared=true;},addEventListener:(name:string,fn:()=>void)=>listeners.set(name,fn),removeEventListener:(name:string)=>listeners.delete(name)},document:{visibilityState:'visible',addEventListener:(name:string,fn:()=>void)=>listeners.set(name,fn),removeEventListener:(name:string)=>listeners.delete(name)}});
-  try{
-    const stop=observeConnectionHealth(()=>refreshed++);callback!();assert.equal(refreshed,1);
-    (globalThis.document as unknown as {visibilityState:string}).visibilityState='hidden';callback!();assert.equal(refreshed,1);
-    stop();assert.equal(cleared,true);assert.equal(listeners.size,0);
-  }finally{Object.assign(globalThis,{window:previousWindow,document:previousDocument});}
+test('shared owner observer refreshes connection state by domain without polling cadence',()=>{
+  const app=readFileSync('ui/src/app/App.tsx','utf8');
+  const live=readFileSync('ui/src/api/live.ts','utf8');
+  const store=readFileSync('ui/src/app/store.ts','utf8');
+
+  assert.match(app,/observeOwnerState\(runner/);
+  assert.match(app,/onChanged: change => store\.refreshLiveState\(change\.domains\)/);
+  assert.match(live,/observeDesktopOwner\(runner/);
+  assert.match(store,/requested\.has\('connection'\)/);
+  assert.match(store,/tasks\.push\(loadConnectionHealth\(true\)\)/);
+  assert.doesNotMatch(app+live+store,/setInterval\([^)]*30_000|PeriodicTimer/);
 });

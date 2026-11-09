@@ -78,6 +78,10 @@ pub enum Mutation {
     Remove {
         id: String,
     },
+    SaveCloudflarePrimary {
+        account_id: String,
+        api_token: String,
+    },
     ReplaceCloudflareBackups {
         backups: Vec<crate::retrieval::Account>,
     },
@@ -107,9 +111,8 @@ pub async fn mutate(config: &Path, mutation: Mutation) -> Result<()> {
                     .map_err(|_| anyhow::anyhow!("GitHub credential validation failed"))?;
                 return Ok(());
             }
-            #[cfg(windows)]
             if id == crate::core::CLOUDFLARE_CREDENTIAL_ID {
-                crate::remote_access::replace_main_api_credential(config, value.trim()).await?;
+                bail!("Cloudflare primary changes require Account ID and API token together");
             }
             if crate::vault::contains(config, &id)? {
                 crate::vault::replace_owner_value(config, &id, value.trim().as_bytes())?;
@@ -134,6 +137,59 @@ pub async fn mutate(config: &Path, mutation: Mutation) -> Result<()> {
                 crate::vault::remove_owner_value(config, &id)?;
             }
             Ok(())
+        }
+        Mutation::SaveCloudflarePrimary {
+            account_id,
+            api_token,
+        } => {
+            let account_id = account_id.trim();
+            let api_token = api_token.trim();
+            if api_token.is_empty() || api_token.chars().any(char::is_control) {
+                bail!("Token must be nonempty and contain no control characters");
+            }
+            let previous_remote = {
+                #[cfg(windows)]
+                {
+                    if crate::remote_access::remote_configured(config) {
+                        let configured_account = crate::observability::install(config)?
+                            .account_id
+                            .filter(|value| !value.trim().is_empty())
+                            .context("Remote Cloudflare account is unavailable")?;
+                        if !configured_account.eq_ignore_ascii_case(account_id) {
+                            bail!(
+                                "Changing the Primary Cloudflare account requires remote-access deployment"
+                            );
+                        }
+                        Some(crate::remote_access::active_api_credential(config)?)
+                    } else {
+                        None
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    None::<String>
+                }
+            };
+
+            #[cfg(windows)]
+            if previous_remote.is_some() {
+                crate::remote_access::replace_main_api_credential(config, api_token).await?;
+            }
+
+            let result = crate::retrieval::replace_primary(
+                config,
+                crate::retrieval::Account {
+                    account_id: account_id.to_string(),
+                    api_token: api_token.to_string(),
+                },
+            )
+            .await;
+
+            #[cfg(windows)]
+            if let (Err(_), Some(previous)) = (&result, previous_remote.as_deref()) {
+                let _ = crate::remote_access::replace_main_api_credential(config, previous).await;
+            }
+            result
         }
         Mutation::ReplaceCloudflareBackups { backups } => {
             crate::retrieval::replace_backups(config, backups).await
@@ -210,6 +266,50 @@ fn source_path(directory: &Path, stored: &Path) -> std::path::PathBuf {
     }
     let _ = directory;
     stored.to_path_buf()
+}
+
+pub fn sync_legacy_github_exact(source: &Path, target: &Path) -> Result<bool> {
+    let source = std::fs::canonicalize(source).context("Legacy instance directory unavailable")?;
+    if std::fs::canonicalize(target).ok().as_ref() == Some(&source) {
+        return Ok(false);
+    }
+
+    let mut resolved: Option<String> = None;
+    for entry in crate::vault::list(&source)? {
+        if entry.provider != "github"
+            || (entry.id != crate::core::GITHUB_CREDENTIAL_ID && entry.id != "github.owner.git")
+        {
+            continue;
+        }
+        let token = legacy_token(
+            &entry.provider,
+            source_value(&source_path(&source, &entry.source_path))?,
+        )?;
+        if let Some(previous) = resolved.as_ref()
+            && previous != &token
+        {
+            bail!("Legacy GitHub credential aliases conflict; resolve them explicitly");
+        }
+        resolved = Some(token);
+    }
+
+    let Some(token) = resolved else {
+        return Ok(false);
+    };
+    let changed = !crate::vault::contains(target, crate::core::GITHUB_CREDENTIAL_ID)?
+        || crate::vault::read(target, crate::core::GITHUB_CREDENTIAL_ID)? != token;
+    if !changed {
+        return Ok(false);
+    }
+
+    crate::vault::set_owner_value(
+        target,
+        crate::core::GITHUB_CREDENTIAL_ID,
+        "github",
+        "Developer GitHub token",
+        token.as_bytes(),
+    )?;
+    Ok(true)
 }
 
 /// Preflight every collision before writing. New DPAPI/private Vault copies preserve the old
@@ -312,6 +412,84 @@ mod tests {
 
         let missing_plain = root.join("old-location").join("credential.txt");
         assert_eq!(source_path(&source, &missing_plain), missing_plain);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exact_legacy_github_sync_overwrites_target_and_preserves_source() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-github-exact-sync-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let source = root.join("source");
+        let target = root.join("target");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+
+        crate::vault::set_owner_value(
+            &source,
+            crate::core::GITHUB_CREDENTIAL_ID,
+            "github",
+            "Developer GitHub token",
+            b"v7-github-token",
+        )
+        .unwrap();
+        crate::vault::set_owner_value(
+            &target,
+            crate::core::GITHUB_CREDENTIAL_ID,
+            "github",
+            "Developer GitHub token",
+            b"stale-d8-github-token",
+        )
+        .unwrap();
+        let source_vault_before = std::fs::read(source.join("vault.json")).unwrap();
+
+        assert!(sync_legacy_github_exact(&source, &target).unwrap());
+        assert_eq!(
+            crate::vault::read(&target, crate::core::GITHUB_CREDENTIAL_ID).unwrap(),
+            "v7-github-token"
+        );
+        assert!(!sync_legacy_github_exact(&source, &target).unwrap());
+        assert_eq!(
+            std::fs::read(source.join("vault.json")).unwrap(),
+            source_vault_before
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cloudflare_primary_mutation_persists_account_and_token_together() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-owner-cloudflare-primary-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let account_id = "a".repeat(32);
+        let api_token = "synthetic-primary-token".to_string();
+
+        mutate(
+            &root,
+            Mutation::SaveCloudflarePrimary {
+                account_id: account_id.clone(),
+                api_token: api_token.clone(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let settings = crate::retrieval::load(&root).unwrap();
+        assert_eq!(settings.primary.account_id, account_id);
+        assert_eq!(settings.primary.api_token, api_token);
+        assert_eq!(
+            crate::vault::read(&root, crate::retrieval::PRIMARY_CREDENTIAL).unwrap(),
+            "synthetic-primary-token"
+        );
+        assert!(
+            crate::remote_access::owner_api_credential_configured(&root),
+            "the canonical Vault credential must make first-run onboarding credential-ready before remote provisioning"
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }

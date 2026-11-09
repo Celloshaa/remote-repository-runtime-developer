@@ -231,6 +231,9 @@ fn active_install(config_dir: &Path) -> Option<RemoteInstall> {
 }
 
 pub(crate) fn owner_api_credential_configured(config_dir: &Path) -> bool {
+    if crate::vault::contains(config_dir, crate::core::CLOUDFLARE_CREDENTIAL_ID).unwrap_or(false) {
+        return true;
+    }
     if config_dir.join(CLOUDFLARE_SECRET_FILE).is_file() {
         return true;
     }

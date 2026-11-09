@@ -71,21 +71,23 @@ test('component API is owner-scoped and mutation actions are explicit', async ()
 });
 
 test('shared UI exposes first-run review plus Settings component lifecycle states', () => {
-  const page = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
+  const setup = readFileSync('ui/src/features/onboarding/SetupWizard.tsx', 'utf8');
   const panel = readFileSync('ui/src/features/machine/ComponentsPanel.tsx', 'utf8');
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
 
-  assert.match(page, /Developer core is ready/);
-  assert.match(page, /Review components/);
-  assert.match(page, /Install selected/);
-  assert.match(page, /<ComponentsPanel store={props\.store}/);
-  assert.match(panel, /Refresh marketplace/);
+  assert.match(setup, /Developer components/);
+  assert.match(setup, /Install or repair required components before setup can be completed/);
+  assert.match(setup, /Required components ready/);
+  assert.match(setup, /<ComponentsPanel store={props\.store}/);
+  assert.match(panel, /Check marketplace/);
   assert.match(panel, /Update all/);
   assert.match(panel, /Search marketplace/);
   assert.match(panel, /Browse/);
   assert.match(panel, /Installed/);
   assert.match(panel, /Updates/);
-  assert.match(panel, /offline bundle/);
+  assert.match(panel, /standard offline media/);
+  assert.match(panel, /known artifact folders/);
+  assert.match(panel, /local cache/);
   assert.match(panel, /Publisher:/);
   assert.match(panel, /Upstream:/);
   assert.match(panel, /Repair/);
@@ -100,6 +102,7 @@ test('shared UI exposes first-run review plus Settings component lifecycle state
 test('Windows package freezes core only and emits signed component artifacts', () => {
   const release = readFileSync('desktop/packaging/Build-WindowsRelease.ps1', 'utf8');
   const components = readFileSync('desktop/packaging/Build-ComponentCatalog.ps1', 'utf8');
+  const manifest = readFileSync('desktop/packaging/components.manifest.json', 'utf8');
   const signer = readFileSync('desktop/packaging/ComponentCatalogSigner/Program.cs', 'utf8');
 
   assert.match(release, /ComponentCatalogSigningKeyPath/);
@@ -118,9 +121,15 @@ test('Windows package freezes core only and emits signed component artifacts', (
     /runtime\/node\/node\.exe|runtime\/browser\/chrome\.exe|cloudflared\.exe",/,
   );
 
+  assert.match(components, /components\.manifest\.json/);
+  assert.match(components, /foreach\(\$definition in \$manifest\.components\)/);
   for (const id of [
     'node-runtime',
     'git',
+    'ripgrep',
+    'fd',
+    'jq',
+    'git-lfs',
     'browser',
     'gitnexus',
     'shrimp',
@@ -131,17 +140,17 @@ test('Windows package freezes core only and emits signed component artifacts', (
     'terminal',
     'remote-access',
   ]) {
-    assert.match(components, new RegExp(`"${id}"`));
+    assert.match(manifest, new RegExp(`"id"\\s*:\\s*"${id}"`));
   }
   assert.match(components, /Remove-Item -LiteralPath \(Join-Path \$Stage "runtime"\)/);
   assert.match(components, /component_catalog_public_key/);
   assert.match(components, /component_catalog_uri/);
   assert.match(components, /publisher="Developer"/);
   assert.match(components, /upstream=@\(\$Upstream\)/);
-  assert.match(components, /runtime\/node-tools\/gitnexus/);
-  assert.match(components, /runtime\/node-tools\/shrimp/);
-  assert.match(components, /runtime\/node-tools\/pyright/);
-  assert.match(components, /runtime\/node-tools\/chrome-devtools/);
+  assert.match(manifest, /runtime\/node-tools\/gitnexus/);
+  assert.match(manifest, /runtime\/node-tools\/shrimp/);
+  assert.match(manifest, /runtime\/node-tools\/pyright/);
+  assert.match(manifest, /runtime\/node-tools\/chrome-devtools/);
   assert.match(components, /component-catalog\.json/);
   assert.match(signer, /ECDSA P-256/);
   assert.match(signer, /IeeeP1363FixedFieldConcatenation/);
@@ -159,5 +168,8 @@ test('runtime activation identity is immutable and legacy release identities are
   assert.match(source, /strip_prefix\("developer-release:"\)/);
   assert.match(runtime, /parse_logical_command\(command_name\)/);
   assert.match(runtime, /activation,/);
-  assert.match(agent, /components::resource\(&self\.config_dir, "remote-access", None, "cloudflared"\)/);
+  assert.match(agent, /resource_resolver::Resolver::new\(&self\.config_dir\)/);
+  assert.match(agent, /"component\.remote-access\.cloudflared"/);
+  assert.match(agent, /"remote-access"/);
+  assert.match(agent, /"cloudflared"/);
 });

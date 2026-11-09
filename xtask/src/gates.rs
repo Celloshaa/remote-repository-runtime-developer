@@ -1907,9 +1907,12 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let platform = read(root, "runner/src/platform.rs")?;
     let platform_windows = read(root, "runner/src/platform_windows.rs")?;
     let execution_target = read(root, "runner/src/execution_target.rs")?;
-    if !runtime.contains(".spawn_captured_shell(command, &self.repository)")
+    if !runtime.contains("components::augment_tool_environment(&self.config_dir, &mut environment)")
+        || !runtime.contains(
+            ".spawn_captured_shell_with_environment(command, &self.repository, &environment)",
+        )
         || !runtime.contains("termination.terminate()")
-        || !execution_target.contains("Self::Native => crate::platform::spawn_captured_shell")
+        || !execution_target.contains("crate::platform::spawn_captured_shell_with_environment")
         || !execution_target.contains("Self::Wsl {")
         || !platform.contains("command.process_group(0)")
         || !platform.contains("libc::kill(-(pid as i32), libc::SIGKILL)")
@@ -1958,6 +1961,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     }
     let native = read(root, "runner/src/native.rs")?;
     let mcp_server = read(root, "runner/src/mcp_server.rs")?;
+    let task_bridge = read(root, "runner/src/task_bridge.rs")?;
     for forbidden in [
         "developerNativeIsError",
         "developerFailureClassification",
@@ -2006,8 +2010,13 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !native.contains("managed_execution_wait_terminal(")
         || !native.contains("JobEvents::new(")
         || !mcp_server.contains("if !tasks_supported")
-        || !mcp_server.contains("managed_execution_wait_terminal")
-        || !mcp_server.contains("mark_terminal_task_delivered")
+        || !mcp_server.contains("await_non_tasks_result")
+        || !mcp_server.contains("mark_task_delivered")
+        || !mcp_server.contains("bridged_task(")
+        || !task_bridge.contains("pub awareness_pending: bool")
+        || !task_bridge.contains("pub(crate) fn mark_delivered")
+        || !task_bridge.contains("pub(crate) fn reconcile_stale")
+        || !native.contains("bridged_task_awareness")
         || !mcp_server.contains("task has no outstanding input requests")
         || !mcp_server.contains(
             "tasks/update responses must match the outstanding input request keys exactly",

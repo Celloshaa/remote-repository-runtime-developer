@@ -127,9 +127,11 @@ test('Desktop Activity stream bypasses buffered WebResourceRequested and uses th
   const bridge = readFileSync('desktop/Developer.Desktop/DesktopBridge.cs', 'utf8');
 
   const guard = transport.indexOf('Activity SSE is owned by the trusted Desktop bridge');
-  const buffered = transport.indexOf('HttpCompletionOption.ResponseContentRead');
-  assert.ok(guard >= 0 && buffered > guard, 'Activity SSE must be rejected before the finite-response buffering path');
+  const forwarded = transport.indexOf('HttpCompletionOption.ResponseHeadersRead');
+  assert.ok(guard >= 0 && forwarded > guard, 'Activity SSE must be rejected before the generic owner forwarding path');
   assert.match(transport, /HttpStatusCode\.NoContent/);
+  assert.match(transport, /Desktop live streams must use the trusted streaming bridge/);
+  assert.doesNotMatch(transport, /HttpCompletionOption\.ResponseContentRead/);
 
   assert.match(activity, /HttpCompletionOption\.ResponseHeadersRead/);
   assert.match(activity, /Last-Event-ID/);

@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onMount } from 'solid-js';
+import { For, Show, createEffect, createSignal, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import {
   desktopAvailable,
@@ -137,9 +137,14 @@ export function ConnectionHealthPanel(props: {
     state.onboarding?.requirements.remote_configured ?? health()?.remote_configured,
   );
 
+  createEffect(() => {
+    void state.credentialsVersion;
+    void state.selectedRunner;
+    void Promise.all([loadPrimaryAccount(), loadCredentialStatus()]);
+  });
+
   onMount(() => {
     if (remoteConfigured() && !health()) void props.store.loadConnectionHealth();
-    void Promise.all([loadCredentialStatus(), loadPrimaryAccount()]);
   });
 
   const checkedAt = (): string | null => {

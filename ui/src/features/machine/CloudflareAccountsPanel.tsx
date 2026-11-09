@@ -33,7 +33,6 @@ function validAccountId(value: string): boolean {
 export function CloudflareAccountsPanel(props: { store: AppStore }): JSX.Element {
   const [pairs, setPairs] = createSignal<CloudflarePair[]>([{ account_id: '', api_token: '' }]);
   const [persistedPrimaryId, setPersistedPrimaryId] = createSignal('');
-  const [revealed, setRevealed] = createSignal<Set<number>>(new Set());
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
   const [notice, setNotice] = createSignal('');
@@ -71,15 +70,6 @@ export function CloudflareAccountsPanel(props: { store: AppStore }): JSX.Element
     || props.store.state.connectionHealth?.remote_configured,
   );
 
-  const toggleReveal = (index: number): void => {
-    setRevealed(current => {
-      const next = new Set(current);
-      if (next.has(index)) next.delete(index);
-      else next.add(index);
-      return next;
-    });
-  };
-
   createEffect(() => {
     void props.store.state.credentialsVersion;
     const runner = props.store.state.selectedRunner;
@@ -89,7 +79,6 @@ export function CloudflareAccountsPanel(props: { store: AppStore }): JSX.Element
     setError('');
     setNotice('');
     setPromotion(null);
-    setRevealed(new Set<number>());
     if (runner) untrack(() => void load());
   });
 
@@ -136,17 +125,9 @@ export function CloudflareAccountsPanel(props: { store: AppStore }): JSX.Element
     try {
       if (index === 0) {
         await ownerCredentials(runner, {
-          action: 'save',
-          id: MAIN_ID,
-          provider: 'cloudflare',
-          label: 'Cloudflare main API token',
-          value: pair.api_token.trim(),
-        });
-        const settings = await workersAiSettings(runner);
-        await workersAiSettings(runner, {
-          ...settings,
-          primary: { account_id: pair.account_id.trim() },
-          state: settings.state,
+          action: 'save_cloudflare_primary',
+          account_id: pair.account_id.trim(),
+          api_token: pair.api_token.trim(),
         });
       } else {
         await persistBackups(pairs());
@@ -253,24 +234,19 @@ export function CloudflareAccountsPanel(props: { store: AppStore }): JSX.Element
                   />
                 </label>
 
-                <div class="rr-field">
+                <label class="rr-field">
                   <span class="rr-field__label">API token</span>
-                  <div class="rr-token-secret">
-                    <input
-                      class="rr-input rr-machine"
-                      dir="ltr"
-                      type={revealed().has(index()) ? 'text' : 'password'}
-                      autocomplete="off"
-                      spellcheck={false}
-                      value={pair.api_token}
-                      disabled={busy()}
-                      onInput={event => updatePair(index(), { api_token: event.currentTarget.value })}
-                    />
-                    <Button disabled={busy() || !pair.api_token} onClick={() => toggleReveal(index())}>
-                      {revealed().has(index()) ? 'Hide' : 'Reveal'}
-                    </Button>
-                  </div>
-                </div>
+                  <input
+                    class="rr-input rr-machine"
+                    dir="ltr"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck={false}
+                    value={pair.api_token}
+                    disabled={busy()}
+                    onInput={event => updatePair(index(), { api_token: event.currentTarget.value })}
+                  />
+                </label>
               </div>
 
               <div class="rr-token-card__roles">

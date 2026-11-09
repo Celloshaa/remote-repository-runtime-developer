@@ -255,6 +255,11 @@ fn d7_config_dir() -> Option<PathBuf> {
         .filter(|path| path.join("runtime.json").is_file())
 }
 
+fn d8_upgrade_target(config_dir: &Path) -> Result<bool> {
+    let release = crate::observability::install(config_dir)?.release;
+    Ok(release.split('.').next().is_some_and(|major| major == "8"))
+}
+
 fn same_repository(left: &str, right: &str) -> bool {
     match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
@@ -317,7 +322,7 @@ fn merge_legacy_projects_from(
 }
 
 fn import_d7_projects(config_dir: &Path, config: &mut RuntimeConfig) -> Result<usize> {
-    if crate::observability::install(config_dir)?.slug != "d8" {
+    if !d8_upgrade_target(config_dir)? {
         return Ok(0);
     }
     let Some(source) = d7_config_dir() else {
@@ -329,7 +334,7 @@ fn import_d7_projects(config_dir: &Path, config: &mut RuntimeConfig) -> Result<u
     merge_legacy_projects_from(&source, config)
 }
 fn import_d7_repository_root(config_dir: &Path) -> Result<bool> {
-    if crate::observability::install(config_dir)?.slug != "d8" {
+    if !d8_upgrade_target(config_dir)? {
         return Ok(false);
     }
     if crate::execution_target::InstanceSettings::load(config_dir)?
@@ -367,7 +372,12 @@ fn import_d7_repository_root(config_dir: &Path) -> Result<bool> {
 }
 fn import_d7_cloudflare_accounts(config_dir: &Path) -> Result<bool> {
     let install = crate::observability::install(config_dir)?;
-    if install.slug != "d8" {
+    if install
+        .release
+        .split('.')
+        .next()
+        .is_none_or(|major| major != "8")
+    {
         return Ok(false);
     }
     let Some(source) = d7_config_dir() else {
@@ -376,14 +386,9 @@ fn import_d7_cloudflare_accounts(config_dir: &Path) -> Result<bool> {
     if source == config_dir {
         return Ok(false);
     }
-    crate::retrieval::import_legacy_accounts(
-        config_dir,
-        &source,
-        install
-            .account_id
-            .as_deref()
-            .filter(|account_id| !account_id.trim().is_empty()),
-    )
+    let cloudflare = crate::retrieval::sync_legacy_accounts_exact(config_dir, &source)?;
+    let github = crate::owner_credentials::sync_legacy_github_exact(&source, config_dir)?;
+    Ok(cloudflare || github)
 }
 
 fn migrate_runtime_schema_v804(config_dir: &Path) -> Result<()> {
@@ -898,6 +903,34 @@ pub(crate) fn packaged_skill_path(config_dir: &Path, alias: &str) -> Option<Path
 mod tests {
     use super::*;
     use crate::core::runtime_config::ServerExecutionBinding;
+    #[test]
+    fn d7_upgrade_target_uses_release_major_not_runner_slug() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-d8-upgrade-target-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let install = |release: &str| {
+            std::fs::write(
+                root.join("install.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "slug": "arsha",
+                    "lease_owner": "arsha",
+                    "listen": "127.0.0.1:58724",
+                    "release": release
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+
+        install("8.0.5");
+        assert!(d8_upgrade_target(&root).unwrap());
+        install("7.0.0");
+        assert!(!d8_upgrade_target(&root).unwrap());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn release_capability_filters_keep_execution_authority_out_of_octofs_and_terminal() {

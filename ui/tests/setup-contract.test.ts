@@ -35,7 +35,7 @@ test('D8 release uses one final branch and one UI artifact for Desktop and Onlin
   const release = readFileSync('desktop/packaging/Build-WindowsRelease.ps1', 'utf8');
   const edgeBuild = readFileSync('xtask/src/build_release.rs', 'utf8');
 
-  assert.match(release, /Developer D8 releases must be built from the single final source branch d8-final/);
+  assert.match(release, /Developer D8 releases must be built from the single final source branch main/);
   assert.match(release, /source_branch=\$branch/);
   assert.match(release, /ui_surface_sha256=\$uiSurfaceSha/);
   assert.match(release, /Assert-SameTree \$onlineUi \$desktopUi "Desktop and Online UI"/);
@@ -60,6 +60,55 @@ test('sparse identity preserves package identity without owning install location
   assert.doesNotMatch(register, /token|password|secret/i);
 });
 
+test('phase 2 credential contract preserves V7 first-run and one post-install Cloudflare authority', () => {
+  const wizard = readFileSync('ui/src/features/onboarding/SetupWizard.tsx', 'utf8');
+  const cloudflareOnboarding = readFileSync('ui/src/features/machine/CloudflareOnboardingPanel.tsx', 'utf8');
+  const githubTokenPanel = readFileSync('ui/src/features/machine/GitHubTokenPanel.tsx', 'utf8');
+  const cloudflareAccounts = readFileSync('ui/src/features/machine/CloudflareAccountsPanel.tsx', 'utf8');
+  const connectionPanel = readFileSync('ui/src/features/machine/ConnectionHealthPanel.tsx', 'utf8');
+  const credentialsApi = readFileSync('ui/src/api/credentials.ts', 'utf8');
+  const ownerCredentials = readFileSync('runner/src/owner_credentials.rs', 'utf8');
+  const windowsRelease = readFileSync('runner/src/windows_release.rs', 'utf8');
+
+  const orderedSteps = [
+    "{ id: 'network', label: 'Network' }",
+    "{ id: 'cloudflare', label: 'Cloudflare' }",
+    "{ id: 'github', label: 'GitHub' }",
+    "{ id: 'workspace', label: 'Workspace' }",
+    "{ id: 'components', label: 'Components' }",
+    "{ id: 'review', label: 'Review' }",
+  ];
+  let previous = -1;
+  for (const step of orderedSteps) {
+    const index = wizard.indexOf(step);
+    assert.ok(index > previous, `setup step must remain ordered: ${step}`);
+    previous = index;
+  }
+
+  assert.match(wizard, /CloudflareOnboardingPanel store=\{props\.store\} editableCredentials/);
+  assert.match(wizard, /GitHubTokenPanel store=\{props\.store\}/);
+  assert.match(cloudflareOnboarding, /Cloudflare Account ID/);
+  assert.match(cloudflareOnboarding, /API token/);
+  assert.match(cloudflareOnboarding, /action:\s*'save_cloudflare_primary'/);
+  assert.match(githubTokenPanel, /<textarea/);
+  assert.match(githubTokenPanel, /action:\s*'save'/);
+  assert.match(githubTokenPanel, /Validate & save/);
+
+  assert.match(credentialsApi, /save_cloudflare_primary/);
+  assert.match(ownerCredentials, /Mutation::SaveCloudflarePrimary/);
+  assert.match(cloudflareAccounts, /action:\s*'save_cloudflare_primary'/);
+
+  assert.match(cloudflareAccounts, /settings\.backups\.map/);
+  assert.match(cloudflareAccounts, /backupCredentialId\(index\)/);
+  assert.match(cloudflareAccounts, /<For each=\{pairs\(\)\}>/);
+  assert.match(cloudflareAccounts, /type="text"/);
+  assert.doesNotMatch(cloudflareAccounts, /Reveal|Hide|type=\{.*password/);
+  assert.match(connectionPanel, /workersAiSettings\(runner\)/);
+  assert.match(connectionPanel, /state\.credentialsVersion/);
+  assert.doesNotMatch(windowsRelease, /install\.slug\s*!=\s*"d8"/);
+});
+
+
 test('shared onboarding is resumable and reuses existing product authorities', () => {
   const wizard = readFileSync('ui/src/features/onboarding/SetupWizard.tsx', 'utf8');
   const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
@@ -67,7 +116,11 @@ test('shared onboarding is resumable and reuses existing product authorities', (
   const projectsApi = readFileSync('ui/src/api/projects.ts', 'utf8');
   const state = readFileSync('runner/src/onboarding.rs', 'utf8');
   const githubTokenPanel = readFileSync('ui/src/features/machine/GitHubTokenPanel.tsx', 'utf8');
+  const cloudflareOnboarding = readFileSync('ui/src/features/machine/CloudflareOnboardingPanel.tsx', 'utf8');
+  const cloudflareAccounts = readFileSync('ui/src/features/machine/CloudflareAccountsPanel.tsx', 'utf8');
+  const connectionPanel = readFileSync('ui/src/features/machine/ConnectionHealthPanel.tsx', 'utf8');
   const credentialCenter = readFileSync('ui/src/features/machine/CredentialCenterPanel.tsx', 'utf8');
+  const windowsRelease = readFileSync('runner/src/windows_release.rs', 'utf8');
 
   for (const step of ['network', 'cloudflare', 'github', 'workspace', 'components', 'review', 'ready']) {
     assert.match(state, new RegExp(`"${step}"`));
@@ -99,18 +152,30 @@ test('shared onboarding is resumable and reuses existing product authorities', (
   assert.match(workspace, /mode\?: 'all' \| 'storage' \| 'github'/);
   assert.match(workspace, /catalogAutoLoadedRunner/);
   assert.match(workspace, /void loadCatalog\(1\)/);
-  assert.match(workspace, /Browse for Git repository/);
-  assert.match(workspace, /Register repository/);
-  assert.match(workspace, /Initialize Git &amp; register/);
-  assert.match(workspace, /Git is never initialized during Browse or Inspect/);
+  assert.match(workspace, /Browse for repository…/);
+  assert.match(workspace, /Prepare &amp; register/);
+  assert.match(workspace, /Developer inspects it first/);
+  assert.match(workspace, /Developer will initialize Git here/);
   assert.match(workspace, /inspectExistingRepository/);
   assert.match(workspace, /inspection\(\)\.origin/);
   assert.match(workspace, /inspection\(\)\.branch/);
   assert.match(projectsApi, /action: 'inspect_repository'/);
   assert.match(projectsApi, /action: 'initialize_repository'/);
   assert.doesNotMatch(workspace, /label="Name"/);
-  assert.match(githubTokenPanel, /openCredentials\(\)/);
-  assert.doesNotMatch(githubTokenPanel, /ownerCredentials|<textarea|action:\s*'save'/);
+  assert.match(wizard, /CloudflareOnboardingPanel store=\{props\.store\} editableCredentials/);
+  assert.match(wizard, /GitHubTokenPanel store=\{props\.store\}/);
+  assert.match(cloudflareOnboarding, /Cloudflare Account ID/);
+  assert.match(cloudflareOnboarding, /action:\s*'save_cloudflare_primary'/);
+  assert.match(githubTokenPanel, /ownerCredentials/);
+  assert.match(githubTokenPanel, /<textarea/);
+  assert.match(githubTokenPanel, /action:\s*'save'/);
+  assert.match(githubTokenPanel, /Validate & save/);
+  assert.match(cloudflareAccounts, /action:\s*'save_cloudflare_primary'/);
+  assert.match(cloudflareAccounts, /type="text"/);
+  assert.doesNotMatch(cloudflareAccounts, /type=\{.*password|Reveal|Hide/);
+  assert.doesNotMatch(windowsRelease, /install\.slug\s*!=\s*"d8"/);
+  assert.match(connectionPanel, /workersAiSettings\(runner\)/);
+  assert.match(connectionPanel, /state\.credentialsVersion/);
   assert.match(credentialCenter, /ownerCredentials/);
   assert.match(credentialCenter, /loadOnboarding\(\)/);
 });
@@ -128,13 +193,13 @@ test('Cloudflare discovery enumerates accounts, zones and tunnels before mutatio
   assert.match(tunnel, /reusable: owned \|\| empty/);
   assert.match(tunnel, /selected_empty/);
   assert.match(tunnel, /explicitly select an empty Tunnel/);
-  assert.match(panel, /Discover accounts/);
+  assert.match(panel, /Verify & discover/);
   assert.match(panel, /Create a new Developer Tunnel/);
   assert.match(panel, /Developer-owned/);
   assert.match(panel, /empty, reusable/);
   assert.match(panel, /in use, unavailable/);
-  assert.match(panel, /\(profile, index\)/);
-  assert.match(panel, /Saved order \{index\(\) \+ 1\} of \{profiles\(\)\.length\}/);
+  assert.match(panel, /editableCredentials/);
+  assert.match(panel, /save_cloudflare_primary/);
   assert.match(bridge, /onboarding\.accounts/);
   assert.match(bridge, /cloudflare_profile_activate/);
 });

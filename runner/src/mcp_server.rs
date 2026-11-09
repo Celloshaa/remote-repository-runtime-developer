@@ -1836,13 +1836,18 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         .unwrap();
         assert_eq!(task.status(), TaskStatus::Completed);
         let encoded = serde_json::to_value(task).unwrap();
-        assert_eq!(
+        assert_ne!(
             encoded.pointer("/result/isError"),
-            Some(&serde_json::json!(true))
+            Some(&serde_json::json!(true)),
+            "Developer controller success must not turn an interrupted managed command into an outer MCP tool error"
         );
         assert_eq!(
             encoded.pointer("/result/structuredContent/classification"),
             Some(&serde_json::json!("managed_execution_interrupted"))
+        );
+        assert_eq!(
+            encoded.pointer("/result/structuredContent/command_is_error"),
+            Some(&serde_json::json!(true))
         );
     }
 

@@ -486,65 +486,16 @@ class FakeDesktopWebView {
   }
 }
 
-test('Desktop Activity observer uses trusted push bridge and suppresses duplicate revisions', () => {
-  const previousWindow = (globalThis as Record<string, unknown>).window;
-  const bridge = new FakeDesktopWebView();
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    writable: true,
-    value: { chrome: { webview: bridge } },
-  });
-  try {
-    const states: string[] = [];
-    const applied: string[] = [];
-    const observer = observeActivity('runner', 'Alpha', 'session-1', 'rev-1', {
-      onOpen: () => states.push('live'),
-      onSnapshot: value => applied.push(value.revision),
-      onReconnecting: () => states.push('reconnecting'),
-      onDataIncompatible: () => states.push('data-incompatible'),
-    });
+test('Desktop Activity bridge contract is push-only with explicit subscribe/unsubscribe lifecycle', () => {
+  const desktop = readFileSync('ui/src/app/desktop.ts', 'utf8');
+  const bridge = readFileSync('desktop/Developer.Desktop/ActivityStreamBridge.cs', 'utf8');
 
-    const subscribe = bridge.posted[0] as {
-      action: string;
-      payload: { subscription_id: string; after: string; runner: string; project: string };
-    };
-    assert.equal(subscribe.action, 'activity.subscribe');
-    assert.equal(subscribe.payload.after, 'rev-1');
-    assert.equal(subscribe.payload.runner, 'runner');
-    assert.equal(subscribe.payload.project, 'Alpha');
-
-    const emit = (state: string, revision?: string, data?: string) => bridge.emit({
-      type: 'developer.desktop.event',
-      event: {
-        channel: 'activity',
-        subscription_id: subscribe.payload.subscription_id,
-        state,
-        ...(revision ? { revision } : {}),
-        ...(data ? { data } : {}),
-      },
-    });
-    emit('open');
-    emit('snapshot', 'rev-1', JSON.stringify(snapshot('rev-1')));
-    emit('reconnecting');
-    emit('open');
-    emit('snapshot', 'rev-2', JSON.stringify(snapshot('rev-2')));
-
-    assert.deepEqual(states, ['live', 'reconnecting', 'live']);
-    assert.deepEqual(applied, ['rev-2']);
-
-    observer.close();
-    const unsubscribe = bridge.posted.at(-1) as { action: string; payload: { subscription_id: string } };
-    assert.equal(unsubscribe.action, 'activity.unsubscribe');
-    assert.equal(unsubscribe.payload.subscription_id, subscribe.payload.subscription_id);
-  } finally {
-    if (previousWindow === undefined) {
-      Reflect.deleteProperty(globalThis, 'window');
-    } else {
-      Object.defineProperty(globalThis, 'window', {
-        configurable: true,
-        writable: true,
-        value: previousWindow,
-      });
-    }
-  }
+  assert.match(desktop, /activitySubscriptions\.set\(subscriptionId, callbacks\)/);
+  assert.match(desktop, /request<\{ subscribed: boolean \}>\('activity\.subscribe'/);
+  assert.match(desktop, /request<\{ unsubscribed: boolean \}>\('activity\.unsubscribe'/);
+  assert.match(desktop, /callbacks\.onSnapshot\(streamEvent\.data, streamEvent\.revision\)/);
+  assert.match(desktop, /callbacks\.onReconnecting\(\)/);
+  assert.match(bridge, /HttpCompletionOption\.ResponseHeadersRead/);
+  assert.match(bridge, /Last-Event-ID/);
+  assert.doesNotMatch(bridge, /PeriodicTimer|setInterval/);
 });

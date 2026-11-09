@@ -4,6 +4,7 @@ export interface OwnerCredentialSnapshot { entries: OwnerCredential[] }
 export type CredentialMutation =
   | { action:'save'; id:string; provider:string; label:string; value:string }
   | { action:'remove'; id:string }
+  | { action:'save_cloudflare_primary'; account_id:string; api_token:string }
   | { action:'replace_cloudflare_backups'; backups:Array<{account_id:string;api_token:string}> }
   | { action:'import_legacy'; directory:string };
 export async function ownerCredentials(runner: string, mutation?: CredentialMutation): Promise<OwnerCredentialSnapshot> {
