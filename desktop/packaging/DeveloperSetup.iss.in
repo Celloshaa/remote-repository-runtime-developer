@@ -54,7 +54,7 @@ begin
     exit;
   end;
 
-  PortableRoot := AddBackslash(SourceRoot) + 'Developer-' + MyAppVersion + '-windows-x64';
+  PortableRoot := AddBackslash(SourceRoot) + 'Developer-{#MyAppVersion}-windows-x64';
   if FileExists(AddBackslash(PortableRoot) + 'artifacts\manifest.json') then
     Result := PortableRoot
   else

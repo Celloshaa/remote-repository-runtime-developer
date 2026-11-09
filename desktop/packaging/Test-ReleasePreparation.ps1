@@ -173,7 +173,7 @@ try {
   Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
   Check ($issText -match 'OutputBaseFilename=__OUTPUT_BASE_FILENAME__') "Installer template must use channel-specific output artifact name"
 
-  Check ($issText -match "PortableRoot := AddBackslash\(SourceRoot\) \+ 'Developer-' \+ MyAppVersion \+ '-windows-x64'") "Root installer must probe the adjacent versioned portable media directory"
+  Check ($issText -match "PortableRoot := AddBackslash\(SourceRoot\) \+ 'Developer-\{#MyAppVersion\}-windows-x64'") "Root installer must probe the adjacent versioned portable media directory"
   Check ($issText -match "FileExists\(AddBackslash\(Root\) \+ 'artifacts\\manifest\.json'\)") "Automatic artifact media must require a portable manifest"
   Check ($issText -notmatch "DirExists\(AddBackslash\(Root\) \+ 'components'\)") "A parent components directory alone must never be accepted as verified offline media"
   Check ($issText -match '\[InstallDelete\][\s\S]*Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"') "Installer upgrades must delete the release-owned wwwroot tree before copying the new UI"
