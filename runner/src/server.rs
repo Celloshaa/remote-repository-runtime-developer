@@ -1710,12 +1710,14 @@ async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Re
         );
     }
 
-    let _transition = if owner_repository_action_read_only(&input) {
-        None
-    } else {
-        Some(runner.project_transition.write().await)
-    };
-    match crate::core::manage_projects(&runner.config_dir, input, &runner.leases).await {
+    match crate::core::manage_projects(
+        &runner.config_dir,
+        input,
+        &runner.leases,
+        runner.project_transition.as_ref(),
+    )
+    .await
+    {
         Ok(value) => json_response(
             StatusCode::OK,
             &serde_json::to_value(value).unwrap_or_else(|_| json!({})),

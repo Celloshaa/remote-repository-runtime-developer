@@ -161,16 +161,33 @@ pub async fn manage_projects(
     config_dir: &Path,
     input: ManageProjectsInput,
     leases: &LeaseMap,
+    transition: &tokio::sync::RwLock<()>,
 ) -> Result<ManageProjectsOutput, CoreFailure> {
+    if matches!(
+        &input,
+        ManageProjectsInput::Repair(_)
+            | ManageProjectsInput::ResetRuntimeResetMinimal(_)
+            | ManageProjectsInput::SetWorkingDirs(_)
+            | ManageProjectsInput::Delete(_)
+    ) {
+        let _configuration = transition
+            .try_write()
+            .map_err(|_| map_project_failure(projects::ProjectFailure::ConfigurationBusy))?;
+        return projects::manage(config_dir, input, leases).map_err(map_project_failure);
+    }
+
     let result = match input {
         ManageProjectsInput::ListRemoteRepositories(input) => {
             projects::list_remote_repositories(config_dir, input).await
         }
         ManageProjectsInput::Create(input) => {
-            projects::create_ready_repository(config_dir, input, leases).await
+            projects::create_ready_repository(config_dir, input, leases, transition).await
         }
         ManageProjectsInput::CloneRepository(input) => {
-            projects::clone_repository(config_dir, input, leases)
+            projects::clone_repository(config_dir, input, leases, transition)
+        }
+        ManageProjectsInput::Materialize(input) => {
+            projects::materialize_repository(config_dir, input, leases, transition)
         }
         ManageProjectsInput::FetchRepository(input) => {
             projects::fetch_repository(config_dir, input)
@@ -310,6 +327,10 @@ fn map_project_failure(failure: projects::ProjectFailure) -> CoreFailure {
         projects::ProjectFailure::ProjectInUse => CoreFailure::tool(
             ToolErrorContentCode::ProjectInUse,
             "Project mutation would affect a live repository lease",
+        ),
+        projects::ProjectFailure::ConfigurationBusy => CoreFailure::tool(
+            ToolErrorContentCode::ExecutionInProgress,
+            "Runner configuration is changing; retry the same repository action and do not switch to an Ephemeral Workspace",
         ),
         projects::ProjectFailure::InvalidConfig(message) => {
             CoreFailure::tool(ToolErrorContentCode::InvalidConfig, message)

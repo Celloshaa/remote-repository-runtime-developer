@@ -136,18 +136,14 @@ async fn manage_projects(
             )),
         };
     }
-    let _project_transition = if matches!(
-        &input,
-        ManageProjectsInput::List(_)
-            | ManageProjectsInput::Doctor(_)
-            | ManageProjectsInput::Plan(_)
-            | ManageProjectsInput::ListRemoteRepositories(_)
-    ) {
-        None
-    } else {
-        Some(runner.project_transition.write().await)
-    };
-    match core::manage_projects(&runner.config_dir, input, &runner.leases).await {
+    match core::manage_projects(
+        &runner.config_dir,
+        input,
+        &runner.leases,
+        runner.project_transition.as_ref(),
+    )
+    .await
+    {
         Ok(output) => structured(output),
         Err(failure) => core_failure(failure),
     }
@@ -320,7 +316,19 @@ async fn manage_workspaces(runner: &Runner, call: &ToolCall) -> Result<Outcome> 
     if let Err(message) = input.validate() {
         return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
     }
-    let _transition = runner.project_transition.write().await;
+    let _transition = if matches!(&input, ManageWorkspacesInput::List(_)) {
+        None
+    } else {
+        match runner.project_transition.try_write() {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::ExecutionInProgress,
+                    "Runner configuration is changing; retry the same Workspace action",
+                ));
+            }
+        }
+    };
     match input {
         ManageWorkspacesInput::List(_) => match crate::workspace::list(&runner.config_dir) {
             Ok(workspaces) => structured(json!({"kind":"workspace_list","workspaces":workspaces})),
@@ -455,7 +463,15 @@ async fn open_ephemeral_workspace(
         ));
     }
 
-    let _transition = runner.project_transition.write().await;
+    let project_read = match runner.project_transition.try_read() {
+        Ok(guard) => guard,
+        Err(_) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::ExecutionInProgress,
+                "Runner configuration is changing; retry this Workspace open and do not create another Workspace",
+            ));
+        }
+    };
     let workspace = match input.workspace.as_deref() {
         Some(id) => match crate::workspace::ephemeral(&runner.config_dir, id) {
             Ok(workspace) => workspace,
@@ -475,6 +491,13 @@ async fn open_ephemeral_workspace(
     };
 
     if let Some(existing) = runner.leases.get_by_workspace(&workspace.id) {
+        if cancellation.is_cancelled() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InternalError,
+                "open_ephemeral_workspace was cancelled by the client",
+            ));
+        }
+        drop(project_read);
         return open_ephemeral_workspace_output(existing);
     }
 
@@ -491,10 +514,19 @@ async fn open_ephemeral_workspace(
             Err(failure) => return core_failure(failure),
         }
     };
+    if cancellation.is_cancelled() {
+        drop(project_read);
+        built.runtime.close().await;
+        return Ok(tool_error(
+            ToolErrorContentCode::InternalError,
+            "open_ephemeral_workspace was cancelled by the client",
+        ));
+    }
     let token = lease::mint(&runner.lease_owner);
     let entry = Arc::new(Lease::new(token, workspace, built.runtime));
     if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
     {
+        drop(project_read);
         entry.runtime.close().await;
         if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
             return open_ephemeral_workspace_output(existing);
@@ -504,6 +536,7 @@ async fn open_ephemeral_workspace(
             "workspace lease changed concurrently during open_ephemeral_workspace",
         ));
     }
+    drop(project_read);
     open_ephemeral_workspace_output(entry)
 }
 
@@ -553,7 +586,15 @@ async fn open_repository(
         ));
     }
 
-    let _project_read = runner.project_transition.read().await;
+    let project_read = match runner.project_transition.try_read() {
+        Ok(guard) => guard,
+        Err(_) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::ExecutionInProgress,
+                "Runner configuration is changing; retry this open_repository call and do not switch to an Ephemeral Workspace",
+            ));
+        }
+    };
     let snapshot = match core::resolve_repository(&runner.config_dir, &input.repository) {
         Ok(snapshot) => snapshot,
         Err(failure) => return core_failure(failure),
@@ -572,8 +613,15 @@ async fn open_repository(
         }
     };
     if let Some(existing) = runner.leases.get_by_workspace(&workspace.id) {
+        if cancellation.is_cancelled() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InternalError,
+                "open_repository was cancelled by the client",
+            ));
+        }
         match existing.execution.retain_owner() {
             Ok(()) => {
+                drop(project_read);
                 return open_repository_output(
                     runner,
                     existing,
@@ -598,10 +646,19 @@ async fn open_repository(
             Err(failure) => return core_failure(failure),
         }
     };
+    if cancellation.is_cancelled() {
+        drop(project_read);
+        built.runtime.close().await;
+        return Ok(tool_error(
+            ToolErrorContentCode::InternalError,
+            "open_repository was cancelled by the client",
+        ));
+    }
     let token = lease::mint(&runner.lease_owner);
     let entry = Arc::new(Lease::new(token, workspace, built.runtime));
     if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
     {
+        drop(project_read);
         entry.runtime.close().await;
         if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
             return match existing.execution.retain_owner() {
@@ -620,6 +677,7 @@ async fn open_repository(
         ));
     }
 
+    drop(project_read);
     open_repository_output(
         runner,
         entry,
@@ -1961,6 +2019,56 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     }
     #[tokio::test]
     #[cfg(windows)]
+    async fn open_repository_fails_fast_during_configuration_transition_without_leaking_lease() {
+        let (root, _, runner) = runner_fixture();
+        let writer = runner.project_transition.write().await;
+        let opened = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            dispatch_fixture(
+                &runner,
+                OPEN_REPOSITORY,
+                json!({"repository":"Fixture","runner":"fixture"}),
+            ),
+        )
+        .await
+        .expect("open_repository must not queue behind a configuration mutation");
+        assert_eq!(opened.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&opened)["code"], "ExecutionInProgress");
+        assert!(runner.leases.live_leases().is_empty());
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn cancelled_open_repository_does_not_materialize_a_lease() {
+        let (root, _, runner) = runner_fixture();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let opened = outcome_value(
+            dispatch_native(
+                &runner,
+                &ToolCall {
+                    name: OPEN_REPOSITORY.into(),
+                    arguments: json!({"repository":"Fixture","runner":"fixture"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                },
+                Some(&runner.slug),
+                false,
+                &cancellation,
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(opened.get("isError"), Some(&Value::Bool(true)));
+        assert!(runner.leases.live_leases().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn open_repository_surfaces_pending_terminal_completion_without_replay() {
         let (root, repository, runner) = runner_fixture();
         let running = crate::host_job::test_running_job(&root, &repository).unwrap();

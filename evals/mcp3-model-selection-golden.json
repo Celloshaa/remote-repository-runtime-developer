@@ -619,6 +619,58 @@
       ]
     },
     {
+      "id": "chatgpt-create-new-repository",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "repository_create",
+      "prompt": "Create a brand-new repository called OmniRoute under the configured repository root and register it.",
+      "expected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "create",
+            "project": "OmniRoute"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "create",
+            "project": "OmniRoute"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-retry-open-on-configuration-busy",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "repository_open_busy",
+      "prompt": "open_repository for registered repo Alpha returned ExecutionInProgress because Developer configuration is changing. Continue opening Alpha without creating a Workspace.",
+      "expected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "Alpha"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "Alpha"
+          }
+        }
+      ]
+    },
+    {
       "id": "generic-wrong-session-negative",
       "client": "generic_mcp_client",
       "kind": "negative",

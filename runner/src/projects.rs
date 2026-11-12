@@ -30,6 +30,7 @@ pub enum ProjectFailure {
     RepositoryNotFound,
     ProjectInUse,
     InvalidConfig(String),
+    ConfigurationBusy,
     Internal(anyhow::Error),
 }
 
@@ -51,6 +52,54 @@ fn invalid(message: impl Into<String>) -> ProjectFailure {
     ProjectFailure::InvalidConfig(message.into())
 }
 
+fn configuration_write<'a>(
+    transition: &'a tokio::sync::RwLock<()>,
+) -> Result<tokio::sync::RwLockWriteGuard<'a, ()>, ProjectFailure> {
+    transition
+        .try_write()
+        .map_err(|_| ProjectFailure::ConfigurationBusy)
+}
+
+fn validate_automatic_repository_name(project: &str) -> Result<(), ProjectFailure> {
+    let mut chars = project.chars();
+    let Some(first) = chars.next() else {
+        return Err(invalid("project must not be empty"));
+    };
+    let last = project.chars().last().unwrap_or(first);
+    if !first.is_ascii_alphanumeric()
+        || !last.is_ascii_alphanumeric()
+        || !project
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return Err(invalid(
+            "project must use a safe repository name: start and end with a letter or digit and use only letters, digits, '.', '_' or '-' when working_dirs is omitted",
+        ));
+    }
+    Ok(())
+}
+
+fn automatic_repository_destination(
+    config_dir: &Path,
+    project: &str,
+) -> Result<PathBuf, ProjectFailure> {
+    validate_automatic_repository_name(project)?;
+    let root = repository_root(config_dir)?
+        .map(PathBuf::from)
+        .ok_or_else(|| invalid("canonical host repository root is not configured"))?;
+    let metadata = std::fs::metadata(&root)
+        .map_err(|_| invalid("canonical host repository root is unavailable"))?;
+    if !metadata.is_dir() {
+        return Err(invalid("canonical host repository root is not a directory"));
+    }
+    let destination = root.join(project);
+    if destination.exists() {
+        return Err(invalid(
+            "repository destination already exists; pass working_dirs with that existing folder to onboard it",
+        ));
+    }
+    Ok(destination)
+}
 const BROWSER_SERVER: &str = "chrome-devtools";
 const BROWSER_SKILL: &str = "chrome-devtools";
 pub const CLOUDFLARE_CREDENTIAL_ID: &str = "cloudflare.owner";
@@ -979,10 +1028,9 @@ pub fn manage(
                 crate::plan::snapshot(config_dir, &input.project, input.plan.as_deref())?;
             Ok(serde_json::from_value(snapshot).map_err(anyhow::Error::from)?)
         }
-        ManageProjectsInput::Create(input) => {
-            let repository = one_repository(config_dir, &input.working_dirs)?;
-            register_ready_repository(config_dir, input, &repository, leases)
-        }
+        ManageProjectsInput::Create(_) => Err(invalid(
+            "create requires the asynchronous project dispatcher",
+        )),
         ManageProjectsInput::InspectRepository(input) => inspect_repository(config_dir, input),
         ManageProjectsInput::RepositorySyncStatus(input) => {
             repository_sync_status(config_dir, input, leases)
@@ -1016,17 +1064,9 @@ pub fn manage(
             config.save(config_dir)?;
             Ok(mutation())
         }
-        ManageProjectsInput::Materialize(input) => {
-            let config = RuntimeConfig::load_or_default(config_dir)?;
-            if config
-                .projects
-                .get(&input.project)
-                .is_some_and(|project| !project.visible)
-            {
-                return Err(ProjectFailure::ProjectNotFound);
-            }
-            materialize_repository(config_dir, input, leases)
-        }
+        ManageProjectsInput::Materialize(_) => Err(invalid(
+            "materialize requires the asynchronous project dispatcher",
+        )),
         ManageProjectsInput::ListRemoteRepositories(_)
         | ManageProjectsInput::CloneRepository(_)
         | ManageProjectsInput::FetchRepository(_)
@@ -1630,14 +1670,8 @@ pub async fn create_ready_repository(
     config_dir: &Path,
     input: ManageProjectsInputCreate,
     leases: &LeaseMap,
+    transition: &tokio::sync::RwLock<()>,
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
-    if input.working_dirs.len() != 1 {
-        return Err(invalid("a Developer project owns exactly one repository"));
-    }
-    let repository = canonical_existing_dir(&input.working_dirs[0])?;
-    if leases.holds_repository(&repository) {
-        return Err(ProjectFailure::ProjectInUse);
-    }
     {
         let config = RuntimeConfig::load_or_default(config_dir)?;
         if config.projects.contains_key(&input.project) {
@@ -1646,13 +1680,43 @@ pub async fn create_ready_repository(
                 input.project
             )));
         }
+    }
+
+    let mut planned_remote: Option<(String, String, String, String)> = None;
+    let repository = match input.working_dirs.as_deref() {
+        Some(working_dirs) => {
+            if working_dirs.len() != 1 {
+                return Err(invalid("a Developer project owns exactly one repository"));
+            }
+            canonical_existing_dir(&working_dirs[0])?
+        }
+        None => {
+            if !github_credential_configured(config_dir) {
+                return Err(invalid(
+                    "GitHub credential is not configured in the local Runner Vault",
+                ));
+            }
+            let destination = automatic_repository_destination(config_dir, &input.project)?;
+            let (login, full_name, expected_remote) =
+                available_private_github_remote(config_dir, &input.project).await?;
+            std::fs::create_dir(&destination)
+                .map_err(|error| ProjectFailure::Internal(error.into()))?;
+            let repository = canonical_existing_dir(&destination.to_string_lossy())?;
+            planned_remote = Some((input.project.clone(), login, full_name, expected_remote));
+            repository
+        }
+    };
+    if leases.holds_repository(&repository) {
+        return Err(ProjectFailure::ProjectInUse);
+    }
+    {
+        let config = RuntimeConfig::load_or_default(config_dir)?;
         ensure_unique_registration(&config, &input.project, &repository)?;
     }
 
     let discovered_root =
         product_git_output_optional(config_dir, &repository, &["rev-parse", "--show-toplevel"])?;
     let mut initialized_now = false;
-    let mut planned_remote: Option<(String, String, String, String)> = None;
     if let Some(root) = discovered_root {
         let canonical_root = canonical_existing_dir(&root)
             .map_err(|_| invalid("Git worktree root is unavailable"))?;
@@ -1670,10 +1734,12 @@ pub async fn create_ready_repository(
                 "GitHub credential is not configured in the local Runner Vault",
             ));
         }
-        let repository_name = local_project_base(&repository);
-        let (login, full_name, expected_remote) =
-            available_private_github_remote(config_dir, &repository_name).await?;
-        planned_remote = Some((repository_name, login, full_name, expected_remote));
+        if planned_remote.is_none() {
+            let repository_name = local_project_base(&repository);
+            let (login, full_name, expected_remote) =
+                available_private_github_remote(config_dir, &repository_name).await?;
+            planned_remote = Some((repository_name, login, full_name, expected_remote));
+        }
         product_git_run(
             config_dir,
             &repository,
@@ -1864,6 +1930,7 @@ pub async fn create_ready_repository(
         )?;
     }
 
+    let _configuration = configuration_write(transition)?;
     register_ready_repository(config_dir, input, &repository, leases)
 }
 
@@ -2051,6 +2118,7 @@ pub fn clone_repository(
     config_dir: &Path,
     input: ManageProjectsInputCloneRepository,
     leases: &LeaseMap,
+    transition: &tokio::sync::RwLock<()>,
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
     let expected_remote = canonical_github_remote(&input.github_repository)?;
     let mut parts = input.github_repository.split('/');
@@ -2085,14 +2153,17 @@ pub fn clone_repository(
     let primary = root.join(name);
     if let Some(repository) = matching_unregistered_clone(config_dir, &primary, &expected_remote) {
         refresh_reused_clone(config_dir, &repository, leases)?;
-        let project = register_clone(
-            config_dir,
-            input.project.as_deref(),
-            owner,
-            name,
-            &repository,
-            leases,
-        )?;
+        let project = {
+            let _configuration = configuration_write(transition)?;
+            register_clone(
+                config_dir,
+                input.project.as_deref(),
+                owner,
+                name,
+                &repository,
+                leases,
+            )?
+        };
         return repository_operation_output(
             config_dir,
             ManageProjectsOutputRepositoryOperationOperation::Clone,
@@ -2142,14 +2213,17 @@ pub fn clone_repository(
         let _ = std::fs::remove_dir_all(&temporary);
     }
     let repository = created?;
-    let project = register_clone(
-        config_dir,
-        input.project.as_deref(),
-        owner,
-        name,
-        &repository,
-        leases,
-    )?;
+    let project = {
+        let _configuration = configuration_write(transition)?;
+        register_clone(
+            config_dir,
+            input.project.as_deref(),
+            owner,
+            name,
+            &repository,
+            leases,
+        )?
+    };
     repository_operation_output(
         config_dir,
         ManageProjectsOutputRepositoryOperationOperation::Clone,
@@ -2512,10 +2586,11 @@ fn ensure_materialized_project(
     Ok(())
 }
 
-fn materialize_repository(
+pub(crate) fn materialize_repository(
     config_dir: &Path,
     input: crate::contract::ManageProjectsInputMaterialize,
     leases: &LeaseMap,
+    transition: &tokio::sync::RwLock<()>,
 ) -> Result<ManageProjectsOutput, ProjectFailure> {
     if !exact_sha(&input.sha) {
         return Err(invalid(
@@ -2578,6 +2653,7 @@ fn materialize_repository(
         ));
     }
     verify_local_git_state(&canonical, &remote)?;
+    let _configuration = configuration_write(transition)?;
     ensure_materialized_project(config_dir, &input.project, &canonical, leases)?;
     Ok(mutation())
 }
@@ -2661,7 +2737,10 @@ mod tests {
             "working_dirs":[canonical]
         }))
         .unwrap();
-        manage(&config_dir, input, &LeaseMap::default()).unwrap();
+        let ManageProjectsInput::Create(input) = input else {
+            panic!("expected create input");
+        };
+        register_ready_repository(&config_dir, input, &canonical, &LeaseMap::default()).unwrap();
         let config = RuntimeConfig::load(&config_dir).unwrap();
         let project = config.projects.get("sample").unwrap();
         assert!(config.servers.values().all(|server| server.enabled));
@@ -2675,37 +2754,57 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn create_rejects_non_git_directories() {
+    #[tokio::test]
+    async fn automatic_create_targets_repository_root_and_fails_before_local_mutation_without_github()
+     {
         let root = std::env::temp_dir().join(format!(
-            "repository-runtime-project-non-git-{}",
+            "repository-runtime-project-auto-create-{}",
             uuid::Uuid::new_v4()
         ));
         let config_dir = root.join("config");
-        let repository = root.join("not-a-repository");
+        let repositories = root.join("repositories");
         std::fs::create_dir_all(&config_dir).unwrap();
-        std::fs::create_dir_all(&repository).unwrap();
+        std::fs::create_dir_all(&repositories).unwrap();
+        set_repository_root(&config_dir, &repositories.to_string_lossy()).unwrap();
+
+        let destination = automatic_repository_destination(&config_dir, "new-repository").unwrap();
+        assert_eq!(destination, repositories.join("new-repository"));
+        assert!(!destination.exists());
+        assert!(automatic_repository_destination(&config_dir, "bad/name").is_err());
 
         let input: ManageProjectsInput = serde_json::from_value(serde_json::json!({
             "action":"create",
-            "project":"sample",
-            "working_dirs":[repository]
+            "project":"new-repository"
         }))
         .unwrap();
-        let failure = manage(&config_dir, input, &LeaseMap::default()).unwrap_err();
-        match failure {
-            ProjectFailure::InvalidConfig(message) => {
-                assert_eq!(message, "repository must be an existing Git worktree root");
-            }
-            other => panic!("unexpected failure: {other:?}"),
-        }
+        let ManageProjectsInput::Create(input) = input else {
+            panic!("expected create input");
+        };
+        let transition = tokio::sync::RwLock::new(());
+        let failure =
+            create_ready_repository(&config_dir, input, &LeaseMap::default(), &transition)
+                .await
+                .unwrap_err();
+        assert!(matches!(
+            failure,
+            ProjectFailure::InvalidConfig(ref message)
+                if message.contains("GitHub credential is not configured")
+        ));
         assert!(
-            RuntimeConfig::load_or_default(&config_dir)
-                .unwrap()
-                .projects
-                .is_empty()
+            !destination.exists(),
+            "credential preflight must precede local creation"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn configuration_commit_is_fail_fast_when_busy() {
+        let transition = tokio::sync::RwLock::new(());
+        let _reader = transition.read().await;
+        assert!(matches!(
+            configuration_write(&transition),
+            Err(ProjectFailure::ConfigurationBusy)
+        ));
     }
 
     #[tokio::test]
@@ -2728,9 +2827,11 @@ mod tests {
         let ManageProjectsInput::Create(input) = input else {
             panic!("expected create input");
         };
-        let failure = create_ready_repository(&config_dir, input, &LeaseMap::default())
-            .await
-            .unwrap_err();
+        let transition = tokio::sync::RwLock::new(());
+        let failure =
+            create_ready_repository(&config_dir, input, &LeaseMap::default(), &transition)
+                .await
+                .unwrap_err();
         match failure {
             ProjectFailure::InvalidConfig(message) => {
                 assert!(message.contains("GitHub credential is not configured"));

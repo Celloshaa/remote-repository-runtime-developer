@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 575d007ab0a6166e7102364f999499a69e8066dbb37766547035c876b3c1ec4d
+// sha256: 11f27215ae3e94b9c5181c6eab7670074170ca6053eb91359891ba1539ef6243
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "575d007ab0a6166e7102364f999499a69e8066dbb37766547035c876b3c1ec4d";
-pub const RELEASE_VERSION: &str = "8.0.9";
+    "11f27215ae3e94b9c5181c6eab7670074170ca6053eb91359891ba1539ef6243";
+pub const RELEASE_VERSION: &str = "8.0.10";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
 pub const NODE_BUILD_VERSION: &str = "24.18.1";
@@ -133,7 +133,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.9"
+      "version": "8.0.10"
     }
   },
   "cacheScope": "private",
@@ -141,7 +141,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "tools": {}
   },
-  "instructions": "Call tools/list. Pre-lease calls name the Runner. Check manage_artifacts before acquisition; manage_projects for repository work, manage_mcp for MCPs, manage_workspaces for Workspaces. Use open_repository for registered repos and open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke/close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close.",
+  "instructions": "Call tools/list. Pre-lease calls name Runner. Repositories: manage_projects create {project} creates under repository_root; create {project,working_dirs:[folder]} onboards one existing folder; clone_repository {github_repository} imports GitHub. open_repository only opens registered repos. On ExecutionInProgress retry the same repository action; never fallback to an Ephemeral Workspace. open_ephemeral_workspace is only for non-Git work. Check manage_artifacts before acquisition. manage_mcp owns MCPs; manage_workspaces owns Workspaces. Echo lease exactly on invoke/close. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open invoke discover_tools. Files use Octofs.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -489,7 +489,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List, inspect and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. create is the normal lifecycle authority: it prepares one selected folder, establishes or validates canonical Git/GitHub state, performs only safe fetch/ff-only/push transitions, creates a private GitHub repository when a safe local repository has no origin, and registers only after readiness succeeds. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. clone_repository imports a selected GitHub repository and safely reuses/synchronizes a matching clone. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
+    "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates the local folder under configured repository_root, initializes/publishes it safely, then registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
     "inputSchema": {
       "oneOf": [
         {
@@ -571,6 +571,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "const": "create"
             },
             "project": {
+              "description": "Registered Project name. When working_dirs is omitted this is also the new local folder/GitHub repository name: start and end with a letter or digit and use only letters, digits, dot, underscore or hyphen.",
               "minLength": 1,
               "type": "string"
             },
@@ -580,8 +581,9 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "string"
             },
             "working_dirs": {
-              "description": "Exactly one canonical repository root per registered Project, as defined by Developer Project architecture.",
+              "description": "Optional existing-folder onboarding path. When supplied, provide exactly one existing local folder. Omit this field to create a brand-new repository under configured repository_root.",
               "items": {
+                "minLength": 1,
                 "type": "string"
               },
               "maxItems": 1,
@@ -591,8 +593,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           },
           "required": [
             "action",
-            "project",
-            "working_dirs"
+            "project"
           ],
           "type": "object"
         },
@@ -751,10 +752,12 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "const": "clone_repository"
             },
             "github_repository": {
+              "description": "Existing GitHub repository identity in exact owner/repository form. Use create instead when the repository does not already exist remotely.",
               "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
               "type": "string"
             },
             "project": {
+              "description": "Optional registered Project name. Omit it to derive a collision-safe name from the GitHub repository.",
               "minLength": 1,
               "type": "string"
             },
@@ -2909,11 +2912,12 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one repository on an explicitly selected Runner and return its immutable lease plus the current Work Session bootstrap/continuity. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "repository": {
+          "description": "Exact registered Project name or canonical registered repository path. The repository must already be registered by manage_projects.",
           "type": "string"
         },
         "runner": {
@@ -5169,7 +5173,8 @@ pub struct ManageProjectsInputCreate {
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
-    pub working_dirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dirs: Option<Vec<String>>,
 }
 
 impl ManageProjectsInputCreate {
@@ -5182,8 +5187,18 @@ impl ManageProjectsInputCreate {
         {
             return Err(format!("{} must have at least 1 character(s)", "runner"));
         }
-        if self.working_dirs.is_empty() {
-            return Err(format!("{} must have at least 1 item(s)", "working_dirs"));
+        if let Some(value0) = self.working_dirs.as_ref() {
+            if value0.is_empty() {
+                return Err(format!("{} must have at least 1 item(s)", "working_dirs"));
+            }
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "working_dirs"
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -8751,8 +8766,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "8.0.9")]
-    V809,
+    #[serde(rename = "8.0.10")]
+    V8010,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

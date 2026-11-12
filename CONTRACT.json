@@ -60,7 +60,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.9",
+    "serverVersion": "8.0.10",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -3454,7 +3454,7 @@
       "local": "Every Windows Runner reads the setup-persisted lease_owner from install.json and mints <windows-user>:<uuid-v4> only for a fresh materialization.",
       "publicOrManaged": "Runner slug remains transport/inventory identity only. A fresh repository/workspace lease is minted from the setup-persisted Windows user identity; reopening an already-live canonical repository returns the same live token and immutable runtime/catalog."
     },
-    "openSynchronization": "open_repository acquires configuration_mutex while resolving the exact Project. If the canonical repository already has a live lease/runtime, it returns that exact lease/runtime without taking a repository-transition permit, minting a token, or rebuilding/replaying the runtime or durable managed job. If no live lease exists, it reads native instructions/skills/configuration, constructs the provider-free runtime and immutable catalog, mints one lease token, then inserts exclusively. close/config/managed-start transitions remain real fail-fast conflicts. No partially mutated native configuration can be snapshotted.",
+    "openSynchronization": "open_repository never waits behind long Git/GitHub or component work. It takes the Runner configuration transition only as a short fail-fast read snapshot while resolving the exact registered Project, materializing the provider-free immutable runtime/catalog, and inserting/reusing the exclusive lease. If a real configuration mutation is active, open_repository returns typed ExecutionInProgress immediately instead of queueing behind it. The guard is released before Work Session continuity/bootstrap construction. Project onboarding performs network/Git work outside the transition and takes only a short fail-fast write commit when persisting registration. No partially mutated native configuration can be snapshotted, and client/Edge timeout cannot leave a queued repository-open request that later creates an orphan lease.",
     "persistence": "none",
     "recovery": "Runner restart invalidates all leases on that Runner",
     "routing": "Edge interprets only the Windows-user lease-owner prefix and maps it through RUNNERS.lease_owner to one Runner slug. Runner accepts the exact live opaque lease token for leased work. Reopening the same live repository returns that token unchanged; the token is never stripped or rewritten.",
@@ -5509,7 +5509,7 @@
     "manage_projects": {
       "actionRules": {
         "clone_repository": "Explicitly clone one canonical owner/repository into the owner-selected Windows repository root with packaged/native Windows Git and the non-model-visible credential helper. Reuse a matching-origin existing clone, choose a collision-safe destination otherwise, and register the resulting canonical path.",
-        "create": "Normal safe repository onboarding authority. project and exactly one existing folder are required. Existing Git with canonical GitHub HTTPS origin is authenticated-fetch reconciled, upstream is established, clean-behind state is ff-only pulled, and committed-ahead state is pushed without force. Git without origin is published to a collision-checked private GitHub repository using the local Vault credential without rewriting history or auto-committing arbitrary existing WIP. A non-Git folder may be initialized here, with .gitignore respected, detected sensitive publication blocked, one minimal initial commit created, private GitHub origin/upstream established, then registration persisted. Dirty/diverged/ambiguous/credential/collision/unsafe states fail closed.",
+        "create": "Normal safe repository creation/onboarding authority. project is required. If working_dirs is omitted, Developer creates one new local folder named by project under the configured repository_root, initializes/publishes it safely, and registers it; this is the normal path for a brand-new repository and requires project to be a safe single folder/GitHub name. If working_dirs is supplied it must contain exactly one existing folder and Developer onboards that folder instead. Existing Git with canonical GitHub HTTPS origin is authenticated-fetch reconciled, upstream is established, clean-behind state is ff-only pulled, and committed-ahead state is pushed without force. Git without origin is published to a collision-checked private GitHub repository using the local Vault credential without rewriting history or auto-committing arbitrary existing WIP. A non-Git folder may be initialized here, with .gitignore respected, detected sensitive publication blocked, one minimal initial commit created, private GitHub origin/upstream established, then registration persisted. Long Git/GitHub work never owns the Runner-wide configuration transition; only the final registration commit does. Dirty/diverged/ambiguous/credential/collision/unsafe states fail closed.",
         "delete": "project required; reject while any workingDir in Project has live lease; delete registration source file only, never working directories/files",
         "doctor": "Read-only pre-lease runtime doctor. It must work without constructing a repository lease or starting child MCPs and reports BOM/JSON/config validity plus dangling server and unavailable Skill references.",
         "fetch_repository": "Explicit recovery/diagnostic fetch for one registered visible repository. Normal onboarding/synchronization is owned by create; this action remains available for blocked-state recovery and never changes worktree files.",
@@ -5532,7 +5532,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "List, inspect and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. create is the normal lifecycle authority: it prepares one selected folder, establishes or validates canonical Git/GitHub state, performs only safe fetch/ff-only/push transitions, creates a private GitHub repository when a safe local repository has no origin, and registers only after readiness succeeds. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. clone_repository imports a selected GitHub repository and safely reuses/synchronizes a matching clone. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
+      "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates the local folder under configured repository_root, initializes/publishes it safely, then registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
       "inputSchema": {
         "oneOf": [
           {
@@ -5614,6 +5614,7 @@
                 "const": "create"
               },
               "project": {
+                "description": "Registered Project name. When working_dirs is omitted this is also the new local folder/GitHub repository name: start and end with a letter or digit and use only letters, digits, dot, underscore or hyphen.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -5623,8 +5624,9 @@
                 "type": "string"
               },
               "working_dirs": {
-                "description": "Exactly one canonical repository root per registered Project, as defined by Developer Project architecture.",
+                "description": "Optional existing-folder onboarding path. When supplied, provide exactly one existing local folder. Omit this field to create a brand-new repository under configured repository_root.",
                 "items": {
+                  "minLength": 1,
                   "type": "string"
                 },
                 "maxItems": 1,
@@ -5634,8 +5636,7 @@
             },
             "required": [
               "action",
-              "project",
-              "working_dirs"
+              "project"
             ],
             "type": "object"
           },
@@ -5794,10 +5795,12 @@
                 "const": "clone_repository"
               },
               "github_repository": {
+                "description": "Existing GitHub repository identity in exact owner/repository form. Use create instead when the repository does not already exist remotely.",
                 "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
                 "type": "string"
               },
               "project": {
+                "description": "Optional registered Project name. Omit it to derive a collision-safe name from the GitHub repository.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -6804,11 +6807,12 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open one repository on an explicitly selected Runner and return its immutable lease plus the current Work Session bootstrap/continuity. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+      "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "repository": {
+            "description": "Exact registered Project name or canonical registered repository path. The repository must already be registered by manage_projects.",
             "type": "string"
           },
           "runner": {
@@ -7529,7 +7533,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.9"
+          "version": "8.0.10"
         }
       },
       "cacheScope": "private",
@@ -7537,7 +7541,7 @@
         "events": {},
         "tools": {}
       },
-      "instructions": "Call tools/list. Pre-lease calls name the Runner. Check manage_artifacts before acquisition; manage_projects for repository work, manage_mcp for MCPs, manage_workspaces for Workspaces. Use open_repository for registered repos and open_ephemeral_workspace for non-Git work. Echo the lease exactly on invoke/close_repository. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open, invoke discover_tools for leased schemas. File authority is Octofs view/text_editor/batch_edit/extract_lines only. Interactive Terminal is PTY-only terminal_operate/terminal_list/terminal_get_info/terminal_close.",
+      "instructions": "Call tools/list. Pre-lease calls name Runner. Repositories: manage_projects create {project} creates under repository_root; create {project,working_dirs:[folder]} onboards one existing folder; clone_repository {github_repository} imports GitHub. open_repository only opens registered repos. On ExecutionInProgress retry the same repository action; never fallback to an Ephemeral Workspace. open_ephemeral_workspace is only for non-Git work. Check manage_artifacts before acquisition. manage_mcp owns MCPs; manage_workspaces owns Workspaces. Echo lease exactly on invoke/close. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open invoke discover_tools. Files use Octofs.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -7604,7 +7608,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.9"
+          "version": "8.0.10"
         }
       },
       "cacheScope": "private",
@@ -7619,7 +7623,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.9",
+  "version": "8.0.10",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -7636,7 +7640,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.9"
+          "const": "8.0.10"
         }
       },
       "required": [
