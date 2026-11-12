@@ -625,10 +625,9 @@ mod windows {
                         .values()
                         .filter_map(|project| std::fs::canonicalize(&project.repository).ok())
                         .filter_map(|repository| {
-                            crate::host_job::statuses(&runner.config_dir, &repository).ok()
+                            crate::host_job::running_jobs(&runner.config_dir, &repository).ok()
                         })
                         .flatten()
-                        .filter(|status| matches!(status, crate::host_job::Status::Running { .. }))
                         .count()
                 })
                 .unwrap_or(0);

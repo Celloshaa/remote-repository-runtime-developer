@@ -2,13 +2,13 @@
 //! task checkpoints are separate records. Existing directory events provide resume; there is no
 //! polling, queue, database, or second observability authority. Full-fidelity transport payloads
 //! live only in private Activity blobs and are referenced by digest from the journal.
-use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -27,6 +27,26 @@ use crate::lease::{Lease, LeaseMap};
 pub(crate) mod transport;
 
 const SETTINGS_FILE: &str = "activity-settings.json";
+const SESSION_INDEX_FILE: &str = ".sessions-v1";
+const SESSION_INDEX_LOCK_FILE: &str = ".sessions-v1.lock";
+pub(crate) const SESSION_PAGE_DEFAULT: usize = 20;
+const SESSION_PAGE_MAX: usize = 100;
+pub(crate) const HISTORY_PAGE_DEFAULT: usize = 120;
+const HISTORY_PAGE_MAX: usize = 240;
+const ACTIVITY_READ_CHUNK: usize = 32 * 1024;
+const ACTIVITY_LINE_LIMIT: usize = 256 * 1024;
+const SESSION_INDEX_LINE_LIMIT: usize = 4 * 1024;
+const SESSION_SUMMARY_TAIL: usize = 64;
+const OPERATION_EVENT_INDEX_FILE: &str = ".operation-events-v1";
+const OPERATION_EVENT_INDEX_LOCK_FILE: &str = ".operation-events-v1.lock";
+const OPERATION_EVENT_INDEX_LINE_LIMIT: usize = 16 * 1024;
+const CHECKPOINT_INDEX_FILE: &str = ".checkpoints-v2";
+const OPERATION_INDEX_FILE: &str = ".operations-v2";
+const CONTINUITY_INDEX_LOCK_FILE: &str = ".continuity-v2.lock";
+const CONTINUITY_SUMMARY_FILE: &str = ".continuity-summary-v2.json";
+const UNRESOLVED_OPERATION_DIR: &str = ".unresolved-operations-v2";
+const CONTINUITY_INDEX_LINE_LIMIT: usize = 16 * 1024;
+const CONTINUITY_OPERATION_LIMIT: usize = 16;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,7 +143,461 @@ fn private_directory(path: &Path) -> Result<()> {
         Err(error) => Err(error.into()),
     }
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionIndexEntry {
+    session_id: String,
+    started_at: u64,
+}
 
+type SessionHeader = (String, u64, Option<String>, Option<Value>);
+type ReverseLine = (u64, Vec<u8>);
+type ReverseLinePage = (Vec<ReverseLine>, Option<u64>);
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointIndexEntry {
+    created_at: u64,
+    session_id: String,
+    sequence: u64,
+    checkpoint_id: String,
+    journal_offset: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationIndexEntry {
+    updated_at: u64,
+    session_id: String,
+    operation_ref: String,
+    journal_offset: u64,
+    status: Status,
+    tool: String,
+    result_available: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContinuitySummary {
+    generation: String,
+    checkpoint_total: usize,
+    checkpoint_bounds: BTreeMap<String, u64>,
+}
+
+fn activity_index_lock(root: &Path, name: &str) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let file = options.open(root.join(name))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !owner_only(&metadata) {
+        bail!("Activity navigation lock must be a private regular file");
+    }
+    file.lock()?;
+    Ok(file)
+}
+
+fn session_header(path: &Path) -> Result<Option<SessionHeader>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
+        bail!("Invalid private Activity journal");
+    }
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut line = Vec::new();
+    if reader.read_until(b'\n', &mut line)? == 0 {
+        return Ok(None);
+    }
+    if line.last() != Some(&b'\n') {
+        return Ok(None);
+    }
+    line.pop();
+    let record: Record =
+        serde_json::from_slice(&line).context("Invalid Activity session header")?;
+    match record {
+        Record::Session {
+            session_id,
+            started_at,
+            title,
+            context,
+        } => {
+            let expected = file(
+                path.parent().context("Activity journal has no parent")?,
+                &session_id,
+            )?;
+            if expected != path {
+                bail!("Activity journal path does not match its session identity");
+            }
+            Ok(Some((session_id, started_at, title, context)))
+        }
+        _ => bail!("Invalid Activity session header"),
+    }
+}
+
+fn rebuild_session_index(root: &Path, index: &Path) -> Result<()> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.path().extension().and_then(|value| value.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Some((session_id, started_at, _, _)) = session_header(&entry.path())? else {
+            continue;
+        };
+        entries.push(SessionIndexEntry {
+            session_id,
+            started_at,
+        });
+    }
+    entries.sort_by_key(|entry| (entry.started_at, entry.session_id.clone()));
+    let temporary = root.join(format!(".sessions-v1-{}.tmp", Uuid::new_v4()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let mut output = options.open(&temporary)?;
+    writeln!(output, "#{}", Uuid::new_v4())?;
+    for entry in entries {
+        serde_json::to_writer(&mut output, &entry)?;
+        output.write_all(b"\n")?;
+    }
+    drop(output);
+    fs::rename(&temporary, index)?;
+    Ok(())
+}
+
+fn session_index_generation(index: &Path) -> Result<String> {
+    let metadata = fs::symlink_metadata(index)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
+        bail!("Activity session index must be a private regular file");
+    }
+    let mut reader = BufReader::new(File::open(index)?);
+    let mut line = Vec::new();
+    let read = reader.read_until(b'\n', &mut line)?;
+    if read == 0 || read > SESSION_INDEX_LINE_LIMIT || line.last() != Some(&b'\n') {
+        bail!("Activity session index header is invalid");
+    }
+    line.pop();
+    let text = std::str::from_utf8(&line).context("Activity session index header is not UTF-8")?;
+    let generation = text
+        .strip_prefix('#')
+        .context("Activity session index header is invalid")?;
+    let id = Uuid::parse_str(generation).context("Activity session index generation is invalid")?;
+    Ok(id.to_string())
+}
+
+fn ensure_session_index(root: &Path) -> Result<PathBuf> {
+    private_directory(root)?;
+    let index = root.join(SESSION_INDEX_FILE);
+    if index.is_file() && session_index_generation(&index).is_ok() {
+        return Ok(index);
+    }
+    let _lock = activity_index_lock(root, SESSION_INDEX_LOCK_FILE)?;
+    if index.is_file() && session_index_generation(&index).is_err() {
+        fs::remove_file(&index)?;
+    }
+    if !index.is_file() {
+        rebuild_session_index(root, &index)?;
+    }
+    Ok(index)
+}
+
+fn append_session_index(root: &Path, session_id: &str, started_at: u64) -> Result<()> {
+    let index = ensure_session_index(root)?;
+    let _lock = activity_index_lock(root, SESSION_INDEX_LOCK_FILE)?;
+    let mut options = OpenOptions::new();
+    options.append(true).read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut output = options.open(index)?;
+    serde_json::to_writer(
+        &mut output,
+        &SessionIndexEntry {
+            session_id: session_id.to_owned(),
+            started_at,
+        },
+    )?;
+    output.write_all(b"\n")?;
+    Ok(())
+}
+
+fn reverse_lines(
+    path: &Path,
+    before: Option<u64>,
+    limit: usize,
+    line_limit: usize,
+) -> Result<ReverseLinePage> {
+    if limit == 0 {
+        return Ok((Vec::new(), before));
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
+        bail!("Activity page source must be a private regular file");
+    }
+    let mut input = File::open(path)?;
+    let length = input.metadata()?.len();
+    let end = before.unwrap_or(length);
+    if end > length {
+        bail!("Activity page cursor is beyond the available history");
+    }
+    if end > 0 {
+        input.seek(SeekFrom::Start(end - 1))?;
+        let mut boundary = [0u8; 1];
+        input.read_exact(&mut boundary)?;
+        if boundary[0] != b'\n' {
+            bail!("Activity page cursor is not on a committed record boundary");
+        }
+    }
+
+    let mut position = end;
+    let mut carry = Vec::<u8>::new();
+    let mut lines = Vec::with_capacity(limit);
+    let mut oldest = None;
+    while position > 0 && lines.len() < limit {
+        let start = position.saturating_sub(ACTIVITY_READ_CHUNK as u64);
+        let chunk_len = usize::try_from(position - start).unwrap_or(ACTIVITY_READ_CHUNK);
+        input.seek(SeekFrom::Start(start))?;
+        let mut combined = vec![0u8; chunk_len];
+        input.read_exact(&mut combined)?;
+        combined.extend_from_slice(&carry);
+
+        let mut segments = Vec::new();
+        let mut segment_start = 0usize;
+        for (index, byte) in combined.iter().enumerate() {
+            if *byte == b'\n' {
+                segments.push((segment_start, index));
+                segment_start = index + 1;
+            }
+        }
+        let first_is_partial = start != 0;
+        for (ordinal, (line_start, line_end)) in segments.iter().enumerate().rev() {
+            if first_is_partial && ordinal == 0 {
+                continue;
+            }
+            if line_end == line_start {
+                continue;
+            }
+            let record = &combined[*line_start..*line_end];
+            if record.len() > line_limit {
+                bail!("Activity record exceeds the bounded page line limit");
+            }
+            let absolute = start
+                .checked_add(*line_start as u64)
+                .context("Activity page position overflow")?;
+            lines.push((absolute, record.to_vec()));
+            oldest = Some(absolute);
+            if lines.len() == limit {
+                break;
+            }
+        }
+
+        if first_is_partial {
+            let first_newline = combined.iter().position(|byte| *byte == b'\n');
+            carry = match first_newline {
+                Some(index) => combined[..=index].to_vec(),
+                None => combined,
+            };
+            if carry.len() > line_limit.saturating_add(1) {
+                bail!("Activity record exceeds the bounded page line limit");
+            }
+        } else {
+            carry.clear();
+        }
+        position = start;
+    }
+    let next = oldest.filter(|offset| *offset > 0);
+    Ok((lines, next))
+}
+
+fn journal_page(
+    path: &Path,
+    before: Option<u64>,
+    limit: usize,
+) -> Result<(Vec<Record>, Option<u64>)> {
+    if before.is_none() {
+        let metadata = fs::metadata(path)?;
+        if metadata.len() > 0 {
+            let mut input = File::open(path)?;
+            input.seek(SeekFrom::End(-1))?;
+            let mut last = [0u8; 1];
+            input.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                drop(input);
+                let _ = journal_records(path)?;
+            }
+        }
+    }
+    let (lines, next) = reverse_lines(path, before, limit, ACTIVITY_LINE_LIMIT)?;
+    let records = lines
+        .into_iter()
+        .map(|(_, line)| {
+            serde_json::from_slice::<Record>(&line)
+                .context("Invalid committed Activity journal record")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((records, next))
+}
+
+fn record_time(record: &Record) -> u64 {
+    match record {
+        Record::Session { started_at, .. } => *started_at,
+        Record::Transport { boundary } => boundary.observed_at,
+        Record::Operation { operation, .. } => operation.updated_at,
+        Record::Span { span, .. } => span.ended_at.unwrap_or(span.started_at),
+        Record::Checkpoint { checkpoint, .. } => checkpoint.created_at,
+        Record::End { ended_at, .. } => *ended_at,
+    }
+}
+
+fn session_summary(path: &Path) -> Result<Option<Value>> {
+    let Some((session_id, started_at, title, context)) = session_header(path)? else {
+        return Ok(None);
+    };
+    let (latest, _) = journal_page(path, None, SESSION_SUMMARY_TAIL)?;
+    let last_activity = latest.first().map(record_time).unwrap_or(started_at);
+    let ending = latest.iter().find_map(|record| match record {
+        Record::End { outcome, ended_at } => Some(json!({"outcome":outcome,"ended_at":ended_at})),
+        _ => None,
+    });
+    Ok(Some(json!({
+        "session_id":session_id,
+        "started_at":started_at,
+        "title":title,
+        "context":context,
+        "last_activity":last_activity,
+        "ending":ending
+    })))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionPageCursor {
+    version: u8,
+    generation: String,
+    before: u64,
+}
+
+fn encode_session_cursor(cursor: &SessionPageCursor) -> Result<String> {
+    let bytes = serde_json::to_vec(cursor)?;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut encoded, "{byte:02x}")?;
+    }
+    Ok(encoded)
+}
+
+fn decode_session_cursor(value: &str) -> Result<SessionPageCursor> {
+    if value.is_empty() || value.len() > 1024 || !value.len().is_multiple_of(2) {
+        bail!("Invalid Activity session cursor");
+    }
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len() / 2);
+    for index in (0..bytes.len()).step_by(2) {
+        let pair = std::str::from_utf8(&bytes[index..index + 2])
+            .context("Invalid Activity session cursor")?;
+        decoded.push(u8::from_str_radix(pair, 16).context("Invalid Activity session cursor")?);
+    }
+    let cursor: SessionPageCursor =
+        serde_json::from_slice(&decoded).context("Invalid Activity session cursor")?;
+    if cursor.version != 1 || Uuid::parse_str(&cursor.generation).is_err() {
+        bail!("Invalid Activity session cursor");
+    }
+    Ok(cursor)
+}
+
+fn session_page(
+    directory: &Path,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<Value>, Option<String>)> {
+    if !(1..=SESSION_PAGE_MAX).contains(&limit) {
+        bail!("Activity session page limit must be between 1 and {SESSION_PAGE_MAX}");
+    }
+    let mut repaired = false;
+    loop {
+        let index = ensure_session_index(directory)?;
+        let generation = session_index_generation(&index)?;
+        let before = match cursor {
+            Some(value) => {
+                let decoded = decode_session_cursor(value)?;
+                if decoded.generation != generation {
+                    bail!("Activity session cursor is stale");
+                }
+                Some(decoded.before)
+            }
+            None => None,
+        };
+        let requested = limit.saturating_add(1);
+        let (lines, _) = match reverse_lines(&index, before, requested, SESSION_INDEX_LINE_LIMIT) {
+            Ok(value) => value,
+            Err(error) if !repaired => {
+                let _ = fs::remove_file(&index);
+                repaired = true;
+                let _ = error;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let mut seen = HashSet::new();
+        let mut sessions = Vec::with_capacity(limit);
+        let mut stale = false;
+        let mut next_before = None;
+        let mut candidates = 0usize;
+        for (offset, line) in lines {
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            let entry: SessionIndexEntry = match serde_json::from_slice(&line) {
+                Ok(entry) => entry,
+                Err(error) if !repaired => {
+                    stale = true;
+                    let _ = error;
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if !seen.insert(entry.session_id.clone()) {
+                stale = true;
+                continue;
+            }
+            candidates += 1;
+            let path = file(directory, &entry.session_id)?;
+            if !path.is_file() {
+                stale = true;
+                continue;
+            }
+            match session_summary(&path)? {
+                Some(summary) if summary["started_at"].as_u64() == Some(entry.started_at) => {
+                    if sessions.len() < limit {
+                        sessions.push(summary);
+                        next_before = Some(offset);
+                    }
+                }
+                _ => stale = true,
+            }
+        }
+        if (stale || candidates < sessions.len()) && !repaired {
+            let _ = fs::remove_file(&index);
+            repaired = true;
+            continue;
+        }
+        let has_more = candidates > limit;
+        let next_cursor = if has_more {
+            next_before
+                .map(|before| {
+                    encode_session_cursor(&SessionPageCursor {
+                        version: 1,
+                        generation,
+                        before,
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        return Ok((sessions, next_cursor));
+    }
+}
 #[derive(Default)]
 struct State {
     sequence: u64,
@@ -447,16 +921,45 @@ fn append(path: &Path, record: &Record, header: Option<&Record>) -> Result<()> {
     if !metadata.is_file() || !owner_only(&metadata) {
         bail!("Activity journal must be a private regular file");
     }
+    let is_new = metadata.len() == 0;
+    if is_new {
+        let session = header.or_else(|| matches!(record, Record::Session { .. }).then_some(record));
+        if let Some(Record::Session {
+            session_id,
+            started_at,
+            ..
+        }) = session
+        {
+            let directory = path.parent().context("Activity journal has no parent")?;
+            // Navigation metadata must never become a write prerequisite for the journal.
+            // If maintenance fails, invalidate it so the next bounded read rebuilds from JSONL.
+            if append_session_index(directory, session_id, *started_at).is_err() {
+                let _ = fs::remove_file(directory.join(SESSION_INDEX_FILE));
+            }
+        }
+    }
     let mut bytes = Vec::new();
-    if file.metadata()?.len() == 0
-        && let Some(header) = header
-    {
+    if is_new && let Some(header) = header {
         serde_json::to_writer(&mut bytes, header)?;
         bytes.push(b'\n');
     }
+    let record_offset = metadata
+        .len()
+        .checked_add(bytes.len() as u64)
+        .context("Activity journal record offset overflow")?;
     serde_json::to_writer(&mut bytes, record)?;
     bytes.push(b'\n');
     file.write_all(&bytes)?;
+    if let Some(directory) = path.parent()
+        && update_operation_event_index_if_present(directory, record_offset, record).is_err()
+    {
+        let _ = fs::remove_file(directory.join(OPERATION_EVENT_INDEX_FILE));
+    }
+    if let Some(directory) = path.parent()
+        && update_continuity_navigation_if_present(directory, record_offset, record).is_err()
+    {
+        invalidate_continuity_navigation(directory);
+    }
     // Close/write event is the live signal. fsync per call is not an owner durability requirement;
     // persisted history survives UI/Runner restarts, not a claimed power-loss transaction guarantee.
     Ok(())
@@ -499,7 +1002,10 @@ fn quarantine_tail(path: &Path, committed_len: usize, tail: &[u8]) -> Result<()>
     Ok(())
 }
 
-fn journal_records(path: &Path) -> Result<Option<Vec<Record>>> {
+fn visit_journal_records(
+    path: &Path,
+    mut visit: impl FnMut(u64, Record) -> Result<()>,
+) -> Result<bool> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
         bail!("Invalid private Activity journal");
@@ -515,7 +1021,6 @@ fn journal_records(path: &Path) -> Result<Option<Vec<Record>>> {
         bail!("Invalid private Activity journal");
     }
 
-    let mut records = Vec::new();
     let mut committed_len = 0u64;
     let mut incomplete_tail = None;
     {
@@ -523,6 +1028,7 @@ fn journal_records(path: &Path) -> Result<Option<Vec<Record>>> {
         let mut line = Vec::new();
         loop {
             line.clear();
+            let offset = committed_len;
             let read = reader.read_until(b'\n', &mut line)?;
             if read == 0 {
                 break;
@@ -538,10 +1044,11 @@ fn journal_records(path: &Path) -> Result<Option<Vec<Record>>> {
             if record.is_empty() {
                 continue;
             }
-            records.push(
+            visit(
+                offset,
                 serde_json::from_slice::<Record>(record)
                     .context("Invalid committed Activity journal record")?,
-            );
+            )?;
         }
     }
 
@@ -552,13 +1059,592 @@ fn journal_records(path: &Path) -> Result<Option<Vec<Record>>> {
         if committed_len == 0 {
             drop(file);
             fs::remove_file(path)?;
-            return Ok(None);
+            return Ok(false);
         }
         file.set_len(committed_len)?;
         file.sync_data()?;
     }
 
+    Ok(true)
+}
+
+fn journal_records(path: &Path) -> Result<Option<Vec<Record>>> {
+    let mut records = Vec::new();
+    if !visit_journal_records(path, |_, record| {
+        records.push(record);
+        Ok(())
+    })? {
+        return Ok(None);
+    }
     Ok(Some(records))
+}
+fn record_at(path: &Path, offset: u64) -> Result<Record> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
+        bail!("Invalid private Activity journal");
+    }
+    let mut input = File::open(path)?;
+    if offset >= input.metadata()?.len() {
+        bail!("Activity journal record offset is unavailable");
+    }
+    input.seek(SeekFrom::Start(offset))?;
+    let mut reader = BufReader::new(input);
+    let mut line = Vec::new();
+    let read = reader.read_until(b'\n', &mut line)?;
+    if read == 0 || read > ACTIVITY_LINE_LIMIT || line.last() != Some(&b'\n') {
+        bail!("Activity journal record offset is not on a committed bounded record");
+    }
+    line.pop();
+    serde_json::from_slice(&line).context("Invalid committed Activity journal record")
+}
+fn continuity_index_generation(index: &Path) -> Result<String> {
+    let metadata = fs::symlink_metadata(index)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
+        bail!("Activity continuity index must be a private regular file");
+    }
+    let mut reader = BufReader::new(File::open(index)?);
+    let mut line = Vec::new();
+    let read = reader.read_until(b'\n', &mut line)?;
+    if read == 0 || read > CONTINUITY_INDEX_LINE_LIMIT || line.last() != Some(&b'\n') {
+        bail!("Activity continuity index header is invalid");
+    }
+    line.pop();
+    let text =
+        std::str::from_utf8(&line).context("Activity continuity index header is not UTF-8")?;
+    let generation = text
+        .strip_prefix('#')
+        .context("Activity continuity index header is invalid")?;
+    Ok(Uuid::parse_str(generation)
+        .context("Activity continuity index generation is invalid")?
+        .to_string())
+}
+
+fn continuity_summary(path: &Path) -> Result<ContinuitySummary> {
+    let bytes = fs::read(path)?;
+    let summary: ContinuitySummary =
+        serde_json::from_slice(&bytes).context("Activity continuity summary is invalid")?;
+    Uuid::parse_str(&summary.generation)
+        .context("Activity continuity summary generation is invalid")?;
+    Ok(summary)
+}
+
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .context("Activity derived file has no parent")?;
+    private_directory(parent)?;
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        path.file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("activity"),
+        Uuid::new_v4()
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let mut output = options.open(&temporary)?;
+    output.write_all(bytes)?;
+    output.sync_all()?;
+    drop(output);
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+fn operation_marker_path(root: &Path, operation_ref: &str) -> PathBuf {
+    root.join(UNRESOLVED_OPERATION_DIR)
+        .join(hash(operation_ref.as_bytes()))
+}
+
+fn invalidate_continuity_navigation(root: &Path) {
+    let _ = fs::remove_file(root.join(CHECKPOINT_INDEX_FILE));
+    let _ = fs::remove_file(root.join(OPERATION_INDEX_FILE));
+    let _ = fs::remove_file(root.join(CONTINUITY_SUMMARY_FILE));
+    let _ = fs::remove_dir_all(root.join(UNRESOLVED_OPERATION_DIR));
+}
+
+fn write_continuity_index<T: Serialize>(
+    path: &Path,
+    generation: &str,
+    entries: &[T],
+) -> Result<()> {
+    let temporary = path
+        .parent()
+        .context("Activity continuity index has no parent")?
+        .join(format!(
+            ".{}.{}.tmp",
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("continuity"),
+            Uuid::new_v4()
+        ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let mut output = options.open(&temporary)?;
+    writeln!(output, "#{generation}")?;
+    for entry in entries {
+        serde_json::to_writer(&mut output, entry)?;
+        output.write_all(b"\n")?;
+    }
+    drop(output);
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
+fn rebuild_continuity_navigation(root: &Path) -> Result<()> {
+    let mut checkpoints = Vec::new();
+    let mut terminal_operations = Vec::new();
+    let mut latest_operations = BTreeMap::<String, Operation>::new();
+    let mut bounds = BTreeMap::<String, u64>::new();
+
+    for journal in fs::read_dir(root)? {
+        let journal = journal?;
+        if journal.path().extension().and_then(|value| value.to_str()) != Some("jsonl") {
+            continue;
+        }
+        visit_journal_records(&journal.path(), |offset, record| {
+            match record {
+                Record::Checkpoint { checkpoint, .. } => {
+                    bounds
+                        .entry(checkpoint.session_id.clone())
+                        .and_modify(|value| *value = (*value).max(checkpoint.sequence))
+                        .or_insert(checkpoint.sequence);
+                    checkpoints.push(CheckpointIndexEntry {
+                        created_at: checkpoint.created_at,
+                        session_id: checkpoint.session_id,
+                        sequence: checkpoint.sequence,
+                        checkpoint_id: checkpoint.checkpoint_id,
+                        journal_offset: offset,
+                    });
+                }
+                Record::Operation { operation, .. } => {
+                    if operation.status != Status::Running {
+                        terminal_operations.push(OperationIndexEntry {
+                            updated_at: operation.updated_at,
+                            session_id: operation.session_id.clone(),
+                            operation_ref: operation.operation_ref.clone(),
+                            journal_offset: offset,
+                            status: operation.status,
+                            tool: operation.tool.clone(),
+                            result_available: operation.result.is_some(),
+                        });
+                    }
+                    latest_operations.insert(operation.operation_ref.clone(), operation);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+    }
+
+    checkpoints.sort_by(|left, right| {
+        (
+            left.created_at,
+            left.session_id.as_str(),
+            left.sequence,
+            left.checkpoint_id.as_str(),
+        )
+            .cmp(&(
+                right.created_at,
+                right.session_id.as_str(),
+                right.sequence,
+                right.checkpoint_id.as_str(),
+            ))
+    });
+    terminal_operations.sort_by(|left, right| {
+        (
+            left.updated_at,
+            left.session_id.as_str(),
+            left.operation_ref.as_str(),
+            left.journal_offset,
+        )
+            .cmp(&(
+                right.updated_at,
+                right.session_id.as_str(),
+                right.operation_ref.as_str(),
+                right.journal_offset,
+            ))
+    });
+
+    let generation = Uuid::new_v4().to_string();
+    let checkpoint_index = root.join(CHECKPOINT_INDEX_FILE);
+    let operation_index = root.join(OPERATION_INDEX_FILE);
+    write_continuity_index(&checkpoint_index, &generation, &checkpoints)?;
+    write_continuity_index(&operation_index, &generation, &terminal_operations)?;
+
+    let summary = ContinuitySummary {
+        generation: generation.clone(),
+        checkpoint_total: checkpoints.len(),
+        checkpoint_bounds: bounds,
+    };
+    write_private_atomic(
+        &root.join(CONTINUITY_SUMMARY_FILE),
+        &serde_json::to_vec(&summary)?,
+    )?;
+
+    let unresolved = root.join(UNRESOLVED_OPERATION_DIR);
+    let temporary = root.join(format!(".unresolved-operations-v2-{}.tmp", Uuid::new_v4()));
+    private_directory(&temporary)?;
+    for operation in latest_operations.into_values() {
+        if !matches!(operation.status, Status::Running | Status::Unknown) {
+            continue;
+        }
+        let marker = temporary.join(hash(operation.operation_ref.as_bytes()));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        let mut output = options.open(marker)?;
+        output.write_all(operation.operation_ref.as_bytes())?;
+    }
+    if unresolved.exists() {
+        fs::remove_dir_all(&unresolved)?;
+    }
+    fs::rename(temporary, unresolved)?;
+    Ok(())
+}
+
+fn ensure_continuity_navigation(root: &Path) -> Result<(PathBuf, PathBuf, ContinuitySummary)> {
+    private_directory(root)?;
+    let checkpoint_index = root.join(CHECKPOINT_INDEX_FILE);
+    let operation_index = root.join(OPERATION_INDEX_FILE);
+    let summary_path = root.join(CONTINUITY_SUMMARY_FILE);
+    let unresolved = root.join(UNRESOLVED_OPERATION_DIR);
+
+    let current = (|| {
+        let checkpoint_generation = continuity_index_generation(&checkpoint_index)?;
+        let operation_generation = continuity_index_generation(&operation_index)?;
+        let summary = continuity_summary(&summary_path)?;
+        private_directory(&unresolved)?;
+        if checkpoint_generation != operation_generation
+            || checkpoint_generation != summary.generation
+        {
+            bail!("Activity continuity navigation generations disagree");
+        }
+        Ok::<_, anyhow::Error>(summary)
+    })();
+    if let Ok(summary) = current {
+        return Ok((checkpoint_index, operation_index, summary));
+    }
+
+    let _lock = activity_index_lock(root, CONTINUITY_INDEX_LOCK_FILE)?;
+    let current = (|| {
+        let checkpoint_generation = continuity_index_generation(&checkpoint_index)?;
+        let operation_generation = continuity_index_generation(&operation_index)?;
+        let summary = continuity_summary(&summary_path)?;
+        private_directory(&unresolved)?;
+        if checkpoint_generation != operation_generation
+            || checkpoint_generation != summary.generation
+        {
+            bail!("Activity continuity navigation generations disagree");
+        }
+        Ok::<_, anyhow::Error>(summary)
+    })();
+    if let Ok(summary) = current {
+        return Ok((checkpoint_index, operation_index, summary));
+    }
+
+    invalidate_continuity_navigation(root);
+    rebuild_continuity_navigation(root)?;
+    let summary = continuity_summary(&summary_path)?;
+    Ok((checkpoint_index, operation_index, summary))
+}
+
+fn latest_checkpoint_index_entry(index: &Path) -> Result<Option<CheckpointIndexEntry>> {
+    let (lines, _) = reverse_lines(index, None, 2, CONTINUITY_INDEX_LINE_LIMIT)?;
+    for (_, line) in lines {
+        if line.first() == Some(&b'#') {
+            continue;
+        }
+        return serde_json::from_slice(&line)
+            .context("Invalid Activity checkpoint index entry")
+            .map(Some);
+    }
+    Ok(None)
+}
+
+fn latest_operation_index_entry(index: &Path) -> Result<Option<OperationIndexEntry>> {
+    let (lines, _) = reverse_lines(index, None, 2, CONTINUITY_INDEX_LINE_LIMIT)?;
+    for (_, line) in lines {
+        if line.first() == Some(&b'#') {
+            continue;
+        }
+        return serde_json::from_slice(&line)
+            .context("Invalid Activity operation index entry")
+            .map(Some);
+    }
+    Ok(None)
+}
+
+fn append_checkpoint_index(index: &Path, entry: &CheckpointIndexEntry) -> Result<()> {
+    if let Some(last) = latest_checkpoint_index_entry(index)? {
+        let last_key = (
+            last.created_at,
+            last.session_id.as_str(),
+            last.sequence,
+            last.checkpoint_id.as_str(),
+        );
+        let next_key = (
+            entry.created_at,
+            entry.session_id.as_str(),
+            entry.sequence,
+            entry.checkpoint_id.as_str(),
+        );
+        if last_key > next_key {
+            bail!("Activity checkpoint index append is out of order");
+        }
+        if last_key == next_key {
+            return Ok(());
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.append(true).read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut output = options.open(index)?;
+    serde_json::to_writer(&mut output, entry)?;
+    output.write_all(b"\n")?;
+    Ok(())
+}
+
+fn append_operation_index(index: &Path, entry: &OperationIndexEntry) -> Result<()> {
+    if let Some(last) = latest_operation_index_entry(index)? {
+        let last_key = (
+            last.updated_at,
+            last.session_id.as_str(),
+            last.operation_ref.as_str(),
+            last.journal_offset,
+        );
+        let next_key = (
+            entry.updated_at,
+            entry.session_id.as_str(),
+            entry.operation_ref.as_str(),
+            entry.journal_offset,
+        );
+        if last_key > next_key {
+            bail!("Activity operation index append is out of order");
+        }
+        if last_key == next_key {
+            return Ok(());
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.append(true).read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut output = options.open(index)?;
+    serde_json::to_writer(&mut output, entry)?;
+    output.write_all(b"\n")?;
+    Ok(())
+}
+
+fn update_continuity_navigation_if_present(
+    root: &Path,
+    journal_offset: u64,
+    record: &Record,
+) -> Result<()> {
+    let checkpoint_index = root.join(CHECKPOINT_INDEX_FILE);
+    let operation_index = root.join(OPERATION_INDEX_FILE);
+    let summary_path = root.join(CONTINUITY_SUMMARY_FILE);
+    let unresolved = root.join(UNRESOLVED_OPERATION_DIR);
+    if !checkpoint_index.is_file()
+        || !operation_index.is_file()
+        || !summary_path.is_file()
+        || !unresolved.is_dir()
+    {
+        return Ok(());
+    }
+
+    let _lock = activity_index_lock(root, CONTINUITY_INDEX_LOCK_FILE)?;
+    let checkpoint_generation = continuity_index_generation(&checkpoint_index)?;
+    let operation_generation = continuity_index_generation(&operation_index)?;
+    let mut summary = continuity_summary(&summary_path)?;
+    if checkpoint_generation != operation_generation || checkpoint_generation != summary.generation
+    {
+        bail!("Activity continuity navigation generations disagree");
+    }
+
+    match record {
+        Record::Checkpoint { checkpoint, .. } => {
+            let entry = CheckpointIndexEntry {
+                created_at: checkpoint.created_at,
+                session_id: checkpoint.session_id.clone(),
+                sequence: checkpoint.sequence,
+                checkpoint_id: checkpoint.checkpoint_id.clone(),
+                journal_offset,
+            };
+            append_checkpoint_index(&checkpoint_index, &entry)?;
+            summary.checkpoint_total = summary.checkpoint_total.saturating_add(1);
+            summary
+                .checkpoint_bounds
+                .entry(checkpoint.session_id.clone())
+                .and_modify(|value| *value = (*value).max(checkpoint.sequence))
+                .or_insert(checkpoint.sequence);
+            write_private_atomic(&summary_path, &serde_json::to_vec(&summary)?)?;
+        }
+        Record::Operation { operation, .. } => {
+            let marker = operation_marker_path(root, &operation.operation_ref);
+            if matches!(operation.status, Status::Running | Status::Unknown) {
+                write_private_atomic(&marker, operation.operation_ref.as_bytes())?;
+            } else {
+                match fs::remove_file(&marker) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if operation.status != Status::Running {
+                append_operation_index(
+                    &operation_index,
+                    &OperationIndexEntry {
+                        updated_at: operation.updated_at,
+                        session_id: operation.session_id.clone(),
+                        operation_ref: operation.operation_ref.clone(),
+                        journal_offset,
+                        status: operation.status,
+                        tool: operation.tool.clone(),
+                        result_available: operation.result.is_some(),
+                    },
+                )?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn checkpoint_from_index(root: &Path, entry: &CheckpointIndexEntry) -> Result<Checkpoint> {
+    let journal = file(root, &entry.session_id)?;
+    let record = record_at(&journal, entry.journal_offset)?;
+    let Record::Checkpoint { checkpoint, .. } = record else {
+        bail!("Activity checkpoint index points to a non-checkpoint record");
+    };
+    if checkpoint.session_id != entry.session_id
+        || checkpoint.sequence != entry.sequence
+        || checkpoint.checkpoint_id != entry.checkpoint_id
+        || checkpoint.created_at != entry.created_at
+    {
+        bail!("Activity checkpoint index does not match authoritative journal data");
+    }
+    Ok(checkpoint)
+}
+
+fn operation_from_index(root: &Path, entry: &OperationIndexEntry) -> Result<Operation> {
+    let journal = file(root, &entry.session_id)?;
+    let record = record_at(&journal, entry.journal_offset)?;
+    let Record::Operation { operation, .. } = record else {
+        bail!("Activity operation index points to a non-operation record");
+    };
+    if operation.session_id != entry.session_id
+        || operation.operation_ref != entry.operation_ref
+        || operation.updated_at != entry.updated_at
+        || operation.status != entry.status
+        || operation.tool != entry.tool
+        || operation.result.is_some() != entry.result_available
+    {
+        bail!("Activity operation index does not match authoritative journal data");
+    }
+    Ok(operation)
+}
+
+fn checkpoint_index_page(
+    index: &Path,
+    mut before: Option<u64>,
+    limit: usize,
+    bounds: Option<&BTreeMap<String, u64>>,
+) -> Result<(Vec<CheckpointIndexEntry>, Option<u64>)> {
+    if limit == 0 {
+        return Ok((Vec::new(), before));
+    }
+    let mut selected = Vec::with_capacity(limit);
+    loop {
+        let (lines, next) =
+            reverse_lines(index, before, limit.max(16), CONTINUITY_INDEX_LINE_LIMIT)?;
+        for (offset, line) in lines {
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            let entry: CheckpointIndexEntry =
+                serde_json::from_slice(&line).context("Invalid Activity checkpoint index entry")?;
+            if bounds.is_some_and(|bounds| {
+                bounds
+                    .get(entry.session_id.as_str())
+                    .is_none_or(|maximum| entry.sequence > *maximum)
+            }) {
+                continue;
+            }
+            selected.push(entry);
+            if selected.len() == limit {
+                return Ok((selected, (offset > 0).then_some(offset)));
+            }
+        }
+        let Some(next) = next else {
+            return Ok((selected, None));
+        };
+        before = Some(next);
+    }
+}
+
+fn max_observed_sequence_from_tail(path: &Path) -> Result<u64> {
+    let mut before = None;
+    loop {
+        let (records, next) = journal_page(path, before, 64)?;
+        let mut observed = None;
+        for record in records {
+            let sequence = match record {
+                Record::Span { span, .. } => Some(span.sequence),
+                Record::Checkpoint { checkpoint, .. } => Some(checkpoint.sequence),
+                _ => None,
+            };
+            if let Some(sequence) = sequence {
+                observed = Some(observed.map_or(sequence, |value: u64| value.max(sequence)));
+            }
+        }
+        if let Some(observed) = observed {
+            return Ok(observed);
+        }
+        let Some(next) = next else {
+            return Ok(0);
+        };
+        before = Some(next);
+    }
+}
+
+fn recent_terminal_operations(root: &Path, index: &Path, limit: usize) -> Result<Vec<Operation>> {
+    let mut before = None;
+    let mut operations = Vec::with_capacity(limit);
+    while operations.len() < limit {
+        let (lines, next) =
+            reverse_lines(index, before, limit.max(16), CONTINUITY_INDEX_LINE_LIMIT)?;
+        for (_, line) in lines {
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            let entry: OperationIndexEntry =
+                serde_json::from_slice(&line).context("Invalid Activity operation index entry")?;
+            if entry.status == Status::Unknown {
+                continue;
+            }
+            operations.push(operation_from_index(root, &entry)?);
+            if operations.len() == limit {
+                break;
+            }
+        }
+        if operations.len() == limit {
+            break;
+        }
+        let Some(next) = next else {
+            break;
+        };
+        before = Some(next);
+    }
+    Ok(operations)
 }
 pub(crate) struct Observation {
     session: Arc<Session>,
@@ -1043,10 +2129,21 @@ pub(crate) fn operation(
     if !path.is_file() {
         return Ok(None);
     }
-    let (_, _, _, _, _, _, operations) = read(&path)?;
-    Ok(operations
-        .into_iter()
-        .find(|operation| operation.operation_ref == operation_ref))
+    let mut before = None;
+    loop {
+        let (records, next) = journal_page(&path, before, 64)?;
+        for record in records {
+            if let Record::Operation { operation, .. } = record
+                && operation.operation_ref == operation_ref
+            {
+                return Ok(Some(operation));
+            }
+        }
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        before = Some(next);
+    }
 }
 
 pub(crate) fn operation_result(
@@ -1095,6 +2192,16 @@ struct EventCursor {
     event_sequence: u64,
     event_id: String,
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationEventIndexEntry {
+    cursor: EventCursor,
+    journal_offset: u64,
+    name: String,
+    operation_ref: String,
+    tool: String,
+    result_available: bool,
+}
 
 #[derive(Clone)]
 pub(crate) struct ActivityEvent {
@@ -1107,6 +2214,10 @@ pub(crate) struct ActivityEvent {
     pub event_sequence: u64,
     pub tool: String,
     pub result_available: bool,
+}
+pub(crate) struct ActivityEventScan {
+    pub event: Option<ActivityEvent>,
+    pub high_water: Option<String>,
 }
 
 fn encode_event_cursor(cursor: &EventCursor) -> Result<String> {
@@ -1140,99 +2251,299 @@ fn event_name(status: Status) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn operation_events(
+fn operation_event_index_entry(
+    journal_offset: u64,
+    record: &Record,
+) -> Option<OperationEventIndexEntry> {
+    let Record::Operation {
+        event_id: Some(event_id),
+        event_sequence: Some(event_sequence),
+        operation,
+    } = record
+    else {
+        return None;
+    };
+    let name = event_name(operation.status)?;
+    Some(OperationEventIndexEntry {
+        cursor: EventCursor {
+            updated_at: operation.updated_at,
+            session_id: operation.session_id.clone(),
+            event_sequence: *event_sequence,
+            event_id: event_id.clone(),
+        },
+        journal_offset,
+        name: name.to_owned(),
+        operation_ref: operation.operation_ref.clone(),
+        tool: operation.tool.clone(),
+        result_available: operation.result.is_some(),
+    })
+}
+
+fn operation_event_index_generation(index: &Path) -> Result<String> {
+    let metadata = fs::symlink_metadata(index)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || !owner_only(&metadata) {
+        bail!("Activity operation-event index must be a private regular file");
+    }
+    let mut reader = BufReader::new(File::open(index)?);
+    let mut line = Vec::new();
+    let read = reader.read_until(b'\n', &mut line)?;
+    if read == 0 || read > OPERATION_EVENT_INDEX_LINE_LIMIT || line.last() != Some(&b'\n') {
+        bail!("Activity operation-event index header is invalid");
+    }
+    line.pop();
+    let text =
+        std::str::from_utf8(&line).context("Activity operation-event index header is not UTF-8")?;
+    let generation = text
+        .strip_prefix('#')
+        .context("Activity operation-event index header is invalid")?;
+    Ok(Uuid::parse_str(generation)
+        .context("Activity operation-event index generation is invalid")?
+        .to_string())
+}
+
+fn rebuild_operation_event_index(root: &Path, index: &Path) -> Result<()> {
+    let mut entries = Vec::new();
+    for journal in fs::read_dir(root)? {
+        let journal = journal?;
+        if journal.path().extension().and_then(|value| value.to_str()) != Some("jsonl") {
+            continue;
+        }
+        visit_journal_records(&journal.path(), |offset, record| {
+            if let Some(entry) = operation_event_index_entry(offset, &record) {
+                entries.push(entry);
+            }
+            Ok(())
+        })?;
+    }
+    entries.sort_by(|left, right| left.cursor.cmp(&right.cursor));
+
+    let temporary = root.join(format!(".operation-events-v1-{}.tmp", Uuid::new_v4()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let mut output = options.open(&temporary)?;
+    writeln!(output, "#{}", Uuid::new_v4())?;
+    for entry in entries {
+        serde_json::to_writer(&mut output, &entry)?;
+        output.write_all(b"\n")?;
+    }
+    drop(output);
+    fs::rename(&temporary, index)?;
+    Ok(())
+}
+
+fn ensure_operation_event_index(root: &Path) -> Result<PathBuf> {
+    private_directory(root)?;
+    let index = root.join(OPERATION_EVENT_INDEX_FILE);
+    if index.is_file() && operation_event_index_generation(&index).is_ok() {
+        return Ok(index);
+    }
+    let _lock = activity_index_lock(root, OPERATION_EVENT_INDEX_LOCK_FILE)?;
+    if index.is_file() && operation_event_index_generation(&index).is_err() {
+        fs::remove_file(&index)?;
+    }
+    if !index.is_file() {
+        rebuild_operation_event_index(root, &index)?;
+    }
+    Ok(index)
+}
+
+fn latest_operation_event_index_entry(index: &Path) -> Result<Option<OperationEventIndexEntry>> {
+    let (lines, _) = reverse_lines(index, None, 2, OPERATION_EVENT_INDEX_LINE_LIMIT)?;
+    for (_, line) in lines {
+        if line.first() == Some(&b'#') {
+            continue;
+        }
+        return serde_json::from_slice(&line)
+            .context("Invalid Activity operation-event index entry")
+            .map(Some);
+    }
+    Ok(None)
+}
+
+fn update_operation_event_index_if_present(
+    root: &Path,
+    journal_offset: u64,
+    record: &Record,
+) -> Result<()> {
+    let Some(entry) = operation_event_index_entry(journal_offset, record) else {
+        return Ok(());
+    };
+    let index = root.join(OPERATION_EVENT_INDEX_FILE);
+    if !index.is_file() {
+        return Ok(());
+    }
+
+    let _lock = activity_index_lock(root, OPERATION_EVENT_INDEX_LOCK_FILE)?;
+    if operation_event_index_generation(&index).is_err() {
+        let _ = fs::remove_file(&index);
+        return Ok(());
+    }
+    if let Some(last) = latest_operation_event_index_entry(&index)? {
+        if last.cursor > entry.cursor {
+            // Concurrent completion timestamps can arrive out of key order. Invalidate rather
+            // than silently making the navigation index disagree with EventCursor ordering.
+            fs::remove_file(&index)?;
+            return Ok(());
+        }
+        if last.cursor == entry.cursor {
+            return Ok(());
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.append(true).read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut output = options.open(&index)?;
+    serde_json::to_writer(&mut output, &entry)?;
+    output.write_all(b"\n")?;
+    Ok(())
+}
+
+fn operation_event_from_index(
+    root: &Path,
+    entry: &OperationEventIndexEntry,
+) -> Result<ActivityEvent> {
+    let journal = file(root, &entry.cursor.session_id)?;
+    let record = record_at(&journal, entry.journal_offset)?;
+    let Some(actual) = operation_event_index_entry(entry.journal_offset, &record) else {
+        bail!("Activity operation-event index points to a non-event record");
+    };
+    if actual.cursor != entry.cursor
+        || actual.name != entry.name
+        || actual.operation_ref != entry.operation_ref
+        || actual.tool != entry.tool
+        || actual.result_available != entry.result_available
+    {
+        bail!("Activity operation-event index does not match authoritative journal data");
+    }
+    Ok(ActivityEvent {
+        event_id: actual.cursor.event_id.clone(),
+        name: event_name(match actual.name.as_str() {
+            "operation.completed" => Status::Success,
+            "operation.failed" => Status::Failed,
+            _ => bail!("Activity operation-event index name is invalid"),
+        })
+        .expect("validated terminal event name"),
+        timestamp_ms: actual.cursor.updated_at,
+        cursor: encode_event_cursor(&actual.cursor)?,
+        operation_ref: actual.operation_ref,
+        session_id: actual.cursor.session_id,
+        event_sequence: actual.cursor.event_sequence,
+        tool: actual.tool,
+        result_available: actual.result_available,
+    })
+}
+
+pub(crate) fn validate_operation_event_cursor(value: &str) -> Result<()> {
+    decode_event_cursor(value).map(|_| ())
+}
+
+pub(crate) fn next_operation_event(
+    config: &Path,
+    repository: &Path,
+    cursor: Option<&str>,
+    name: &str,
+    operation_ref: Option<&str>,
+) -> Result<ActivityEventScan> {
+    let after = cursor.map(decode_event_cursor).transpose()?;
+    let directory = root(config, repository)?;
+    if !directory.exists() {
+        return Ok(ActivityEventScan {
+            event: None,
+            high_water: None,
+        });
+    }
+    private_directory(&config.join("activity"))?;
+    private_directory(&directory)?;
+    let index = ensure_operation_event_index(&directory)?;
+
+    let mut before = None;
+    let mut candidate = None;
+    let mut high_water = None;
+    let mut reached_after = false;
+    loop {
+        let (lines, next) = reverse_lines(&index, before, 128, OPERATION_EVENT_INDEX_LINE_LIMIT)?;
+        for (_, line) in lines {
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            let entry: OperationEventIndexEntry = serde_json::from_slice(&line)
+                .context("Invalid Activity operation-event index entry")?;
+            if high_water.is_none() {
+                high_water = Some(entry.cursor.clone());
+            }
+            if after.as_ref().is_some_and(|cursor| entry.cursor <= *cursor) {
+                reached_after = true;
+                break;
+            }
+            if entry.name == name
+                && operation_ref.is_none_or(|expected| expected == entry.operation_ref)
+            {
+                // Reverse traversal means each replacement is older; the final candidate is the
+                // first matching event after the caller's cursor.
+                candidate = Some(entry);
+            }
+        }
+        if reached_after {
+            break;
+        }
+        let Some(next) = next else {
+            break;
+        };
+        before = Some(next);
+    }
+
+    let event = candidate
+        .as_ref()
+        .map(|entry| operation_event_from_index(&directory, entry))
+        .transpose()?;
+    Ok(ActivityEventScan {
+        event,
+        high_water: high_water.as_ref().map(encode_event_cursor).transpose()?,
+    })
+}
+
+#[cfg(test)]
+fn operation_events(
     config: &Path,
     repository: &Path,
     cursor: Option<&str>,
     name: &str,
     operation_ref: Option<&str>,
 ) -> Result<Vec<ActivityEvent>> {
-    let after = cursor.map(decode_event_cursor).transpose()?;
-    let directory = root(config, repository)?;
-    if !directory.exists() {
-        return Ok(Vec::new());
-    }
-    private_directory(&config.join("activity"))?;
-    private_directory(&directory)?;
-
+    let mut cursor = cursor.map(str::to_owned);
     let mut events = Vec::new();
-    for entry in fs::read_dir(&directory)? {
-        let entry = entry?;
-        if entry
-            .path()
-            .extension()
-            .and_then(|extension| extension.to_str())
-            != Some("jsonl")
-        {
-            continue;
-        }
-        let Some(records) = journal_records(&entry.path())? else {
-            continue;
+    loop {
+        let scan =
+            next_operation_event(config, repository, cursor.as_deref(), name, operation_ref)?;
+        let Some(event) = scan.event else {
+            break;
         };
-        for record in records {
-            let Record::Operation {
-                event_id: Some(event_id),
-                event_sequence: Some(event_sequence),
-                operation,
-            } = record
-            else {
-                continue;
-            };
-            let Some(event_name) = event_name(operation.status) else {
-                continue;
-            };
-            if event_name != name
-                || operation_ref.is_some_and(|expected| expected != operation.operation_ref)
-            {
-                continue;
-            }
-            let key = EventCursor {
-                updated_at: operation.updated_at,
-                session_id: operation.session_id.clone(),
-                event_sequence,
-                event_id: event_id.clone(),
-            };
-            if after.as_ref().is_some_and(|cursor| key <= *cursor) {
-                continue;
-            }
-            events.push((
-                key,
-                ActivityEvent {
-                    event_id,
-                    name: event_name,
-                    timestamp_ms: operation.updated_at,
-                    cursor: String::new(),
-                    operation_ref: operation.operation_ref,
-                    session_id: operation.session_id,
-                    event_sequence,
-                    tool: operation.tool,
-                    result_available: operation.result.is_some(),
-                },
-            ));
-        }
+        cursor = Some(event.cursor.clone());
+        events.push(event);
     }
-    events.sort_by(|(left, _), (right, _)| left.cmp(right));
-    events
-        .into_iter()
-        .map(|(cursor, mut event)| {
-            event.cursor = encode_event_cursor(&cursor)?;
-            Ok(event)
-        })
-        .collect()
+    Ok(events)
 }
 
 pub(crate) fn latest_operation_event_cursor(
     config: &Path,
     repository: &Path,
-    name: &str,
-    operation_ref: Option<&str>,
+    _name: &str,
+    _operation_ref: Option<&str>,
 ) -> Result<Option<String>> {
-    Ok(
-        operation_events(config, repository, None, name, operation_ref)?
-            .into_iter()
-            .last()
-            .map(|event| event.cursor),
-    )
+    let directory = root(config, repository)?;
+    if !directory.exists() {
+        return Ok(None);
+    }
+    private_directory(&config.join("activity"))?;
+    private_directory(&directory)?;
+    let index = ensure_operation_event_index(&directory)?;
+    latest_operation_event_index_entry(&index)?
+        .as_ref()
+        .map(|entry| encode_event_cursor(&entry.cursor))
+        .transpose()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1246,9 +2557,11 @@ struct ContinuityCursor {
     version: u8,
     workspace: String,
     bootstrap_revision: String,
+    checkpoint_generation: String,
     bounds: Vec<ContinuityBound>,
     total: usize,
     offset: usize,
+    before: Option<u64>,
 }
 
 pub(crate) struct ContinuityMaterial {
@@ -1257,6 +2570,8 @@ pub(crate) struct ContinuityMaterial {
     pub checkpoint_preview: Vec<Value>,
     pub checkpoint_total: usize,
     pub operations: Vec<Value>,
+    pub unresolved_operation_total: usize,
+    checkpoint_generation: String,
     bounds: Vec<ContinuityBound>,
 }
 
@@ -1281,60 +2596,6 @@ fn checkpoint_value(checkpoint: &Checkpoint) -> Value {
     value
 }
 
-#[allow(
-    clippy::type_complexity,
-    reason = "private journal tuple mirrors the persisted Activity record parts"
-)]
-fn continuity_journals(
-    config: &Path,
-    repository: &Path,
-) -> Result<Vec<(String, u64, u64, Vec<Checkpoint>, Vec<Operation>)>> {
-    let directory = root(config, repository)?;
-    if !directory.exists() {
-        return Ok(Vec::new());
-    }
-    private_directory(&config.join("activity"))?;
-    private_directory(&directory)?;
-    let mut journals = Vec::new();
-    for entry in fs::read_dir(&directory)? {
-        let entry = entry?;
-        if entry
-            .path()
-            .extension()
-            .and_then(|extension| extension.to_str())
-            != Some("jsonl")
-        {
-            continue;
-        }
-        match read_optional(&entry.path()) {
-            Ok(Some((session_id, started_at, spans, checkpoints, _, _, operations))) => {
-                if file(&directory, &session_id)? != entry.path() {
-                    bail!("Activity journal path does not match its session identity");
-                }
-                let max_observed_sequence = spans
-                    .iter()
-                    .map(|span| span.sequence)
-                    .chain(checkpoints.iter().map(|checkpoint| checkpoint.sequence))
-                    .max()
-                    .unwrap_or(0);
-                journals.push((
-                    session_id,
-                    started_at,
-                    max_observed_sequence,
-                    checkpoints,
-                    operations,
-                ));
-            }
-            Ok(None) => continue,
-            Err(error) => {
-                return Err(error).context("Activity continuity requires valid private journals");
-            }
-        }
-    }
-    journals.sort_by_key(|(_, started_at, _, _, _)| std::cmp::Reverse(*started_at));
-    Ok(journals)
-}
-
 pub(crate) fn prior_host_session(
     config: &Path,
     repository: &Path,
@@ -1346,35 +2607,44 @@ pub(crate) fn prior_host_session(
     }
     private_directory(&config.join("activity"))?;
     private_directory(&directory)?;
-    for entry in fs::read_dir(&directory)? {
-        let entry = entry?;
-        if entry
-            .path()
-            .extension()
-            .and_then(|extension| extension.to_str())
-            != Some("jsonl")
-        {
-            continue;
+
+    // Session navigation is derived/rebuildable, but identity remains in each journal header.
+    // Read only one header per session; never replay full history to answer bootstrap suppression.
+    let index = ensure_session_index(&directory)?;
+    let mut before = None;
+    let mut seen = HashSet::new();
+    loop {
+        let (entries, next) =
+            reverse_lines(&index, before, SESSION_PAGE_MAX, SESSION_INDEX_LINE_LIMIT)?;
+        for (_, line) in entries {
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            let entry: SessionIndexEntry =
+                serde_json::from_slice(&line).context("Invalid Activity session index entry")?;
+            if !seen.insert(entry.session_id.clone()) {
+                continue;
+            }
+            let path = file(&directory, &entry.session_id)?;
+            let Some((session_id, _, _, context)) = session_header(&path)? else {
+                continue;
+            };
+            if session_id != entry.session_id {
+                bail!("Activity journal path does not match its session identity");
+            }
+            if context
+                .as_ref()
+                .and_then(|value| value.pointer("/client/host_session_hash"))
+                .and_then(Value::as_str)
+                == Some(host_session_hash)
+            {
+                return Ok(true);
+            }
         }
-        let Some(records) = journal_records(&entry.path())? else {
-            continue;
+        let Some(next) = next else {
+            break;
         };
-        let context = match records.into_iter().next() {
-            Some(Record::Session {
-                session_id,
-                context,
-                ..
-            }) if file(&directory, &session_id)? == entry.path() => context,
-            _ => bail!("Invalid Activity header"),
-        };
-        if context
-            .as_ref()
-            .and_then(|value| value.pointer("/client/host_session_hash"))
-            .and_then(Value::as_str)
-            == Some(host_session_hash)
-        {
-            return Ok(true);
-        }
+        before = Some(next);
     }
     Ok(false)
 }
@@ -1414,122 +2684,140 @@ pub(crate) fn continuity_material(
     lease: &Lease,
     plan_revision: &str,
 ) -> Result<ContinuityMaterial> {
-    let mut journals = continuity_journals(config, &lease.canonical_repository)?;
+    let directory = root(config, &lease.canonical_repository)?;
+    if !directory.exists() {
+        return Ok(ContinuityMaterial {
+            history_revision: hash(b"empty-continuity"),
+            checkpoint_state: "missing",
+            checkpoint_preview: Vec::new(),
+            checkpoint_total: 0,
+            operations: Vec::new(),
+            unresolved_operation_total: 0,
+            checkpoint_generation: String::new(),
+            bounds: Vec::new(),
+        });
+    }
+    private_directory(&config.join("activity"))?;
+    private_directory(&directory)?;
 
-    // Reconcile child operations that survived only as persisted running records. A missing
-    // active future is explicit interruption/unknown; it is never replayed.
-    let stale_running = journals
-        .iter()
-        .flat_map(|(_, _, _, _, operations)| operations.iter())
-        .filter(|operation| {
-            operation.status == Status::Running
-                && lease.active_operation(&operation.operation_ref).is_none()
+    ensure_continuity_navigation(&directory)?;
+
+    // Reconcile only the small unresolved-operation marker set. Durable JSONL remains authority.
+    let unresolved_directory = directory.join(UNRESOLVED_OPERATION_DIR);
+    let mut unresolved = Vec::<Operation>::new();
+    for marker in fs::read_dir(&unresolved_directory)? {
+        let marker = marker?;
+        if !marker.file_type()?.is_file() {
+            continue;
+        }
+        let operation_ref = fs::read_to_string(marker.path())?;
+        let operation_ref = operation_ref.trim();
+        if operation_ref.is_empty() {
+            let _ = fs::remove_file(marker.path());
+            continue;
+        }
+        let Some(mut operation) = operation(config, &lease.canonical_repository, operation_ref)?
+        else {
+            let _ = fs::remove_file(marker.path());
+            continue;
+        };
+        if operation.status == Status::Running && lease.active_operation(operation_ref).is_none() {
+            operation = mark_operation_unknown(config, &lease.canonical_repository, operation_ref)?
+                .context("unresolved Activity operation disappeared during reconciliation")?;
+        }
+        if matches!(operation.status, Status::Running | Status::Unknown) {
+            unresolved.push(operation);
+        } else {
+            let _ = fs::remove_file(marker.path());
+        }
+    }
+    unresolved.sort_by_key(|operation| std::cmp::Reverse(operation.updated_at));
+    let unresolved_operation_total = unresolved.len();
+    unresolved.truncate(CONTINUITY_OPERATION_LIMIT);
+
+    // mark_operation_unknown may have updated the derived operation index/summary generation state.
+    let (checkpoint_index, operation_index, summary) = ensure_continuity_navigation(&directory)?;
+
+    let preview_entries = checkpoint_index_page(
+        &checkpoint_index,
+        None,
+        4.min(summary.checkpoint_total),
+        None,
+    )?
+    .0;
+    let mut checkpoint_preview = Vec::with_capacity(preview_entries.len());
+    let mut latest_checkpoint = None;
+    for entry in preview_entries {
+        let checkpoint = checkpoint_from_index(&directory, &entry)?;
+        if latest_checkpoint.is_none() {
+            latest_checkpoint = Some(checkpoint.clone());
+        }
+        checkpoint_preview.push(checkpoint_value(&checkpoint));
+    }
+
+    let max_observed_sequence = latest_checkpoint
+        .as_ref()
+        .map(|checkpoint| {
+            max_observed_sequence_from_tail(&file(&directory, &checkpoint.session_id)?)
         })
-        .map(|operation| operation.operation_ref.clone())
-        .collect::<Vec<_>>();
-    for operation_ref in stale_running {
-        let _ = mark_operation_unknown(config, &lease.canonical_repository, &operation_ref)?;
-    }
-    if journals.iter().any(|(_, _, _, _, operations)| {
-        operations.iter().any(|operation| {
-            operation.status == Status::Running
-                && lease.active_operation(&operation.operation_ref).is_none()
-        })
-    }) {
-        journals = continuity_journals(config, &lease.canonical_repository)?;
-    }
-
-    let mut checkpoints = Vec::new();
-    let mut bounds = Vec::new();
-    let mut operations = Vec::new();
-    let mut latest_checkpoint: Option<(Checkpoint, u64)> = None;
-
-    for (session_id, _, max_observed_sequence, session_checkpoints, session_operations) in journals
-    {
-        if let Some(max_sequence) = session_checkpoints
-            .iter()
-            .map(|checkpoint| checkpoint.sequence)
-            .max()
-        {
-            bounds.push(ContinuityBound {
-                session_id: session_id.clone(),
-                max_sequence,
-            });
-        }
-        for checkpoint in session_checkpoints {
-            let replace_latest = latest_checkpoint.as_ref().is_none_or(|(current, _)| {
-                (
-                    checkpoint.created_at,
-                    checkpoint.sequence,
-                    checkpoint.session_id.as_str(),
-                ) > (
-                    current.created_at,
-                    current.sequence,
-                    current.session_id.as_str(),
-                )
-            });
-            if replace_latest {
-                latest_checkpoint = Some((checkpoint.clone(), max_observed_sequence));
-            }
-            checkpoints.push(checkpoint);
-        }
-        for operation in session_operations {
-            operations.push(json!({
-                "operation_ref": operation.operation_ref,
-                "tool": operation.tool,
-                "status": operation.status,
-                "started_at": operation.started_at,
-                "updated_at": operation.updated_at,
-                "result_available": operation.result.is_some(),
-                "result_via": operation.result.as_ref().map(|_| "manage_operation output"),
-            }));
-        }
-    }
-
-    checkpoints.sort_by(|left, right| {
-        (right.created_at, right.session_id.as_str(), right.sequence).cmp(&(
-            left.created_at,
-            left.session_id.as_str(),
-            left.sequence,
-        ))
-    });
-    operations
-        .sort_by_key(|value| std::cmp::Reverse(value["updated_at"].as_u64().unwrap_or_default()));
-
+        .transpose()?
+        .unwrap_or(0);
     let checkpoint_state = classify_checkpoint(
         latest_checkpoint
             .as_ref()
-            .map(|(checkpoint, max_observed_sequence)| (checkpoint, *max_observed_sequence)),
+            .map(|checkpoint| (checkpoint, max_observed_sequence)),
         plan_revision,
     );
 
-    let checkpoint_values = checkpoints.iter().map(checkpoint_value).collect::<Vec<_>>();
+    let operation_value = |operation: &Operation| {
+        json!({
+            "operation_ref": operation.operation_ref,
+            "tool": operation.tool,
+            "status": operation.status,
+            "started_at": operation.started_at,
+            "updated_at": operation.updated_at,
+            "result_available": operation.result.is_some(),
+            "result_via": operation.result.as_ref().map(|_| "manage_operation output"),
+        })
+    };
+    let mut operations = unresolved.iter().map(operation_value).collect::<Vec<_>>();
+    let terminal_budget = CONTINUITY_OPERATION_LIMIT
+        .saturating_sub(operations.len())
+        .min(8);
+    if terminal_budget > 0 {
+        operations.extend(
+            recent_terminal_operations(&directory, &operation_index, terminal_budget)?
+                .iter()
+                .map(operation_value),
+        );
+    }
+
+    let bounds = summary
+        .checkpoint_bounds
+        .iter()
+        .map(|(session_id, max_sequence)| ContinuityBound {
+            session_id: session_id.clone(),
+            max_sequence: *max_sequence,
+        })
+        .collect::<Vec<_>>();
     let history_revision = hash(&serde_json::to_vec(&json!({
+        "generation": summary.generation,
+        "checkpoint_bytes": fs::metadata(&checkpoint_index)?.len(),
+        "operation_bytes": fs::metadata(&operation_index)?.len(),
+        "checkpoint_total": summary.checkpoint_total,
         "bounds": bounds,
-        "checkpoints": checkpoint_values,
+        "unresolved_operation_total": unresolved_operation_total,
         "operations": operations,
     }))?);
-    let mut continuity_operations = operations
-        .iter()
-        .filter(|operation| matches!(operation["status"].as_str(), Some("running" | "unknown")))
-        .cloned()
-        .collect::<Vec<_>>();
-    continuity_operations.extend(
-        operations
-            .iter()
-            .filter(|operation| {
-                !matches!(operation["status"].as_str(), Some("running" | "unknown"))
-            })
-            .take(8)
-            .cloned(),
-    );
 
     Ok(ContinuityMaterial {
         history_revision,
         checkpoint_state,
-        checkpoint_preview: checkpoint_values.into_iter().take(4).collect(),
-        checkpoint_total: checkpoints.len(),
-        operations: continuity_operations,
+        checkpoint_preview,
+        checkpoint_total: summary.checkpoint_total,
+        operations,
+        unresolved_operation_total,
+        checkpoint_generation: summary.generation,
         bounds,
     })
 }
@@ -1583,16 +2871,18 @@ fn decode_cursor(value: &str) -> Result<ContinuityCursor> {
     }
     let cursor: ContinuityCursor = serde_json::from_slice(&decoded)
         .map_err(|_| continuity_input_error("Invalid continuity cursor"))?;
-    if cursor.version != 1
+    if cursor.version != 2
         || cursor.bootstrap_revision.len() != 64
         || !cursor
             .bootstrap_revision
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit())
+        || Uuid::parse_str(&cursor.checkpoint_generation).is_err()
+        || cursor.offset > cursor.total
     {
         return Err(continuity_input_error("Invalid continuity cursor"));
     }
-    let mut sessions = std::collections::HashSet::new();
+    let mut sessions = HashSet::new();
     for bound in &cursor.bounds {
         let session = Uuid::parse_str(&bound.session_id)
             .map_err(|_| continuity_input_error("Invalid continuity cursor"))?;
@@ -1613,13 +2903,41 @@ pub(crate) fn continuity_cursor(
     if offset >= material.checkpoint_total {
         return Ok(None);
     }
+    let directory = root(config, repository)?;
+    if !directory.exists() {
+        bail!("revision-pinned Activity continuity history is no longer available");
+    }
+    let (checkpoint_index, _, summary) = ensure_continuity_navigation(&directory)?;
+    if summary.generation != material.checkpoint_generation {
+        bail!("revision-pinned Activity continuity history is no longer available");
+    }
+    let bounds = material
+        .bounds
+        .iter()
+        .map(|bound| (bound.session_id.clone(), bound.max_sequence))
+        .collect::<BTreeMap<_, _>>();
+    let before = if offset == 0 {
+        None
+    } else {
+        let (seen, next) = checkpoint_index_page(&checkpoint_index, None, offset, Some(&bounds))?;
+        if seen.len() != offset {
+            bail!("revision-pinned Activity continuity history is no longer available");
+        }
+        next
+    };
+    if offset > 0 && offset < material.checkpoint_total && before.is_none() {
+        bail!("revision-pinned Activity continuity history is no longer available");
+    }
+
     encode_cursor(&ContinuityCursor {
-        version: 1,
+        version: 2,
         workspace: crate::workspace::id_for_root(config, repository)?,
         bootstrap_revision: bootstrap_revision.to_owned(),
+        checkpoint_generation: material.checkpoint_generation.clone(),
         bounds: material.bounds.clone(),
         total: material.checkpoint_total,
         offset,
+        before,
     })
     .map(Some)
 }
@@ -1641,44 +2959,46 @@ pub(crate) fn continuity_page(
             "continuity cursor belongs to another workspace",
         ));
     }
+    let directory = root(config, repository)?;
+    if !directory.exists() {
+        bail!("revision-pinned Activity continuity history is no longer available");
+    }
+    let (checkpoint_index, _, summary) = ensure_continuity_navigation(&directory)?;
+    if summary.generation != cursor.checkpoint_generation {
+        bail!("revision-pinned Activity continuity history is no longer available");
+    }
 
     let bounds = cursor
         .bounds
         .iter()
-        .map(|bound| (bound.session_id.as_str(), bound.max_sequence))
+        .map(|bound| (bound.session_id.clone(), bound.max_sequence))
         .collect::<BTreeMap<_, _>>();
-    let mut checkpoints = continuity_journals(config, repository)?
-        .into_iter()
-        .flat_map(|(session_id, _, _, checkpoints, _)| {
-            let max_sequence = bounds.get(session_id.as_str()).copied();
-            checkpoints.into_iter().filter(move |checkpoint| {
-                max_sequence.is_some_and(|maximum| checkpoint.sequence <= maximum)
-            })
-        })
-        .collect::<Vec<_>>();
-    checkpoints.sort_by(|left, right| {
-        (right.created_at, right.session_id.as_str(), right.sequence).cmp(&(
-            left.created_at,
-            left.session_id.as_str(),
-            left.sequence,
-        ))
-    });
-    if checkpoints.len() != cursor.total {
+    let remaining = cursor.total.saturating_sub(cursor.offset);
+    let page_limit = limit.min(remaining);
+    let (entries, next) =
+        checkpoint_index_page(&checkpoint_index, cursor.before, page_limit, Some(&bounds))?;
+    if entries.len() != page_limit {
         bail!("revision-pinned Activity continuity history is no longer available");
     }
 
-    let end = cursor.offset.saturating_add(limit).min(checkpoints.len());
-    let items = checkpoints[cursor.offset..end]
+    let items = entries
         .iter()
-        .map(checkpoint_value)
-        .collect::<Vec<_>>();
-    cursor.offset = end;
-    let complete = end == checkpoints.len();
+        .map(|entry| {
+            checkpoint_from_index(&directory, entry).map(|checkpoint| checkpoint_value(&checkpoint))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    cursor.offset = cursor.offset.saturating_add(items.len());
+    let complete = cursor.offset == cursor.total;
+    cursor.before = next;
+    if !complete && cursor.before.is_none() {
+        bail!("revision-pinned Activity continuity history is no longer available");
+    }
     let next_cursor = if complete {
         None
     } else {
         Some(encode_cursor(&cursor)?)
     };
+
     let mut value = json!({
         "bootstrap_revision": cursor.bootstrap_revision,
         "items": items,
@@ -1864,83 +3184,245 @@ pub(crate) fn active_sessions(config: &Path, leases: &LeaseMap) -> Vec<Value> {
     projected
 }
 
-pub(crate) fn snapshot(
+fn boot_revision() -> &'static str {
+    static BOOT: OnceLock<String> = OnceLock::new();
+    BOOT.get_or_init(|| Uuid::new_v4().to_string()).as_str()
+}
+
+fn activity_change_identity(
     config: &Path,
     repository: &Path,
     leases: &LeaseMap,
-    selected: Option<&str>,
+    requested: Option<&str>,
 ) -> Result<Value> {
-    let live = leases.get_by_repository(repository);
-    let _guard = live.as_ref().map(|lease| lease.activity.state());
-    let mut degraded = _guard.as_ref().is_some_and(|s| s.degraded);
     let directory = root(config, repository)?;
-    let mut sessions = Vec::new();
-    if directory.exists() {
-        private_directory(&config.join("activity"))?;
-        private_directory(&directory)?;
-        for entry in fs::read_dir(&directory)? {
-            let entry = entry?;
-            if entry.path().extension().and_then(|e| e.to_str()) != Some("jsonl") {
+    let live = leases.get_by_repository(repository);
+    let mut current = live.as_ref().map(|lease| lease.activity.id.clone());
+    let mut live_meta = Vec::new();
+    let mut degraded = false;
+
+    if let Some(lease) = &live {
+        let sessions = lease
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        if let Some(latest) = sessions.iter().max_by_key(|session| session.started_at) {
+            current = Some(latest.id.clone());
+        }
+        let mut seen = HashSet::new();
+        for session in sessions
+            .into_iter()
+            .chain(std::iter::once(Arc::clone(&lease.activity)))
+        {
+            if !seen.insert(session.id.clone()) {
                 continue;
             }
-            let header = (|| {
-                let records = journal_records(&entry.path())?
-                    .context("Activity journal has no committed records")?;
-                let (session_id, started_at, title, context) = match records.first() {
-                    Some(Record::Session {
-                        session_id,
-                        started_at,
-                        title,
-                        context,
-                    }) if file(&directory, session_id)? == entry.path() => (
-                        session_id.clone(),
-                        *started_at,
-                        title.clone(),
-                        context.clone(),
-                    ),
-                    _ => bail!("Invalid Activity header"),
-                };
-                let (_, _, spans, checkpoints, ending, boundaries, operations) =
-                    replay_records(records)?;
-                let mut last_activity = started_at;
-                for span in &spans {
-                    last_activity = last_activity.max(span.started_at);
-                    if let Some(ended_at) = span.ended_at {
-                        last_activity = last_activity.max(ended_at);
-                    }
+            let state = session.state();
+            degraded |= state.degraded;
+            let journal_bytes = file(&directory, &session.id)
+                .ok()
+                .and_then(|path| fs::metadata(path).ok())
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            live_meta.push(json!({
+                "session_id":session.id,
+                "started_at":session.started_at,
+                "sequence":state.sequence,
+                "running":state.running,
+                "authored_semantic":state.authored_semantic,
+                "degraded":state.degraded,
+                "journal_bytes":journal_bytes
+            }));
+        }
+    }
+    live_meta.sort_by(|left, right| {
+        left["session_id"]
+            .as_str()
+            .cmp(&right["session_id"].as_str())
+    });
+
+    let (session_generation, session_index_bytes, newest) = if directory.is_dir() {
+        private_directory(&config.join("activity"))?;
+        private_directory(&directory)?;
+        let index = ensure_session_index(&directory)?;
+        let generation = session_index_generation(&index)?;
+        let bytes = fs::metadata(&index)?.len();
+        let newest = if requested.is_none() && current.is_none() {
+            session_page(&directory, None, 1)?
+                .0
+                .first()
+                .and_then(|session| session["session_id"].as_str())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        (Some(generation), bytes, newest)
+    } else {
+        (None, 0, None)
+    };
+    let selected = requested
+        .map(str::to_owned)
+        .or_else(|| current.clone())
+        .or(newest);
+    let selected_bytes = selected
+        .as_deref()
+        .and_then(|session| file(&directory, session).ok())
+        .and_then(|path| fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    let mut jobs = if live.is_some() {
+        crate::host_job::running_jobs(config, repository).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    jobs.sort_by_key(|job| (job.started_at, job.job_id.clone()));
+    let jobs = jobs
+        .into_iter()
+        .map(|job| json!({"job_id":job.job_id,"started_at":job.started_at}))
+        .collect::<Vec<_>>();
+    let enabled = load_settings(config)?.enabled;
+    let revision_material = json!({
+        "boot":boot_revision(),
+        "session_generation":session_generation,
+        "session_index_bytes":session_index_bytes,
+        "selected":selected,
+        "selected_bytes":selected_bytes,
+        "current":current,
+        "live":live_meta,
+        "jobs":jobs,
+        "enabled":enabled,
+        "degraded":degraded
+    });
+    let revision = hash(&serde_json::to_vec(&revision_material)?);
+    Ok(json!({
+        "revision":revision,
+        "selected":selected,
+        "current":current,
+        "enabled":enabled,
+        "degraded":degraded
+    }))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryPageCursor {
+    version: u8,
+    session: String,
+    before: u64,
+}
+
+fn encode_history_cursor(cursor: &HistoryPageCursor) -> Result<String> {
+    let bytes = serde_json::to_vec(cursor)?;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut encoded, "{byte:02x}")?;
+    }
+    Ok(encoded)
+}
+
+fn decode_history_cursor(value: &str) -> Result<HistoryPageCursor> {
+    if value.is_empty() || value.len() > 1024 || !value.len().is_multiple_of(2) {
+        bail!("Invalid Activity history cursor");
+    }
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len() / 2);
+    for index in (0..bytes.len()).step_by(2) {
+        let pair = std::str::from_utf8(&bytes[index..index + 2])
+            .context("Invalid Activity history cursor")?;
+        decoded.push(u8::from_str_radix(pair, 16).context("Invalid Activity history cursor")?);
+    }
+    let cursor: HistoryPageCursor =
+        serde_json::from_slice(&decoded).context("Invalid Activity history cursor")?;
+    if cursor.version != 1 || Uuid::parse_str(&cursor.session).is_err() {
+        bail!("Invalid Activity history cursor");
+    }
+    Ok(cursor)
+}
+
+type HistoryProjection = (
+    Vec<Span>,
+    Vec<Checkpoint>,
+    Option<Value>,
+    Vec<transport::Boundary>,
+    Vec<Operation>,
+);
+
+fn project_history_page(records: Vec<Record>) -> HistoryProjection {
+    let mut spans = Vec::new();
+    let mut checkpoints = Vec::new();
+    let mut ending = None;
+    let mut boundaries = Vec::new();
+    let mut operations = Vec::new();
+    let mut seen_spans = HashSet::new();
+    let mut seen_operations = HashSet::new();
+
+    for record in records {
+        match record {
+            Record::Session { .. } => {}
+            Record::Transport { boundary } => boundaries.push(boundary),
+            Record::Operation { operation, .. } => {
+                if seen_operations.insert(operation.operation_ref.clone()) {
+                    operations.push(operation);
                 }
-                for checkpoint in &checkpoints {
-                    last_activity = last_activity.max(checkpoint.created_at);
+            }
+            Record::Span { span, .. } => {
+                if seen_spans.insert(span.span_id.clone()) {
+                    spans.push(span);
                 }
-                for boundary in &boundaries {
-                    last_activity = last_activity.max(boundary.observed_at);
+            }
+            Record::Checkpoint { checkpoint, .. } => checkpoints.push(checkpoint),
+            Record::End { outcome, ended_at } => {
+                if ending.is_none() {
+                    ending = Some(json!({"outcome":outcome,"ended_at":ended_at}));
                 }
-                for operation in &operations {
-                    last_activity = last_activity.max(operation.updated_at);
-                }
-                if let Some(ended_at) = ending.as_ref().and_then(|value| value["ended_at"].as_u64())
-                {
-                    last_activity = last_activity.max(ended_at);
-                }
-                Ok(json!({
-                    "session_id":session_id,
-                    "started_at":started_at,
-                    "title":title,
-                    "context":context,
-                    "last_activity":last_activity,
-                    "ending":ending
-                }))
-            })();
-            match header {
-                Ok(value) => sessions.push(value),
-                Err(_) => degraded = true,
             }
         }
     }
-    let mut live_session_ids = std::collections::HashSet::new();
-    let mut current = live.as_ref().map(|lease| lease.activity.id.clone());
+    spans.sort_by_key(|span| span.sequence);
+    checkpoints.sort_by_key(|checkpoint| checkpoint.sequence);
+    boundaries.sort_by_key(|boundary| boundary.observed_at);
+    operations.sort_by_key(|operation| operation.started_at);
+    (spans, checkpoints, ending, boundaries, operations)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "owner Activity paging keeps independent wire cursor and limit fields explicit"
+)]
+pub(crate) fn snapshot_page(
+    config: &Path,
+    repository: &Path,
+    leases: &LeaseMap,
+    requested: Option<&str>,
+    sessions_cursor: Option<&str>,
+    history_cursor: Option<&str>,
+    session_limit: usize,
+    history_limit: usize,
+) -> Result<Value> {
+    if !(1..=SESSION_PAGE_MAX).contains(&session_limit) {
+        bail!("Activity session page limit must be between 1 and {SESSION_PAGE_MAX}");
+    }
+    if !(1..=HISTORY_PAGE_MAX).contains(&history_limit) {
+        bail!("Activity history page limit must be between 1 and {HISTORY_PAGE_MAX}");
+    }
+    let live = leases.get_by_repository(repository);
+    let identity = activity_change_identity(config, repository, leases, requested)?;
+    let mut degraded = identity["degraded"].as_bool().unwrap_or(false);
+    let directory = root(config, repository)?;
+    let (mut sessions, sessions_next) = if directory.is_dir() {
+        session_page(&directory, sessions_cursor, session_limit)?
+    } else {
+        (Vec::new(), None)
+    };
+    let current = identity["current"].as_str().map(str::to_owned);
+    let selected = identity["selected"].as_str().map(str::to_owned);
+    let mut live_session_ids = HashSet::new();
+
     if let Some(lease) = &live {
-        live_session_ids.insert(lease.activity.id.clone());
         let semantic_sessions = lease
             .sessions
             .lock()
@@ -1948,42 +3430,33 @@ pub(crate) fn snapshot(
             .values()
             .cloned()
             .collect::<Vec<_>>();
-        if let Some(latest) = semantic_sessions
-            .iter()
-            .max_by_key(|session| session.started_at)
-        {
-            current = Some(latest.id.clone());
+        let mut active = semantic_sessions;
+        if !active.iter().any(|session| session.id == lease.activity.id) {
+            active.push(Arc::clone(&lease.activity));
         }
-        for session in semantic_sessions {
+        for session in active {
             live_session_ids.insert(session.id.clone());
-            if !sessions
+            if sessions
                 .iter()
                 .any(|candidate| candidate["session_id"].as_str() == Some(&session.id))
             {
-                sessions.push(json!({
-                    "session_id":session.id,
-                    "started_at":session.started_at,
-                    "title":session.title,
-                    "context":{
-                        "project":lease.project_name,
-                        "repository":lease.canonical_repository,
-                        "execution_environment":lease.runtime.execution_target(),
-                        "execution_label":lease.runtime.execution_target().display_name(),
-                        "client":Value::Null
-                    },
-                    "last_activity":session.started_at,
-                    "ending":Value::Null
-                }));
+                continue;
             }
-        }
-        if !sessions
-            .iter()
-            .any(|candidate| candidate["session_id"].as_str() == Some(&lease.activity.id))
-        {
+            let path = file(&directory, &session.id)?;
+            if path.is_file() {
+                match session_summary(&path) {
+                    Ok(Some(summary)) => {
+                        sessions.push(summary);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(_) => degraded = true,
+                }
+            }
             sessions.push(json!({
-                "session_id":lease.activity.id,
-                "started_at":lease.activity.started_at,
-                "title":lease.activity.title,
+                "session_id":session.id,
+                "started_at":session.started_at,
+                "title":session.title,
                 "context":{
                     "project":lease.project_name,
                     "repository":lease.canonical_repository,
@@ -1991,11 +3464,32 @@ pub(crate) fn snapshot(
                     "execution_label":lease.runtime.execution_target().display_name(),
                     "client":Value::Null
                 },
-                "last_activity":lease.activity.started_at,
+                "last_activity":session.started_at,
                 "ending":Value::Null
             }));
         }
     }
+
+    if let Some(id) = &selected
+        && !sessions
+            .iter()
+            .any(|session| session["session_id"].as_str() == Some(id))
+    {
+        let path = file(&directory, id)?;
+        if path.is_file()
+            && let Some(summary) = session_summary(&path)?
+        {
+            sessions.push(summary);
+        }
+    }
+    if let Some(id) = &selected
+        && !sessions
+            .iter()
+            .any(|session| session["session_id"].as_str() == Some(id))
+    {
+        bail!("Activity session is not present in this repository");
+    }
+
     sessions.sort_by_key(|session| session["started_at"].as_u64().unwrap_or(0));
     let mut prior_host_sessions = std::collections::HashMap::<String, String>::new();
     for session in &mut sessions {
@@ -2015,38 +3509,65 @@ pub(crate) fn snapshot(
         }
     }
     sessions.sort_by_key(|session| std::cmp::Reverse(session["started_at"].as_u64().unwrap_or(0)));
-    let selected = selected.map(str::to_owned).or(current.clone()).or_else(|| {
-        sessions
-            .first()
-            .and_then(|session| session["session_id"].as_str())
-            .map(str::to_owned)
-    });
+
     let mut spans = Vec::new();
     let mut checkpoints = Vec::new();
-    let mut ending = None;
     let mut transport = Vec::new();
     let mut operations = Vec::new();
-    if let Some(id) = &selected {
-        if !sessions
+    let mut history_next = None;
+    let mut ending = selected.as_ref().and_then(|id| {
+        sessions
             .iter()
-            .any(|s| s["session_id"].as_str() == Some(id))
-        {
-            bail!("Activity session is not present in this repository");
-        }
+            .find(|session| session["session_id"].as_str() == Some(id))
+            .and_then(|session| session.get("ending"))
+            .filter(|value| !value.is_null())
+            .cloned()
+    });
+
+    if let Some(id) = &selected {
+        let before = match history_cursor {
+            Some(cursor) => {
+                let cursor = decode_history_cursor(cursor)?;
+                if cursor.session != *id {
+                    bail!("Activity history cursor belongs to another session");
+                }
+                Some(cursor.before)
+            }
+            None => None,
+        };
         let path = file(&directory, id)?;
-        if path.exists() {
-            match read(&path) {
-                Ok((_, _, values, progress_updates, end, boundaries, deferred)) => {
-                    transport = boundaries;
-                    operations = deferred;
-                    spans = values;
-                    checkpoints = progress_updates;
-                    ending = end;
+        if path.is_file() {
+            match journal_page(&path, before, history_limit) {
+                Ok((records, next_before)) => {
+                    let (
+                        page_spans,
+                        page_checkpoints,
+                        page_ending,
+                        page_transport,
+                        page_operations,
+                    ) = project_history_page(records);
+                    spans = page_spans;
+                    checkpoints = page_checkpoints;
+                    transport = page_transport;
+                    operations = page_operations;
+                    if ending.is_none() {
+                        ending = page_ending;
+                    }
+                    history_next = next_before
+                        .map(|before| {
+                            encode_history_cursor(&HistoryPageCursor {
+                                version: 1,
+                                session: id.clone(),
+                                before,
+                            })
+                        })
+                        .transpose()?;
                 }
                 Err(_) => degraded = true,
             }
         }
     }
+
     let is_live = selected
         .as_ref()
         .is_some_and(|session| live_session_ids.contains(session));
@@ -2060,14 +3581,72 @@ pub(crate) fn snapshot(
         }
     }
     let jobs = if is_live {
-        crate::host_job::statuses(config, repository).map(|values| values.into_iter().filter_map(|s| match s {crate::host_job::Status::Running{job}=>Some(json!({"job_id":job.job_id,"started_at":job.started_at,"state":"running"})),_=>None}).collect::<Vec<_>>()).unwrap_or_else(|_| {degraded=true;Vec::new()})
+        crate::host_job::running_jobs(config, repository)
+            .map(|values| {
+                values
+                    .into_iter()
+                    .map(|job| {
+                        json!({
+                            "job_id":job.job_id,
+                            "started_at":job.started_at,
+                            "state":"running"
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|_| {
+                degraded = true;
+                Vec::new()
+            })
     } else {
         Vec::new()
     };
-    let enabled = load_settings(config)?.enabled;
-    let mut value = json!({"repository":repository,"sessions":sessions,"selected":selected,"current":current,"spans":spans,"checkpoints":checkpoints,"operations":operations,"live":is_live,"degraded":degraded,"enabled":enabled,"ending":ending,"jobs":jobs,"transport":transport});
-    value["revision"] = json!(hash(&serde_json::to_vec(&value)?));
-    Ok(value)
+    Ok(json!({
+        "repository":repository,
+        "sessions":sessions,
+        "selected":selected,
+        "current":current,
+        "spans":spans,
+        "checkpoints":checkpoints,
+        "operations":operations,
+        "live":is_live,
+        "degraded":degraded,
+        "enabled":identity["enabled"],
+        "ending":ending,
+        "jobs":jobs,
+        "transport":transport,
+        "revision":identity["revision"],
+        "pagination":{
+            "sessions":{
+                "limit":session_limit,
+                "next_cursor":sessions_next,
+                "has_more":sessions_next.is_some()
+            },
+            "history":{
+                "limit":history_limit,
+                "next_cursor":history_next,
+                "has_more":history_next.is_some()
+            }
+        }
+    }))
+}
+
+pub(crate) fn snapshot(
+    config: &Path,
+    repository: &Path,
+    leases: &LeaseMap,
+    selected: Option<&str>,
+) -> Result<Value> {
+    snapshot_page(
+        config,
+        repository,
+        leases,
+        selected,
+        None,
+        None,
+        SESSION_PAGE_DEFAULT,
+        HISTORY_PAGE_DEFAULT,
+    )
 }
 pub(crate) async fn observe(
     config: &Path,
@@ -2083,17 +3662,14 @@ pub(crate) async fn observe(
         while !ancestor.is_dir() {
             ancestor = ancestor.parent().context("Missing Activity ancestor")?;
         }
-        // Watch BEFORE snapshot. Notify also exposes fail-open degradation when disk cannot write.
+        // Watch BEFORE the compact identity read. Notify also exposes fail-open degradation.
         let events = DirectoryEvents::new(ancestor)?;
         let live = leases.get_by_repository(repository);
         let job_events = if live.is_some() {
-            crate::host_job::statuses(config, repository)?
+            crate::host_job::running_jobs(config, repository)?
                 .into_iter()
-                .filter_map(|s| match s {
-                    crate::host_job::Status::Running { job } => Some(
-                        crate::host_job::JobEvents::new(config, repository, &job.job_id, job.pid),
-                    ),
-                    _ => None,
+                .map(|job| {
+                    crate::host_job::JobEvents::new(config, repository, &job.job_id, job.pid)
                 })
                 .collect::<Result<Vec<_>>>()?
         } else {
@@ -2113,9 +3689,9 @@ pub(crate) async fn observe(
             std::task::Poll::Ready(())
         })
         .await;
-        let value = snapshot(config, repository, leases, selected)?;
-        if after != value["revision"].as_str() {
-            return Ok(value);
+        let identity = activity_change_identity(config, repository, leases, selected)?;
+        if after != identity["revision"].as_str() {
+            return Ok(identity);
         }
         tokio::select! {
             result=events.changed()=>result?,
@@ -2156,10 +3732,15 @@ pub(crate) fn delete(
         bail!("A running Activity session cannot be deleted");
     }
     // The current live session retains its identity; a later invocation can start a new journal.
-    let path = file(&root(config, repository)?, session)?;
-    read(&path)?;
+    let directory = root(config, repository)?;
+    let path = file(&directory, session)?;
+    session_header(&path)?.context("Activity journal has no committed session header")?;
     transport::delete_payloads(config, repository, session)?;
     fs::remove_file(path)?;
+    // Navigation indexes are derived. Invalidate rather than mutating them into authorities.
+    let _ = fs::remove_file(directory.join(SESSION_INDEX_FILE));
+    let _ = fs::remove_file(directory.join(OPERATION_EVENT_INDEX_FILE));
+    invalidate_continuity_navigation(&directory);
     if let Some(lease) = &live {
         lease.activity.changed.notify_waiters();
     }
@@ -2367,12 +3948,13 @@ mod tests {
         write_checkpoint_journal(&directory, &healthy, "healthy session");
         append_raw(&damaged_path, b"{\"kind\":");
 
-        let journals = continuity_journals(&config, &repository).unwrap();
-        let ids = journals
+        let (index, _, summary) = ensure_continuity_navigation(&directory).unwrap();
+        let (entries, _) = checkpoint_index_page(&index, None, 10, None).unwrap();
+        let ids = entries
             .iter()
-            .map(|(session_id, _, _, _, _)| session_id.as_str())
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(journals.len(), 2);
+            .map(|entry| entry.session_id.as_str())
+            .collect::<HashSet<_>>();
+        assert_eq!(summary.checkpoint_total, 2);
         assert!(ids.contains(damaged.id.as_str()));
         assert!(ids.contains(healthy.id.as_str()));
         assert_eq!(quarantine_paths(&directory, &damaged.id).len(), 1);
@@ -2396,9 +3978,11 @@ mod tests {
         let abandoned_path = file(&directory, &abandoned.id).unwrap();
         fs::write(&abandoned_path, b"{\"kind\":\"session\"").unwrap();
 
-        let journals = continuity_journals(&config, &repository).unwrap();
-        assert_eq!(journals.len(), 1);
-        assert_eq!(journals[0].0, healthy.id);
+        let (index, _, summary) = ensure_continuity_navigation(&directory).unwrap();
+        let (entries, _) = checkpoint_index_page(&index, None, 10, None).unwrap();
+        assert_eq!(summary.checkpoint_total, 1);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].session_id, healthy.id);
         assert!(!abandoned_path.exists());
         let quarantines = quarantine_paths(&directory, &abandoned.id);
         assert_eq!(quarantines.len(), 1);
@@ -2430,7 +4014,7 @@ mod tests {
         let corrupted = fs::read(&path).unwrap();
 
         assert!(read(&path).is_err());
-        assert!(continuity_journals(&config, &repository).is_err());
+        assert!(ensure_continuity_navigation(&directory).is_err());
         assert_eq!(fs::read(&path).unwrap(), corrupted);
         assert!(quarantine_paths(&directory, &session.id).is_empty());
         fs::remove_dir_all(config).unwrap();
@@ -2456,16 +4040,12 @@ mod tests {
         let untouched_b = fs::read(&path_b).unwrap();
         append_raw(&path_a, b"{\"kind\":");
 
-        assert_eq!(
-            continuity_journals(&config, &repository_a).unwrap().len(),
-            1
-        );
+        let (_, _, summary_a) = ensure_continuity_navigation(&directory_a).unwrap();
+        assert_eq!(summary_a.checkpoint_total, 1);
         assert_eq!(fs::read(&path_b).unwrap(), untouched_b);
         assert!(quarantine_paths(&directory_b, &session_b.id).is_empty());
-        assert_eq!(
-            continuity_journals(&config, &repository_b).unwrap().len(),
-            1
-        );
+        let (_, _, summary_b) = ensure_continuity_navigation(&directory_b).unwrap();
+        assert_eq!(summary_b.checkpoint_total, 1);
         fs::remove_dir_all(config).unwrap();
     }
 
@@ -2633,6 +4213,7 @@ mod tests {
             )
             .unwrap();
         }
+        let (_, _, summary) = ensure_continuity_navigation(&directory).unwrap();
 
         let material = ContinuityMaterial {
             history_revision: "history".into(),
@@ -2640,6 +4221,8 @@ mod tests {
             checkpoint_preview: Vec::new(),
             checkpoint_total: 6,
             operations: Vec::new(),
+            unresolved_operation_total: 0,
+            checkpoint_generation: summary.generation.clone(),
             bounds: vec![ContinuityBound {
                 session_id: session.id.clone(),
                 max_sequence: 6,
@@ -2971,7 +4554,13 @@ mod tests {
             .unwrap();
         };
         let (after, _) = tokio::join!(observed, write);
-        assert_eq!(after.unwrap()["spans"].as_array().unwrap().len(), 1);
+        let change = after.unwrap();
+        assert!(change["revision"].as_str().is_some());
+        assert!(change.get("spans").is_none());
+        assert!(change.get("sessions").is_none());
+        assert!(change.get("operations").is_none());
+        let page = snapshot(&config, &repository, &leases, None).unwrap();
+        assert_eq!(page["spans"].as_array().unwrap().len(), 1);
         cancel.cancel();
         assert!(
             observe(

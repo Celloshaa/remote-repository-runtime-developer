@@ -4,7 +4,7 @@
 //! represented by owner-only host files plus an independent helper process. A
 //! later Runner process can rediscover the same PID/nonce record without replaying the command.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -36,6 +36,14 @@ const LOG_FILE: &str = "host.log";
 
 const AWARENESS_PENDING_FILE: &str = "awareness.pending";
 const EXECUTOR_FILE: &str = "executor";
+const ACTIVE_DIR: &str = ".active";
+const ACTIVE_INDEX_LOCK_FILE: &str = ".active.lock";
+const PENDING_DIR: &str = ".pending";
+const PENDING_INDEX_LOCK_FILE: &str = ".pending.lock";
+const HISTORY_INDEX_FILE: &str = ".history-v1";
+const HISTORY_INDEX_LOCK_FILE: &str = ".history-v1.lock";
+const HISTORY_READ_CHUNK: usize = 8 * 1024;
+const HISTORY_LINE_LIMIT: usize = 4 * 1024;
 
 pub struct JobEvents {
     directory: DirectoryEvents,
@@ -303,6 +311,275 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(())
 }
+fn navigation_marker_for(directory: &Path, index_dir: &str) -> Result<PathBuf> {
+    let root = directory
+        .parent()
+        .context("managed execution job directory has no repository state root")?;
+    let job_id = directory
+        .file_name()
+        .and_then(|value| value.to_str())
+        .context("managed execution job directory has no valid identity")?;
+    if !valid_job_id(job_id) {
+        bail!("managed execution job directory identity is invalid");
+    }
+    Ok(root.join(index_dir).join(job_id))
+}
+
+fn mark_navigation(directory: &Path, index_dir: &str, label: &[u8]) -> Result<()> {
+    atomic_write(&navigation_marker_for(directory, index_dir)?, label)
+}
+
+fn remove_navigation_marker(directory: &Path, index_dir: &str) -> Result<()> {
+    let marker = navigation_marker_for(directory, index_dir)?;
+    match fs::remove_file(marker) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn mark_active(directory: &Path) -> Result<()> {
+    mark_navigation(directory, ACTIVE_DIR, b"active\n")
+}
+
+fn remove_active_marker(directory: &Path) -> Result<()> {
+    remove_navigation_marker(directory, ACTIVE_DIR)
+}
+
+fn mark_pending(directory: &Path) -> Result<()> {
+    mark_navigation(directory, PENDING_DIR, b"pending\n")
+}
+
+fn remove_pending_marker(directory: &Path) -> Result<()> {
+    remove_navigation_marker(directory, PENDING_DIR)
+}
+
+/// Rebuildable navigation metadata only. state.json remains the durable authority.
+fn ensure_marker_index<F>(
+    config_dir: &Path,
+    repository: &Path,
+    index_dir: &str,
+    lock_name: &str,
+    marker_label: &[u8],
+    mut include: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(&Path) -> Result<bool>,
+{
+    let root = repository_state_dir(config_dir, repository)?;
+    ensure_private_directory(&root)?;
+    let index = root.join(index_dir);
+    if index.exists() {
+        ensure_private_directory(&index)?;
+        return Ok(index);
+    }
+
+    let index_lock = open_private(&root.join(lock_name), false)?;
+    let _index_lock = crate::platform::ExclusiveFileLock::new(
+        index_lock,
+        "cannot lock managed execution navigation index",
+    )?;
+    if index.exists() {
+        ensure_private_directory(&index)?;
+        return Ok(index);
+    }
+
+    let temporary = root.join(format!("{index_dir}-{}.tmp", uuid::Uuid::new_v4()));
+    ensure_private_directory(&temporary)?;
+    let rebuild = (|| {
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(job_id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !valid_job_id(&job_id) {
+                continue;
+            }
+            let directory = entry.path();
+            if include(&directory)? {
+                atomic_write(&temporary.join(job_id), marker_label)?;
+            }
+        }
+        fs::rename(&temporary, &index)?;
+        Ok::<_, anyhow::Error>(())
+    })();
+    if rebuild.is_err() {
+        let _ = fs::remove_dir_all(&temporary);
+    }
+    rebuild?;
+    Ok(index)
+}
+
+fn ensure_active_index(config_dir: &Path, repository: &Path) -> Result<PathBuf> {
+    ensure_marker_index(
+        config_dir,
+        repository,
+        ACTIVE_DIR,
+        ACTIVE_INDEX_LOCK_FILE,
+        b"active\n",
+        |directory| {
+            let Some(state) = read_state(directory)? else {
+                return Ok(false);
+            };
+            validate_state(&state, repository)?;
+            Ok(state.state == "running" && owned_process(state.pid, &state.nonce))
+        },
+    )
+}
+
+fn ensure_pending_index(config_dir: &Path, repository: &Path) -> Result<PathBuf> {
+    ensure_marker_index(
+        config_dir,
+        repository,
+        PENDING_DIR,
+        PENDING_INDEX_LOCK_FILE,
+        b"pending\n",
+        |directory| Ok(directory.join(AWARENESS_PENDING_FILE).is_file()),
+    )
+}
+/// Rebuildable chronological navigation for managed-execution history.
+/// The index never supplies job state; every returned id is resolved through state.json.
+fn rebuild_history_index(root: &Path, repository: &Path, index: &Path) -> Result<()> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(job_id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !valid_job_id(&job_id) {
+            continue;
+        }
+        let Some(state) = read_state(&entry.path())? else {
+            continue;
+        };
+        validate_state(&state, repository)?;
+        entries.push((state.started_at, state.nonce));
+    }
+    entries.sort();
+    let mut bytes = Vec::new();
+    for (started_at, job_id) in entries {
+        writeln!(&mut bytes, "{started_at}\t{job_id}")?;
+    }
+    atomic_write(index, &bytes)
+}
+
+fn ensure_history_index(config_dir: &Path, repository: &Path) -> Result<PathBuf> {
+    let root = repository_state_dir(config_dir, repository)?;
+    ensure_private_directory(&root)?;
+    let index = root.join(HISTORY_INDEX_FILE);
+    if index.is_file() {
+        return Ok(index);
+    }
+    let lock_file = open_private(&root.join(HISTORY_INDEX_LOCK_FILE), false)?;
+    let _lock = crate::platform::ExclusiveFileLock::new(
+        lock_file,
+        "cannot lock managed execution history index",
+    )?;
+    if !index.is_file() {
+        rebuild_history_index(&root, repository, &index)?;
+    }
+    Ok(index)
+}
+
+fn append_history_record(index: &Path, started_at: u64, job_id: &str) -> Result<()> {
+    let root = index
+        .parent()
+        .context("managed execution history index has no parent")?;
+    let lock_file = open_private(&root.join(HISTORY_INDEX_LOCK_FILE), false)?;
+    let _lock = crate::platform::ExclusiveFileLock::new(
+        lock_file,
+        "cannot lock managed execution history index",
+    )?;
+    let existing = fs::read(index).unwrap_or_default();
+    let duplicate = existing.split(|byte| *byte == b'\n').any(|line| {
+        std::str::from_utf8(line)
+            .ok()
+            .and_then(|line| line.split_once('\t'))
+            .is_some_and(|(_, id)| id == job_id)
+    });
+    if duplicate {
+        return Ok(());
+    }
+    let mut options = OpenOptions::new();
+    options.append(true).read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(index)?;
+    writeln!(file, "{started_at}\t{job_id}")?;
+    Ok(())
+}
+
+fn parse_history_line(line: &[u8]) -> Result<String> {
+    if line.len() > HISTORY_LINE_LIMIT {
+        bail!("managed execution history index record is too large");
+    }
+    let line = std::str::from_utf8(line).context("managed execution history index is not UTF-8")?;
+    let (started_at, job_id) = line
+        .split_once('\t')
+        .context("managed execution history index record is malformed")?;
+    started_at
+        .parse::<u64>()
+        .context("managed execution history timestamp is malformed")?;
+    if !valid_job_id(job_id) {
+        bail!("managed execution history job identity is malformed");
+    }
+    Ok(job_id.to_owned())
+}
+
+/// Read only the requested newest history window from the tail of the derived index.
+fn history_page_ids(index: &Path, offset: usize, limit: usize) -> Result<Vec<String>> {
+    let mut file = File::open(index)?;
+    let mut position = file.metadata()?.len();
+    let mut carry = Vec::<u8>::new();
+    let mut seen = HashSet::new();
+    let mut skipped = 0usize;
+    let mut ids = Vec::with_capacity(limit);
+
+    while position > 0 && ids.len() < limit {
+        let start = position.saturating_sub(HISTORY_READ_CHUNK as u64);
+        let length = usize::try_from(position - start).unwrap_or(HISTORY_READ_CHUNK);
+        file.seek(SeekFrom::Start(start))?;
+        let mut chunk = vec![0u8; length];
+        file.read_exact(&mut chunk)?;
+        chunk.extend_from_slice(&carry);
+
+        let parts = chunk.split(|byte| *byte == b'\n').collect::<Vec<_>>();
+        let first_complete = usize::from(start != 0);
+        for line in parts[first_complete..].iter().rev() {
+            if line.is_empty() {
+                continue;
+            }
+            let job_id = parse_history_line(line)?;
+            if !seen.insert(job_id.clone()) {
+                continue;
+            }
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            ids.push(job_id);
+            if ids.len() == limit {
+                break;
+            }
+        }
+        carry = if start == 0 {
+            Vec::new()
+        } else {
+            parts.first().copied().unwrap_or_default().to_vec()
+        };
+        if carry.len() > HISTORY_LINE_LIMIT {
+            bail!("managed execution history index record is too large");
+        }
+        position = start;
+    }
+    Ok(ids)
+}
 
 fn write_state(directory: &Path, state: &State) -> Result<()> {
     atomic_write(
@@ -367,7 +644,10 @@ fn complete_state(
     state.exit_code = result_exit_code(result);
     state.terminal_state = Some(terminal_state.to_string());
     state.result_sha256 = Some(digest);
-    write_state(directory, &state)
+    write_state(directory, &state)?;
+    // Active markers are derived navigation only; durable completion must not depend on cleanup.
+    let _ = remove_active_marker(directory);
+    Ok(())
 }
 
 fn stale_result(message: &str) -> JsonObject {
@@ -518,6 +798,92 @@ pub fn status(config_dir: &Path, repository: &Path, job_id: &str) -> Result<Opti
     let _lock = lock(&directory)?;
     Ok(Some(status_unlocked(&directory, repository)?))
 }
+fn job_summary_unlocked(directory: &Path, repository: &Path) -> Result<Option<Job>> {
+    let Some(state) = read_state(directory)? else {
+        return Ok(None);
+    };
+    validate_state(&state, repository)?;
+    if state.state == "complete" {
+        return Ok(Some(job_from_state(directory, &state, None)));
+    }
+    if owned_process(state.pid, &state.nonce) {
+        return Ok(Some(job_from_state(directory, &state, None)));
+    }
+    Ok(match status_unlocked(directory, repository)? {
+        Status::Idle => None,
+        Status::Running { job } | Status::Complete { job, .. } => Some(job),
+    })
+}
+
+fn invalidate_history_index(index: &Path) -> Result<()> {
+    let root = index
+        .parent()
+        .context("managed execution history index has no parent")?;
+    let lock_file = open_private(&root.join(HISTORY_INDEX_LOCK_FILE), false)?;
+    let _lock = crate::platform::ExclusiveFileLock::new(
+        lock_file,
+        "cannot lock managed execution history index",
+    )?;
+    match fs::remove_file(index) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Newest-first, server-side bounded history page. The derived index chooses candidate ids;
+/// state.json remains authoritative for every item returned to a caller.
+pub fn jobs_page(
+    config_dir: &Path,
+    repository: &Path,
+    offset: usize,
+    limit: usize,
+) -> Result<(Vec<Job>, bool)> {
+    if limit == 0 {
+        return Ok((Vec::new(), false));
+    }
+    let root = repository_state_dir(config_dir, repository)?;
+    if !root.is_dir() {
+        return Ok((Vec::new(), false));
+    }
+
+    let mut repaired = false;
+    loop {
+        let index = ensure_history_index(config_dir, repository)?;
+        let requested = limit.saturating_add(1);
+        let ids = match history_page_ids(&index, offset, requested) {
+            Ok(ids) => ids,
+            Err(error) if !repaired => {
+                invalidate_history_index(&index)?;
+                repaired = true;
+                let _ = error;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let has_more = ids.len() > limit;
+        let mut jobs = Vec::with_capacity(limit);
+        let mut stale = false;
+        for job_id in ids.into_iter().take(limit) {
+            let directory = root.join(job_id);
+            if !directory.is_dir() {
+                stale = true;
+                continue;
+            }
+            let _lock = lock(&directory)?;
+            match job_summary_unlocked(&directory, repository)? {
+                Some(job) => jobs.push(job),
+                None => stale = true,
+            }
+        }
+        if stale && !repaired {
+            invalidate_history_index(&index)?;
+            repaired = true;
+            continue;
+        }
+        return Ok((jobs, has_more));
+    }
+}
 
 pub fn statuses(config_dir: &Path, repository: &Path) -> Result<Vec<Status>> {
     let root = repository_state_dir(config_dir, repository)?;
@@ -536,7 +902,10 @@ pub fn statuses(config_dir: &Path, repository: &Path) -> Result<Vec<Status>> {
         if !valid_job_id(&job_id) {
             continue;
         }
-        if let Some(status) = status(config_dir, repository, &job_id)? {
+        let directory = entry.path();
+        let _lock = lock(&directory)?;
+        let status = status_unlocked(&directory, repository)?;
+        if !matches!(status, Status::Idle) {
             statuses.push(status);
         }
     }
@@ -547,19 +916,73 @@ pub fn statuses(config_dir: &Path, repository: &Path) -> Result<Vec<Status>> {
     Ok(statuses)
 }
 
-pub fn pending_terminal_jobs(config_dir: &Path, repository: &Path) -> Result<Vec<Job>> {
-    let mut pending = Vec::new();
-    for status in statuses(config_dir, repository)? {
-        let Status::Complete { job, .. } = status else {
+/// Lightweight projection for observers that care only about live work.
+/// A rebuildable marker directory bounds steady-state work to active/stale candidates; each
+/// candidate is still reconciled against authoritative state.json under the normal job lock.
+pub fn running_jobs(config_dir: &Path, repository: &Path) -> Result<Vec<Job>> {
+    let root = repository_state_dir(config_dir, repository)?;
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let active = ensure_active_index(config_dir, repository)?;
+    let mut jobs = Vec::new();
+    for entry in fs::read_dir(active)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some(job_id) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if state_dir(config_dir, repository, &job.job_id)?
-            .join(AWARENESS_PENDING_FILE)
-            .is_file()
-        {
-            pending.push(job);
+        if !valid_job_id(&job_id) {
+            continue;
+        }
+        let directory = root.join(&job_id);
+        let _lock = lock(&directory)?;
+        match status_unlocked(&directory, repository)? {
+            Status::Running { job } => jobs.push(job),
+            Status::Idle | Status::Complete { .. } => {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
+    jobs.sort_by_key(|job| job.started_at);
+    Ok(jobs)
+}
+
+pub fn pending_terminal_jobs(config_dir: &Path, repository: &Path) -> Result<Vec<Job>> {
+    let root = repository_state_dir(config_dir, repository)?;
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let index = ensure_pending_index(config_dir, repository)?;
+    let mut pending = Vec::new();
+    for entry in fs::read_dir(index)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let Some(job_id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !valid_job_id(&job_id) {
+            continue;
+        }
+        let directory = root.join(job_id);
+        if !directory.is_dir() {
+            let _ = fs::remove_file(entry.path());
+            continue;
+        }
+        let _lock = lock(&directory)?;
+        match status_unlocked(&directory, repository)? {
+            Status::Complete { job, .. } => pending.push(job),
+            Status::Running { .. } => {}
+            Status::Idle => {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    pending.sort_by_key(|job| job.started_at);
     Ok(pending)
 }
 
@@ -576,17 +999,17 @@ pub fn mark_terminal_delivered(config_dir: &Path, repository: &Path, job_id: &st
         return Ok(false);
     }
     let pending = directory.join(AWARENESS_PENDING_FILE);
-    match fs::remove_file(pending) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
+    let removed = match fs::remove_file(pending) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    let _ = remove_pending_marker(&directory);
+    Ok(removed)
 }
 
 pub fn has_running(config_dir: &Path, repository: &Path) -> Result<bool> {
-    Ok(statuses(config_dir, repository)?
-        .iter()
-        .any(|status| matches!(status, Status::Running { .. })))
+    Ok(!running_jobs(config_dir, repository)?.is_empty())
 }
 
 fn prepare_executor(directory: &Path) -> Result<PathBuf> {
@@ -644,6 +1067,9 @@ pub fn start(
     let nonce = request_job_id(config_dir, repository, idempotency_key)?;
     let directory = state_dir(config_dir, repository, &nonce)?;
     let _lock = lock(&directory)?;
+    let _active = ensure_active_index(config_dir, repository)?;
+    let _pending = ensure_pending_index(config_dir, repository)?;
+    let history = ensure_history_index(config_dir, repository)?;
     let request_fingerprint = idempotency_key
         .map(|_| {
             serde_json::to_vec(&(execution, command, timeout_secs, colab_offload_enabled))
@@ -661,7 +1087,15 @@ pub fn start(
             status: status_unlocked(&directory, repository)?,
         });
     }
+    let started_at = now_millis();
+    // Record navigation before process creation. Failed starts can leave only a harmless derived
+    // row, which jobs_page detects and rebuilds away; successful jobs can never be omitted.
+    append_history_record(&history, started_at, &nonce)?;
     atomic_write(&directory.join(AWARENESS_PENDING_FILE), b"pending\n")?;
+    mark_pending(&directory)?;
+    // Mark before process creation. If a later start step fails, exact reconciliation removes
+    // the harmless stale marker; a successfully started process is never absent from navigation.
+    mark_active(&directory)?;
     let executor = prepare_executor(&directory)?;
     let log = open_private(&directory.join(LOG_FILE), true)?;
     let log_stderr = log.try_clone()?;
@@ -701,7 +1135,7 @@ pub fn start(
         pid,
         state: "running".to_string(),
         command: command.to_string(),
-        started_at: now_millis(),
+        started_at,
         completed_at: None,
         exit_code: None,
         terminal_state: None,
@@ -1249,6 +1683,76 @@ mod tests {
     }
 
     #[test]
+    fn job_history_pages_are_newest_first_and_do_not_load_terminal_payloads() {
+        let repository = std::env::temp_dir().join(format!(
+            "repository-runtime-job-page-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&repository).unwrap();
+        let repository = fs::canonicalize(repository).unwrap();
+        ensure_test_workspace_registration(&repository, &repository).unwrap();
+        let state_root = repository_state_dir(&repository, &repository).unwrap();
+        ensure_private_directory(&state_root).unwrap();
+
+        for sequence in 0u64..100 {
+            let job_id = format!("job{sequence:03}");
+            let directory = state_root.join(&job_id);
+            ensure_private_directory(&directory).unwrap();
+            write_state(
+                &directory,
+                &State {
+                    version: VERSION,
+                    repository: repository_text(&repository),
+                    nonce: job_id,
+                    pid: 1,
+                    state: "complete".into(),
+                    command: format!("command-{sequence}"),
+                    started_at: sequence,
+                    completed_at: Some(sequence + 1),
+                    exit_code: Some(0),
+                    terminal_state: Some("completed".into()),
+                    // Deliberately invalid and with no result.json: history lists must not load payloads.
+                    result_sha256: Some("not-a-real-digest".into()),
+                    execution: crate::execution_target::ExecutionTarget::Native,
+                    request_fingerprint: None,
+                },
+            )
+            .unwrap();
+        }
+
+        let index = ensure_history_index(&repository, &repository).unwrap();
+        assert!(index.is_file());
+        fs::remove_file(index).unwrap();
+        let (rebuilt, _) = jobs_page(&repository, &repository, 0, 3).unwrap();
+        assert_eq!(
+            rebuilt
+                .iter()
+                .map(|job| job.job_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["job099", "job098", "job097"]
+        );
+
+        // Once navigation exists, historical pages must not rescan unrelated state files.
+        // Corrupt 80 older states; the newest two pages must remain fully readable.
+        for sequence in 0u64..80 {
+            let directory = state_root.join(format!("job{sequence:03}"));
+            atomic_write(&directory.join(STATE_FILE), b"deliberately malformed").unwrap();
+        }
+
+        let (first, first_more) = jobs_page(&repository, &repository, 0, 10).unwrap();
+        assert!(first_more);
+        assert_eq!(first.len(), 10);
+        assert_eq!(first[0].job_id, "job099");
+        assert_eq!(first[9].job_id, "job090");
+
+        let (second, second_more) = jobs_page(&repository, &repository, 10, 10).unwrap();
+        assert!(second_more);
+        assert_eq!(second.len(), 10);
+        assert_eq!(second[0].job_id, "job089");
+        assert_eq!(second[9].job_id, "job080");
+        fs::remove_dir_all(repository).unwrap();
+    }
+    #[test]
     fn timeout_and_cancellation_have_distinct_terminal_states() {
         let timeout = serde_json::json!({"isError":true,"structuredContent":{"timed_out":true,"exit_code":null}});
         assert_eq!(
@@ -1621,6 +2125,32 @@ mod tests {
 
         drop(first);
         drop(second);
+        fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[test]
+    fn running_jobs_skips_terminal_result_payloads() {
+        let repository = std::env::temp_dir().join(format!(
+            "repository-runtime-running-job-projection-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&repository).unwrap();
+        let repository = fs::canonicalize(repository).unwrap();
+        let mut completed = test_running_job(&repository, &repository).unwrap();
+        completed.complete_success().unwrap();
+        fs::write(
+            completed.directory.join(RESULT_FILE),
+            b"corrupt-terminal-payload",
+        )
+        .unwrap();
+        let active = test_running_job(&repository, &repository).unwrap();
+
+        let jobs = running_jobs(&repository, &repository).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].job_id, active.job_id());
+
+        drop(active);
+        drop(completed);
         fs::remove_dir_all(repository).unwrap();
     }
 

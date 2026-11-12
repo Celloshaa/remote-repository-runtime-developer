@@ -1254,11 +1254,19 @@ export function createAppStore() {
 
   let activityObserver: ActivityObserver | null = null;
   let activityRequest: AbortController | null = null;
+  let activityRefresh: AbortController | null = null;
+  let activityPaging: AbortController | null = null;
+  let activityRefreshQueued = false;
   let activityEpoch = 0;
   function stopActivityObservation(): void {
     activityEpoch += 1;
     activityRequest?.abort();
     activityRequest = null;
+    activityRefresh?.abort();
+    activityRefresh = null;
+    activityPaging?.abort();
+    activityPaging = null;
+    activityRefreshQueued = false;
     activityObserver?.close();
     activityObserver = null;
   }
@@ -1268,6 +1276,47 @@ export function createAppStore() {
   function activityFailure(cause: unknown): ActivityConnection {
     return cause instanceof ActivityRequestError ? cause.kind : 'origin-unavailable';
   }
+  async function refreshActivity(
+    runner: string,
+    project: string,
+    session: string | null,
+    epoch: number,
+  ): Promise<void> {
+    if (activityRefresh) {
+      activityRefreshQueued = true;
+      return;
+    }
+    do {
+      activityRefreshQueued = false;
+      const request = new AbortController();
+      activityRefresh = request;
+      try {
+        const value = await readActivity(runner, project, request.signal, session);
+        if (request.signal.aborted || epoch !== activityEpoch || state.view !== 'activity') return;
+        setState({
+          activity: value,
+          activityConnection: activityOrientation(value),
+          activityError: null,
+        });
+        if (!value.live) {
+          activityObserver?.close();
+          activityObserver = { close() {} };
+        }
+      } catch (cause) {
+        if (!request.signal.aborted && epoch === activityEpoch) {
+          setState({
+            activityConnection: activityFailure(cause),
+            activityError: cause instanceof Error
+              ? cause.message
+              : 'Activity refresh failed. The last valid observation is retained.',
+          });
+        }
+      } finally {
+        if (activityRefresh === request) activityRefresh = null;
+      }
+    } while (activityRefreshQueued && epoch === activityEpoch);
+  }
+
   async function loadActivity(session: string | null = state.activitySession, reconnect = false): Promise<void> {
     const previousSession = state.activitySession;
     stopActivityObservation();
@@ -1308,17 +1357,9 @@ export function createAppStore() {
           if (epoch !== activityEpoch) return;
           setState({ activityConnection: 'live', activityError: null });
         },
-        onSnapshot(snapshot) {
+        onChanged() {
           if (epoch !== activityEpoch) return;
-          setState({
-            activity: snapshot,
-            activityConnection: activityOrientation(snapshot),
-            activityError: null,
-          });
-          if (!snapshot.live) {
-            activityObserver?.close();
-            activityObserver = { close() {} };
-          }
+          void refreshActivity(runner, project, session, epoch);
         },
         onReconnecting() {
           if (epoch !== activityEpoch) return;
@@ -1353,6 +1394,102 @@ export function createAppStore() {
               : 'Activity origin is unavailable. The last valid observation is retained.',
         });
       }
+    }
+  }
+
+  function mergeActivityRows<T>(
+    newer: T[],
+    older: T[],
+    key: (value: T) => string,
+  ): T[] {
+    const seen = new Set<string>();
+    return [...newer, ...older].filter(value => {
+      const identity = key(value);
+      if (seen.has(identity)) return false;
+      seen.add(identity);
+      return true;
+    });
+  }
+
+  async function loadOlderActivitySessions(): Promise<void> {
+    const snapshot = state.activity;
+    const runner = state.selectedRunner;
+    const project = workspaceProject()?.name;
+    const cursor = snapshot?.pagination.sessions.next_cursor;
+    if (!snapshot || !runner || !project || !cursor || activityPaging) return;
+    const epoch = activityEpoch;
+    const request = new AbortController();
+    activityPaging = request;
+    try {
+      const page = await readActivity(runner, project, request.signal, snapshot.selected, {
+        sessionsCursor: cursor,
+        historyLimit: 1,
+      });
+      if (request.signal.aborted || epoch !== activityEpoch || state.activity !== snapshot) return;
+      setState({
+        activity: {
+          ...snapshot,
+          revision: page.revision,
+          current: page.current,
+          enabled: page.enabled,
+          degraded: snapshot.degraded || page.degraded,
+          sessions: mergeActivityRows(snapshot.sessions, page.sessions, value => value.session_id),
+          pagination: {
+            ...snapshot.pagination,
+            sessions: page.pagination.sessions,
+          },
+        },
+        activityError: null,
+      });
+    } catch (cause) {
+      if (!request.signal.aborted && epoch === activityEpoch) {
+        setState({ activityError: cause instanceof Error ? cause.message : 'Older Work Sessions could not be loaded.' });
+      }
+    } finally {
+      if (activityPaging === request) activityPaging = null;
+    }
+  }
+
+  async function loadOlderActivityHistory(): Promise<void> {
+    const snapshot = state.activity;
+    const runner = state.selectedRunner;
+    const project = workspaceProject()?.name;
+    const cursor = snapshot?.pagination.history.next_cursor;
+    if (!snapshot || !snapshot.selected || !runner || !project || !cursor || activityPaging) return;
+    const epoch = activityEpoch;
+    const request = new AbortController();
+    activityPaging = request;
+    try {
+      const page = await readActivity(runner, project, request.signal, snapshot.selected, {
+        historyCursor: cursor,
+        sessionLimit: 1,
+      });
+      if (request.signal.aborted || epoch !== activityEpoch || state.activity !== snapshot) return;
+      setState({
+        activity: {
+          ...snapshot,
+          revision: page.revision,
+          current: page.current,
+          enabled: page.enabled,
+          degraded: snapshot.degraded || page.degraded,
+          spans: mergeActivityRows(snapshot.spans, page.spans, value => value.span_id),
+          checkpoints: mergeActivityRows(snapshot.checkpoints, page.checkpoints, value => value.checkpoint_id),
+          transport: mergeActivityRows(snapshot.transport, page.transport, value => value.event_id),
+          operations: mergeActivityRows(snapshot.operations, page.operations, value => value.operation_ref),
+          ending: snapshot.ending ?? page.ending,
+          pagination: {
+            ...snapshot.pagination,
+            history: page.pagination.history,
+          },
+        },
+        activityError: null,
+      });
+    } catch (cause) {
+      if (!request.signal.aborted && epoch === activityEpoch) {
+        setState({ activityError: cause instanceof Error ? cause.message : 'Older Journal history could not be loaded.' });
+      }
+    } finally {
+      if (activityPaging === request) activityPaging = null;
     }
   }
   function activityLink(task = '', session = state.activitySession): void {
@@ -1465,7 +1602,7 @@ export function createAppStore() {
     loadCapabilities, changeCapability,
     loadPlan,
     stopPlanObservation,
-    loadActivity, stopActivityObservation, activityLink, planLink, setActivityEnabled, removeActivity,
+    loadActivity, loadOlderActivitySessions, loadOlderActivityHistory, stopActivityObservation, activityLink, planLink, setActivityEnabled, removeActivity,
     loadExecutions,
     loadExecutionOutput,
     getLogs,

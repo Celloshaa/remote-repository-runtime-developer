@@ -12,6 +12,12 @@ import type {
 } from '../features/activity/model';
 import type { OwnerActivityIdentity } from '../types/contract';
 
+export interface ActivityPageState {
+  limit: number;
+  next_cursor: string | null;
+  has_more: boolean;
+}
+
 export interface ActivitySnapshot extends OwnerActivityIdentity {
   sessions: ActivitySession[];
   spans: ActivitySpan[];
@@ -23,6 +29,15 @@ export interface ActivitySnapshot extends OwnerActivityIdentity {
   enabled: boolean;
   ending?: ActivityEnding | null;
   jobs?: ActivityJob[];
+  pagination: {
+    sessions: ActivityPageState;
+    history: ActivityPageState;
+  };
+}
+
+export interface ActivityChange extends OwnerActivityIdentity {
+  degraded: boolean;
+  enabled: boolean;
 }
 
 export interface ActivityPayloadPage {
@@ -71,7 +86,7 @@ export interface ActivityObserver {
 
 export interface ActivityObserverCallbacks {
   onOpen(): void;
-  onSnapshot(snapshot: ActivitySnapshot): void;
+  onChanged(change: ActivityChange): void;
   onReconnecting(): void;
   onDataIncompatible(error: ActivityRequestError): void;
 }
@@ -100,6 +115,15 @@ function record(value: unknown): Record<string, unknown> | null {
 
 function safeInteger(value: unknown): boolean {
   return Number.isSafeInteger(value) && Number(value) >= 0;
+}
+
+function validPageState(value: ActivityPageState | null | undefined): boolean {
+  return !!value
+    && Number.isSafeInteger(value.limit)
+    && value.limit > 0
+    && (value.next_cursor === null || typeof value.next_cursor === 'string')
+    && typeof value.has_more === 'boolean'
+    && value.has_more === (value.next_cursor !== null);
 }
 
 function validPayload(payload: ActivityTransportPayload | null | undefined): boolean {
@@ -184,6 +208,9 @@ export function parseActivitySnapshot(
     typeof data.live !== 'boolean' ||
     typeof data.degraded !== 'boolean' ||
     typeof data.enabled !== 'boolean' ||
+    !data.pagination ||
+    !validPageState(data.pagination.sessions) ||
+    !validPageState(data.pagination.history) ||
     (data.jobs !== undefined &&
       (!Array.isArray(data.jobs) ||
         data.jobs.some(
@@ -269,15 +296,38 @@ export function parseActivityEvent(
   project: string,
   expectedSession: string | null | undefined,
   lastRevision: string | null,
-): ActivitySnapshot | null {
+): ActivityChange | null {
   let decoded: unknown;
   try {
     decoded = JSON.parse(value);
   } catch {
     incompatible();
   }
-  const snapshot = parseActivitySnapshot(decoded, project, expectedSession);
-  return snapshot.revision === lastRevision ? null : snapshot;
+  const change = decoded as ActivityChange;
+  if (
+    !change ||
+    change.contract_version !== 1 ||
+    change.project !== project ||
+    typeof change.repository !== 'string' ||
+    !change.repository.trim() ||
+    typeof change.revision !== 'string' ||
+    !change.revision ||
+    !(change.selected === null || typeof change.selected === 'string') ||
+    !(change.current === null || typeof change.current === 'string') ||
+    typeof change.degraded !== 'boolean' ||
+    typeof change.enabled !== 'boolean' ||
+    (expectedSession != null && change.selected !== expectedSession)
+  ) {
+    incompatible();
+  }
+  return change.revision === lastRevision ? null : change;
+}
+
+export interface ActivityPageRequest {
+  sessionsCursor?: string | null;
+  historyCursor?: string | null;
+  sessionLimit?: number;
+  historyLimit?: number;
 }
 
 function path(
@@ -285,10 +335,15 @@ function path(
   project: string,
   session?: string | null,
   after?: string,
+  page?: ActivityPageRequest,
 ): string {
   const params = new URLSearchParams({ project });
   if (session) params.set('session', session);
   if (after) params.set('after', after);
+  if (page?.sessionsCursor) params.set('sessions_cursor', page.sessionsCursor);
+  if (page?.historyCursor) params.set('history_cursor', page.historyCursor);
+  if (page?.sessionLimit !== undefined) params.set('session_limit', String(page.sessionLimit));
+  if (page?.historyLimit !== undefined) params.set('history_limit', String(page.historyLimit));
   return `${managedPath(runner)}/activity?${params}`;
 }
 
@@ -338,10 +393,11 @@ export async function readActivity(
   project: string,
   signal: AbortSignal,
   session?: string | null,
+  page?: ActivityPageRequest,
 ): Promise<ActivitySnapshot> {
   let response: Response;
   try {
-    response = await fetch(path(runner, project, session), {
+    response = await fetch(path(runner, project, session, undefined, page), {
       signal,
       credentials: 'same-origin',
       cache: 'no-store',
@@ -480,13 +536,13 @@ export function observeActivity(
       onReconnecting: () => {
         if (!closedForData) callbacks.onReconnecting();
       },
-      onSnapshot(data, revision) {
+      onChanged(data, revision) {
         try {
-          const snapshot = parseActivityEvent(data, project, session, lastRevision);
-          if (!snapshot) return;
-          if (snapshot.revision !== revision) incompatible();
-          lastRevision = snapshot.revision;
-          callbacks.onSnapshot(snapshot);
+          const change = parseActivityEvent(data, project, session, lastRevision);
+          if (!change) return;
+          if (change.revision !== revision) incompatible();
+          lastRevision = change.revision;
+          callbacks.onChanged(change);
         } catch (cause) {
           closedForData = true;
           observer.close();
@@ -519,17 +575,17 @@ export function observeActivity(
   source.onerror = () => {
     if (!closedForData) callbacks.onReconnecting();
   };
-  source.addEventListener('activity.snapshot', (event) => {
+  source.addEventListener('activity.changed', (event) => {
     try {
-      const snapshot = parseActivityEvent(
+      const change = parseActivityEvent(
         (event as MessageEvent<string>).data,
         project,
         session,
         lastRevision,
       );
-      if (!snapshot) return;
-      lastRevision = snapshot.revision;
-      callbacks.onSnapshot(snapshot);
+      if (!change) return;
+      lastRevision = change.revision;
+      callbacks.onChanged(change);
     } catch (cause) {
       closedForData = true;
       source.close();

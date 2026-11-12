@@ -277,7 +277,7 @@ public sealed class ActivityStreamBridge : IDisposable
         {
             if (line.Length == 0)
             {
-                if (string.Equals(eventName, "activity.snapshot", StringComparison.Ordinal)
+                if (string.Equals(eventName, "activity.changed", StringComparison.Ordinal)
                     && !string.IsNullOrWhiteSpace(eventId)
                     && data.Length > 0
                     && !string.Equals(eventId, getRevision(), StringComparison.Ordinal))
@@ -288,7 +288,7 @@ public sealed class ActivityStreamBridge : IDisposable
                     {
                         channel = "activity",
                         subscription_id = subscriptionId,
-                        state = "snapshot",
+                        state = "changed",
                         revision,
                         data = data.ToString()
                     });

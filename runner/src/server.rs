@@ -1345,23 +1345,25 @@ async fn owner_runs_route(runner: &Runner, request: Request<Incoming>) -> Respon
             &json!({"error":"Runs limit must be between 1 and 50"}),
         );
     }
-    match crate::host_job::statuses(&runner.config_dir, &resolved.canonical_repository) {
-        Ok(statuses) => {
-            let mut jobs = statuses
-                .into_iter()
-                .filter_map(|status| match status {
-                    crate::host_job::Status::Running { job }
-                    | crate::host_job::Status::Complete { job, .. } => Some(job),
-                    crate::host_job::Status::Idle => None,
-                })
-                .collect::<Vec<_>>();
-            jobs.reverse();
-            let jobs = jobs
-                .into_iter()
-                .skip(offset)
-                .take(limit)
-                .collect::<Vec<_>>();
-            json_response(StatusCode::OK, &json!({"state":"jobs","jobs":jobs}))
+    match crate::host_job::jobs_page(
+        &runner.config_dir,
+        &resolved.canonical_repository,
+        offset,
+        limit,
+    ) {
+        Ok((jobs, has_more)) => {
+            let next_offset = offset.saturating_add(jobs.len());
+            json_response(
+                StatusCode::OK,
+                &json!({
+                    "state":"jobs",
+                    "jobs":jobs,
+                    "offset":offset,
+                    "limit":limit,
+                    "next_offset":next_offset,
+                    "has_more":has_more
+                }),
+            )
         }
         Err(error) => json_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2357,10 +2359,7 @@ async fn any_owner_activity_changed(leases: &LeaseMap) {
 async fn any_owner_job_changed(config: &std::path::Path, leases: &LeaseMap) -> Result<()> {
     let mut watchers = tokio::task::JoinSet::new();
     for lease in leases.live_leases() {
-        for status in crate::host_job::statuses(config, &lease.canonical_repository)? {
-            let crate::host_job::Status::Running { job } = status else {
-                continue;
-            };
+        for job in crate::host_job::running_jobs(config, &lease.canonical_repository)? {
             let events = crate::host_job::JobEvents::new(
                 config,
                 &lease.canonical_repository,
@@ -2388,7 +2387,6 @@ async fn wait_for_owner_change(runner: &Runner, cancellation: &CancellationToken
         result = configuration.changed() => result,
         _ = any_owner_activity_changed(&runner.leases) => Ok(()),
         result = any_owner_job_changed(&runner.config_dir, &runner.leases) => result,
-        _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => Ok(()),
         _ = cancellation.cancelled() => anyhow::bail!("Owner observation cancelled"),
     }
 }
@@ -2469,6 +2467,10 @@ struct ActivityRequest {
     project: String,
     session: Option<String>,
     after: Option<String>,
+    sessions_cursor: Option<String>,
+    history_cursor: Option<String>,
+    session_limit: Option<usize>,
+    history_limit: Option<usize>,
 }
 
 fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
@@ -2476,22 +2478,73 @@ fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
     let mut project = None;
     let mut session = None;
     let mut after = None;
+    let mut sessions_cursor = None;
+    let mut history_cursor = None;
+    let mut session_limit = None;
+    let mut history_limit = None;
     for (key, value) in url.query_pairs() {
-        let target = match key.as_ref() {
-            "project" => &mut project,
-            "session" => &mut session,
-            "after" => &mut after,
+        match key.as_ref() {
+            "project" => {
+                if project.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                project = Some(value.into_owned());
+            }
+            "session" => {
+                if session.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                session = Some(value.into_owned());
+            }
+            "after" => {
+                if after.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                after = Some(value.into_owned());
+            }
+            "sessions_cursor" => {
+                if sessions_cursor.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                sessions_cursor = Some(value.into_owned());
+            }
+            "history_cursor" => {
+                if history_cursor.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                history_cursor = Some(value.into_owned());
+            }
+            "session_limit" => {
+                if session_limit.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                session_limit = Some(
+                    value
+                        .parse::<usize>()
+                        .context("Activity session limit is invalid")?,
+                );
+            }
+            "history_limit" => {
+                if history_limit.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                history_limit = Some(
+                    value
+                        .parse::<usize>()
+                        .context("Activity history limit is invalid")?,
+                );
+            }
             _ => anyhow::bail!("Unknown Activity parameter"),
-        };
-        if target.is_some() {
-            anyhow::bail!("Duplicate Activity parameter");
         }
-        *target = Some(value.into_owned());
     }
     Ok(ActivityRequest {
         project: project.context("Activity project is required")?,
         session,
         after,
+        sessions_cursor,
+        history_cursor,
+        session_limit,
+        history_limit,
     })
 }
 
@@ -2508,14 +2561,30 @@ fn accepts_event_stream(request: &Request<Incoming>) -> bool {
         })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "owner route preserves explicit Activity paging fields before delegating to authority"
+)]
 fn owner_activity_snapshot(
     runner: &Runner,
     project: &str,
     repository: &std::path::Path,
     selected: Option<&str>,
+    sessions_cursor: Option<&str>,
+    history_cursor: Option<&str>,
+    session_limit: Option<usize>,
+    history_limit: Option<usize>,
 ) -> Result<Value> {
-    let mut value =
-        crate::activity::snapshot(&runner.config_dir, repository, &runner.leases, selected)?;
+    let mut value = crate::activity::snapshot_page(
+        &runner.config_dir,
+        repository,
+        &runner.leases,
+        selected,
+        sessions_cursor,
+        history_cursor,
+        session_limit.unwrap_or(crate::activity::SESSION_PAGE_DEFAULT),
+        history_limit.unwrap_or(crate::activity::HISTORY_PAGE_DEFAULT),
+    )?;
     enrich_owner_activity_snapshot(&mut value, project, repository)?;
     Ok(value)
 }
@@ -2550,13 +2619,13 @@ fn enrich_owner_activity_snapshot(
     Ok(())
 }
 
-fn activity_sse(snapshot: &Value) -> Result<Bytes> {
-    let revision = snapshot["revision"]
+fn activity_sse(change: &Value) -> Result<Bytes> {
+    let revision = change["revision"]
         .as_str()
-        .context("Activity snapshot revision is missing")?;
-    let data = serde_json::to_string(snapshot)?;
+        .context("Activity change revision is missing")?;
+    let data = serde_json::to_string(change)?;
     Ok(Bytes::from(format!(
-        "id: {revision}\nevent: activity.snapshot\ndata: {data}\n\n"
+        "id: {revision}\nevent: activity.changed\ndata: {data}\n\n"
     )))
 }
 
@@ -2566,6 +2635,13 @@ fn activity_stream_route(
     cancellation: CancellationToken,
 ) -> Response<HttpBody> {
     let parsed = activity_request(request).and_then(|query| {
+        if query.sessions_cursor.is_some()
+            || query.history_cursor.is_some()
+            || query.session_limit.is_some()
+            || query.history_limit.is_some()
+        {
+            anyhow::bail!("Activity stream does not accept paging parameters");
+        }
         let resolved = core::resolve_repository(&runner.config_dir, &query.project)
             .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
         let resume = request
@@ -2646,8 +2722,13 @@ async fn activity_route(runner: &Runner, request: &Request<Incoming>) -> Respons
         let resolved = core::resolve_repository(&runner.config_dir, &query.project)
             .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
         if request.method() == Method::DELETE {
-            if query.after.is_some() {
-                anyhow::bail!("Delete does not accept a revision");
+            if query.after.is_some()
+                || query.sessions_cursor.is_some()
+                || query.history_cursor.is_some()
+                || query.session_limit.is_some()
+                || query.history_limit.is_some()
+            {
+                anyhow::bail!("Delete does not accept Activity paging or revision parameters");
             }
             crate::activity::delete(
                 &runner.config_dir,
@@ -2665,6 +2746,10 @@ async fn activity_route(runner: &Runner, request: &Request<Incoming>) -> Respons
             &resolved.project_name,
             &resolved.canonical_repository,
             query.session.as_deref(),
+            query.sessions_cursor.as_deref(),
+            query.history_cursor.as_deref(),
+            query.session_limit,
+            query.history_limit,
         )
     })();
     let mut response = match result {
@@ -3019,10 +3104,13 @@ mod tests {
         assert_eq!(identity.selected.as_deref(), Some("session-1"));
 
         let event = String::from_utf8(activity_sse(&snapshot).unwrap().to_vec()).unwrap();
-        assert!(event.starts_with("id: rev-2\nevent: activity.snapshot\ndata: "));
+        assert!(event.starts_with("id: rev-2\nevent: activity.changed\ndata: "));
         assert!(event.ends_with("\n\n"));
         assert!(event.contains("\"project\":\"Alpha\""));
         assert!(event.contains("\"revision\":\"rev-2\""));
+        assert!(!event.contains("\"sessions\""));
+        assert!(!event.contains("\"spans\""));
+        assert!(!event.contains("\"operations\""));
     }
 
     #[tokio::test]

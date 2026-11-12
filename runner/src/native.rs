@@ -688,18 +688,17 @@ async fn open_repository(
 
 fn running_jobs(lease: &Lease) -> Result<Vec<Value>> {
     Ok(
-        crate::host_job::statuses(lease.runtime.config_dir(), &lease.canonical_repository)?
+        crate::host_job::running_jobs(lease.runtime.config_dir(), &lease.canonical_repository)?
             .into_iter()
-            .filter_map(|status| match status {
-                crate::host_job::Status::Running { job } => Some(json!({
+            .map(|job| {
+                json!({
                     "operation_ref": format!("job:{}", job.job_id),
                     "job_id": job.job_id,
                     "status": "running",
                     "started_at": job.started_at,
                     "result_available": false,
                     "output_via": "manage_execution output",
-                })),
-                _ => None,
+                })
             })
             .collect(),
     )
@@ -835,6 +834,7 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         "checkpoint_state": material.checkpoint_state,
         "checkpoint_preview": material.checkpoint_preview,
         "operations": material.operations,
+        "unresolved_operation_total": material.unresolved_operation_total,
         "running_jobs": running_jobs(lease)?,
         "terminal_completions": terminal_completions.clone(),
         "bridged_task_awareness": bridged_task_awareness.clone(),
@@ -1484,6 +1484,9 @@ async fn manage_execution(
                 run.idempotency_key.as_deref(),
             ) {
                 Ok(crate::host_job::Start::Started { job }) => {
+                    // Job creation is itself an owner-state change. Wake the existing shared
+                    // observer path directly so idle reconciliation never needs a polling timer.
+                    lease.activity.changed.notify_waiters();
                     managed_execution_outcome(crate::host_job::Status::Running { job })
                 }
                 Ok(crate::host_job::Start::Existing { status }) => {
@@ -1535,25 +1538,26 @@ pub(crate) fn managed_execution_outcome(status: crate::host_job::Status) -> Resu
 }
 
 fn managed_execution_status(lease: &Lease, offset: usize, limit: usize) -> Result<Outcome> {
-    match crate::host_job::statuses(lease.runtime.config_dir(), &lease.canonical_repository) {
-        Ok(statuses) => {
-            let mut jobs = statuses
-                .into_iter()
-                .filter_map(|status| match status {
-                    crate::host_job::Status::Running { job }
-                    | crate::host_job::Status::Complete { job, .. } => {
-                        serde_json::to_value(job).ok()
-                    }
-                    crate::host_job::Status::Idle => None,
-                })
-                .collect::<Vec<_>>();
-            jobs.reverse();
+    match crate::host_job::jobs_page(
+        lease.runtime.config_dir(),
+        &lease.canonical_repository,
+        offset,
+        limit,
+    ) {
+        Ok((jobs, has_more)) => {
             let jobs = jobs
                 .into_iter()
-                .skip(offset)
-                .take(limit)
+                .filter_map(|job| serde_json::to_value(job).ok())
                 .collect::<Vec<_>>();
-            structured(serde_json::json!({"state":"jobs","jobs":jobs}))
+            let next_offset = offset.saturating_add(jobs.len());
+            structured(serde_json::json!({
+                "state":"jobs",
+                "jobs":jobs,
+                "offset":offset,
+                "limit":limit,
+                "next_offset":next_offset,
+                "has_more":has_more
+            }))
         }
         Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     }

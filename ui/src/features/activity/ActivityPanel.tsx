@@ -2,6 +2,7 @@ import { Show, createSignal, onCleanup } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import {
+  readActivity,
   readActivityPayloadPage,
   readCompleteActivityPayload,
 } from '../../api/activity';
@@ -13,6 +14,16 @@ import { sessionTitle } from './model';
 function safeFilePart(value: string): string {
   const trimmed = value.trim().replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '');
   return trimmed || 'session';
+}
+
+function mergeRows<T>(newer: T[], older: T[], key: (value: T) => string): T[] {
+  const seen = new Set<string>();
+  return [...newer, ...older].filter(value => {
+    const identity = key(value);
+    if (seen.has(identity)) return false;
+    seen.add(identity);
+    return true;
+  });
 }
 
 export function ActivityPanel(props: { store: AppStore }): JSX.Element {
@@ -31,17 +42,42 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
     setExportError(null);
     setExporting(true);
     try {
+      const session = snapshot.selected;
+      const controller = new AbortController();
+      let activity = snapshot;
+      let historyCursor = activity.pagination.history.next_cursor;
+      while (historyCursor) {
+        const priorCursor = historyCursor;
+        const page = await readActivity(runner, project, controller.signal, session, {
+          historyCursor,
+          sessionLimit: 1,
+        });
+        if (page.selected !== session) throw new Error('Activity export session changed while paging history.');
+        activity = {
+          ...activity,
+          revision: page.revision,
+          spans: mergeRows(activity.spans, page.spans, value => value.span_id),
+          checkpoints: mergeRows(activity.checkpoints, page.checkpoints, value => value.checkpoint_id),
+          transport: mergeRows(activity.transport, page.transport, value => value.event_id),
+          operations: mergeRows(activity.operations, page.operations, value => value.operation_ref),
+          ending: activity.ending ?? page.ending,
+          pagination: { ...activity.pagination, history: page.pagination.history },
+        };
+        historyCursor = page.pagination.history.next_cursor;
+        if (historyCursor === priorCursor) throw new Error('Activity export history cursor did not advance.');
+      }
+
       const payloadRefs = new Set<string>();
-      for (const boundary of snapshot.transport ?? []) {
+      for (const boundary of activity.transport ?? []) {
         if (boundary.payload?.sha256) payloadRefs.add(boundary.payload.sha256);
       }
-      for (const operation of snapshot.operations ?? []) {
+      for (const operation of activity.operations ?? []) {
         if (operation.result?.sha256) payloadRefs.add(operation.result.sha256);
       }
 
       const payloads: Record<string, { bytes: number; content: string }> = {};
       for (const digest of payloadRefs) {
-        const bytes = await readCompleteActivityPayload(runner, project, snapshot.selected, digest);
+        const bytes = await readCompleteActivityPayload(runner, project, session, digest);
         payloads[digest] = {
           bytes: bytes.length,
           content: new TextDecoder().decode(bytes),
@@ -51,7 +87,7 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
       const bundle = {
         kind: 'developer_activity_diagnostic_bundle',
         exported_at: new Date().toISOString(),
-        activity: snapshot,
+        activity,
         payloads,
         durable_output: 'Managed job output remains canonical in Runs and is not duplicated here.',
       };
@@ -59,7 +95,7 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
         new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }),
       );
       const link = document.createElement('a');
-      const selected = snapshot.sessions.find(session => session.session_id === snapshot.selected);
+      const selected = activity.sessions.find(candidate => candidate.session_id === session);
       link.href = url;
       link.download = `developer-activity-${safeFilePart(project)}-${safeFilePart(sessionTitle(selected))}.json`;
       link.click();
@@ -126,8 +162,12 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
       live={state.activity?.live ?? false}
       ending={state.activity?.ending}
       jobs={state.activity?.jobs ?? []}
+      sessionsHasMore={state.activity?.pagination.sessions.has_more ?? false}
+      historyHasMore={state.activity?.pagination.history.has_more ?? false}
       degradation={state.activity?.degraded ? 'Some Activity could not be recorded or read.' : null}
       onSession={session => props.store.activityLink(state.activityTask, session)}
+      onMoreSessions={() => void props.store.loadOlderActivitySessions()}
+      onMoreHistory={() => void props.store.loadOlderActivityHistory()}
       onTaskFilter={task => props.store.activityLink(task)}
       onPlan={props.store.planLink}
       onPayload={async (payload, offset) => {

@@ -149,7 +149,11 @@ export function ActivityView(props: {
   ending?: ActivityEnding | null;
   jobs?: ActivityJob[];
   exporting?: boolean;
+  sessionsHasMore?: boolean;
+  historyHasMore?: boolean;
   onSession: (session: string) => void;
+  onMoreSessions: () => void;
+  onMoreHistory: () => void;
   onTaskFilter: (task: string) => void;
   onPlan: (task: string) => void;
   onPayload: (payload: string, offset: number) => Promise<PayloadPage>;
@@ -483,6 +487,9 @@ export function ActivityView(props: {
             </For>
           </select>
         </label>
+        <Show when={props.sessionsHasMore}>
+          <Button onClick={props.onMoreSessions}>Load older Work Sessions</Button>
+        </Show>
       </div>
 
       <div class="activity-semantic-head" aria-label="Selected Work Session">
@@ -538,6 +545,9 @@ export function ActivityView(props: {
         </p>
         <Show when={!follow()}>
           <Button onClick={latest}>Show newer Journal entries</Button>
+        </Show>
+        <Show when={props.historyHasMore}>
+          <Button onClick={props.onMoreHistory}>Load older Journal</Button>
         </Show>
       </div>
 

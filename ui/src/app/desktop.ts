@@ -63,7 +63,7 @@ interface DesktopResponse {
 export interface DesktopActivityEvent {
   channel: 'activity';
   subscription_id: string;
-  state: 'open' | 'snapshot' | 'reconnecting';
+  state: 'open' | 'changed' | 'reconnecting';
   revision?: string;
   data?: string;
 }
@@ -83,7 +83,7 @@ interface DesktopEventEnvelope {
 
 export interface DesktopActivityCallbacks {
   onOpen(): void;
-  onSnapshot(data: string, revision: string): void;
+  onChanged(data: string, revision: string): void;
   onReconnecting(): void;
   onError(error: Error): void;
 }
@@ -172,7 +172,7 @@ function isDesktopEvent(value: unknown): value is DesktopEventEnvelope {
   const event = candidate.event as Record<string, unknown>;
   const channel = event.channel;
   const states = channel === 'activity'
-    ? ['open', 'snapshot', 'reconnecting']
+    ? ['open', 'changed', 'reconnecting']
     : channel === 'owner'
       ? ['open', 'changed', 'reconnecting']
       : [];
@@ -195,7 +195,7 @@ function ensureListener(): void {
         if (streamEvent.state === 'open') callbacks.onOpen();
         else if (streamEvent.state === 'reconnecting') callbacks.onReconnecting();
         else if (typeof streamEvent.data === 'string' && typeof streamEvent.revision === 'string') {
-          callbacks.onSnapshot(streamEvent.data, streamEvent.revision);
+          callbacks.onChanged(streamEvent.data, streamEvent.revision);
         }
       } else {
         const callbacks = ownerSubscriptions.get(streamEvent.subscription_id);

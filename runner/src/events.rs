@@ -647,14 +647,7 @@ async fn subscribe(
     }
     let initial_cursor = if let Some(cursor) = params.cursor.as_deref() {
         if operation_event(&params.name)
-            && crate::activity::operation_events(
-                &runner.config_dir,
-                &repository,
-                Some(cursor),
-                &params.name,
-                arguments.operation_ref.as_deref(),
-            )
-            .is_err()
+            && crate::activity::validate_operation_event_cursor(cursor).is_err()
         {
             return rpc_error(id, -32602, "event cursor is invalid", None);
         }
@@ -1207,22 +1200,35 @@ async fn process_subscription(
         .map_err(|failure| anyhow::anyhow!("event project is unavailable: {failure:?}"))?;
     let arguments: EventArguments = serde_json::from_value(subscription.arguments.clone())?;
     let candidate = if operation_event(&subscription.name) {
-        match crate::activity::operation_events(
+        let scan = crate::activity::next_operation_event(
             &runner.config_dir,
             &resolved.canonical_repository,
             subscription.cursor.as_deref(),
             &subscription.name,
             arguments.operation_ref.as_deref(),
-        )?
-        .into_iter()
-        .next()
-        {
+        )?;
+        match scan.event {
             Some(event) => Some(DeliveryCandidate {
                 event_id: event.event_id.clone(),
                 cursor: event.cursor.clone(),
                 body: event_payload(runner, &subscription, &event)?,
             }),
-            None => None,
+            None => {
+                // The filter is immutable for this subscription. When all unseen indexed
+                // events were unrelated, advance the scan high-water so the next wakeup never
+                // rescans the same tail. A pending delivery keeps its original replay cursor.
+                if subscription.pending.is_none()
+                    && scan.high_water.is_some()
+                    && scan.high_water != subscription.cursor
+                {
+                    let high_water = scan.high_water.clone();
+                    update_subscription(runner, &subscription.id, |item| {
+                        item.cursor = high_water.clone();
+                    })
+                    .await?;
+                }
+                None
+            }
         }
     } else if managed_execution_event(&subscription.name) {
         managed_execution_candidate(
@@ -1324,11 +1330,12 @@ async fn process_subscription(
         }
     }
 }
-async fn process_once(runner: &Arc<Runner>) -> Result<Option<u64>> {
+async fn process_once(runner: &Arc<Runner>) -> Result<(Option<u64>, bool)> {
     let subscriptions = {
         let _guard = runner.event_state_lock.lock().await;
         load(&runner.config_dir)?.subscriptions
     };
+    let has_subscriptions = !subscriptions.is_empty();
     let mut next_delay: Option<u64> = None;
     for subscription in subscriptions {
         match process_subscription(runner, subscription).await {
@@ -1341,13 +1348,23 @@ async fn process_once(runner: &Arc<Runner>) -> Result<Option<u64>> {
             }
         }
     }
-    Ok(next_delay)
+    Ok((next_delay, has_subscriptions))
 }
 
 pub(crate) fn start(runner: Arc<Runner>, cancellation: CancellationToken) {
     tokio::spawn(async move {
         loop {
-            let delay = process_once(&runner).await.ok().flatten();
+            let (delay, has_subscriptions) =
+                process_once(&runner).await.unwrap_or((Some(60_000), true));
+            if !has_subscriptions {
+                // With no subscriptions there is nothing to retry or observe. Configuration
+                // changes notify event_changed, so idle Events has zero periodic wakeups.
+                tokio::select! {
+                    _ = cancellation.cancelled() => return,
+                    _ = runner.event_changed.notified() => {},
+                }
+                continue;
+            }
             let sleep = Duration::from_millis(delay.unwrap_or(60_000).max(1));
             let managed_change = wait_for_managed_job_change(Arc::clone(&runner));
             tokio::pin!(managed_change);

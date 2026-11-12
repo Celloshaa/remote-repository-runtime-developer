@@ -530,10 +530,7 @@ pub async fn snapshot(
         let requires_reopen = active.as_ref().is_some_and(|lease| {
             !configured_matches_active(&effective_target, lease.runtime.execution_target())
         });
-        let running_jobs = crate::host_job::statuses(config_dir, &repository)?
-            .iter()
-            .filter(|status| matches!(status, crate::host_job::Status::Running { .. }))
-            .count();
+        let running_jobs = crate::host_job::running_jobs(config_dir, &repository)?.len();
         let storage_warning =
             crate::execution_target::storage_warning_for(&effective_target, &repository);
 
