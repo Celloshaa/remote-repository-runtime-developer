@@ -50,6 +50,7 @@ pub(crate) struct Runner {
     pub(crate) project_transition: Arc<tokio::sync::RwLock<()>>,
     pub(crate) event_state_lock: tokio::sync::Mutex<()>,
     pub(crate) event_changed: tokio::sync::Notify,
+    owner_change_revision: tokio::sync::watch::Sender<u64>,
     activity_enabled: AtomicBool,
 }
 
@@ -104,6 +105,7 @@ impl Runner {
         }
         let origins = validate_public_origin(install.public_origin)?;
         let activity_enabled = crate::activity::load_settings(&config_dir)?.enabled;
+        let (owner_change_revision, _) = tokio::sync::watch::channel(0_u64);
         Ok(Self {
             origins: std::sync::RwLock::new(origins),
             slug: install.slug,
@@ -114,6 +116,7 @@ impl Runner {
             project_transition: Arc::new(tokio::sync::RwLock::new(())),
             event_state_lock: tokio::sync::Mutex::new(()),
             event_changed: tokio::sync::Notify::new(),
+            owner_change_revision,
             activity_enabled: AtomicBool::new(activity_enabled),
         })
     }
@@ -229,6 +232,7 @@ pub(crate) async fn serve_with_shutdown(
     let _ = service_mode;
 
     crate::events::start(Arc::clone(&runner), shutdown.clone());
+    start_owner_observer(Arc::clone(&runner), shutdown.clone());
     println!("Runner listening on http://{}", runner.listen);
     accept(listener, runner, shutdown).await
 }
@@ -2389,6 +2393,24 @@ async fn wait_for_owner_change(runner: &Runner, cancellation: &CancellationToken
     }
 }
 
+fn publish_owner_change(runner: &Runner) {
+    let current = *runner.owner_change_revision.borrow();
+    runner
+        .owner_change_revision
+        .send_replace(current.saturating_add(1));
+}
+
+fn start_owner_observer(runner: Arc<Runner>, cancellation: CancellationToken) {
+    tokio::spawn(async move {
+        loop {
+            if wait_for_owner_change(&runner, &cancellation).await.is_err() {
+                return;
+            }
+            publish_owner_change(&runner);
+        }
+    });
+}
+
 fn owner_change_sse() -> Bytes {
     let revision = uuid::Uuid::new_v4().to_string();
     let data = json!({
@@ -2412,15 +2434,22 @@ fn owner_change_sse() -> Bytes {
 }
 
 fn owner_stream_route(runner: Arc<Runner>, cancellation: CancellationToken) -> Response<HttpBody> {
+    let changes = runner.owner_change_revision.subscribe();
     let stream = stream::unfold(
-        (runner, true, cancellation),
-        |(runner, initial, cancellation)| async move {
-            if !initial && wait_for_owner_change(&runner, &cancellation).await.is_err() {
-                return None;
+        (changes, true, cancellation),
+        |(mut changes, initial, cancellation)| async move {
+            if !initial {
+                let changed = tokio::select! {
+                    result = changes.changed() => result.is_ok(),
+                    _ = cancellation.cancelled() => false,
+                };
+                if !changed {
+                    return None;
+                }
             }
             Some((
                 Ok::<Frame<Bytes>, Infallible>(Frame::data(owner_change_sse())),
-                (runner, false, cancellation),
+                (changes, false, cancellation),
             ))
         },
     );
@@ -2659,6 +2688,7 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     fn protocol_test_runner() -> Arc<Runner> {
+        let (owner_change_revision, _) = tokio::sync::watch::channel(0_u64);
         Arc::new(Runner {
             config_dir: std::env::temp_dir(),
             origins: std::sync::RwLock::new(vec!["https://example.test".into()]),
@@ -2669,8 +2699,29 @@ mod tests {
             project_transition: Arc::new(tokio::sync::RwLock::new(())),
             event_state_lock: tokio::sync::Mutex::new(()),
             event_changed: tokio::sync::Notify::new(),
+            owner_change_revision,
             activity_enabled: AtomicBool::new(true),
         })
+    }
+
+    #[tokio::test]
+    async fn owner_change_revision_wakes_all_subscribers_once() {
+        let runner = protocol_test_runner();
+        let mut first = runner.owner_change_revision.subscribe();
+        let mut second = runner.owner_change_revision.subscribe();
+
+        publish_owner_change(&runner);
+
+        tokio::time::timeout(std::time::Duration::from_secs(1), first.changed())
+            .await
+            .expect("first owner subscriber must wake")
+            .expect("owner publisher must remain live");
+        tokio::time::timeout(std::time::Duration::from_secs(1), second.changed())
+            .await
+            .expect("second owner subscriber must wake")
+            .expect("owner publisher must remain live");
+        assert_eq!(*first.borrow(), 1);
+        assert_eq!(*second.borrow(), 1);
     }
 
     fn protocol_request(body: Bytes) -> Request<Full<Bytes>> {
