@@ -18,7 +18,8 @@ use windows_sys::Win32::Foundation::{
     INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Networking::WinSock::{
-    POLLERR, POLLHUP, POLLNVAL, SOCKET_ERROR, WSAGetLastError, WSAPOLLFD, WSAPoll,
+    FD_CLOSE, SOCKET_ERROR, WSA_INVALID_EVENT, WSACloseEvent, WSACreateEvent, WSAEnumNetworkEvents,
+    WSAEventSelect, WSAGetLastError, WSANETWORKEVENTS,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -337,22 +338,44 @@ pub(crate) fn notify_ready(socket: Option<&OsStr>) -> io::Result<()> {
 pub(crate) async fn monitor_disconnect(stream: TcpStream) -> io::Result<()> {
     tokio::task::spawn_blocking(move || {
         let socket = stream.as_raw_socket();
-        let mut poll = WSAPOLLFD {
-            fd: socket as usize,
-            events: 0,
-            revents: 0,
-        };
-        loop {
-            poll.revents = 0;
-            let result = unsafe { WSAPoll(&mut poll, 1, -1) };
-            if result == SOCKET_ERROR {
-                let error = unsafe { WSAGetLastError() };
-                return Err(io::Error::from_raw_os_error(error));
-            }
-            if result > 0 && poll.revents & (POLLHUP | POLLERR | POLLNVAL) != 0 {
-                return Ok(());
-            }
+        let event = unsafe { WSACreateEvent() };
+        if event == WSA_INVALID_EVENT {
+            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
         }
+
+        if unsafe { WSAEventSelect(socket as _, event, FD_CLOSE as i32) } == SOCKET_ERROR {
+            let error = io::Error::from_raw_os_error(unsafe { WSAGetLastError() });
+            unsafe {
+                WSACloseEvent(event);
+            }
+            return Err(error);
+        }
+
+        let wait = unsafe { WaitForSingleObject(event as _, INFINITE) };
+        let result = if wait == WAIT_OBJECT_0 {
+            let mut events = WSANETWORKEVENTS::default();
+            if unsafe { WSAEnumNetworkEvents(socket as _, event, &mut events) } == SOCKET_ERROR {
+                Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }))
+            } else if events.lNetworkEvents & FD_CLOSE as i32 != 0 {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    "Windows socket disconnect event fired without FD_CLOSE",
+                ))
+            }
+        } else if wait == WAIT_FAILED {
+            Err(io::Error::last_os_error())
+        } else {
+            Err(io::Error::other(format!(
+                "unexpected Windows socket disconnect wait result {wait}"
+            )))
+        };
+
+        unsafe {
+            let _ = WSAEventSelect(socket as _, WSA_INVALID_EVENT, 0);
+            WSACloseEvent(event);
+        }
+        result
     })
     .await
     .map_err(io::Error::other)?

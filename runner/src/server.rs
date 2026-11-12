@@ -2655,7 +2655,7 @@ async fn activity_route(runner: &Runner, request: &Request<Incoming>) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     use tokio::io::AsyncWriteExt;
 
     fn protocol_test_runner() -> Arc<Runner> {
@@ -3154,7 +3154,7 @@ mod tests {
         assert!(crate::platform::notify_ready(Some(std::ffi::OsStr::new("relative"))).is_err());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[tokio::test]
     async fn disconnect_events_ignore_unread_request_bytes_and_observe_peer_close() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
