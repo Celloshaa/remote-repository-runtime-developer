@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
@@ -727,6 +728,7 @@ const BROWSER_STARTUP_LOCK: &str = "browser-startup.lock";
 const BROWSER_DEVTOOLS_ACTIVE_PORT: &str = "DevToolsActivePort";
 const BROWSER_DEVTOOLS_START_TIMEOUT: Duration = Duration::from_secs(10);
 const BROWSER_DEVTOOLS_PORT: u16 = 32_990;
+const BROWSER_DEVTOOLS_RESPONSE_LIMIT: usize = 64 * 1024;
 
 pub(crate) fn chrome_stable_path(config_dir: &Path) -> Result<PathBuf> {
     if let Ok(resource) =
@@ -759,8 +761,7 @@ fn browser_startup_lock(profile: &Path) -> Result<crate::platform::ExclusiveFile
     let root = profile
         .parent()
         .context("Developer Browser profile has no parent directory")?;
-    std::fs::create_dir_all(root)
-        .with_context(|| format!("cannot create Developer Browser state {}", root.display()))?;
+    std::fs::create_dir_all(root).context("cannot create Developer Browser state")?;
     let file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -785,20 +786,144 @@ fn browser_chrome_arguments(profile: &Path) -> Vec<String> {
     ]
 }
 
-fn browser_devtools_url(profile: &Path) -> Option<String> {
-    let port = fs::read_to_string(profile.join(BROWSER_DEVTOOLS_ACTIVE_PORT))
-        .ok()?
-        .lines()
-        .next()?
-        .trim()
-        .parse::<u16>()
-        .ok()?;
-    if port != BROWSER_DEVTOOLS_PORT {
-        return None;
+#[derive(Debug, PartialEq, Eq)]
+enum BrowserDevtoolsProbe {
+    Healthy(String),
+    Unavailable,
+    Invalid(String),
+}
+
+fn validate_browser_devtools_version(
+    body: &[u8],
+    address: SocketAddr,
+) -> std::result::Result<(), String> {
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| "json/version returned invalid JSON".to_owned())?;
+    let browser = value
+        .get("Browser")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "json/version is missing a Browser identity".to_owned())?;
+    if !browser.contains("Chrome") {
+        return Err("json/version does not identify Chrome".to_owned());
     }
-    let address = SocketAddr::from(([127, 0, 0, 1], BROWSER_DEVTOOLS_PORT));
-    TcpStream::connect_timeout(&address, Duration::from_millis(250)).ok()?;
-    Some(format!("http://127.0.0.1:{BROWSER_DEVTOOLS_PORT}"))
+
+    let websocket = value
+        .get("webSocketDebuggerUrl")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "json/version is missing webSocketDebuggerUrl".to_owned())?;
+    let websocket = reqwest::Url::parse(websocket)
+        .map_err(|_| "webSocketDebuggerUrl is not a valid URL".to_owned())?;
+    if websocket.scheme() != "ws"
+        || websocket.host_str() != Some("127.0.0.1")
+        || websocket.port() != Some(address.port())
+        || !websocket.username().is_empty()
+        || websocket.password().is_some()
+        || websocket.query().is_some()
+        || websocket.fragment().is_some()
+    {
+        return Err(
+            "webSocketDebuggerUrl does not match the fixed loopback Browser endpoint".to_owned(),
+        );
+    }
+    let Some(id) = websocket.path().strip_prefix("/devtools/browser/") else {
+        return Err("webSocketDebuggerUrl is not a browser-level DevTools endpoint".to_owned());
+    };
+    if id.is_empty() || id.contains('/') {
+        return Err("webSocketDebuggerUrl has an invalid browser target id".to_owned());
+    }
+    Ok(())
+}
+
+fn probe_browser_devtools(address: SocketAddr) -> BrowserDevtoolsProbe {
+    let mut stream = match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
+        Ok(stream) => stream,
+        Err(_) => return BrowserDevtoolsProbe::Unavailable,
+    };
+    if stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .is_err()
+        || stream
+            .set_write_timeout(Some(Duration::from_millis(500)))
+            .is_err()
+    {
+        return BrowserDevtoolsProbe::Invalid(
+            "the fixed Browser listener could not be configured for a bounded health probe"
+                .to_owned(),
+        );
+    }
+
+    let request =
+        format!("GET /json/version HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return BrowserDevtoolsProbe::Invalid(
+            "the fixed Browser listener rejected the CDP health probe".to_owned(),
+        );
+    }
+
+    let mut response = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                if response.len() + read > BROWSER_DEVTOOLS_RESPONSE_LIMIT {
+                    return BrowserDevtoolsProbe::Invalid(
+                        "the fixed Browser listener returned an oversized health response"
+                            .to_owned(),
+                    );
+                }
+                response.extend_from_slice(&buffer[..read]);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return BrowserDevtoolsProbe::Invalid(
+                    "the fixed Browser listener did not complete the CDP health response"
+                        .to_owned(),
+                );
+            }
+            Err(_) => {
+                return BrowserDevtoolsProbe::Invalid(
+                    "the fixed Browser listener failed the CDP health probe".to_owned(),
+                );
+            }
+        }
+    }
+
+    let Some(header_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return BrowserDevtoolsProbe::Invalid(
+            "the fixed Browser listener returned a malformed HTTP response".to_owned(),
+        );
+    };
+    let header = &response[..header_end];
+    let body = &response[header_end + 4..];
+    let Ok(header) = std::str::from_utf8(header) else {
+        return BrowserDevtoolsProbe::Invalid(
+            "the fixed Browser listener returned non-UTF-8 HTTP headers".to_owned(),
+        );
+    };
+    let status = header
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1));
+    if status != Some("200") {
+        return BrowserDevtoolsProbe::Invalid(
+            "the fixed Browser listener did not return HTTP 200 for json/version".to_owned(),
+        );
+    }
+
+    if let Err(reason) = validate_browser_devtools_version(body, address) {
+        return BrowserDevtoolsProbe::Invalid(reason);
+    }
+    BrowserDevtoolsProbe::Healthy(format!("http://{address}"))
+}
+
+fn browser_devtools_url() -> BrowserDevtoolsProbe {
+    probe_browser_devtools(SocketAddr::from(([127, 0, 0, 1], BROWSER_DEVTOOLS_PORT)))
 }
 
 fn browser_startup_timeout_message(
@@ -809,35 +934,33 @@ fn browser_startup_timeout_message(
         return None;
     }
     if launcher_exited {
-        return Some(format!(
-            "BROWSER_CDP_UNHEALTHY: Chrome launcher exited and the Developer profile did not expose fixed endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT} before the startup deadline"
-        ));
+        return Some(
+            "BROWSER_CDP_UNHEALTHY: Chrome launcher exited and the fixed loopback Browser CDP endpoint did not become healthy before the startup deadline".to_owned(),
+        );
     }
-    Some(format!(
-        "BROWSER_CDP_UNHEALTHY: Developer Browser did not expose fixed endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT}; check for an existing process occupying that port"
-    ))
+    Some(
+        "BROWSER_CDP_UNHEALTHY: the fixed loopback Browser CDP endpoint did not become healthy; another local process may own the Browser endpoint".to_owned(),
+    )
 }
 fn launch_browser(config_dir: &Path, profile: &Path) -> Result<String> {
-    fs::create_dir_all(profile).with_context(|| {
-        format!(
-            "cannot create Developer Browser profile {}",
-            profile.display()
-        )
-    })?;
+    fs::create_dir_all(profile).context("cannot create Developer Browser profile")?;
     let _lock = browser_startup_lock(profile)?;
 
-    if let Some(url) = browser_devtools_url(profile) {
-        return Ok(url);
+    match browser_devtools_url() {
+        BrowserDevtoolsProbe::Healthy(url) => return Ok(url),
+        BrowserDevtoolsProbe::Unavailable => {}
+        BrowserDevtoolsProbe::Invalid(reason) => {
+            anyhow::bail!(
+                "BROWSER_CDP_COLLISION: the fixed Developer Browser endpoint is occupied but failed CDP validation: {reason}"
+            );
+        }
     }
 
+    // Chrome may leave DevToolsActivePort behind from an older launch mode. It is only a
+    // stale-artifact hint for this fixed-port architecture and is never Browser health authority.
     let active_port = profile.join(BROWSER_DEVTOOLS_ACTIVE_PORT);
     if active_port.exists() {
-        fs::remove_file(&active_port).with_context(|| {
-            format!(
-                "cannot remove stale Developer Browser DevTools endpoint {}",
-                active_port.display()
-            )
-        })?;
+        let _ = fs::remove_file(&active_port);
     }
 
     let chrome = chrome_stable_path(config_dir)?;
@@ -847,22 +970,23 @@ fn launch_browser(config_dir: &Path, profile: &Path) -> Result<String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| {
-            format!(
-                "BROWSER_START_FAILED: cannot start canonical Google Chrome Stable {}",
-                chrome.display()
-            )
-        })?;
+        .context("BROWSER_START_FAILED: cannot start canonical Google Chrome Stable")?;
 
     let deadline = Instant::now() + BROWSER_DEVTOOLS_START_TIMEOUT;
     let mut launcher_exited = false;
     loop {
-        if let Some(url) = browser_devtools_url(profile) {
-            return Ok(url);
+        match browser_devtools_url() {
+            BrowserDevtoolsProbe::Healthy(url) => return Ok(url),
+            BrowserDevtoolsProbe::Unavailable => {}
+            BrowserDevtoolsProbe::Invalid(reason) => {
+                anyhow::bail!(
+                    "BROWSER_CDP_COLLISION: the fixed Developer Browser endpoint is occupied but failed CDP validation: {reason}"
+                );
+            }
         }
         if !launcher_exited && child.try_wait()?.is_some() {
             // Chrome may hand the launch to an already-running process for this exact
-            // persistent profile. Keep the startup lock and wait for DevToolsActivePort
+            // persistent profile. Keep the startup lock and wait for the fixed CDP endpoint
             // instead of treating the short-lived launcher as Browser failure.
             launcher_exited = true;
         }
@@ -1161,6 +1285,101 @@ mod tests {
         assert_eq!(chrome_stable_path(&root).unwrap(), chrome);
         std::fs::remove_dir_all(root).unwrap();
     }
+    fn serve_browser_probe_response(
+        body: impl FnOnce(SocketAddr) -> String,
+    ) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = body(address);
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = std::io::Read::read(&mut stream, &mut request).unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            std::io::Write::write_all(&mut stream, response.as_bytes()).unwrap();
+            std::io::Write::flush(&mut stream).unwrap();
+        });
+        (address, handle)
+    }
+
+    #[test]
+    fn browser_accepts_healthy_fixed_cdp_without_devtools_active_port() {
+        let (address, server) = serve_browser_probe_response(|address| {
+            serde_json::json!({
+                "Browser": "Chrome/157.0.0.0",
+                "Protocol-Version": "1.3",
+                "webSocketDebuggerUrl": format!(
+                    "ws://127.0.0.1:{}/devtools/browser/fixture",
+                    address.port()
+                )
+            })
+            .to_string()
+        });
+        let probe = probe_browser_devtools(address);
+        server.join().unwrap();
+        assert_eq!(
+            probe,
+            BrowserDevtoolsProbe::Healthy(format!("http://{address}"))
+        );
+    }
+
+    #[test]
+    fn browser_rejects_invalid_non_cdp_listener() {
+        let (address, server) = serve_browser_probe_response(|_| "this is not CDP JSON".to_owned());
+        let probe = probe_browser_devtools(address);
+        server.join().unwrap();
+        assert!(
+            matches!(probe, BrowserDevtoolsProbe::Invalid(reason) if reason.contains("invalid JSON"))
+        );
+    }
+
+    #[test]
+    fn browser_rejects_wrong_websocket_host_or_port() {
+        let (wrong_host_address, wrong_host_server) = serve_browser_probe_response(|address| {
+            serde_json::json!({
+                "Browser": "Chrome/157.0.0.0",
+                "webSocketDebuggerUrl": format!(
+                    "ws://localhost:{}/devtools/browser/fixture",
+                    address.port()
+                )
+            })
+            .to_string()
+        });
+        let wrong_host = probe_browser_devtools(wrong_host_address);
+        wrong_host_server.join().unwrap();
+        assert!(matches!(
+            wrong_host,
+            BrowserDevtoolsProbe::Invalid(reason)
+                if reason.contains("does not match the fixed loopback Browser endpoint")
+        ));
+
+        let (wrong_port_address, wrong_port_server) = serve_browser_probe_response(|address| {
+            serde_json::json!({
+                "Browser": "Chrome/157.0.0.0",
+                "webSocketDebuggerUrl": format!(
+                    "ws://127.0.0.1:{}/devtools/browser/fixture",
+                    if address.port() == u16::MAX {
+                        address.port() - 1
+                    } else {
+                        address.port() + 1
+                    }
+                )
+            })
+            .to_string()
+        });
+        let wrong_port = probe_browser_devtools(wrong_port_address);
+        wrong_port_server.join().unwrap();
+        assert!(matches!(
+            wrong_port,
+            BrowserDevtoolsProbe::Invalid(reason)
+                if reason.contains("does not match the fixed loopback Browser endpoint")
+        ));
+    }
+
     #[test]
     fn browser_launcher_exit_waits_for_fixed_endpoint_until_deadline() {
         assert!(
@@ -1170,7 +1389,9 @@ mod tests {
         let exited = browser_startup_timeout_message(true, true).unwrap();
         assert!(exited.contains("Chrome launcher exited"));
         let running = browser_startup_timeout_message(false, true).unwrap();
-        assert!(running.contains("check for an existing process occupying that port"));
+        assert!(running.contains("another local process may own the Browser endpoint"));
+        assert!(!exited.contains("32990"));
+        assert!(!running.contains("32990"));
     }
     #[test]
     fn browser_uses_persistent_profile_with_loopback_devtools_endpoint() {
