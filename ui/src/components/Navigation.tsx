@@ -5,7 +5,7 @@ import type { AppStore } from '../app/store';
 
 const NAVIGATION: Array<{ id: string; label: string; icon: IconName }> = [
   { id: 'capabilities', label: 'Tools', icon: 'capabilities' },
-  { id: 'learnings', label: 'Knowledge', icon: 'learnings' },
+  { id: 'memory', label: 'Runner Memory', icon: 'learnings' },
   { id: 'connection', label: 'Connection', icon: 'connection' },
   { id: 'environment', label: 'Environment', icon: 'settings' },
 ];

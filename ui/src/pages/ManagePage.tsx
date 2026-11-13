@@ -16,7 +16,7 @@ import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
 import { ActivityPanel } from '../features/activity/ActivityPanel';
 import { PlanPanel } from '../features/plan/PlanPanel';
-import { LearningsPanel } from '../features/learnings/LearningsPanel';
+import { RunnerMemoryPanel } from '../features/memory/RunnerMemoryPanel';
 import { CapabilitiesPanel } from '../features/capabilities/CapabilitiesPanel';
 import { ExecutionEnvironmentPanel, ExecutionEnvironmentSummary } from '../features/execution/ExecutionEnvironmentPanel';
 import { SetupWizard } from '../features/onboarding/SetupWizard';
@@ -539,10 +539,10 @@ export function ManagePage(props: { store: AppStore }): JSX.Element {
               <CapabilitiesPanel store={props.store} />
             </div>
           </Match>
-          <Match when={state.view === 'learnings'}>
+          <Match when={state.view === 'memory'}>
             <div class="rr-page">
-              <PageHeader title="Knowledge" description={<>Browse verified reusable Knowledge.</>} />
-              <LearningsPanel store={props.store} />
+              <PageHeader title="Runner Memory" description={<>Verified machine-specific procedures and facts for the selected Runner.</>} />
+              <RunnerMemoryPanel store={props.store} />
             </div>
           </Match>
           <Match when={state.view === 'connection'}><ConnectionView store={props.store} /></Match>

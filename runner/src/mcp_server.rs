@@ -5,10 +5,10 @@ use std::sync::Arc;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams,
-    ClientCapabilities, CreateTaskResult, DetailedTask, GetTaskParams, GetTaskResult,
-    Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion, ResultType,
-    ServerCapabilities, ServerConfig, SubscriptionFilter, Task, TaskPayload, TaskStatus, Tool,
-    UpdateTaskParams,
+    ClientCapabilities, ContentBlock, CreateTaskResult, DetailedTask, GetTaskParams, GetTaskResult,
+    Implementation, ListToolsResult, MetaObject, PaginatedRequestParams, ProtocolVersion,
+    ResultType, ServerCapabilities, ServerConfig, SubscriptionFilter, Task, TaskPayload,
+    TaskStatus, Tool, UpdateTaskParams,
 };
 use rmcp::service::{RequestContext, RoleServer, SubscriptionContext};
 
@@ -41,6 +41,84 @@ impl DeveloperServer {
             result.result_type = Some(ResultType::COMPLETE);
         }
         result
+    }
+
+    fn runner_memory_review_text(runner_slug: &str) -> String {
+        format!(
+            "Runner Memory review [{runner_slug}]: Did this call reveal or revise a verified stable machine-specific fact or procedure that would prevent future rediscovery or trial-and-error? If yes, search runner_memory on this Runner for an existing record, then record-or-update it. If no, do nothing."
+        )
+    }
+    fn runner_memory_review_value(runner_slug: &str) -> serde_json::Value {
+        serde_json::json!({
+            "runner": runner_slug,
+            "scope": "runner_only",
+            "text": Self::runner_memory_review_text(runner_slug),
+            "question": "Did this call reveal or revise a verified stable machine-specific fact or procedure that would prevent future rediscovery or trial-and-error?",
+            "action": "If yes, search runner_memory on this Runner for an existing record, then record-or-update it. If no, do nothing.",
+            "record_only": "verified stable machine-specific facts/procedures; never transient output, noise, credentials or secrets"
+        })
+    }
+
+    fn stamp_runner_memory_review(mut result: CallToolResult, runner_slug: &str) -> CallToolResult {
+        let review = Self::runner_memory_review_value(runner_slug);
+        let mut meta = result
+            .meta
+            .take()
+            .unwrap_or_else(|| MetaObject(Default::default()));
+        meta.0.insert("developer/runnerMemoryReview".into(), review);
+        result.meta = Some(meta);
+        result
+            .content
+            .push(ContentBlock::text(Self::runner_memory_review_text(
+                runner_slug,
+            )));
+        result
+    }
+    fn stamp_runner_memory_review_error(
+        mut error: rmcp::ErrorData,
+        runner_slug: &str,
+    ) -> rmcp::ErrorData {
+        let review = Self::runner_memory_review_value(runner_slug);
+        error.data = Some(match error.data.take() {
+            Some(serde_json::Value::Object(mut data)) => {
+                data.insert("developer/runnerMemoryReview".into(), review);
+                serde_json::Value::Object(data)
+            }
+            Some(details) => serde_json::json!({
+                "details": details,
+                "developer/runnerMemoryReview": review
+            }),
+            None => serde_json::json!({
+                "developer/runnerMemoryReview": review
+            }),
+        });
+        error
+    }
+
+    fn stamp_runner_memory_review_object(
+        result: crate::contract::JsonObject,
+        runner_slug: &str,
+    ) -> Result<crate::contract::JsonObject, rmcp::ErrorData> {
+        let result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(
+                    format!("Runner Memory review received invalid MCP tool result: {error}"),
+                    None,
+                )
+            })?;
+        let value = serde_json::to_value(Self::stamp_runner_memory_review(result, runner_slug))
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(
+                    format!("Runner Memory review encoding failed: {error}"),
+                    None,
+                )
+            })?;
+        value.as_object().cloned().ok_or_else(|| {
+            rmcp::ErrorData::internal_error(
+                "Runner Memory review encoding did not produce an object",
+                None,
+            )
+        })
     }
 
     fn public_tools() -> Result<Vec<Tool>, rmcp::ErrorData> {
@@ -153,6 +231,7 @@ impl DeveloperServer {
             )
             .with_poll_interval_ms(TASK_POLL_INTERVAL_MS)
         };
+        let task = task.with_status_message(Self::runner_memory_review_text(runner_slug));
         Ok(Some(CreateTaskResult::new(task)))
     }
 
@@ -170,7 +249,7 @@ impl DeveloperServer {
             }
             return Ok(CallToolResponse::Task(task));
         }
-        Ok(result.into())
+        Ok(Self::stamp_runner_memory_review(result, runner_slug).into())
     }
 
     fn managed_job(
@@ -566,6 +645,7 @@ impl DeveloperServer {
                         )
                     })?;
                 let (Outcome::Tool(result) | Outcome::Cancelled(result)) = outcome;
+                let result = Self::stamp_runner_memory_review_object(result, runner_slug)?;
                 Ok(DetailedTask::new(task, TaskPayload::Completed { result }))
             }
         }
@@ -838,66 +918,85 @@ impl ServerHandler for DeveloperServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
-        if self.get_tool(&request.name).is_none() {
-            return Err(rmcp::ErrorData::invalid_params(
-                format!("Unknown tool: {}", request.name),
-                None,
-            ));
-        }
-        let tasks_supported = context
-            .client_capabilities()
-            .is_some_and(|capabilities| capabilities.supports_tasks());
-        let requires_tasks = request.name == "invoke"
-            && request.arguments.as_ref().is_some_and(|arguments| {
-                arguments.get("tool").and_then(serde_json::Value::as_str)
-                    == Some("manage_execution")
-                    && arguments
-                        .get("arguments")
-                        .and_then(serde_json::Value::as_object)
-                        .and_then(|arguments| arguments.get("action"))
-                        .and_then(serde_json::Value::as_str)
-                        == Some("run")
-            });
-        if requires_tasks && !tasks_supported {
-            return Err(rmcp::ErrorData::missing_required_client_capability(
-                ClientCapabilities::builder().enable_tasks().build(),
-            ));
-        }
-        let cancellation = context.ct.clone();
-        let call = ToolCall {
-            name: request.name.into_owned(),
-            arguments: request.arguments.unwrap_or_default(),
-        };
-        let result = crate::activity::REQUEST_ID
-            .scope(context.id.clone(), async {
-                native::dispatch_native(
-                    self.runner.as_ref(),
-                    &call,
-                    Some(&self.runner.slug),
-                    self.colab_offload_enabled,
-                    &cancellation,
-                )
-                .await
-            })
-            .await
-            .map_err(|error| {
-                rmcp::ErrorData::internal_error(format!("Developer tool failed: {error:#}"), None)
-            })?;
-        let (Outcome::Tool(result) | Outcome::Cancelled(result)) = result;
-        let result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
-            .map_err(|error| {
-                rmcp::ErrorData::internal_error(
-                    format!("Developer tool result is invalid MCP: {error}"),
+        let result = async {
+            if self.get_tool(&request.name).is_none() {
+                return Err(rmcp::ErrorData::invalid_params(
+                    format!("Unknown tool: {}", request.name),
                     None,
-                )
-            })?;
-        Self::project_call_result(result, tasks_supported, &self.runner.slug)
+                ));
+            }
+            let tasks_supported = context
+                .client_capabilities()
+                .is_some_and(|capabilities| capabilities.supports_tasks());
+            let requires_tasks = request.name == "invoke"
+                && request.arguments.as_ref().is_some_and(|arguments| {
+                    arguments.get("tool").and_then(serde_json::Value::as_str)
+                        == Some("manage_execution")
+                        && arguments
+                            .get("arguments")
+                            .and_then(serde_json::Value::as_object)
+                            .and_then(|arguments| arguments.get("action"))
+                            .and_then(serde_json::Value::as_str)
+                            == Some("run")
+                });
+            if requires_tasks && !tasks_supported {
+                return Err(rmcp::ErrorData::missing_required_client_capability(
+                    ClientCapabilities::builder().enable_tasks().build(),
+                ));
+            }
+            let cancellation = context.ct.clone();
+            let call = ToolCall {
+                name: request.name.into_owned(),
+                arguments: request.arguments.unwrap_or_default(),
+            };
+            let result = crate::activity::REQUEST_ID
+                .scope(context.id.clone(), async {
+                    native::dispatch_native(
+                        self.runner.as_ref(),
+                        &call,
+                        Some(&self.runner.slug),
+                        self.colab_offload_enabled,
+                        &cancellation,
+                    )
+                    .await
+                })
+                .await
+                .map_err(|error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("Developer tool failed: {error:#}"),
+                        None,
+                    )
+                })?;
+            let (Outcome::Tool(result) | Outcome::Cancelled(result)) = result;
+            let result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
+                .map_err(|error| {
+                    rmcp::ErrorData::internal_error(
+                        format!("Developer tool result is invalid MCP: {error}"),
+                        None,
+                    )
+                })?;
+            Self::project_call_result(result, tasks_supported, &self.runner.slug)
+        }
+        .await;
+        result.map_err(|error| Self::stamp_runner_memory_review_error(error, &self.runner.slug))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runner_memory_review_is_stamped_on_error_data_without_losing_details() {
+        let error = rmcp::ErrorData::invalid_params(
+            "synthetic failure",
+            Some(serde_json::json!({"original":true})),
+        );
+        let stamped = DeveloperServer::stamp_runner_memory_review_error(error, "runner-a");
+        let data = stamped.data.expect("review data");
+        assert_eq!(data["original"], true);
+        assert_eq!(data["developer/runnerMemoryReview"]["runner"], "runner-a");
+        assert_eq!(data["developer/runnerMemoryReview"]["scope"], "runner_only");
+    }
 
     #[cfg(windows)]
     fn zero_poll_runner_fixture() -> (PathBuf, PathBuf, Arc<Runner>) {
@@ -1582,6 +1681,13 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 assert_eq!(task.task.task_id, "runner:runner:job:job-1");
                 assert_eq!(task.task.status, TaskStatus::Working);
                 assert_eq!(task.task.poll_interval_ms, Some(TASK_POLL_INTERVAL_MS));
+
+                assert!(
+                    task.task
+                        .status_message
+                        .as_deref()
+                        .is_some_and(|message| message.contains("Runner Memory review [runner]"))
+                );
             }
             other => panic!("expected task response, got {other:?}"),
         }
@@ -1831,6 +1937,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert_eq!(
             names,
             [
+                "capabilities",
+                "runner_memory",
                 "manage_projects",
                 "manage_artifacts",
                 "manage_mcp",

@@ -40,6 +40,7 @@ const ACTIVITY_CONTEXT_HEADER = 'x-developer-activity-context';
 const TOOLS_CALL_METHOD = 'tools/call';
 const TASK_METHODS = ['tasks/get', 'tasks/update', 'tasks/cancel'] as const;
 const PRE_LEASE_TOOLS: readonly PublicToolName[] = [
+  'runner_memory',
   'manage_projects',
   'manage_artifacts',
   'manage_mcp',
@@ -64,7 +65,7 @@ export const OWNER_ROUTE_MANIFEST = {
   '/execution': 'proxied',
   '/network': 'proxied',
   '/network/test': 'proxied',
-  '/learnings': 'proxied',
+  '/memory': 'proxied',
   '/components': 'proxied',
   '/artifacts': 'proxied',
   '/capabilities': 'proxied',
@@ -289,7 +290,7 @@ export async function routePublicMcp(
   const name = decodedHeader(request.headers.get(HEADER_MCP_NAME));
 
   if (method === TOOLS_CALL_METHOD && name !== null) {
-    if (name === 'manage_runners' || name === 'get_logs') {
+    if (name === 'capabilities' || name === 'manage_runners' || name === 'get_logs') {
       return routeControlMcp(request, env, auth);
     }
     if (isPublicTool(name) && LEASE_TOOLS.includes(name)) {
@@ -666,7 +667,7 @@ export async function routeOwnerExecution(request: Request, env: RoutingEnvironm
   }
 }
 
-export async function routeOwnerLearnings(request: Request, env: RoutingEnvironment, slug: string): Promise<Response> {
+export async function routeOwnerMemory(request: Request, env: RoutingEnvironment, slug: string): Promise<Response> {
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
@@ -678,14 +679,14 @@ export async function routeOwnerLearnings(request: Request, env: RoutingEnvironm
   if (request.method === 'PUT') headers.set('Content-Type', 'application/json');
   try {
     const suffix = request.method === 'DELETE' ? new URL(request.url).search : '';
-    const downstream = await fetch(`${origin}/r/${slug}/learnings${suffix}`, {
+    const downstream = await fetch(`${origin}/r/${slug}/memory${suffix}`, {
       method: request.method,
       headers,
       ...(request.method === 'PUT' ? { body: await request.text() } : {}),
       redirect: 'manual',
     });
     if (!downstream.headers.get('Content-Type')?.includes('application/json')) {
-      return Response.json({ error: 'LearningUnavailable' }, { status: 502 });
+      return Response.json({ error: 'RunnerMemoryUnavailable' }, { status: 502 });
     }
     return new Response(downstream.body, {
       status: downstream.status,
@@ -693,7 +694,7 @@ export async function routeOwnerLearnings(request: Request, env: RoutingEnvironm
     });
   } catch {
     return Response.json(
-      { error: 'Learning outcome unknown. Refresh before changing it again.' },
+      { error: 'Runner Memory outcome unknown. Refresh before changing it again.' },
       { status: 502, headers: { 'Cache-Control': 'no-store' } },
     );
   }

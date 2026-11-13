@@ -3,6 +3,7 @@ import { Server, createMcpHandler, type ListToolsResult } from '@modelcontextpro
 import { z } from 'zod';
 
 import {
+  DEVELOPER_CAPABILITY_TAXONOMY,
   EDGE_PUBLIC_TOOLS,
   MCP_EVENT_DEFINITIONS,
   MCP_REVISION,
@@ -49,19 +50,39 @@ function textContent(value: unknown): Array<{ type: 'text'; text: string }> {
   return [{ type: 'text', text: JSON.stringify(value) }];
 }
 
-function toolSuccess(value: Record<string, unknown>) {
+function runnerMemoryReview(runner: string) {
+  const text = `Runner Memory review [${runner}]: Did this call reveal or revise a verified stable machine-specific fact or procedure that would prevent future rediscovery or trial-and-error? If yes, search runner_memory on this Runner for an existing record, then record-or-update it. If no, do nothing.`;
   return {
-    content: [],
-    structuredContent: value,
+    text,
+    meta: {
+      runner,
+      scope: 'runner_only',
+      question: 'Did this call reveal or revise a verified stable machine-specific fact or procedure that would prevent future rediscovery or trial-and-error?',
+      action: 'If yes, search runner_memory on this Runner for an existing record, then record-or-update it. If no, do nothing.',
+      record_only: 'verified stable machine-specific facts/procedures; never transient output, noise, credentials or secrets',
+    },
   };
 }
 
-function toolFailure(code: string, message: string, details: Record<string, unknown> = {}) {
+function toolSuccess(value: Record<string, unknown>, runner?: string) {
+  const review = runner ? runnerMemoryReview(runner) : null;
+  return {
+    content: review ? [{ type: 'text' as const, text: review.text }] : [],
+    structuredContent: value,
+    ...(review ? { _meta: { 'developer/runnerMemoryReview': review.meta } } : {}),
+  };
+}
+
+function toolFailure(code: string, message: string, details: Record<string, unknown> = {}, runner?: string) {
   const structuredContent = { code, message, ...details };
+  const review = runner ? runnerMemoryReview(runner) : null;
   return {
     isError: true,
-    content: textContent(structuredContent),
+    content: review
+      ? [...textContent(structuredContent), { type: 'text' as const, text: review.text }]
+      : textContent(structuredContent),
     structuredContent,
+    ...(review ? { _meta: { 'developer/runnerMemoryReview': review.meta } } : {}),
   };
 }
 
@@ -203,7 +224,7 @@ async function manageRunners(env: ControlEnvironment, args: Record<string, unkno
         connections: state.connections,
         recovery_commands: recoveryCommands(runner.slug),
       };
-      return toolSuccess(output as unknown as Record<string, unknown>);
+      return toolSuccess(output as unknown as Record<string, unknown>, runner.slug);
     } catch (error) {
       return toolFailure(
         'ObservabilityUnavailable',
@@ -213,6 +234,7 @@ async function manageRunners(env: ControlEnvironment, args: Record<string, unkno
           cause: error instanceof Error ? error.message : String(error),
           runner: runner.slug,
         },
+        runner.slug,
       );
     }
   }
@@ -248,7 +270,7 @@ async function getLogs(env: ControlEnvironment, args: Record<string, unknown>) {
 
   try {
     const logs = await recentLogs(env, runner, { lookbackMs, limit });
-    return toolSuccess(logs as unknown as Record<string, unknown>);
+    return toolSuccess(logs as unknown as Record<string, unknown>, runner.slug);
   } catch (error) {
     return toolFailure(
       'ObservabilityUnavailable',
@@ -258,6 +280,7 @@ async function getLogs(env: ControlEnvironment, args: Record<string, unknown>) {
         cause: error instanceof Error ? error.message : String(error),
         runner: slug,
       },
+      runner.slug,
     );
   }
 }
@@ -341,6 +364,11 @@ function createControlServer(
       ? args as Record<string, unknown>
       : {};
     switch (request.params.name) {
+      case 'capabilities':
+        return toolSuccess({
+          kind: 'developer_capabilities',
+          capabilities: [...DEVELOPER_CAPABILITY_TAXONOMY],
+        });
       case 'manage_runners':
         return manageRunners(env, input);
       case 'get_logs':

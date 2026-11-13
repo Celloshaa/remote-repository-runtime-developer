@@ -26,7 +26,7 @@ import {
   type OnboardingState,
 } from '../api/onboarding';
 import { readOwnerProjects, writeProjectVisibility, type OwnerActiveSession } from '../api/projects';
-import { deleteOwnerLearning, readOwnerLearnings, writeOwnerLearning } from '../api/learnings';
+import { deleteRunnerMemory, readRunnerMemory, writeRunnerMemory } from '../api/memory';
 import {
   readExecutionEnvironment,
   readRunOutput,
@@ -52,22 +52,22 @@ import type {
   OwnerCapabilityMutationResponse,
 } from '../types/contract';
 
-export interface DeveloperLearning {
+export interface RunnerMemory {
   id: string;
-  scope: string;
+  runner: string;
   content: string;
   tags: string[];
   updated_at: number;
 }
 
-export interface LearningList {
-  kind: 'learning_list';
-  learnings: DeveloperLearning[];
+export interface RunnerMemoryList {
+  kind: 'runner_memory_list';
+  runner: string;
+  memories: RunnerMemory[];
 }
 
-export interface LearningWrite {
+export interface RunnerMemoryWrite {
   id?: string;
-  scope: string;
   content: string;
   tags: string[];
 }
@@ -117,7 +117,7 @@ export interface AppState {
   networkError: string | null;
   networkTest: NetworkTestResult | null;
   logs: GetLogsOutput | null;
-  learnings: LearningList | null;
+  runnerMemory: RunnerMemoryList | null;
   plan: PlanSnapshot | null;
   planProject: string | null;
   planDocument: string;
@@ -182,7 +182,7 @@ export function createAppStore() {
     networkError: null,
     networkTest: null,
     logs: null,
-    learnings: null,
+    runnerMemory: null,
     plan: null,
     planProject: null,
     planDocument: 'current',
@@ -252,7 +252,7 @@ export function createAppStore() {
       void loadPlan(workspaceProject()?.name, params.get('plan') ?? 'current', true, params.get('task') ?? undefined);
     }
     if (view === 'executions' && workspaceProject()) void loadExecutions();
-    if (view === 'learnings') void loadLearnings();
+    if (view === 'memory') void loadRunnerMemory();
     if (view === 'capabilities' || view === 'activity') void loadCapabilities();
     if (view === 'home') {
       void listProjects();
@@ -294,7 +294,7 @@ export function createAppStore() {
     const path = params.get('repository') ?? oldProject?.working_dirs[0] ?? null;
     const view = params.get('view') ?? (location.hash.startsWith('#plan') ? 'plan' : 'home');
     restoredUrl = location.href;
-    navigate(['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','activity','executions','repository-settings','learnings','capabilities'].includes(view) ? view : 'home', path, false);
+    navigate(['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','activity','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home', path, false);
   }
 
   function clearRunnerContext(): void {
@@ -313,7 +313,7 @@ export function createAppStore() {
       handoff: null,
       workspacePath: null,
       logs: null,
-      learnings: null,
+      runnerMemory: null,
       capabilities: null,
       capabilitiesConnection: 'idle',
       capabilitiesError: null,
@@ -449,7 +449,7 @@ export function createAppStore() {
     if (slug === state.selectedRunner) return true;
     clearRunnerContext();
     setState({ selectedRunner: slug, error: null, notice: `Selected ${slug} in this tab.` });
-    navigate(['home', 'environment', 'access', 'preferences', 'connection', 'help', 'deployment', 'usage', 'repositories', 'learnings', 'capabilities'].includes(state.view) ? state.view : 'home', null);
+    navigate(['home', 'environment', 'access', 'preferences', 'connection', 'help', 'deployment', 'usage', 'repositories', 'memory', 'capabilities'].includes(state.view) ? state.view : 'home', null);
     const [projectsLoaded, onboardingLoaded] = await Promise.all([
       listProjects(),
       loadOnboarding(),
@@ -602,8 +602,8 @@ export function createAppStore() {
       if (state.view === 'capabilities' && (all || requested.has('capabilities'))) {
         tasks.push(loadCapabilities(), loadComponents());
       }
-      if (state.view === 'learnings') {
-        tasks.push(loadLearnings());
+      if (state.view === 'memory') {
+        tasks.push(loadRunnerMemory());
       }
       void Promise.allSettled(tasks);
     });
@@ -732,7 +732,7 @@ export function createAppStore() {
       undefined,
       (structured) => {
         if (!structured) return;
-        if (state.workspacePath === structured.repository) setState({ learnings: null, executions: [], executionOutput: null });
+        if (state.workspacePath === structured.repository) setState({ runnerMemory: null, executions: [], executionOutput: null });
         setState({
           repository: structured,
           activeRepository: structured.repository,
@@ -760,7 +760,7 @@ export function createAppStore() {
       activeRepository: null,
       notice: 'Repository lease closed.',
     });
-    setState({ learnings: null, executions: [], executionOutput: null });
+    setState({ runnerMemory: null, executions: [], executionOutput: null });
     await listProjects();
     if (state.view === 'capabilities' || state.capabilities) await loadCapabilities();
   }
@@ -912,34 +912,34 @@ export function createAppStore() {
     return reopened;
   }
 
-  async function loadLearnings(): Promise<boolean> {
+  async function loadRunnerMemory(): Promise<boolean> {
     const runner = state.selectedRunner;
     if (!runner) return false;
     try {
-      const snapshot = await readOwnerLearnings(runner);
-      setState({ learnings: snapshot, error: null });
+      const snapshot = await readRunnerMemory(runner);
+      setState({ runnerMemory: snapshot, error: null });
       return true;
     } catch (cause) {
-      setState({ error: cause instanceof Error ? cause.message : 'Learning data unavailable.' });
+      setState({ error: cause instanceof Error ? cause.message : 'Runner Memory data unavailable.' });
       return false;
     }
   }
 
-  async function refreshLearningAfterMutation(successNotice: string): Promise<void> {
-    const refreshed = await loadLearnings();
+  async function refreshRunnerMemoryAfterMutation(successNotice: string): Promise<void> {
+    const refreshed = await loadRunnerMemory();
     if (refreshed) {
       setState({ notice: successNotice });
       return;
     }
     setState({
-      notice: `${successNotice} The authoritative Learning reload failed; Developer will retry automatically on the next live state update.`,
+      notice: `${successNotice} The authoritative Runner Memory reload failed; Developer will retry automatically on the next live state update.`,
     });
   }
 
-  async function recordOrUpdateLearning(write: LearningWrite): Promise<boolean> {
+  async function recordOrUpdateRunnerMemory(write: RunnerMemoryWrite): Promise<boolean> {
     const content = write.content.trim();
     if (!content) {
-      setState({ error: 'Learning content cannot be empty.' });
+      setState({ error: 'Runner Memory content cannot be empty.' });
       return false;
     }
     const tags = write.tags.map(tag => tag.trim()).filter((tag, index, values) =>
@@ -949,36 +949,34 @@ export function createAppStore() {
     if (!runner) return false;
     setState({ busy: true, error: null, notice: null });
     try {
-      const saved = await writeOwnerLearning(runner, {
+      await writeRunnerMemory(runner, {
         ...(write.id ? { id: write.id } : {}),
-        scope: write.scope,
         content,
         tags,
       });
       setState({ busy: false });
       const action = write.id ? 'updated' : 'created';
-      const scope = saved.scope === 'global' ? 'global' : saved.scope;
-      await refreshLearningAfterMutation(`Learning ${action} in ${scope} scope.`);
+      await refreshRunnerMemoryAfterMutation(`Runner Memory ${action} on ${runner}.`);
       return true;
     } catch (cause) {
-      setState({ busy: false, error: cause instanceof Error ? cause.message : 'Learning change failed.' });
+      setState({ busy: false, error: cause instanceof Error ? cause.message : 'Runner Memory change failed.' });
       return false;
     }
   }
 
-  async function forgetLearning(id: string): Promise<boolean> {
+  async function forgetRunnerMemory(id: string): Promise<boolean> {
     const runner = state.selectedRunner;
     if (!runner) return false;
     setState({ busy: true, error: null, notice: null });
     try {
-      await deleteOwnerLearning(runner, id);
+      await deleteRunnerMemory(runner, id);
       setState({ busy: false });
-      await refreshLearningAfterMutation(
-        `Learning ${id} was permanently deleted from the Runner Learning store.`,
+      await refreshRunnerMemoryAfterMutation(
+        `Runner Memory ${id} was permanently deleted from ${runner}.`,
       );
       return true;
     } catch (cause) {
-      setState({ busy: false, error: cause instanceof Error ? cause.message : 'Learning deletion failed.' });
+      setState({ busy: false, error: cause instanceof Error ? cause.message : 'Runner Memory deletion failed.' });
       return false;
     }
   }
@@ -1596,7 +1594,7 @@ export function createAppStore() {
     saveProjectExecutionTarget,
     runExecutionProviderAction,
     reopenWorkspaceRuntime,
-    loadLearnings, recordOrUpdateLearning, forgetLearning,
+    loadRunnerMemory, recordOrUpdateRunnerMemory, forgetRunnerMemory,
     loadOnboarding, updateOnboardingState,
     loadComponents, changeComponent,
     loadCapabilities, changeCapability,

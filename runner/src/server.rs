@@ -432,7 +432,7 @@ async fn route(
         return owner_network_test_route(&runner).await;
     }
 
-    if path == format!("{mcp_path}/learnings") {
+    if path == format!("{mcp_path}/memory") {
         if method != Method::GET && method != Method::PUT && method != Method::DELETE {
             return not_allowed("GET, PUT, DELETE");
         }
@@ -444,7 +444,7 @@ async fn route(
         ) {
             return forbidden();
         }
-        return owner_learnings_route(&runner, request).await;
+        return owner_memory_route(&runner, request).await;
     }
 
     if path == format!("{mcp_path}/components") {
@@ -1738,7 +1738,7 @@ async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Re
     }
 }
 
-async fn owner_learnings_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+async fn owner_memory_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
     let mut arguments = Map::new();
     match *request.method() {
         Method::GET => {
@@ -1753,7 +1753,7 @@ async fn owner_learnings_route(runner: &Runner, request: Request<Incoming>) -> R
                 Err(_) => {
                     return json_response(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        &json!({"error":"Learning operation exceeds the owner request limit"}),
+                        &json!({"error":"Runner Memory operation exceeds the owner request limit"}),
                     );
                 }
             };
@@ -1765,7 +1765,7 @@ async fn owner_learnings_route(runner: &Runner, request: Request<Incoming>) -> R
                 None => {
                     return json_response(
                         StatusCode::BAD_REQUEST,
-                        &json!({"error":"Invalid Learning operation"}),
+                        &json!({"error":"Invalid Runner Memory operation"}),
                     );
                 }
             };
@@ -1777,7 +1777,7 @@ async fn owner_learnings_route(runner: &Runner, request: Request<Incoming>) -> R
                 Err(_) => {
                     return json_response(
                         StatusCode::BAD_REQUEST,
-                        &json!({"error":"Invalid Learning request"}),
+                        &json!({"error":"Invalid Runner Memory request"}),
                     );
                 }
             };
@@ -1786,7 +1786,7 @@ async fn owner_learnings_route(runner: &Runner, request: Request<Incoming>) -> R
                 if key != "id" || id.is_some() {
                     return json_response(
                         StatusCode::BAD_REQUEST,
-                        &json!({"error":"Learning DELETE accepts exactly one id"}),
+                        &json!({"error":"Runner Memory DELETE accepts exactly one id"}),
                     );
                 }
                 id = Some(value.into_owned());
@@ -1800,14 +1800,14 @@ async fn owner_learnings_route(runner: &Runner, request: Request<Incoming>) -> R
         _ => return not_allowed("GET, PUT, DELETE"),
     }
     let _transition = runner.project_transition.write().await;
-    match crate::learning::owner_manage(&runner.config_dir, &arguments) {
+    match crate::runner_memory::owner_manage(&runner.config_dir, &runner.slug, &arguments) {
         Ok(value) => json_response(StatusCode::OK, &value),
-        Err(crate::learning::Failure::Invalid(message)) => {
+        Err(crate::runner_memory::Failure::Invalid(message)) => {
             json_response(StatusCode::BAD_REQUEST, &json!({"error":message}))
         }
-        Err(crate::learning::Failure::Internal(_)) => json_response(
+        Err(crate::runner_memory::Failure::Internal(_)) => json_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            &json!({"error":"Learning store unavailable"}),
+            &json!({"error":"Runner Memory store unavailable"}),
         ),
     }
 }

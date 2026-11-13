@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b0b8c2fb2ade6b953dce0f109883f6fe582feca83e8233d837497d57c4bf0b0c
+// sha256: 195525dc1ce221d786ad06f7f2ba8617f960eedecf02de1328976ecfd059fbbb
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "b0b8c2fb2ade6b953dce0f109883f6fe582feca83e8233d837497d57c4bf0b0c";
+    "195525dc1ce221d786ad06f7f2ba8617f960eedecf02de1328976ecfd059fbbb";
 pub const RELEASE_VERSION: &str = "8.0.13";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -70,7 +70,9 @@ pub const HEADER_MCP_NAME: &str = "Mcp-Name";
 pub const HEADER_MCP_PARAM_LEASE: &str = "Mcp-Param-Lease";
 pub const HEADER_MCP_PARAM_RUNNER: &str = "Mcp-Param-Runner";
 
-pub const PUBLIC_TOOL_ORDER: [&str; 8] = [
+pub const PUBLIC_TOOL_ORDER: [&str; 10] = [
+    "capabilities",
+    "runner_memory",
     "manage_projects",
     "manage_artifacts",
     "manage_mcp",
@@ -129,6 +131,74 @@ pub const TRANSPORT_ERRORS: [TransportError; 4] = [
     },
 ];
 
+pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
+  {
+    "access": "Use runner_memory directly before opening a repository when the request depends on this machine.",
+    "description": "Verified operational memory bound to one persistent Runner. Search it before machine-specific discovery or trial-and-error; record only stable facts and procedures that prevent future rediscovery.",
+    "id": "runner-memory",
+    "title": "Runner Memory"
+  },
+  {
+    "access": "Open a repository/workspace, then use discover_tools for chrome-devtools and invoke the selected browser tool.",
+    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection with the same profile and login state.",
+    "id": "browser",
+    "title": "Browser"
+  },
+  {
+    "access": "Open a repository/workspace, then invoke manage_execution.",
+    "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Long work uses MCP Tasks automatically and is not model-polled.",
+    "id": "execution-tasks",
+    "title": "Execution & MCP Tasks"
+  },
+  {
+    "access": "Use manage_terminal for existing Windows consoles; discover terminal tools for Developer PTYs.",
+    "description": "Interact with existing Windows Console/ConPTY sessions and Developer-created PTY/REPL sessions without SendKeys or focus injection.",
+    "id": "terminals",
+    "title": "Terminals"
+  },
+  {
+    "access": "Open a repository/workspace, discover Octofs when needed, then invoke the exact file tool.",
+    "description": "Repository/workspace file reading, search and exact edits through the host-native Octofs provider.",
+    "id": "files",
+    "title": "Files"
+  },
+  {
+    "access": "Open a repository, then discover the specific GitNexus/LSP capability by intent.",
+    "description": "Code graph, impact analysis, API shape analysis and language intelligence through GitNexus/LSP capabilities.",
+    "id": "code-intelligence",
+    "title": "Code Intelligence"
+  },
+  {
+    "access": "Open a repository, then discover Shrimp tools; do not create a parallel task store.",
+    "description": "Shrimp is the sole persistent task-state authority for plans, task execution guidance and acceptance verification.",
+    "id": "task-authority",
+    "title": "Shrimp Task Planning & Authority"
+  },
+  {
+    "access": "Use discover_tools/load_skill inside a lease; manage_skills owns installation and enablement.",
+    "description": "Reusable engineering workflows and project-enabled skills with explicit loading and Runner-global lifecycle management.",
+    "id": "skills",
+    "title": "Skills"
+  },
+  {
+    "access": "Use manage_projects/manage_workspaces before a lease, then open the selected repository or workspace explicitly.",
+    "description": "Create, open and inspect registered repositories and durable workspaces while keeping repository lifecycle separate from execution state.",
+    "id": "projects-workspaces",
+    "title": "Projects & Workspaces"
+  },
+  {
+    "access": "Use manage_mcp for Runner-global provider lifecycle; inside a lease use discover_tools/invoke for exact provider capabilities.",
+    "description": "Manage configured MCP providers and external integration capabilities without exposing every child tool eagerly.",
+    "id": "integrations-mcp",
+    "title": "Integrations & MCP"
+  },
+  {
+    "access": "Use manage_artifacts/manage_credentials/manage_components/onboarding/get_logs as dedicated owner controls.",
+    "description": "Owner-scoped portable artifacts, credentials, components, onboarding and Runner observability remain dedicated top-level controls rather than project or task state.",
+    "id": "owner-operations",
+    "title": "Owner Operations"
+  }
+]"#;
 pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
@@ -144,7 +214,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     },
     "tools": {}
   },
-  "instructions": "Developer is a local-first engineering MCP for repos/workspaces: execution, Browser, terminals, files, code graph/LSP, Shrimp, artifacts/MCPs. Start tools/list; pre-lease name Runner. create registers/creates; open_repository opens registered repos; retry ExecutionInProgress. After open use discover_tools. Long work MUST use manage_execution and MCP Tasks. The host follows each Task pollIntervalMs until terminal; subscriptions/listen may additionally deliver real state/input/terminal changes. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned; use chrome-devtools only. Existing Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp is task authority; files use Octofs.",
+  "instructions": "Developer is a local-first engineering MCP. Start with capabilities for the high-level map. Before machine-specific discovery or trial-and-error, search runner_memory on that Runner. create/open_repository own Project lifecycle; after open use discover_tools for detailed tools. Long work MUST use manage_execution and MCP Tasks; the host follows Task pollIntervalMs until terminal and subscriptions/listen may deliver state changes. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned; use chrome-devtools only. Existing Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp is task authority; files use Octofs.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -485,6 +555,483 @@ pub const MCP_EVENT_DEFINITIONS_JSON: &str = r#"[
 ]"#;
 
 pub const PUBLIC_TOOLS_JSON: &str = r#"[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution & MCP Tasks, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "capabilities",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "capabilities": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "access": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "title",
+                  "description",
+                  "access"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "developer_capabilities"
+            }
+          },
+          "required": [
+            "kind",
+            "capabilities"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Runner Memory is verified operational memory owned by one persistent Runner/machine. Before machine-specific discovery or trial-and-error, search this Runner first. search returns only bounded snippets and metadata; get returns one full record by id. Before recording, search for an existing record and update it when applicable. Record only verified stable machine-specific facts/procedures that prevent future rediscovery; never store transient output, noisy observations, credentials or secrets. Automatic/global memory does not exist: model writes are locked to the selected Runner.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "search"
+            },
+            "limit": {
+              "default": 5,
+              "maximum": 10,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "query": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            "snippet_chars": {
+              "default": 320,
+              "maximum": 800,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "runner",
+            "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "get"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "record-or-update"
+            },
+            "content": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            "tags": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "action",
+            "runner",
+            "content",
+            "tags"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "forget"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner",
+            "id"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "runner_memory",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "runner_memory_list"
+                },
+                "memories": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "runner": {
+                        "type": "string"
+                      },
+                      "tags": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "updated_at": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "runner",
+                      "tags",
+                      "updated_at"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "runner": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "runner",
+                "memories"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "runner_memory_search"
+                },
+                "limit": {
+                  "type": "integer"
+                },
+                "memories": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "exact_phrase": {
+                        "type": "boolean"
+                      },
+                      "exact_tags": {
+                        "type": "integer"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "matched_terms": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "runner": {
+                        "type": "string"
+                      },
+                      "score": {
+                        "type": "integer"
+                      },
+                      "snippet": {
+                        "type": "string"
+                      },
+                      "tags": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "updated_at": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "runner",
+                      "tags",
+                      "updated_at",
+                      "score",
+                      "matched_terms",
+                      "exact_phrase",
+                      "exact_tags",
+                      "snippet"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "ranking": {
+                  "type": "object"
+                },
+                "runner": {
+                  "type": "string"
+                },
+                "snippet_chars": {
+                  "type": "integer"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "runner",
+                "memories",
+                "total"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "memory": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "runner": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "updated_at": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "runner",
+                    "content",
+                    "tags",
+                    "updated_at"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "memory"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "forgotten": {
+                  "type": "string"
+                },
+                "runner": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "forgotten",
+                "runner"
+              ],
+              "type": "object"
+            }
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
   {
     "annotations": {
       "destructiveHint": false,
@@ -3211,7 +3758,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one tool from the immutable catalog of an open lease. Every call carries a required Task-level work_state decision. Use continue_current when the latest recorded semantic state remains accurate; it writes no Journal entry. Use record_update only when a meaningful finding, decision, milestone, verification, blocker, or handoff changed, and supply owner-safe text. Optional work_session selects the Work Session returned by open_repository; omission uses the lease default session. Mechanical invocation telemetry remains separate.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries a required Task-level work_state decision: continue_current writes no Journal entry; record_update is only for a meaningful finding, decision, milestone, verification, blocker, or handoff. Optional work_session selects the Work Session returned by open_repository. Tool results receive one centralized Runner Memory review asking whether a stable machine-specific fact/procedure should be searched and recorded/updated.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3425,6 +3972,33 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
     }
   }
 ]"#;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilitiesInput {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilitiesOutputCapabilitiesItem {
+    pub access: String,
+    pub description: String,
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CapabilitiesOutputKind {
+    #[default]
+    #[serde(rename = "developer_capabilities")]
+    DeveloperCapabilities,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilitiesOutput {
+    pub capabilities: Vec<CapabilitiesOutputCapabilitiesItem>,
+    pub kind: CapabilitiesOutputKind,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CloseRepositoryInputOutcome {
@@ -6372,6 +6946,268 @@ pub struct OpenRepositoryOutput {
     pub work_title: Option<String>,
     pub workspace: String,
     pub workspace_kind: OpenRepositoryOutputWorkspaceKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RunnerMemoryInputListAction {
+    #[default]
+    #[serde(rename = "list")]
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryInputList {
+    pub action: RunnerMemoryInputListAction,
+    pub runner: String,
+}
+
+impl RunnerMemoryInputList {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.runner.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RunnerMemoryInputSearchAction {
+    #[default]
+    #[serde(rename = "search")]
+    Search,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryInputSearch {
+    pub action: RunnerMemoryInputSearchAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    pub query: String,
+    pub runner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet_chars: Option<i64>,
+}
+
+impl RunnerMemoryInputSearch {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.query.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "query"));
+        }
+        if self.runner.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RunnerMemoryInputGetAction {
+    #[default]
+    #[serde(rename = "get")]
+    Get,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryInputGet {
+    pub action: RunnerMemoryInputGetAction,
+    pub id: String,
+    pub runner: String,
+}
+
+impl RunnerMemoryInputGet {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if self.runner.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RunnerMemoryInputRecordOrUpdateAction {
+    #[default]
+    #[serde(rename = "record-or-update")]
+    RecordOrUpdate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryInputRecordOrUpdate {
+    pub action: RunnerMemoryInputRecordOrUpdateAction,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub runner: String,
+    pub tags: Vec<String>,
+}
+
+impl RunnerMemoryInputRecordOrUpdate {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.content.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "content"));
+        }
+        if let Some(value0) = self.id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if self.runner.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        for item0 in self.tags.iter() {
+            if item0.chars().count() < 1 {
+                return Err(format!("{} must have at least 1 character(s)", "tags"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RunnerMemoryInputForgetAction {
+    #[default]
+    #[serde(rename = "forget")]
+    Forget,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryInputForget {
+    pub action: RunnerMemoryInputForgetAction,
+    pub id: String,
+    pub runner: String,
+}
+
+impl RunnerMemoryInputForget {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if self.runner.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RunnerMemoryInput {
+    List(RunnerMemoryInputList),
+    Search(RunnerMemoryInputSearch),
+    Get(RunnerMemoryInputGet),
+    RecordOrUpdate(RunnerMemoryInputRecordOrUpdate),
+    Forget(RunnerMemoryInputForget),
+}
+
+impl RunnerMemoryInput {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            RunnerMemoryInput::List(inner) => inner.validate(),
+            RunnerMemoryInput::Search(inner) => inner.validate(),
+            RunnerMemoryInput::Get(inner) => inner.validate(),
+            RunnerMemoryInput::RecordOrUpdate(inner) => inner.validate(),
+            RunnerMemoryInput::Forget(inner) => inner.validate(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RunnerMemoryOutputRunnerMemoryListKind {
+    #[default]
+    #[serde(rename = "runner_memory_list")]
+    RunnerMemoryList,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryOutputRunnerMemoryListMemoriesItem {
+    pub id: String,
+    pub runner: String,
+    pub tags: Vec<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryOutputRunnerMemoryList {
+    pub kind: RunnerMemoryOutputRunnerMemoryListKind,
+    pub memories: Vec<RunnerMemoryOutputRunnerMemoryListMemoriesItem>,
+    pub runner: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RunnerMemoryOutputRunnerMemorySearchKind {
+    #[default]
+    #[serde(rename = "runner_memory_search")]
+    RunnerMemorySearch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryOutputRunnerMemorySearchMemoriesItem {
+    pub exact_phrase: bool,
+    pub exact_tags: i64,
+    pub id: String,
+    pub matched_terms: Vec<String>,
+    pub runner: String,
+    pub score: i64,
+    pub snippet: String,
+    pub tags: Vec<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryOutputRunnerMemorySearch {
+    pub kind: RunnerMemoryOutputRunnerMemorySearchKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    pub memories: Vec<RunnerMemoryOutputRunnerMemorySearchMemoriesItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranking: Option<JsonObject>,
+    pub runner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet_chars: Option<i64>,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryOutputVariant3Memory {
+    pub content: String,
+    pub id: String,
+    pub runner: String,
+    pub tags: Vec<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryOutputVariant3 {
+    pub memory: RunnerMemoryOutputVariant3Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerMemoryOutputVariant4 {
+    pub forgotten: String,
+    pub runner: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RunnerMemoryOutput {
+    RunnerMemoryList(RunnerMemoryOutputRunnerMemoryList),
+    RunnerMemorySearch(RunnerMemoryOutputRunnerMemorySearch),
+    Variant3(RunnerMemoryOutputVariant3),
+    Variant4(RunnerMemoryOutputVariant4),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

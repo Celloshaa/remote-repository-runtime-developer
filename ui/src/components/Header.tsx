@@ -8,7 +8,7 @@ const LABELS: Record<string, string> = {
   home: 'Repositories',
   repositories: 'Repositories',
   capabilities: 'Tools',
-  learnings: 'Knowledge',
+  memory: 'Runner Memory',
   connection: 'Connection',
   environment: 'Environment',
   access: 'Tokens & proxy',

@@ -2,7 +2,7 @@
 // owner/Runner API namespace and is never the URL an owner or MCP client enters.
 
 import { isSlug, registeredRunners, runnerMappings } from './runners';
-import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerCapabilities, routeOwnerComponents, routeOwnerConnection, routeOwnerExecution, routeOwnerLearnings, routeOwnerNetwork, routeOwnerOnboarding, routeOwnerProjects, routeOwnerRuns, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials, routePublicMcp, type RoutingEnvironment } from './routing';
+import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerCapabilities, routeOwnerComponents, routeOwnerConnection, routeOwnerExecution, routeOwnerMemory, routeOwnerNetwork, routeOwnerOnboarding, routeOwnerProjects, routeOwnerRuns, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials, routePublicMcp, type RoutingEnvironment } from './routing';
 import { verifyAccess, type AccessEnvironment } from './auth';
 
 export interface Environment extends AccessEnvironment, RoutingEnvironment {
@@ -204,18 +204,18 @@ export default {
       return routeOwnerExecution(request, env, slug);
     }
 
-    const learnings = /^\/r\/([^/]+)\/learnings$/.exec(url.pathname);
-    if (learnings) {
+    const memory = /^\/r\/([^/]+)\/memory$/.exec(url.pathname);
+    if (memory) {
       if (!['GET', 'PUT', 'DELETE'].includes(request.method)) {
         return new Response(null, { status: 405, headers: { Allow: 'GET, PUT, DELETE' } });
       }
       if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');
       if ((request.method !== 'GET' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
-      const slug = learnings[1];
+      const slug = memory[1];
       if (!isSlug(slug)) return invalidSlug();
       if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();
-      return routeOwnerLearnings(request, env, slug);
+      return routeOwnerMemory(request, env, slug);
     }
 
     const activity = /^\/r\/([^/]+)\/activity$/.exec(url.pathname);

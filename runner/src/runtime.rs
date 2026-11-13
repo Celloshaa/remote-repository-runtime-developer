@@ -364,10 +364,7 @@ impl Runtime {
         let mut catalog = runner_owned_catalog()?;
         if workspace.kind == crate::workspace::WorkspaceKind::Ephemeral {
             catalog.retain(|tool| {
-                !matches!(
-                    tool.name.as_ref(),
-                    "gitnexus_readiness" | "manage_skills" | "manage_learning"
-                )
+                !matches!(tool.name.as_ref(), "gitnexus_readiness" | "manage_skills")
             });
         }
         let routes = BTreeMap::new();
@@ -2368,7 +2365,6 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
     tools.push(contract_tool("manage_operation")?);
     tools.push(contract_tool("manage_terminal")?);
     tools.push(contract_tool("read_continuity")?);
-    tools.push(contract_tool("manage_learning")?);
     tools.push(contract_tool("report_progress")?);
     tools.push(contract_tool("verify_engineering")?);
     tools.push(contract_tool("manage_credentials")?);
@@ -3507,7 +3503,7 @@ Start-Sleep -Seconds 600
         let instructions = crate::core::server_instructions();
         assert!(instructions.starts_with("Developer is "));
         assert!(instructions.contains("Long work MUST use manage_execution"));
-        assert!(instructions.contains("After open use discover_tools"));
+        assert!(instructions.contains("after open use discover_tools"));
         assert!(instructions.contains("Browser is Developer-owned"));
     }
 
@@ -3528,7 +3524,6 @@ Start-Sleep -Seconds 600
                 "manage_operation",
                 "manage_terminal",
                 "read_continuity",
-                "manage_learning",
                 "report_progress",
                 "verify_engineering",
                 "manage_credentials",

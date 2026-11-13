@@ -970,6 +970,10 @@ fn render_ts(
     lines.push("export type ToolErrorCode = (typeof TOOL_ERROR_CODES)[number];".into());
     lines.push(String::new());
     lines.push(format!(
+        "export const DEVELOPER_CAPABILITY_TAXONOMY = {} as const;",
+        serde_json::to_string_pretty(path(contract, "/capabilityTaxonomy")?)?
+    ));
+    lines.push(format!(
         "export const SERVER_DISCOVER_RESULT = {} as const;",
         serde_json::to_string_pretty(path(contract, "/serverDiscover/result")?)?
     ));
@@ -1198,6 +1202,10 @@ fn render_rust(
         entries.join(", ")
     ));
     lines.push(String::new());
+    lines.push(format!(
+        "pub const CAPABILITY_TAXONOMY_JSON: &str = {};",
+        rust_raw(path(contract, "/capabilityTaxonomy")?)?
+    ));
     lines.push(format!(
         "pub const SERVER_DISCOVER_RESULT_JSON: &str = {};",
         rust_raw(path(contract, "/serverDiscover/result")?)?

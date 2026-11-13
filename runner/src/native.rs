@@ -20,12 +20,14 @@ use crate::mcp::{self, ToolCall};
 use crate::server::Runner;
 use crate::{core, core::CoreFailure};
 
+const CAPABILITIES: &str = "capabilities";
 const MANAGE_PROJECTS: &str = "manage_projects";
 const MANAGE_ARTIFACTS: &str = "manage_artifacts";
 const MANAGE_MCP: &str = "manage_mcp";
 const MANAGE_WORKSPACES: &str = "manage_workspaces";
 const OPEN_REPOSITORY: &str = "open_repository";
 const OPEN_EPHEMERAL_WORKSPACE: &str = "open_ephemeral_workspace";
+const RUNNER_MEMORY: &str = "runner_memory";
 
 pub enum Outcome {
     Tool(JsonObject),
@@ -88,6 +90,7 @@ pub async fn dispatch_native(
         return Ok(mismatch);
     }
     match call.name.as_str() {
+        CAPABILITIES => capabilities(),
         MANAGE_PROJECTS => manage_projects(runner, call, cancellation).await,
         MANAGE_ARTIFACTS => manage_artifacts(runner, call).await,
         MANAGE_MCP => manage_mcp(runner, call, cancellation).await,
@@ -96,6 +99,7 @@ pub async fn dispatch_native(
         OPEN_EPHEMERAL_WORKSPACE => {
             open_ephemeral_workspace(runner, call, runner_slug, cancellation).await
         }
+        RUNNER_MEMORY => runner_memory(runner, call).await,
         INVOKE => invoke(runner, call, colab_offload_enabled, cancellation).await,
         CLOSE_REPOSITORY => close_repository(runner, call).await,
         _ => Ok(tool_error(
@@ -103,6 +107,15 @@ pub async fn dispatch_native(
             "public tool is not implemented by the native Runner",
         )),
     }
+}
+
+fn capabilities() -> Result<Outcome> {
+    let capabilities: Value = serde_json::from_str(crate::contract::CAPABILITY_TAXONOMY_JSON)
+        .context("generated Developer capability taxonomy is invalid")?;
+    structured(json!({
+        "kind":"developer_capabilities",
+        "capabilities":capabilities
+    }))
 }
 
 async fn manage_projects(
@@ -158,6 +171,23 @@ async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             ToolErrorContentCode::InvalidConfig,
             &error.to_string(),
         )),
+    }
+}
+
+async fn runner_memory(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let mut arguments = call.arguments.clone();
+    arguments.remove("runner");
+    let outcome = if arguments.get("action").and_then(Value::as_str) == Some("search") {
+        crate::runner_memory::search(&runner.config_dir, &runner.slug, &arguments).await
+    } else {
+        crate::runner_memory::manage(&runner.config_dir, &runner.slug, &arguments)
+    };
+    match outcome {
+        Ok(value) => structured(value),
+        Err(crate::runner_memory::Failure::Invalid(message)) => {
+            Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
+        }
+        Err(crate::runner_memory::Failure::Internal(error)) => Err(error),
     }
 }
 
@@ -1228,7 +1258,7 @@ async fn invoke_leased(
         .await;
     }
 
-    let execution = if input.tool == crate::learning::TOOL_NAME || input.tool == "manage_skills" {
+    let execution = if input.tool == "manage_skills" {
         InvocationPermit::None
     } else {
         match lease.execution.enter_foreground() {
@@ -1248,7 +1278,7 @@ async fn invoke_leased(
     } else {
         None
     };
-    execute(&runner.config_dir, lease.as_ref(), input, cancellation).await
+    execute(lease.as_ref(), input, cancellation).await
 }
 
 fn report_progress(runner: &Runner, lease: &Lease, input: &InvokeInput) -> Result<Outcome> {
@@ -1680,47 +1710,10 @@ pub(crate) async fn managed_execution_wait_terminal(
 }
 
 async fn execute(
-    config_dir: &std::path::Path,
     lease: &Lease,
     input: &InvokeInput,
     cancellation: &CancellationToken,
 ) -> Result<Outcome> {
-    if input.tool == crate::learning::TOOL_NAME {
-        if !lease.workspace.is_repository() {
-            return Ok(tool_error(
-                ToolErrorContentCode::InvalidConfig,
-                "manage_learning is repository-Project-only; promote the Workspace explicitly before using Project learning",
-            ));
-        }
-        if input.arguments.get("action").and_then(Value::as_str) == Some("search") {
-            return match crate::learning::hybrid_search(
-                config_dir,
-                &lease.project_name,
-                &input.arguments,
-            )
-            .await
-            {
-                Ok(output) => Ok(Outcome::Tool(mcp::structured_result(output))),
-                Err(crate::learning::Failure::Invalid(message)) => {
-                    Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
-                }
-                Err(crate::learning::Failure::Internal(error)) => Err(error),
-            };
-        }
-        return match crate::learning::manage(
-            config_dir,
-            &lease.project_name,
-            &lease.project_source_identity,
-            &input.arguments,
-        ) {
-            Ok(output) => Ok(Outcome::Tool(mcp::structured_result(output))),
-            Err(crate::learning::Failure::Invalid(message)) => {
-                Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
-            }
-            Err(crate::learning::Failure::Internal(error)) => Err(error),
-        };
-    }
-
     match core::execute(&lease.runtime, &input.tool, &input.arguments, cancellation).await {
         Ok(native) => Ok(Outcome::Tool(native)),
         Err(failure) => core_failure(failure),

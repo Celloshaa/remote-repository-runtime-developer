@@ -63,6 +63,75 @@
     "serverVersion": "8.0.13",
     "skillsCliVersion": "1.5.22"
   },
+
+  "capabilityTaxonomy": [
+    {
+      "id": "runner-memory",
+      "title": "Runner Memory",
+      "description": "Verified operational memory bound to one persistent Runner. Search it before machine-specific discovery or trial-and-error; record only stable facts and procedures that prevent future rediscovery.",
+      "access": "Use runner_memory directly before opening a repository when the request depends on this machine."
+    },
+    {
+      "id": "browser",
+      "title": "Browser",
+      "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection with the same profile and login state.",
+      "access": "Open a repository/workspace, then use discover_tools for chrome-devtools and invoke the selected browser tool."
+    },
+    {
+      "id": "execution-tasks",
+      "title": "Execution & MCP Tasks",
+      "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Long work uses MCP Tasks automatically and is not model-polled.",
+      "access": "Open a repository/workspace, then invoke manage_execution."
+    },
+    {
+      "id": "terminals",
+      "title": "Terminals",
+      "description": "Interact with existing Windows Console/ConPTY sessions and Developer-created PTY/REPL sessions without SendKeys or focus injection.",
+      "access": "Use manage_terminal for existing Windows consoles; discover terminal tools for Developer PTYs."
+    },
+    {
+      "id": "files",
+      "title": "Files",
+      "description": "Repository/workspace file reading, search and exact edits through the host-native Octofs provider.",
+      "access": "Open a repository/workspace, discover Octofs when needed, then invoke the exact file tool."
+    },
+    {
+      "id": "code-intelligence",
+      "title": "Code Intelligence",
+      "description": "Code graph, impact analysis, API shape analysis and language intelligence through GitNexus/LSP capabilities.",
+      "access": "Open a repository, then discover the specific GitNexus/LSP capability by intent."
+    },
+    {
+      "id": "task-authority",
+      "title": "Shrimp Task Planning & Authority",
+      "description": "Shrimp is the sole persistent task-state authority for plans, task execution guidance and acceptance verification.",
+      "access": "Open a repository, then discover Shrimp tools; do not create a parallel task store."
+    },
+    {
+      "id": "skills",
+      "title": "Skills",
+      "description": "Reusable engineering workflows and project-enabled skills with explicit loading and Runner-global lifecycle management.",
+      "access": "Use discover_tools/load_skill inside a lease; manage_skills owns installation and enablement."
+    },
+    {
+      "id": "projects-workspaces",
+      "title": "Projects & Workspaces",
+      "description": "Create, open and inspect registered repositories and durable workspaces while keeping repository lifecycle separate from execution state.",
+      "access": "Use manage_projects/manage_workspaces before a lease, then open the selected repository or workspace explicitly."
+    },
+    {
+      "id": "integrations-mcp",
+      "title": "Integrations & MCP",
+      "description": "Manage configured MCP providers and external integration capabilities without exposing every child tool eagerly.",
+      "access": "Use manage_mcp for Runner-global provider lifecycle; inside a lease use discover_tools/invoke for exact provider capabilities."
+    },
+    {
+      "id": "owner-operations",
+      "title": "Owner Operations",
+      "description": "Owner-scoped portable artifacts, credentials, components, onboarding and Runner observability remain dedicated top-level controls rather than project or task state.",
+      "access": "Use manage_artifacts/manage_credentials/manage_components/onboarding/get_logs as dedicated owner controls."
+    }
+  ],
   "contract": "remote-repository-runtime",
   "deploymentAddressing": {
     "authority": "Cloudflare account/zone selection is owner-confirmed installation state. The Developer product owns one stable Worker/public endpoint identity; release versions and build numbers never participate in provider resource names. Each machine owns only its exact-username Runner origin/Tunnel/listener identity.",
@@ -1382,7 +1451,7 @@
       "semantics": "Owner-only execution-environment control plane. GET derives one current snapshot from instance-settings.json machine default, runtime.json per-project overrides, immutable active leases, durable managed-job files and provider-native Windows WSL state; it persists no duplicate effective-target or readiness database. PUT changes only the machine default or one registered repository override under the shared project-transition boundary; active leases and already-running jobs remain immutable and the response reports when a reopen is required. POST performs only explicit owner-requested provider lifecycle actions: start one distro, launch elevated WSL install, launch distro install, launch WSL update, launch WSL1-to-WSL2 conversion, open one distro for first-launch/user repair, or open Windows Features. Developer never silently invokes wsl --shutdown, never restarts the Agent/app for a target change, and never places credential values in WSL command arguments. Long provider operations remain provider-owned visible Windows processes; callers refresh the authoritative snapshot instead of polling a Developer task mirror. Cache-Control no-store at the owner Edge response.",
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
-    "ownerLearnings": {
+    "ownerMemory": {
       "auth": "browser Access application; PUT/DELETE require exact same-origin Origin; existing service-auth tunnel to loopback Runner",
       "maxMutationBodyBytes": 16384,
       "methods": [
@@ -1390,8 +1459,8 @@
         "PUT",
         "DELETE"
       ],
-      "path": "/r/<slug>/learnings",
-      "semantics": "Owner-only Runner-global Learning management over the existing Developer Learning store. GET lists every global and repository-scoped record without requiring a repository lease. PUT records/updates one item with scope equal to global or an exact registered project name. DELETE removes one exact id. Model-facing manage_learning retains its existing current-project visibility rules.",
+      "path": "/r/<slug>/memory",
+      "semantics": "Owner-only management of the selected Runner's operational memory. Every record is permanently owned by that exact Runner identity; there is no model-created global/project scope. GET lists full owner-visible records, PUT records or updates one exact Runner record, and DELETE removes one exact id. Model-facing runner_memory search remains compact and returns bounded snippets/metadata only; get retrieves one full record.",
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerNetwork": {
@@ -1421,7 +1490,7 @@
         "POST"
       ],
       "path": "/r/<slug>/projects",
-      "semantics": "Owner-only registered repository directory. GET includes visible and model-hidden registrations plus active_sessions, a read-only projection of currently live semantic sessions from LeaseMap + Activity with Shrimp-derived current_task/next_action; it creates no session database and technical session identifiers remain diagnostics, not navigation labels. PUT {project,visible} changes only model-facing discovery/open visibility in runtime.json; it never deletes repository files, credentials, task history, Learning, or the registration itself. Model-facing manage_projects list/open omit or reject hidden projects.",
+      "semantics": "Owner-only registered repository directory. GET includes visible and model-hidden registrations plus active_sessions, a read-only projection of currently live semantic sessions from LeaseMap + Activity with Shrimp-derived current_task/next_action; it creates no session database and technical session identifiers remain diagnostics, not navigation labels. PUT {project,visible} changes only model-facing discovery/open visibility in runtime.json; it never deletes repository files, credentials, task history, Runner Memory, or the registration itself. Model-facing manage_projects list/open omit or reject hidden projects.",
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerRuns": {
@@ -1441,7 +1510,7 @@
       ],
       "model": "@cf/qwen/qwen3-embedding-0.6b",
       "path": "/r/<slug>/workers-ai",
-      "semantics": "Owner account/order/activation metadata only; token edits/readback belong solely to /credentials. One primary and exactly one optional distinct backup account using existing protected Vault references. States draft/active_primary_only/active_with_backup; activation verifies selected Qwen geometry/interface. No token fields accepted here and no token values returned. Globally scoped Learning may use semantic ranking only after activation; project-scoped Learning remains local lexical-only. Never an MCP tool or Activity record. Cache-Control no-store.",
+      "semantics": "Owner account/order/activation metadata only; token edits/readback belong solely to /credentials. One primary and exactly one optional distinct backup account use protected Vault references. States draft/active_primary_only/active_with_backup; activation verifies the selected Qwen embedding geometry/interface. Runner Memory uses direct Runner-to-Cloudflare REST, primary-to-backup Workers AI inference failover, and one deterministic per-Runner Vectorize index in each active account. Current vectors are reused across accounts and newly generated vectors are embedded once then mirrored by content hash; primary Vectorize serves queries while healthy and backup Vectorize is used only when primary storage is unavailable, preventing retrieval drift without duplicate embedding quota. Full memory text remains Runner-local and Vectorize stores only vectors plus minimal id/hash metadata. No token values are returned. Never an MCP tool or Activity record. Cache-Control no-store.",
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "publicMcp": {
@@ -2183,359 +2252,6 @@
         ]
       }
     },
-    "manage_learning": {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Manage verified reusable Developer knowledge: global lessons are visible across this Runner instance; project lessons only in the current project. List/search includes both visible scopes. Search uses the existing local lexical signal plus optional Workers AI Qwen semantic ranking for globally scoped Learning only after owner activation; project-scoped Learning always remains local lexical-only. Exact phrase/tag and caller limit/offset/min_score/snippet_chars/match behavior remain authoritative; unavailable semantic retrieval is reported as lexical-only and non-equivalent. record-or-update requires explicit scope global or project/current project name; classify and search duplicates before writing. Actions: list, search, record-or-update, forget. get retrieves the complete visible record by id. No hidden result/content cap.",
-      "executionSemantics": "Runner-owned leased tool backed by one instance-owned owner-only JSON store. Records are exactly id, scope, content, tags, updated_at. No record-count, content-length, tag-count, query-result, timeout, or other product-defined caps are imposed.",
-      "inputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "list"
-              }
-            },
-            "required": [
-              "action"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "search"
-              },
-              "compact": {
-                "default": true,
-                "description": "Default metadata-only search. Set false for full content or use get by id.",
-                "type": "boolean"
-              },
-              "limit": {
-                "description": "Caller-selected result boundary; no hidden maximum.",
-                "minimum": 1,
-                "type": "integer"
-              },
-              "match": {
-                "default": "all",
-                "description": "All informative terms by default; any preserves broad recall. Exact full phrases/tags also match.",
-                "enum": [
-                  "all",
-                  "any"
-                ],
-                "type": "string"
-              },
-              "min_score": {
-                "description": "Minimum count of distinct matched informative query terms.",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "offset": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "query": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "scope": {
-                "description": "Optional visible scope: global, project, or the current project name.",
-                "minLength": 1,
-                "type": "string"
-              },
-              "snippet_chars": {
-                "description": "Optional caller-selected compact excerpt length in Unicode characters.",
-                "minimum": 1,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "action",
-              "query"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "record-or-update"
-              },
-              "content": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "id": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "scope": {
-                "description": "Required deliberate scope: global for cross-repository truth, project/current project name for repository-dependent truth.",
-                "minLength": 1,
-                "type": "string"
-              },
-              "tags": {
-                "items": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "action",
-              "content",
-              "tags",
-              "scope"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "forget"
-              },
-              "id": {
-                "minLength": 1,
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "id"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "get"
-              },
-              "id": {
-                "minLength": 1,
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "id"
-            ],
-            "type": "object"
-          }
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {
-                "const": "learning_list"
-              },
-              "learnings": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "content": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "id": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "scope": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "tags": {
-                      "items": {
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "updated_at": {
-                      "minimum": 0,
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "scope",
-                    "content",
-                    "tags",
-                    "updated_at"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "kind",
-              "learnings"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "learning": {
-                "additionalProperties": false,
-                "properties": {
-                  "content": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "id": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "scope": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "tags": {
-                    "items": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "updated_at": {
-                    "minimum": 0,
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "id",
-                  "scope",
-                  "content",
-                  "tags",
-                  "updated_at"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "learning"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "forgotten": {
-                "minLength": 1,
-                "type": "string"
-              }
-            },
-            "required": [
-              "forgotten"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "compact": {
-                "type": "boolean"
-              },
-              "kind": {
-                "const": "learning_search"
-              },
-              "learnings": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "content": {
-                      "type": "string"
-                    },
-                    "exact_phrase": {
-                      "type": "boolean"
-                    },
-                    "exact_tags": {
-                      "type": "integer"
-                    },
-                    "id": {
-                      "type": "string"
-                    },
-                    "matched_terms": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "scope": {
-                      "type": "string"
-                    },
-                    "score": {
-                      "type": "integer"
-                    },
-                    "snippet": {
-                      "type": "string"
-                    },
-                    "tags": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "updated_at": {
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "scope",
-                    "tags",
-                    "updated_at",
-                    "score",
-                    "matched_terms",
-                    "exact_phrase",
-                    "exact_tags"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "match": {
-                "enum": [
-                  "all",
-                  "any"
-                ],
-                "type": "string"
-              },
-              "offset": {
-                "type": "integer"
-              },
-              "total": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "kind",
-              "learnings",
-              "total",
-              "offset",
-              "compact",
-              "match"
-            ],
-            "type": "object"
-          }
-        ]
-      }
-    },
     "manage_operation": {
       "annotations": {
         "destructiveHint": true,
@@ -2970,7 +2686,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Developer-native access to already-open Windows console/ConPTY terminals such as Windows Terminal, PowerShell, cmd and Codex. list discovers attachable console groups without focusing or resizing them. read returns recent screen-buffer text and process identities. send writes console input only to the exact terminal_ref after send_to matches a process in that console; wildcard targets are forbidden. Use terminal__terminal_operate for PTYs created by Developer and manage_terminal for terminals that were already open outside Developer.",
+      "description": "Developer-native access to any eligible already-open Windows console/ConPTY terminal, regardless of which CLI or process it hosts (for example Windows Terminal, PowerShell, cmd, Codex, or other console tools). list discovers attachable console groups without focusing or resizing them. read returns recent screen-buffer text and process identities. send writes console input only to the exact terminal_ref after send_to matches a process in that console; wildcard targets are forbidden. Use terminal__terminal_operate for PTYs created by Developer and manage_terminal for eligible terminals that were already open outside Developer.",
       "executionSemantics": "Windows-only Runner capability. A short-lived child helper detaches from its own console, attaches to the selected existing console, performs one bounded list/read/send operation and detaches. terminal_ref binds the console root PID plus process creation identity so PID reuse fails closed as TERMINAL_STALE. send revalidates the console process group immediately before WriteConsoleInputW and requires send_to to match an exact process basename/path or pid:<PID>; no SendKeys, focus, resize, debugger, process injection or background daemon is used.",
       "inputSchema": {
         "oneOf": [
@@ -3936,7 +3652,6 @@
       "manage_operation",
       "manage_terminal",
       "read_continuity",
-      "manage_learning",
       "report_progress",
       "verify_engineering",
       "manage_credentials",
@@ -4109,6 +3824,200 @@
     "type": "object"
   },
   "publicTools": {
+
+    "capabilities": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution & MCP Tasks, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "access": {"type": "string"},
+                "description": {"type": "string"},
+                "id": {"type": "string"},
+                "title": {"type": "string"}
+              },
+              "required": ["id", "title", "description", "access"],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "kind": {"const": "developer_capabilities"}
+        },
+        "required": ["kind", "capabilities"],
+        "type": "object"
+      }
+    },
+    "runner_memory": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Runner Memory is verified operational memory owned by one persistent Runner/machine. Before machine-specific discovery or trial-and-error, search this Runner first. search returns only bounded snippets and metadata; get returns one full record by id. Before recording, search for an existing record and update it when applicable. Record only verified stable machine-specific facts/procedures that prevent future rediscovery; never store transient output, noisy observations, credentials or secrets. Automatic/global memory does not exist: model writes are locked to the selected Runner.",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "list"},
+              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "runner"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "search"},
+              "limit": {"default": 5, "maximum": 10, "minimum": 1, "type": "integer"},
+              "query": {"minLength": 1, "type": "string"},
+              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"},
+              "snippet_chars": {"default": 320, "maximum": 800, "minimum": 1, "type": "integer"}
+            },
+            "required": ["action", "runner", "query"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "get"},
+              "id": {"minLength": 1, "type": "string"},
+              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "runner", "id"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "record-or-update"},
+              "content": {"minLength": 1, "type": "string"},
+              "id": {"minLength": 1, "type": "string"},
+              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"},
+              "tags": {"items": {"minLength": 1, "type": "string"}, "type": "array"}
+            },
+            "required": ["action", "runner", "content", "tags"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {"const": "forget"},
+              "id": {"minLength": 1, "type": "string"},
+              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"}
+            },
+            "required": ["action", "runner", "id"],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"const": "runner_memory_list"},
+              "memories": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {"type": "string"},
+                    "runner": {"type": "string"},
+                    "tags": {"items": {"type": "string"}, "type": "array"},
+                    "updated_at": {"type": "integer"}
+                  },
+                  "required": ["id", "runner", "tags", "updated_at"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "runner": {"type": "string"}
+            },
+            "required": ["kind", "runner", "memories"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"const": "runner_memory_search"},
+              "limit": {"type": "integer"},
+              "memories": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "exact_phrase": {"type": "boolean"},
+                    "exact_tags": {"type": "integer"},
+                    "id": {"type": "string"},
+                    "matched_terms": {"items": {"type": "string"}, "type": "array"},
+                    "runner": {"type": "string"},
+                    "score": {"type": "integer"},
+                    "snippet": {"type": "string"},
+                    "tags": {"items": {"type": "string"}, "type": "array"},
+                    "updated_at": {"type": "integer"}
+                  },
+                  "required": ["id", "runner", "tags", "updated_at", "score", "matched_terms", "exact_phrase", "exact_tags", "snippet"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "ranking": {"type": "object"},
+              "runner": {"type": "string"},
+              "snippet_chars": {"type": "integer"},
+              "total": {"type": "integer"}
+            },
+            "required": ["kind", "runner", "memories", "total"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "memory": {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {"type": "string"},
+                  "id": {"type": "string"},
+                  "runner": {"type": "string"},
+                  "tags": {"items": {"type": "string"}, "type": "array"},
+                  "updated_at": {"type": "integer"}
+                },
+                "required": ["id", "runner", "content", "tags", "updated_at"],
+                "type": "object"
+              }
+            },
+            "required": ["memory"],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "forgotten": {"type": "string"},
+              "runner": {"type": "string"}
+            },
+            "required": ["forgotten", "runner"],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged to that exact Runner. Runner Memory is machine-global and requires no repository lease."
+    },
     "close_repository": {
       "annotations": {
         "destructiveHint": false,
@@ -4276,7 +4185,7 @@
         "readOnlyHint": false
       },
       "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
-      "description": "Invoke one tool from the immutable catalog of an open lease. Every call carries a required Task-level work_state decision. Use continue_current when the latest recorded semantic state remains accurate; it writes no Journal entry. Use record_update only when a meaningful finding, decision, milestone, verification, blocker, or handoff changed, and supply owner-safe text. Optional work_session selects the Work Session returned by open_repository; omission uses the lease default session. Mechanical invocation telemetry remains separate.",
+      "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries a required Task-level work_state decision: continue_current writes no Journal entry; record_update is only for a meaningful finding, decision, milestone, verification, blocker, or handoff. Optional work_session selects the Work Session returned by open_repository. Tool results receive one centralized Runner Memory review asking whether a stable machine-specific fact/procedure should be searched and recorded/updated.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4349,7 +4258,7 @@
         ],
         "type": "object"
       },
-      "resultContract": "Return the called tool's MCP result without semantic rewriting: preserve content, structuredContent, and isError exactly as returned. When the caller opts into the MCP Tasks extension and the selected leased tool is manage_execution run, Developer may project that durable host job as the standards-native task result; tasks/get then projects the same authoritative host-job terminal result. Developer adds no agent-control, continuation, recovery, retry, or success guidance to tool results."
+      "resultContract": "Preserve the called tool's structuredContent and isError semantics. Runner responses may append exactly one short Runner Memory review content block and _meta developer/runnerMemoryReview; this asks only whether a verified stable machine-specific fact/procedure should be searched and recorded/updated and never changes the tool payload or success meaning. When MCP Tasks is enabled and the selected leased tool is manage_execution run, Developer projects the durable host job as the standards-native Task."
     },
     "manage_artifacts": {
       "annotations": {
@@ -5612,9 +5521,9 @@
         "plan": "Read only the selected registered project configured Shrimp DATA_DIR current tasks or native memory archive. after waits for a different source revision; cancellation stops only observation. No state is written and no child MCP is started.",
         "pull_repository": "Explicit recovery-only ff-only pull for one registered visible repository; normal safe synchronization is owned by create. Reject repositories held by a live lease and never merge/rebase/reset.",
         "push_repository": "Safe lifecycle/handoff boundary publication primitive for one registered visible repository. Re-fetch origin, require canonical GitHub HTTPS origin, one tracked branch/upstream, clean worktree, no active/incompatible operations and non-diverged state. Push only committed-ahead/behind-zero HEAD with ordinary non-force Git push; synchronized state is an idempotent no-op. Dirty, behind, diverged, detached, missing-upstream, credential or transport failures block explicitly without rewriting/discarding/retrying work.",
-        "repair": "Constrained pre-lease repair. Before mutation, copy runtime.json to a recovery backup. Remove only dangling server references, unavailable Skill memberships, invalid execution-target overrides, and unsupported top-level runtime keys that prevent validation; never delete repositories, credentials, Learning, or task history.",
+        "repair": "Constrained pre-lease repair. Before mutation, copy runtime.json to a recovery backup. Remove only dangling server references, unavailable Skill memberships, invalid execution-target overrides, and unsupported top-level runtime keys that prevent validation; never delete repositories, credentials, Runner Memory, or task history.",
         "repository_sync_status": "Read-only Git handoff status. Supply exactly one of project (source) or github_repository (target lookup by canonical origin). Report branch/upstream, dirty/ahead/behind and incompatible operations without fetch or worktree mutation. Missing target may be cloned; existing unsafe or unregistered target is Blocked. Handoff: inspect/fetch/reinspect source; refuse dirty/diverged/no-upstream/conflicting operations; a clean committed-ahead source is published through push_repository, then re-inspected before source closure; end source session and confirm lease released; inspect target, clone if missing, fetch/prune and ff-only pull only clean behind matching branch/upstream; verify then start a new target session. Never rebind leases or automatically commit/force-push/reset/rebase/merge/discard. Source-unavailable is source-unverified and requires explicit owner/model continuation decision using previously observed canonical identity; never infer identity from path/name.",
-        "reset_runtime": "Emergency pre-lease reset requiring confirm=reset_minimal. Back up runtime.json first, preserve every individually parseable Project registration, and replace server/Skill memberships with a minimal empty runtime. Never delete repository files, credentials, Learning, or task history.",
+        "reset_runtime": "Emergency pre-lease reset requiring confirm=reset_minimal. Back up runtime.json first, preserve every individually parseable Project registration, and replace server/Skill memberships with a minimal empty runtime. Never delete repository files, credentials, Runner Memory, or task history.",
         "set_working_dirs": "project and working_dirs required; replacement must be exactly one existing canonical Git worktree root. Reject non-Git directories and nested subdirectories; preserve Project body/instructions/unrelated properties; reject removal/reassignment of any path pinned by live lease"
       },
       "annotations": {
@@ -7053,7 +6962,7 @@
   "repositoryHistory": {
     "code": "Git is the code/history authority.",
     "executions": "manage_execution status/output and each job host.log are the execution-state/log authority.",
-    "learnings": "manage_learning stores only reusable operational lessons.",
+    "runnerMemory": "runner_memory stores verified machine-specific operational facts/procedures on the exact Runner; full text is local authority and Cloudflare Vectorize is only the semantic index.",
     "tasks": "Shrimp is the persistent task-state and decision-progress authority.",
     "ui": "The online UI reads existing authorities directly. Owner Activity alone retains safe per-session invocation metadata, not task state, command output, a Workbench store or a replay database."
   },
@@ -7074,7 +6983,7 @@
     "leaseMap": "short synchronized lookup/insert/remove of live lease token -> canonical repository/runtime/catalog",
     "locking": "serialize only the exact shared-state transition that requires atomicity; no queue, semaphore, arbitrary concurrency count or repository-global managed-job slot",
     "managedExecution": "durable per-job directories keyed by repository + job_id; multiple jobs may overlap and each owns state/result/cancel/host.log. Model execution uses manage_execution; owner UI read-only Runs uses /r/<username>/runs over the same host_job and host.log authority without opening a lease or starting work.",
-    "planning": "Shrimp task state and Developer learning are separate from execution lifecycle"
+    "planning": "Shrimp task state and Runner Memory are separate from execution lifecycle"
   },
   "runtimeOperations": {
     "close_repository": {
@@ -7181,7 +7090,7 @@
         "readOnlyHint": false
       },
       "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
-      "description": "Invoke one tool from the immutable catalog of an open lease. Every call carries a required Task-level work_state decision. Use continue_current when the latest recorded semantic state remains accurate; it writes no Journal entry. Use record_update only when a meaningful finding, decision, milestone, verification, blocker, or handoff changed, and supply owner-safe text. Optional work_session selects the Work Session returned by open_repository; omission uses the lease default session. Mechanical invocation telemetry remains separate.",
+      "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries a required Task-level work_state decision: continue_current writes no Journal entry; record_update is only for a meaningful finding, decision, milestone, verification, blocker, or handoff. Optional work_session selects the Work Session returned by open_repository. Tool results receive one centralized Runner Memory review asking whether a stable machine-specific fact/procedure should be searched and recorded/updated.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7254,7 +7163,7 @@
         ],
         "type": "object"
       },
-      "resultContract": "Return the called tool's MCP result without semantic rewriting: preserve content, structuredContent, and isError exactly as returned. When the caller opts into the MCP Tasks extension and the selected leased tool is manage_execution run, Developer may project that durable host job as the standards-native task result; tasks/get then projects the same authoritative host-job terminal result. Developer adds no agent-control, continuation, recovery, retry, or success guidance to tool results."
+      "resultContract": "Preserve the called tool's structuredContent and isError semantics. Runner responses may append exactly one short Runner Memory review content block and _meta developer/runnerMemoryReview; this asks only whether a verified stable machine-specific fact/procedure should be searched and recorded/updated and never changes the tool payload or success meaning. When MCP Tasks is enabled and the selected leased tool is manage_execution run, Developer projects the durable host job as the standards-native Task."
     },
     "manage_workspaces": {
       "annotations": {
@@ -7635,7 +7544,7 @@
         },
         "tools": {}
       },
-      "instructions": "Developer is a local-first engineering MCP for repos/workspaces: execution, Browser, terminals, files, code graph/LSP, Shrimp, artifacts/MCPs. Start tools/list; pre-lease name Runner. create registers/creates; open_repository opens registered repos; retry ExecutionInProgress. After open use discover_tools. Long work MUST use manage_execution and MCP Tasks. The host follows each Task pollIntervalMs until terminal; subscriptions/listen may additionally deliver real state/input/terminal changes. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned; use chrome-devtools only. Existing Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp is task authority; files use Octofs.",
+      "instructions": "Developer is a local-first engineering MCP. Start with capabilities for the high-level map. Before machine-specific discovery or trial-and-error, search runner_memory on that Runner. create/open_repository own Project lifecycle; after open use discover_tools for detailed tools. Long work MUST use manage_execution and MCP Tasks; the host follows Task pollIntervalMs until terminal and subscriptions/listen may deliver state changes. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned; use chrome-devtools only. Existing Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp is task authority; files use Octofs.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -7670,7 +7579,9 @@
     "cachePolicyDecision": "Keep ttlMs=0 and cacheScope=private until an owner-approved stale window or explicit client invalidation/version-partition contract exists. MCP ttlMs is a freshness promise; release-version metadata alone does not invalidate an already cached tools/list result, so a positive TTL would intentionally permit stale schemas after rollout. Deterministic ordering is preserved now and a positive private TTL may be reconsidered after Phase 12 cache measurements or a stronger invalidation contract.",
     "doReads": 0,
     "edgeOrder": [
+      "capabilities",
       "manage_runners",
+      "runner_memory",
       "manage_projects",
       "manage_artifacts",
       "manage_mcp",
@@ -7689,6 +7600,8 @@
     "method": "tools/list",
     "openAiDeferredLoading": "This repository serves MCP and does not construct OpenAI Responses or Agents requests. Host integrations that use the Responses API SHOULD configure the MCP server with defer_loading=true and tool_search where supported; Agents API MCP integrations should rely on their supported automatic MCP discovery/deferred loading. Keep tool definitions/order stable for prompt-cache reuse. This requirement is host-owned and must not be implemented here as unused OpenAI client configuration.",
     "order": [
+      "capabilities",
+      "runner_memory",
       "manage_projects",
       "manage_artifacts",
       "manage_mcp",

@@ -1471,6 +1471,8 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .and_then(Value::as_array)
         .context("toolsList.order missing")?;
     let expected_runner = [
+        "capabilities",
+        "runner_memory",
         "manage_projects",
         "manage_artifacts",
         "manage_mcp",
@@ -1492,7 +1494,9 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .and_then(Value::as_array)
         .context("toolsList.edgeOrder missing")?;
     let expected_edge = [
+        "capabilities",
         "manage_runners",
+        "runner_memory",
         "manage_projects",
         "manage_artifacts",
         "manage_mcp",
@@ -1617,33 +1621,74 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         failures.push("verify_engineering must remain a pure evidence checker".into());
     }
 
-    let learning = contract
-        .pointer("/innerTools/manage_learning")
-        .context("innerTools.manage_learning missing")?;
-    let learning_contract = serde_json::to_string(learning)?;
-    for required in ["list", "search", "record-or-update", "forget"] {
-        if !learning_contract.contains(required) {
+    if contract.pointer("/innerTools/manage_learning").is_some() {
+        failures.push(
+            "obsolete leased manage_learning still exists; Runner Memory must have one public Runner-scoped path"
+                .into(),
+        );
+    }
+    let runner_memory = contract
+        .pointer("/publicTools/runner_memory")
+        .context("publicTools.runner_memory missing")?;
+    let runner_memory_contract = serde_json::to_string(runner_memory)?;
+    for required in ["list", "search", "get", "record-or-update", "forget"] {
+        if !runner_memory_contract.contains(required) {
             failures.push(format!(
-                "manage_learning Contract is missing final action {required}"
+                "runner_memory Contract is missing required action {required}"
             ));
         }
     }
-    for forbidden in [
-        "problem_pattern",
-        "preferred_action",
-        "applicability",
-        "must_show",
-        "promote",
-        "set_governance",
-        "maxLength",
-        "maxItems",
-        "maximum",
+    if runner_memory_contract.contains("\"scope\"")
+        || runner_memory_contract.contains("\"global\"")
+        || runner_memory_contract.contains("\"project\"")
+        || !runner_memory_contract.contains("\"snippet\"")
+        || !runner_memory_contract.contains("\"runner\"")
+        || !runner_memory_contract.contains("\"maximum\":10")
+        || !runner_memory_contract.contains("\"maximum\":800")
+    {
+        failures.push(
+            "runner_memory must be Runner-only with bounded snippet retrieval and no model-created global/project scope"
+                .into(),
+        );
+    }
+    let taxonomy = contract
+        .pointer("/capabilityTaxonomy")
+        .and_then(Value::as_array)
+        .context("capabilityTaxonomy missing")?;
+    let capability_ids = taxonomy
+        .iter()
+        .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+        .collect::<BTreeSet<_>>();
+    for required in [
+        "runner-memory",
+        "browser",
+        "execution-tasks",
+        "terminals",
+        "files",
+        "code-intelligence",
+        "task-authority",
+        "skills",
+        "projects-workspaces",
+        "integrations-mcp",
+        "owner-operations",
     ] {
-        if contains_json_key(learning, forbidden) {
+        if !capability_ids.contains(required) {
             failures.push(format!(
-                "manage_learning Contract still contains obsolete/capped field {forbidden}"
+                "capabilityTaxonomy is missing high-level capability {required}"
             ));
         }
+    }
+    let tools_order = contract
+        .pointer("/toolsList/edgeOrder")
+        .and_then(Value::as_array)
+        .context("toolsList.edgeOrder missing")?;
+    if tools_order.first().and_then(Value::as_str) != Some("capabilities")
+        || tools_order.get(2).and_then(Value::as_str) != Some("runner_memory")
+    {
+        failures.push(
+            "public tools/list must surface capabilities first and runner_memory as an eager high-level Runner capability"
+                .into(),
+        );
     }
 
     let worker = read(root, "edge/src/worker.ts")?;
@@ -1673,7 +1718,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "'/execution': 'proxied'",
         "'/network': 'proxied'",
         "'/network/test': 'proxied'",
-        "'/learnings': 'proxied'",
+        "'/memory': 'proxied'",
         "'/components': 'proxied'",
         "'/capabilities': 'proxied'",
         "'/credentials': 'proxied'",
@@ -1731,17 +1776,19 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
                 .into(),
         );
     }
-    if !navigation.contains("id: 'learnings'")
+    if !navigation.contains("id: 'memory'")
+        || !navigation.contains("Runner Memory")
         || !navigation.contains("id: 'capabilities'")
-        || !manage_page.contains("<LearningsPanel")
+        || !manage_page.contains("<RunnerMemoryPanel")
         || !manage_page.contains("<CapabilitiesPanel")
         || !manage_page.contains("setProjectVisibility")
-        || !store.contains("readOwnerLearnings(")
+        || !store.contains("readRunnerMemory(runner)")
+        || !store.contains("runnerMemory")
         || !store.contains("readCapabilities(runner)")
         || !store.contains("setProjectVisibility")
     {
         failures.push(
-            "owner UI must expose global Learning/Capabilities and non-destructive repository model visibility".into(),
+            "owner UI must expose Runner Memory/Capabilities and non-destructive repository model visibility".into(),
         );
     }
     for forbidden in [
@@ -1770,7 +1817,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !manage_page.contains("<ExecutionsPanel")
         || !manage_page.contains("<PlanPanel")
         || !manage_page.contains("<ActivityPanel")
-        || !manage_page.contains("<LearningsPanel")
+        || !manage_page.contains("<RunnerMemoryPanel")
         || !manage_page.contains("<DeploymentPanel")
     {
         failures.push("online UI does not match the final direct-authority panel set".into());
@@ -2012,11 +2059,17 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .pointer("/publicTools/invoke/resultContract")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !invoke_contract.contains("without semantic rewriting")
-        || !invoke_contract.contains("preserve content, structuredContent, and isError exactly")
+    if !invoke_contract
+        .contains("Preserve the called tool's structuredContent and isError semantics")
+        || !invoke_contract.contains("Runner Memory review")
+        || !invoke_contract.contains("never changes the tool payload or success meaning")
+        || !mcp_server.contains("developer/runnerMemoryReview")
+        || !mcp_server.contains("stamp_runner_memory_review")
     {
-        failures
-            .push("invoke Contract no longer guarantees exact native/child result fidelity".into());
+        failures.push(
+            "invoke must preserve structured payload/error semantics while centrally appending exactly one Runner Memory review"
+                .into(),
+        );
     }
 
     let managed_execution_semantics = contract

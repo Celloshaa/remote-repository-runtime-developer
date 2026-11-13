@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 pub const MODEL: &str = "@cf/qwen/qwen3-embedding-0.6b";
 const DIMENSIONS: usize = 1024; // Selected provider contract, qualified Phase1 geometry.
+const RUNNER_MEMORY_VECTOR_INDEX_PREFIX: &str = "developer-rm-";
 const FILE: &str = "workers-ai.json";
 const USAGE_FILE: &str = "workers-ai-usage.json";
 // Cloudflare REST Text Embeddings accepts up to 100 items per request, while
@@ -851,6 +852,340 @@ impl Client {
         }
     }
 }
+
+fn vectorize_failure(status: reqwest::StatusCode, body: &Value) -> Unavailable {
+    let codes = body["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|error| error["code"].as_u64())
+        .collect::<Vec<_>>();
+    if status.is_server_error()
+        || status.as_u16() == 401
+        || status.as_u16() == 429
+        || codes.iter().any(|code| [10000, 9109].contains(code))
+    {
+        Unavailable::Eligible
+    } else {
+        Unavailable::Invalid
+    }
+}
+
+fn runner_memory_index_name(runner: &str) -> String {
+    let digest = crate::digest::sha256_hex(runner.as_bytes());
+    format!("{RUNNER_MEMORY_VECTOR_INDEX_PREFIX}{}", &digest[..24])
+}
+
+fn runner_memory_vector_id(runner: &str, memory_id: &str) -> String {
+    crate::digest::sha256_hex(format!("{runner}:{memory_id}").as_bytes())
+}
+#[derive(Clone)]
+struct IndexedRunnerMemoryVector {
+    content_hash: String,
+    values: Option<Vec<f64>>,
+}
+
+fn valid_runner_memory_vector(values: &[f64]) -> bool {
+    values.len() == DIMENSIONS
+        && values.iter().all(|value| value.is_finite())
+        && values
+            .iter()
+            .map(|value| value * value)
+            .sum::<f64>()
+            .is_finite()
+        && values.iter().map(|value| value * value).sum::<f64>() > 0.0
+}
+
+impl Client {
+    async fn ensure_runner_memory_index(
+        &self,
+        account: &Account,
+        runner: &str,
+    ) -> std::result::Result<(), Unavailable> {
+        let index = runner_memory_index_name(runner);
+        let url = format!(
+            "{}/accounts/{}/vectorize/v2/indexes/{}",
+            self.base, account.account_id, index
+        );
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(&account.api_token)
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_connect() || error.is_timeout() {
+                    Unavailable::Eligible
+                } else {
+                    Unavailable::Invalid
+                }
+            })?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
+        if status.is_success() && body["success"] != false {
+            let dimensions = body["result"]["config"]["dimensions"]
+                .as_u64()
+                .or_else(|| body["result"]["dimensions"].as_u64());
+            let metric = body["result"]["config"]["metric"]
+                .as_str()
+                .or_else(|| body["result"]["metric"].as_str());
+            if dimensions == Some(DIMENSIONS as u64)
+                && metric.is_none_or(|metric| metric == "cosine")
+            {
+                return Ok(());
+            }
+            return Err(Unavailable::Invalid);
+        }
+        if status.as_u16() != 404 {
+            return Err(vectorize_failure(status, &body));
+        }
+
+        let response = self
+            .http
+            .post(format!(
+                "{}/accounts/{}/vectorize/v2/indexes",
+                self.base, account.account_id
+            ))
+            .bearer_auth(&account.api_token)
+            .json(&json!({
+                "name": index,
+                "description": "Developer Runner Memory semantic index; vectors only, no memory text",
+                "config": {"dimensions": DIMENSIONS, "metric": "cosine"}
+            }))
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_connect() || error.is_timeout() {
+                    Unavailable::Eligible
+                } else {
+                    Unavailable::Invalid
+                }
+            })?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
+        if status.is_success() && body["success"] != false {
+            Ok(())
+        } else {
+            Err(vectorize_failure(status, &body))
+        }
+    }
+
+    async fn runner_memory_indexed_vectors(
+        &self,
+        account: &Account,
+        runner: &str,
+        memory_ids: &[String],
+    ) -> std::result::Result<BTreeMap<String, IndexedRunnerMemoryVector>, Unavailable> {
+        let mut indexed = BTreeMap::new();
+        for chunk in memory_ids.chunks(100) {
+            let vector_ids = chunk
+                .iter()
+                .map(|id| runner_memory_vector_id(runner, id))
+                .collect::<Vec<_>>();
+            let response = self
+                .http
+                .post(format!(
+                    "{}/accounts/{}/vectorize/v2/indexes/{}/get_by_ids",
+                    self.base,
+                    account.account_id,
+                    runner_memory_index_name(runner)
+                ))
+                .bearer_auth(&account.api_token)
+                .json(&json!({"ids": vector_ids}))
+                .send()
+                .await
+                .map_err(|error| {
+                    if error.is_connect() || error.is_timeout() {
+                        Unavailable::Eligible
+                    } else {
+                        Unavailable::Invalid
+                    }
+                })?;
+            let status = response.status();
+            let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
+            if !status.is_success() || body["success"] == false {
+                return Err(vectorize_failure(status, &body));
+            }
+            for row in body["result"].as_array().into_iter().flatten() {
+                let Some(memory_id) = row["metadata"]["memory_id"].as_str() else {
+                    continue;
+                };
+                let Some(content_hash) = row["metadata"]["content_hash"].as_str() else {
+                    continue;
+                };
+                let values = serde_json::from_value::<Vec<f64>>(row["values"].clone())
+                    .ok()
+                    .filter(|values| valid_runner_memory_vector(values));
+                indexed.insert(
+                    memory_id.to_string(),
+                    IndexedRunnerMemoryVector {
+                        content_hash: content_hash.to_string(),
+                        values,
+                    },
+                );
+            }
+        }
+        Ok(indexed)
+    }
+
+    async fn upsert_runner_memory_vectors(
+        &self,
+        account: &Account,
+        runner: &str,
+        rows: &[(String, String, Vec<f64>)],
+    ) -> std::result::Result<(), Unavailable> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut ndjson = String::new();
+        for (memory_id, content_hash, values) in rows {
+            let line = json!({
+                "id": runner_memory_vector_id(runner, memory_id),
+                "values": values,
+                "metadata": {
+                    "memory_id": memory_id,
+                    "content_hash": content_hash
+                }
+            });
+            ndjson.push_str(&line.to_string());
+            ndjson.push('\n');
+        }
+        let part = reqwest::multipart::Part::text(ndjson)
+            .file_name("runner-memory.ndjson")
+            .mime_str("application/x-ndjson")
+            .map_err(|_| Unavailable::Invalid)?;
+        let response = self
+            .http
+            .post(format!(
+                "{}/accounts/{}/vectorize/v2/indexes/{}/upsert",
+                self.base,
+                account.account_id,
+                runner_memory_index_name(runner)
+            ))
+            .bearer_auth(&account.api_token)
+            .multipart(reqwest::multipart::Form::new().part("body", part))
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_connect() || error.is_timeout() {
+                    Unavailable::Eligible
+                } else {
+                    Unavailable::Invalid
+                }
+            })?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
+        if status.is_success() && body["success"] != false {
+            Ok(())
+        } else {
+            Err(vectorize_failure(status, &body))
+        }
+    }
+
+    async fn query_runner_memory_vectors(
+        &self,
+        account: &Account,
+        runner: &str,
+        vector: &[f64],
+        top_k: usize,
+    ) -> std::result::Result<Vec<String>, Unavailable> {
+        let response = self
+            .http
+            .post(format!(
+                "{}/accounts/{}/vectorize/v2/indexes/{}/query",
+                self.base,
+                account.account_id,
+                runner_memory_index_name(runner)
+            ))
+            .bearer_auth(&account.api_token)
+            .json(&json!({
+                "vector": vector,
+                "topK": top_k.clamp(1, 50),
+                "returnValues": false,
+                "returnMetadata": "all"
+            }))
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_connect() || error.is_timeout() {
+                    Unavailable::Eligible
+                } else {
+                    Unavailable::Invalid
+                }
+            })?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
+        if !status.is_success() || body["success"] == false {
+            return Err(vectorize_failure(status, &body));
+        }
+        Ok(body["result"]["matches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["metadata"]["memory_id"].as_str().map(str::to_owned))
+            .collect())
+    }
+    async fn query_runner_memory_indexes(
+        &self,
+        indexes: &[(&'static str, &Account)],
+        runner: &str,
+        vector: &[f64],
+        top_k: usize,
+    ) -> std::result::Result<(Vec<String>, &'static str), Unavailable> {
+        for (role, account) in indexes {
+            match self
+                .query_runner_memory_vectors(account, runner, vector, top_k)
+                .await
+            {
+                Ok(ids) => return Ok((ids, *role)),
+                Err(Unavailable::Eligible) => continue,
+                Err(Unavailable::Invalid) => return Err(Unavailable::Invalid),
+            }
+        }
+        Err(Unavailable::Eligible)
+    }
+    async fn delete_runner_memory_vectors(
+        &self,
+        account: &Account,
+        runner: &str,
+        memory_ids: &[String],
+    ) -> std::result::Result<(), Unavailable> {
+        if memory_ids.is_empty() {
+            return Ok(());
+        }
+        for chunk in memory_ids.chunks(100) {
+            let ids = chunk
+                .iter()
+                .map(|id| runner_memory_vector_id(runner, id))
+                .collect::<Vec<_>>();
+            let response = self
+                .http
+                .post(format!(
+                    "{}/accounts/{}/vectorize/v2/indexes/{}/delete_by_ids",
+                    self.base,
+                    account.account_id,
+                    runner_memory_index_name(runner)
+                ))
+                .bearer_auth(&account.api_token)
+                .json(&json!({"ids": ids}))
+                .send()
+                .await
+                .map_err(|error| {
+                    if error.is_connect() || error.is_timeout() {
+                        Unavailable::Eligible
+                    } else {
+                        Unavailable::Invalid
+                    }
+                })?;
+            let status = response.status();
+            let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
+            if !status.is_success() || body["success"] == false {
+                return Err(vectorize_failure(status, &body));
+            }
+        }
+        Ok(())
+    }
+}
 fn vectors(result: &Value, count: usize) -> Result<Vec<Vec<f64>>> {
     let data: Vec<Vec<f64>> = serde_json::from_value(result["data"].clone())?;
     if result["shape"] != json!([count, DIMENSIONS])
@@ -1033,6 +1368,306 @@ pub async fn rank(
     )
     .await
 }
+
+pub async fn rank_runner_memory(
+    config: &Path,
+    runner: &str,
+    documents: &[Document],
+    query: &str,
+    lexical: Vec<usize>,
+) -> Ranking {
+    let degraded = |reason: &str| Ranking {
+        order: lexical.clone(),
+        state: json!({
+            "method":"lexical_only",
+            "semantic":"unavailable",
+            "reason":reason,
+            "quality_equivalent":false
+        }),
+    };
+    if documents.is_empty() || query.trim().is_empty() {
+        return degraded("empty_query_or_corpus");
+    }
+    let settings = match load(config) {
+        Ok(settings) if settings.state != State::Draft => settings,
+        _ => return degraded("not_configured"),
+    };
+    let client = match Client::new(config) {
+        Ok(client) => client,
+        Err(_) => return degraded("client_unavailable"),
+    };
+    let revision = crate::digest::sha256_hex(
+        &serde_json::to_vec(
+            &documents
+                .iter()
+                .map(|document| (&document.id, &document.text))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_default(),
+    );
+    let scope = format!("runner-memory:{runner}");
+    let local_recovery = || async {
+        rank_using(
+            (config, &scope, &revision),
+            documents,
+            query,
+            lexical.clone(),
+            &client,
+            &settings,
+        )
+        .await
+    };
+
+    let memory_ids = documents
+        .iter()
+        .map(|document| document.id.clone())
+        .collect::<Vec<_>>();
+    let hashes = documents
+        .iter()
+        .map(|document| crate::digest::sha256_hex(document.text.as_bytes()))
+        .collect::<Vec<_>>();
+
+    let mut accounts = vec![("primary", &settings.primary)];
+    if settings.state == State::ActiveWithBackup {
+        accounts.extend(settings.backups.iter().map(|account| ("backup", account)));
+    }
+
+    struct IndexState<'a> {
+        role: &'static str,
+        account: &'a Account,
+        indexed: BTreeMap<String, IndexedRunnerMemoryVector>,
+        stale: Vec<usize>,
+    }
+
+    let mut indexes = Vec::new();
+    for (role, account) in accounts {
+        match client.ensure_runner_memory_index(account, runner).await {
+            Ok(()) => {}
+            Err(Unavailable::Eligible) => continue,
+            Err(Unavailable::Invalid) if role == "primary" => {
+                return degraded("semantic_request_or_contract_error");
+            }
+            Err(Unavailable::Invalid) => continue,
+        }
+        let indexed = match client
+            .runner_memory_indexed_vectors(account, runner, &memory_ids)
+            .await
+        {
+            Ok(indexed) => indexed,
+            Err(Unavailable::Eligible) => continue,
+            Err(Unavailable::Invalid) if role == "primary" => {
+                return degraded("semantic_request_or_contract_error");
+            }
+            Err(Unavailable::Invalid) => continue,
+        };
+        let stale = documents
+            .iter()
+            .enumerate()
+            .filter_map(|(index, document)| {
+                (indexed
+                    .get(&document.id)
+                    .is_none_or(|row| row.content_hash != hashes[index]))
+                .then_some(index)
+            })
+            .collect::<Vec<_>>();
+        indexes.push(IndexState {
+            role,
+            account,
+            indexed,
+            stale,
+        });
+    }
+
+    if indexes.is_empty() {
+        let mut recovery = local_recovery().await;
+        recovery.state["storage"] = json!("local_semantic_recovery");
+        recovery.state["vectorize"] = json!("unavailable");
+        return recovery;
+    }
+
+    let stale_union = indexes
+        .iter()
+        .flat_map(|index| index.stale.iter().copied())
+        .collect::<BTreeSet<_>>();
+    let mut vectors_by_document = BTreeMap::<usize, Vec<f64>>::new();
+
+    // Reuse a current vector from either account before spending Workers AI quota.
+    // This keeps mirrors consistent while avoiding re-embedding solely for synchronization.
+    for document_index in &stale_union {
+        for index in &indexes {
+            let document = &documents[*document_index];
+            if let Some(row) = index.indexed.get(&document.id)
+                && row.content_hash == hashes[*document_index]
+                && let Some(values) = &row.values
+            {
+                vectors_by_document.insert(*document_index, values.clone());
+                break;
+            }
+        }
+    }
+
+    let needs_embedding = stale_union
+        .iter()
+        .copied()
+        .filter(|index| !vectors_by_document.contains_key(index))
+        .collect::<Vec<_>>();
+    let mut inference_account_role = "primary";
+    for batch in provider_document_batches(&needs_embedding, documents) {
+        let texts = batch
+            .iter()
+            .map(|index| documents[*index].text.as_str())
+            .collect::<Vec<_>>();
+        let (vectors, used, usage) = match client
+            .embed(&settings, &json!({"documents":texts}), batch.len())
+            .await
+        {
+            Ok(value) => value,
+            Err(Unavailable::Eligible) => return degraded("provider_unavailable"),
+            Err(Unavailable::Invalid) => {
+                return degraded("semantic_request_or_contract_error");
+            }
+        };
+        let (role, provider_account) = if used == 0 {
+            ("primary", &settings.primary)
+        } else {
+            (
+                "backup",
+                settings
+                    .backups
+                    .get(used - 1)
+                    .expect("backup result requires configured backup"),
+            )
+        };
+        let _ = record_usage(config, role, provider_account, batch.len(), usage).await;
+        if used > 0 {
+            inference_account_role = "backup";
+        }
+        for (document_index, vector) in batch.iter().zip(vectors) {
+            vectors_by_document.insert(*document_index, vector);
+        }
+    }
+
+    let mut ready_indexes = Vec::new();
+    let mut mirrored_vectors = 0usize;
+    for index in indexes {
+        let upserts = index
+            .stale
+            .iter()
+            .filter_map(|document_index| {
+                vectors_by_document.get(document_index).map(|vector| {
+                    (
+                        documents[*document_index].id.clone(),
+                        hashes[*document_index].clone(),
+                        vector.clone(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        match client
+            .upsert_runner_memory_vectors(index.account, runner, &upserts)
+            .await
+        {
+            Ok(()) => {
+                mirrored_vectors = mirrored_vectors.saturating_add(upserts.len());
+                ready_indexes.push((index.role, index.account));
+            }
+            Err(Unavailable::Eligible) => {}
+            Err(Unavailable::Invalid) if index.role == "primary" => {
+                return degraded("semantic_request_or_contract_error");
+            }
+            Err(Unavailable::Invalid) => {}
+        }
+    }
+
+    if ready_indexes.is_empty() {
+        let mut recovery = local_recovery().await;
+        recovery.state["storage"] = json!("local_semantic_recovery");
+        recovery.state["vectorize"] = json!("write_unavailable");
+        return recovery;
+    }
+
+    let query_vector = match client
+        .embed(&settings, &json!({"queries":[query]}), 1)
+        .await
+    {
+        Ok((vectors, used, usage)) => {
+            let (role, provider_account) = if used == 0 {
+                ("primary", &settings.primary)
+            } else {
+                (
+                    "backup",
+                    settings
+                        .backups
+                        .get(used - 1)
+                        .expect("backup result requires configured backup"),
+                )
+            };
+            let _ = record_usage(config, role, provider_account, 1, usage).await;
+            if used > 0 {
+                inference_account_role = "backup";
+            }
+            vectors[0].clone()
+        }
+        Err(Unavailable::Eligible) => return degraded("provider_unavailable"),
+        Err(Unavailable::Invalid) => return degraded("semantic_request_or_contract_error"),
+    };
+
+    let (semantic_ids, storage_account_role) = match client
+        .query_runner_memory_indexes(
+            &ready_indexes,
+            runner,
+            &query_vector,
+            documents.len().saturating_add(10).clamp(1, 50),
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(Unavailable::Eligible) => {
+            let mut recovery = local_recovery().await;
+            recovery.state["storage"] = json!("local_semantic_recovery");
+            recovery.state["vectorize"] = json!("query_unavailable");
+            return recovery;
+        }
+        Err(Unavailable::Invalid) => return degraded("semantic_request_or_contract_error"),
+    };
+
+    let known_ids = memory_ids.iter().collect::<BTreeSet<_>>();
+    let stale_deleted = semantic_ids
+        .iter()
+        .filter(|id| !known_ids.contains(id))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !stale_deleted.is_empty() {
+        for (_, account) in &ready_indexes {
+            let _ = client
+                .delete_runner_memory_vectors(account, runner, &stale_deleted)
+                .await;
+        }
+    }
+
+    let semantic = semantic_ids
+        .iter()
+        .filter_map(|id| documents.iter().position(|document| &document.id == id))
+        .collect::<Vec<_>>();
+    Ranking {
+        order: fuse(&lexical, &semantic),
+        state: json!({
+            "method":"vectorize_hybrid",
+            "semantic":"available",
+            "model":MODEL,
+            "account_role":inference_account_role,
+            "storage_account_role":storage_account_role,
+            "storage":"cloudflare_vectorize",
+            "index":runner_memory_index_name(runner),
+            "runner_partition":"per_runner_index",
+            "mirror_accounts_ready":ready_indexes.len(),
+            "mirrored_vectors":mirrored_vectors,
+            "stale_deleted_vectors_pruned":stale_deleted.len(),
+            "corpus_revision":revision,
+            "memory_text_stored_in_cloud":false
+        }),
+    }
+}
 async fn rank_using(
     context: (&Path, &str, &str),
     documents: &[Document],
@@ -1157,6 +1792,14 @@ async fn rank_using(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runner_memory_vector_index_is_deterministic_and_runner_isolated() {
+        let first = runner_memory_index_name("runner-a");
+        assert_eq!(first, runner_memory_index_name("runner-a"));
+        assert_ne!(first, runner_memory_index_name("runner-b"));
+        assert!(first.starts_with(RUNNER_MEMORY_VECTOR_INDEX_PREFIX));
+        assert_eq!(first.len(), RUNNER_MEMORY_VECTOR_INDEX_PREFIX.len() + 24);
+    }
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -1513,6 +2156,54 @@ mod tests {
         );
         h.join().unwrap();
         assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+    #[tokio::test]
+    async fn vectorize_query_failover_only_on_eligible_failure() {
+        let success = json!({
+            "success": true,
+            "result": {
+                "matches": [
+                    {"metadata":{"memory_id":"memory-a"}}
+                ]
+            }
+        });
+        let primary = account('a');
+        let backup = account('b');
+        let indexes = [("primary", &primary), ("backup", &backup)];
+
+        let (client, calls, handle) = peer(vec![
+            (429, json!({"success":false,"errors":[{"code":10000}]})),
+            (200, success.clone()),
+        ]);
+        let (ids, role) = match client
+            .query_runner_memory_indexes(&indexes, "runner-a", &vector(0), 5)
+            .await
+        {
+            Ok(result) => result,
+            Err(_) => panic!("eligible primary failure should use backup Vectorize"),
+        };
+        handle.join().unwrap();
+        assert_eq!(role, "backup");
+        assert_eq!(ids, vec!["memory-a"]);
+        {
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert!(calls[0].0.contains(&"a".repeat(32)));
+            assert!(calls[1].0.contains(&"b".repeat(32)));
+        }
+
+        let (client, calls, handle) = peer(vec![(
+            400,
+            json!({"success":false,"errors":[{"code":5004}]}),
+        )]);
+        assert!(matches!(
+            client
+                .query_runner_memory_indexes(&indexes, "runner-a", &vector(0), 5)
+                .await,
+            Err(Unavailable::Invalid)
+        ));
+        handle.join().unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 1);
     }
     #[tokio::test]
     async fn native_paraphrase_and_unchanged_document_cache() {

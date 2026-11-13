@@ -876,7 +876,7 @@ fn action(input: &InvokeInput) -> Option<String> {
     let value = input.arguments.get("action")?.as_str()?;
     let supported: &[&str] = match input.tool.as_str() {
         "manage_execution" => &["run", "status", "wait", "stop", "output"],
-        "manage_learning" => &["record-or-update", "forget", "list", "search", "get"],
+        "runner_memory" => &["record-or-update", "forget", "list", "search", "get"],
         "manage_skills" => &[
             "list",
             "preflight",
@@ -900,7 +900,7 @@ fn summary(tool: &str) -> String {
         "shrimp__execute_task" => "فعال‌سازی وظیفهٔ مشخص در برنامه",
         "shrimp__verify_task" => "بررسی پذیرش وظیفهٔ برنامه",
         "manage_execution" => "مدیریت اجرای پایدار",
-        "manage_learning" => "مدیریت دانش تأییدشده",
+        "runner_memory" => "حافظه عملیاتی رانر",
         "manage_skills" => "مدیریت مهارت‌های پروژه",
         "verify_engineering" => "بررسی شواهد مهندسی",
         "gitnexus_readiness" => "بررسی آمادگی گراف معماری",
