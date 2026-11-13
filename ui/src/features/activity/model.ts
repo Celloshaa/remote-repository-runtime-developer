@@ -161,6 +161,13 @@ export interface ActivitySession {
   ending?: ActivityEnding | null;
   resumed_from?: string | null;
 }
+export interface ActivityTurn {
+  turn_id: string;
+  session_id: string;
+  started_at: number;
+  title?: string | null;
+  objective?: string | null;
+}
 
 export interface ActivityTask {
   id: string;

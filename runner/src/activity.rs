@@ -440,6 +440,7 @@ fn journal_page(
 fn record_time(record: &Record) -> u64 {
     match record {
         Record::Session { started_at, .. } => *started_at,
+        Record::Turn { turn } => turn.started_at,
         Record::Transport { boundary } => boundary.observed_at,
         Record::Operation { operation, .. } => operation.updated_at,
         Record::Span { span, .. } => span.ended_at.unwrap_or(span.started_at),
@@ -648,6 +649,16 @@ impl Session {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Turn {
+    pub turn_id: String,
+    pub session_id: String,
+    pub started_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective: Option<String>,
+}
 tokio::task_local! {
     pub(crate) static ACTIVE_SESSION: Arc<Session>;
 }
@@ -755,6 +766,9 @@ enum Record {
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<Value>,
+    },
+    Turn {
+        turn: Turn,
     },
     Transport {
         boundary: transport::Boundary,
@@ -868,6 +882,36 @@ pub(crate) fn begin_session(config: &Path, lease: &Lease, session: &Session) -> 
         },
         None,
     )
+}
+pub(crate) fn begin_turn(
+    config: &Path,
+    lease: &Lease,
+    session: &Session,
+    title: Option<&str>,
+    objective: Option<&str>,
+) -> Result<Turn> {
+    let turn = Turn {
+        turn_id: Uuid::new_v4().to_string(),
+        session_id: session.id.clone(),
+        started_at: now(),
+        title: title.map(str::to_owned),
+        objective: objective.map(str::to_owned),
+    };
+    let directory = root(config, &lease.canonical_repository)?;
+    private_directory(&config.join("activity"))?;
+    private_directory(&directory)?;
+    append(
+        &file(&directory, &session.id)?,
+        &Record::Turn { turn: turn.clone() },
+        Some(&Record::Session {
+            session_id: session.id.clone(),
+            started_at: session.started_at,
+            title: session.title.clone(),
+            context: Some(transport::session_context(lease)),
+        }),
+    )?;
+    session.changed.notify_waiters();
+    Ok(turn)
 }
 
 // Extract only supported action enums; payloads, paths, URLs, commands, headers, results and
@@ -1967,6 +2011,7 @@ fn replay_records(records: Vec<Record>) -> Result<JournalReplay> {
             } => {
                 session = Some((session_id, started_at));
             }
+            Record::Turn { .. } => {}
             Record::Transport { boundary } => boundaries.push(boundary),
             Record::Operation { operation, .. } => {
                 operations.insert(operation.operation_ref.clone(), operation);
@@ -3349,6 +3394,7 @@ type HistoryProjection = (
     Option<Value>,
     Vec<transport::Boundary>,
     Vec<Operation>,
+    Vec<Turn>,
 );
 
 fn project_history_page(records: Vec<Record>) -> HistoryProjection {
@@ -3357,12 +3403,14 @@ fn project_history_page(records: Vec<Record>) -> HistoryProjection {
     let mut ending = None;
     let mut boundaries = Vec::new();
     let mut operations = Vec::new();
+    let mut turns = Vec::new();
     let mut seen_spans = HashSet::new();
     let mut seen_operations = HashSet::new();
 
     for record in records {
         match record {
             Record::Session { .. } => {}
+            Record::Turn { turn } => turns.push(turn),
             Record::Transport { boundary } => boundaries.push(boundary),
             Record::Operation { operation, .. } => {
                 if seen_operations.insert(operation.operation_ref.clone()) {
@@ -3386,7 +3434,8 @@ fn project_history_page(records: Vec<Record>) -> HistoryProjection {
     checkpoints.sort_by_key(|checkpoint| checkpoint.sequence);
     boundaries.sort_by_key(|boundary| boundary.observed_at);
     operations.sort_by_key(|operation| operation.started_at);
-    (spans, checkpoints, ending, boundaries, operations)
+    turns.sort_by_key(|turn| turn.started_at);
+    (spans, checkpoints, ending, boundaries, operations, turns)
 }
 
 #[allow(
@@ -3514,6 +3563,7 @@ pub(crate) fn snapshot_page(
     let mut checkpoints = Vec::new();
     let mut transport = Vec::new();
     let mut operations = Vec::new();
+    let mut turns = Vec::new();
     let mut history_next = None;
     let mut ending = selected.as_ref().and_then(|id| {
         sessions
@@ -3545,11 +3595,13 @@ pub(crate) fn snapshot_page(
                         page_ending,
                         page_transport,
                         page_operations,
+                        page_turns,
                     ) = project_history_page(records);
                     spans = page_spans;
                     checkpoints = page_checkpoints;
                     transport = page_transport;
                     operations = page_operations;
+                    turns = page_turns;
                     if ending.is_none() {
                         ending = page_ending;
                     }
@@ -3609,6 +3661,7 @@ pub(crate) fn snapshot_page(
         "spans":spans,
         "checkpoints":checkpoints,
         "operations":operations,
+        "turns":turns,
         "live":is_live,
         "degraded":degraded,
         "enabled":identity["enabled"],
@@ -3717,6 +3770,27 @@ async fn any_job_changed(events: &[crate::host_job::JobEvents]) -> Result<()> {
     })
     .await
 }
+fn live_session_ids(leases: &LeaseMap, repository: &Path) -> HashSet<String> {
+    let Some(lease) = leases.get_by_repository(repository) else {
+        return HashSet::new();
+    };
+    let mut ids = lease
+        .sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .keys()
+        .cloned()
+        .collect::<HashSet<_>>();
+    ids.insert(lease.activity.id.clone());
+    ids
+}
+
+fn invalidate_activity_indexes(directory: &Path) {
+    let _ = fs::remove_file(directory.join(SESSION_INDEX_FILE));
+    let _ = fs::remove_file(directory.join(OPERATION_EVENT_INDEX_FILE));
+    invalidate_continuity_navigation(directory);
+}
+
 pub(crate) fn delete(
     config: &Path,
     repository: &Path,
@@ -3724,27 +3798,73 @@ pub(crate) fn delete(
     session: &str,
 ) -> Result<()> {
     let live = leases.get_by_repository(repository);
-    let guard = live
-        .as_ref()
-        .filter(|l| l.activity.id == session)
-        .map(|l| l.activity.state());
-    if guard.as_ref().is_some_and(|s| s.running > 0) {
-        bail!("A running Activity session cannot be deleted");
+    if live_session_ids(leases, repository).contains(session) {
+        bail!("A live Activity session cannot be deleted");
     }
-    // The current live session retains its identity; a later invocation can start a new journal.
     let directory = root(config, repository)?;
     let path = file(&directory, session)?;
     session_header(&path)?.context("Activity journal has no committed session header")?;
     transport::delete_payloads(config, repository, session)?;
     fs::remove_file(path)?;
-    // Navigation indexes are derived. Invalidate rather than mutating them into authorities.
-    let _ = fs::remove_file(directory.join(SESSION_INDEX_FILE));
-    let _ = fs::remove_file(directory.join(OPERATION_EVENT_INDEX_FILE));
-    invalidate_continuity_navigation(&directory);
+    invalidate_activity_indexes(&directory);
     if let Some(lease) = &live {
         lease.activity.changed.notify_waiters();
     }
     Ok(())
+}
+
+pub(crate) fn purge(
+    config: &Path,
+    repository: &Path,
+    leases: &LeaseMap,
+    from: u64,
+    to: u64,
+) -> Result<usize> {
+    if from >= to {
+        bail!("Activity purge range must have from < to");
+    }
+    let directory = root(config, repository)?;
+    if !directory.exists() {
+        return Ok(0);
+    }
+    private_directory(&directory)?;
+    let protected = live_session_ids(leases, repository);
+    let mut deleted = 0usize;
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(session) = name.strip_suffix(".jsonl") else {
+            continue;
+        };
+        if Uuid::parse_str(session).is_err() || protected.contains(session) {
+            continue;
+        }
+        let Some(summary) = session_summary(&entry.path())? else {
+            continue;
+        };
+        let observed_at = summary["last_activity"]
+            .as_u64()
+            .unwrap_or_else(|| summary["started_at"].as_u64().unwrap_or(0));
+        if observed_at < from || observed_at >= to {
+            continue;
+        }
+        transport::delete_payloads(config, repository, session)?;
+        fs::remove_file(entry.path())?;
+        deleted = deleted.saturating_add(1);
+    }
+    if deleted > 0 {
+        invalidate_activity_indexes(&directory);
+        if let Some(lease) = leases.get_by_repository(repository) {
+            lease.activity.changed.notify_waiters();
+        }
+    }
+    Ok(deleted)
 }
 
 #[cfg(test)]
@@ -4420,6 +4540,67 @@ mod tests {
             json!({"outcome":"completed_open","ended_at":42})
         );
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn purge_range_removes_only_matching_history_and_private_payloads() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let old = Session::new();
+        let recent = Session::new();
+        let old_path = file(&directory, &old.id).unwrap();
+        let recent_path = file(&directory, &recent.id).unwrap();
+        append(
+            &old_path,
+            &Record::Session {
+                session_id: old.id.clone(),
+                started_at: 100,
+                title: Some("old".into()),
+                context: None,
+            },
+            None,
+        )
+        .unwrap();
+        append(
+            &recent_path,
+            &Record::Session {
+                session_id: recent.id.clone(),
+                started_at: 200,
+                title: Some("recent".into()),
+                context: None,
+            },
+            None,
+        )
+        .unwrap();
+        let payload = transport::store_value(
+            &config,
+            &repository,
+            &old.id,
+            &json!({"proof":"old-private-payload"}),
+        )
+        .unwrap();
+        let digest = payload.sha256.clone().unwrap();
+        assert!(
+            transport::payload(&config, &repository, &old.id, &digest).is_ok(),
+            "fixture payload must exist before purge"
+        );
+
+        let leases = LeaseMap::default();
+        assert_eq!(purge(&config, &repository, &leases, 0, 150).unwrap(), 1);
+        assert!(!old_path.exists());
+        assert!(recent_path.exists());
+        assert!(
+            transport::payload(&config, &repository, &old.id, &digest).is_err(),
+            "purge must remove private Activity payloads with the journal"
+        );
+        assert_eq!(purge(&config, &repository, &leases, 150, 250).unwrap(), 1);
+        assert!(!recent_path.exists());
+
+        fs::remove_dir_all(config).unwrap();
     }
     #[test]
     fn history_scope_unknown_export_delete_and_fail_open() {

@@ -2471,6 +2471,9 @@ struct ActivityRequest {
     history_cursor: Option<String>,
     session_limit: Option<usize>,
     history_limit: Option<usize>,
+    purge_before: Option<u64>,
+    purge_from: Option<u64>,
+    purge_to: Option<u64>,
 }
 
 fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
@@ -2482,6 +2485,9 @@ fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
     let mut history_cursor = None;
     let mut session_limit = None;
     let mut history_limit = None;
+    let mut purge_before = None;
+    let mut purge_from = None;
+    let mut purge_to = None;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
             "project" => {
@@ -2534,6 +2540,36 @@ fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
                         .context("Activity history limit is invalid")?,
                 );
             }
+            "purge_before" => {
+                if purge_before.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                purge_before = Some(
+                    value
+                        .parse::<u64>()
+                        .context("Activity purge_before is invalid")?,
+                );
+            }
+            "purge_from" => {
+                if purge_from.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                purge_from = Some(
+                    value
+                        .parse::<u64>()
+                        .context("Activity purge_from is invalid")?,
+                );
+            }
+            "purge_to" => {
+                if purge_to.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                purge_to = Some(
+                    value
+                        .parse::<u64>()
+                        .context("Activity purge_to is invalid")?,
+                );
+            }
             _ => anyhow::bail!("Unknown Activity parameter"),
         }
     }
@@ -2545,6 +2581,9 @@ fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
         history_cursor,
         session_limit,
         history_limit,
+        purge_before,
+        purge_from,
+        purge_to,
     })
 }
 
@@ -2639,8 +2678,11 @@ fn activity_stream_route(
             || query.history_cursor.is_some()
             || query.session_limit.is_some()
             || query.history_limit.is_some()
+            || query.purge_before.is_some()
+            || query.purge_from.is_some()
+            || query.purge_to.is_some()
         {
-            anyhow::bail!("Activity stream does not accept paging parameters");
+            anyhow::bail!("Activity stream does not accept paging or purge parameters");
         }
         let resolved = core::resolve_repository(&runner.config_dir, &query.project)
             .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
@@ -2730,16 +2772,37 @@ async fn activity_route(runner: &Runner, request: &Request<Incoming>) -> Respons
             {
                 anyhow::bail!("Delete does not accept Activity paging or revision parameters");
             }
-            crate::activity::delete(
+            if let Some(session) = query.session.as_deref() {
+                if query.purge_before.is_some()
+                    || query.purge_from.is_some()
+                    || query.purge_to.is_some()
+                {
+                    anyhow::bail!("Session delete cannot include purge range parameters");
+                }
+                crate::activity::delete(
+                    &runner.config_dir,
+                    &resolved.canonical_repository,
+                    &runner.leases,
+                    session,
+                )?;
+                return Ok(json!({"deleted":1}));
+            }
+
+            let (from, to) = match (query.purge_before, query.purge_from, query.purge_to) {
+                (Some(before), None, None) => (0, before),
+                (None, Some(from), Some(to)) if from < to => (from, to),
+                _ => anyhow::bail!(
+                    "Activity purge requires either purge_before or both purge_from and purge_to"
+                ),
+            };
+            let deleted = crate::activity::purge(
                 &runner.config_dir,
                 &resolved.canonical_repository,
                 &runner.leases,
-                query
-                    .session
-                    .as_deref()
-                    .context("Activity session is required")?,
+                from,
+                to,
             )?;
-            return Ok(json!({"deleted":true}));
+            return Ok(json!({"deleted":deleted}));
         }
         owner_activity_snapshot(
             runner,

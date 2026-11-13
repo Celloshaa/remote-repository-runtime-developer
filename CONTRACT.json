@@ -18,7 +18,7 @@
       "cancelled",
       "unknown"
     ],
-    "storage": "private 0700 instance activity/<sha256-canonical-repository>/<uuid-session>.jsonl, 0600 append-only metadata records; no automatic retention or cap; owner export/delete; no power-loss transaction guarantee"
+    "storage": "private 0700 instance activity/<sha256-canonical-repository>/<uuid-session>.jsonl, 0600 append-only metadata records; no automatic retention timer; owner may delete one non-live session or purge non-live history by explicit age/date range; purge removes only Activity journals/private payloads/derived indexes and never Shrimp, code, Runner Memory, credentials or canonical managed-job output; no power-loss transaction guarantee"
   },
   "authority": "Normative wire contract. Generated TypeScript/Rust types MUST be generated from this file; hand-written duplicate wire types are prohibited.",
   "cloudflareAccess": {
@@ -167,12 +167,12 @@
       "visibility": "internal owner/Runner API; not a user-configured public MCP/UI address"
     },
     "ownerActivity": {
-      "auth": "browser Access application; same-origin required for Activity setting mutation and deletion; existing service-auth tunnel to loopback Runner",
+      "auth": "browser Access application; same-origin required for Activity setting mutation, exact-session deletion and explicit date-range purge; existing service-auth tunnel to loopback Runner",
       "contractVersion": 1,
       "diagnostics": {
         "managedJobPage": "GET project+session+job+offset+max_bytes returns activity_job_page only when the job_id is referenced by that Activity session. Exact output is paged from host_job rather than copied into Activity.",
         "payloadPage": "GET project+session+payload+offset+max_bytes returns activity_payload_page with exact byte slices, offsets, total size and at_end. Stored redaction remains authoritative; paging never creates another payload store.",
-        "sessionProjection": "Snapshot sessions expose human title/context, last_activity, ending, and a resumed_from relation only when a prior semantic segment is mechanically correlated to the same hashed host conversation. Technical identifiers remain diagnostic metadata."
+        "sessionProjection": "Snapshot sessions expose one semantic host conversation with child turns, human title/context, last_activity and ending. A later journal segment may carry resumed_from only when mechanically correlated to the same hashed host conversation. Raw host conversation identifiers are never persisted; technical identifiers remain diagnostic metadata."
       },
       "identitySchema": {
         "additionalProperties": false,
@@ -1605,7 +1605,7 @@
       "ObservabilityUnavailable": "the Edge Cloudflare observability credential/API is unavailable or an official Workers Observability/Tunnel API query fails; no Developer-owned history, fallback or retry exists",
       "ProjectInUse": "requested Project mutation would remove/delete a path pinned by a live lease",
       "ProjectNotFound": "native Project not found",
-      "RepositoryInUse": "repository ownership changed during fresh lease materialization before a live lease could be returned",
+      "RepositoryInUse": "repository is already owned by another live host conversation, or ownership changed during fresh lease materialization; a different conversation must close the owner or use a distinct repository/workspace",
       "RepositoryNotFound": "path is not an exact registered workingDir or does not exist",
       "RunnerNotRegistered": "requested Runner slug is not present in the current RUNNERS binding",
       "RunnerUnreachable": "selected/leased Runner cannot be reached",
@@ -6807,7 +6807,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+      "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable conversation-owned lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. One hashed host chat/conversation owns one live repository lease and one semantic Work Session; repeated opens from that same conversation reuse both, while optional work_title/work_objective append child Turn metadata. A different host conversation cannot attach to the live repository and receives RepositoryInUse. Raw host session identifiers are never stored. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7375,7 +7375,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open one repository on an explicitly selected Runner and return its immutable lease plus the current Work Session bootstrap/continuity. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+      "description": "Open one repository on an explicitly selected Runner and return its immutable conversation-owned lease plus the current Work Session bootstrap/continuity. One hashed host chat/conversation owns one live repository lease and one semantic Work Session; repeated opens from that conversation reuse both and optional work_title/work_objective append child Turn metadata. A different host conversation cannot attach to the live repository and receives RepositoryInUse. Raw host session identifiers are never stored. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

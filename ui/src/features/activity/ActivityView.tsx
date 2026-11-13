@@ -31,6 +31,7 @@ import type {
   ActivityOperation,
   ActivitySession,
   ActivitySpan,
+  ActivityTurn,
   ActivityTask,
   ActivityTransportBoundary,
   ProviderInventory,
@@ -137,6 +138,7 @@ export function ActivityView(props: {
   checkpoints: ActivityCheckpoint[];
   transport: ActivityTransportBoundary[];
   operations: ActivityOperation[];
+  turns: ActivityTurn[];
   providers: ProviderInventory[];
   providerError?: string | null;
   tasks: ActivityTask[];
@@ -159,6 +161,7 @@ export function ActivityView(props: {
   onPayload: (payload: string, offset: number) => Promise<PayloadPage>;
   onExport: () => void;
   onDelete: () => void;
+  onPurge: (request: { before?: number; from?: number; to?: number }) => Promise<number>;
   ownerControls?: JSX.Element;
 }): JSX.Element {
   const [follow, setFollow] = createSignal(true);
@@ -170,6 +173,10 @@ export function ActivityView(props: {
   const [diagnostic, setDiagnostic] = createSignal<DiagnosticRead | null>(null);
   const [diagnosticLoading, setDiagnosticLoading] = createSignal<string | null>(null);
   const [diagnosticError, setDiagnosticError] = createSignal<DiagnosticError | null>(null);
+  const [purgeFrom, setPurgeFrom] = createSignal('');
+  const [purgeTo, setPurgeTo] = createSignal('');
+  const [purgeStatus, setPurgeStatus] = createSignal<string | null>(null);
+  const [purging, setPurging] = createSignal(false);
   const payloadTriggers = new Map<string, HTMLButtonElement>();
 
   let timeline!: HTMLDivElement;
@@ -223,6 +230,7 @@ export function ActivityView(props: {
   const task = (id: string) => props.tasks.find(candidate => candidate.id === id);
   const currentSession = () =>
     props.sessions.find(session => session.session_id === props.session);
+  const latestTurn = createMemo(() => props.turns.at(-1));
   const currentTask = createMemo(() => {
     const inProgress = props.tasks.filter(candidate => candidate.status === 'in_progress');
     return inProgress.length === 1 ? inProgress[0] : undefined;
@@ -246,6 +254,29 @@ export function ActivityView(props: {
     return id ? props.sessions.find(session => session.session_id === id) : undefined;
   });
 
+async function purgeHistory(
+    request: { before?: number; from?: number; to?: number },
+    label: string,
+  ): Promise<void> {
+    if (!window.confirm(`Delete Activity history ${label}? Live sessions, tasks, code, Runner Memory, and managed job output are kept.`)) return;
+    setPurging(true);
+    setPurgeStatus(null);
+    try {
+      const deleted = await props.onPurge(request);
+      setPurgeStatus(`Deleted ${deleted} recorded Work Session${deleted === 1 ? '' : 's'}.`);
+    } catch (cause) {
+      setPurgeStatus(cause instanceof Error ? cause.message : 'Activity cleanup failed.');
+    } finally {
+      setPurging(false);
+    }
+  }
+
+  function customRange(): { from: number; to: number } | null {
+    const from = new Date(purgeFrom()).getTime();
+    const to = new Date(purgeTo()).getTime();
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) return null;
+    return { from, to };
+  }
   let clock: ReturnType<typeof setInterval> | undefined;
   createEffect(() => {
     if (clock) clearInterval(clock);
@@ -496,7 +527,7 @@ export function ActivityView(props: {
         <div>
           <h3>{sessionTitle(currentSession(), props.project || 'Work Session')}</h3>
           <Show
-            when={currentSession()?.objective?.trim()}
+            when={latestTurn()?.objective?.trim() || currentSession()?.objective?.trim()}
             fallback={<p>No objective was recorded for this Work Session.</p>}
           >
             {objective => <p>{objective()}</p>}
@@ -523,6 +554,26 @@ export function ActivityView(props: {
               <strong>{sessionTitle(prior(), 'an earlier Work Session')}</strong>.
             </p>
           )}
+        </Show>
+<Show when={props.turns.length}>
+          <div class="activity-current-task">
+            <span>Turns</span>
+            <ol class="activity-list">
+              <For each={props.turns}>
+                {turn => (
+                  <li>
+                    <div>
+                      <strong>{turn.title?.trim() || 'Untitled turn'}</strong>
+                      <span>{new Date(turn.started_at).toLocaleString()}</span>
+                    </div>
+                    <Show when={turn.objective?.trim()}>
+                      {objective => <p>{objective()}</p>}
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ol>
+          </div>
         </Show>
         <Show when={currentTask()}>
           {planTask => (
@@ -642,12 +693,60 @@ export function ActivityView(props: {
               {props.exporting ? 'Building diagnostics…' : 'Export diagnostics'}
             </Button>
             <Button
-              disabled={!props.session || running().length > 0}
+              disabled={!props.session || props.live || running().length > 0}
               onClick={props.onDelete}
             >
               Delete Work Session
             </Button>
           </div>
+<div class="activity-owner-actions">
+            <Button
+              disabled={purging()}
+              onClick={() => void purgeHistory(
+                { before: Date.now() - 24 * 60 * 60 * 1000 },
+                'older than 1 day',
+              )}
+            >
+              Delete older than 1 day
+            </Button>
+            <Button
+              disabled={purging()}
+              onClick={() => void purgeHistory(
+                { before: Date.now() - 30 * 24 * 60 * 60 * 1000 },
+                'older than 30 days',
+              )}
+            >
+              Delete older than 30 days
+            </Button>
+            <label>
+              From
+              <input
+                type="datetime-local"
+                value={purgeFrom()}
+                onInput={event => setPurgeFrom(event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              To
+              <input
+                type="datetime-local"
+                value={purgeTo()}
+                onInput={event => setPurgeTo(event.currentTarget.value)}
+              />
+            </label>
+            <Button
+              disabled={purging() || customRange() === null}
+              onClick={() => {
+                const range = customRange();
+                if (range) void purgeHistory(range, 'in the selected date range');
+              }}
+            >
+              Delete custom range
+            </Button>
+          </div>
+          <Show when={purgeStatus()}>
+            {status => <p class="activity-diagnostic-muted">{status()}</p>}
+          </Show>
 
           <section aria-labelledby="activity-tools-title">
             <h3 id="activity-tools-title">Tool activity</h3>

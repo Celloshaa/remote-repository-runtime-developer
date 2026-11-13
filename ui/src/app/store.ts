@@ -1,5 +1,5 @@
 import { createStore } from 'solid-js/store';
-import { ActivityRequestError, observeActivity, readActivity, writeActivityEnabled, deleteActivity, type ActivityObserver, type ActivitySnapshot } from '../api/activity';
+import { ActivityRequestError, observeActivity, readActivity, writeActivityEnabled, deleteActivity, purgeActivityHistory, type ActivityObserver, type ActivitySnapshot, type ActivityPurgeRequest } from '../api/activity';
 import type { ActivityConnection } from '../features/activity/model';
 import { readPlan, type PlanSnapshot } from '../api/plan';
 import { callTool } from '../api/mcp';
@@ -1517,6 +1517,15 @@ export function createAppStore() {
       navigate('activity', state.workspacePath, true, { task: state.activityTask, session: '' });
     } catch (cause) { setState({ activityError: cause instanceof Error ? cause.message : 'Delete failed.' }); }
   }
+async function purgeActivity(request: ActivityPurgeRequest): Promise<number> {
+    const runner = state.selectedRunner, project = workspaceProject()?.name;
+    if (!runner || !project) return 0;
+    const deleted = await purgeActivityHistory(runner, project, request);
+    stopActivityObservation();
+    navigate('activity', state.workspacePath, true, { task: state.activityTask, session: '' });
+    setState({ activity: null, activityError: null });
+    return deleted;
+  }
 
   async function loadExecutions(): Promise<boolean> {
     const runner = state.selectedRunner;
@@ -1600,7 +1609,7 @@ export function createAppStore() {
     loadCapabilities, changeCapability,
     loadPlan,
     stopPlanObservation,
-    loadActivity, loadOlderActivitySessions, loadOlderActivityHistory, stopActivityObservation, activityLink, planLink, setActivityEnabled, removeActivity,
+    loadActivity, loadOlderActivitySessions, loadOlderActivityHistory, stopActivityObservation, activityLink, planLink, setActivityEnabled, removeActivity, purgeActivity,
     loadExecutions,
     loadExecutionOutput,
     getLogs,

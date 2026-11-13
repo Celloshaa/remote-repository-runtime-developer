@@ -148,6 +148,7 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
       checkpoints={state.activity?.checkpoints ?? []}
       transport={state.activity?.transport ?? []}
       operations={state.activity?.operations ?? []}
+      turns={state.activity?.turns ?? []}
       providers={state.capabilities?.mcp_servers ?? []}
       providerError={state.capabilitiesError}
       tasks={tasksOf(state.plan?.project === props.store.workspaceProject()?.name ? state.plan : null)}
@@ -184,6 +185,7 @@ export function ActivityPanel(props: { store: AppStore }): JSX.Element {
       exporting={exporting()}
       onExport={() => void exportSession()}
       onDelete={() => void props.store.removeActivity()}
+      onPurge={request => props.store.purgeActivity(request)}
     />
   </>;
 }

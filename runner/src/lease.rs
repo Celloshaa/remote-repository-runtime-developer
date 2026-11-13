@@ -156,11 +156,14 @@ pub struct Lease {
     pub project_source_identity: String,
     pub project_instructions: String,
     /// Short-lived foreground/transition bookkeeping. Ordinary calls never hold an exclusive
+    /// Privacy-safe owner conversation identity derived from host metadata. Raw host/session IDs
+    /// are never stored. None is retained only for clients that do not provide a stable host session.
+    pub conversation_owner_hash: Option<String>,
     /// lease-wide lock for their execution lifetime.
     pub execution: Arc<ExecutionState>,
     /// Observation only: no execution permit, task store or model-visible tool.
     pub activity: Arc<crate::activity::Session>,
-    /// Live semantic conversations sharing this repository runtime. History stays in Activity.
+    /// One live semantic conversation owns this repository runtime; child turns stay in Activity.
     pub sessions: Mutex<HashMap<String, Arc<crate::activity::Session>>>,
     /// Explicit current semantic Work Session selected by open_repository(work_title=...).
     /// Omitted work_session calls use this authority rather than timestamp inference.
@@ -179,6 +182,7 @@ impl Lease {
         token: String,
         workspace: crate::workspace::Workspace,
         runtime: CoreRuntime,
+        conversation_owner_hash: Option<String>,
     ) -> Self {
         let canonical_repository = workspace.root.clone();
         let project_name = workspace.project.clone().unwrap_or_default();
@@ -192,6 +196,7 @@ impl Lease {
             project_source_identity,
             project_instructions,
             execution: Arc::new(ExecutionState::default()),
+            conversation_owner_hash,
             activity: Arc::new(crate::activity::Session::new()),
             sessions: Mutex::new(HashMap::new()),
             current_session: Mutex::new(None),
@@ -202,6 +207,13 @@ impl Lease {
 
     pub fn token(&self) -> String {
         self.token.clone()
+    }
+    pub(crate) fn conversation_matches(&self, incoming: Option<&str>) -> bool {
+        match (self.conversation_owner_hash.as_deref(), incoming) {
+            (Some(owner), Some(candidate)) => owner == candidate,
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     fn operations(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<ActiveOperation>>> {

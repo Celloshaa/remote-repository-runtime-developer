@@ -9,6 +9,7 @@ import type {
   ActivityTransportBoundary,
   ActivityTransportPayload,
   ActivityOperation,
+  ActivityTurn,
 } from '../features/activity/model';
 import type { OwnerActivityIdentity } from '../types/contract';
 
@@ -24,6 +25,7 @@ export interface ActivitySnapshot extends OwnerActivityIdentity {
   checkpoints: ActivityCheckpoint[];
   transport: ActivityTransportBoundary[];
   operations: ActivityOperation[];
+  turns: ActivityTurn[];
   live: boolean;
   degraded: boolean;
   enabled: boolean;
@@ -228,6 +230,7 @@ export function parseActivitySnapshot(
     !Array.isArray(data.checkpoints) ||
     !Array.isArray(data.transport) ||
     !Array.isArray(data.operations) ||
+    (data.turns !== undefined && !Array.isArray(data.turns)) ||
     !(data.selected === null || typeof data.selected === 'string') ||
     !(data.current === null || typeof data.current === 'string') ||
     (expectedSession != null && data.selected !== expectedSession) ||
@@ -284,10 +287,19 @@ export function parseActivitySnapshot(
         !safeExtensions(span),
     ) ||
     data.transport.some(boundary => !validBoundary(boundary)) ||
-    data.operations.some(operation => !validOperation(operation, data.selected))
+    data.operations.some(operation => !validOperation(operation, data.selected)) ||
+    (data.turns ?? []).some(turn =>
+      !turn ||
+      typeof turn.turn_id !== 'string' ||
+      turn.session_id !== data.selected ||
+      !safeInteger(turn.started_at) ||
+      (turn.title !== undefined && turn.title !== null && typeof turn.title !== 'string') ||
+      (turn.objective !== undefined && turn.objective !== null && typeof turn.objective !== 'string')
+    )
   ) {
     incompatible();
   }
+  if (data.turns === undefined) data.turns = [];
   return data;
 }
 
@@ -637,4 +649,31 @@ export async function deleteActivity(
   if (!response.ok) {
     throw new Error(`Activity session could not be deleted (HTTP ${response.status}).`);
   }
+}
+export interface ActivityPurgeRequest {
+  before?: number;
+  from?: number;
+  to?: number;
+}
+
+export async function purgeActivityHistory(
+  runner: string,
+  project: string,
+  request: ActivityPurgeRequest,
+): Promise<number> {
+  const params = new URLSearchParams({ project });
+  if (request.before !== undefined) params.set('purge_before', String(request.before));
+  if (request.from !== undefined) params.set('purge_from', String(request.from));
+  if (request.to !== undefined) params.set('purge_to', String(request.to));
+  const response = await fetch(`${managedPath(runner)}/activity?${params}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    throw new Error(`Activity history could not be purged (HTTP ${response.status}).`);
+  }
+  const value = await response.json() as { deleted?: unknown };
+  if (!Number.isSafeInteger(value.deleted) || Number(value.deleted) < 0) incompatible();
+  return Number(value.deleted);
 }

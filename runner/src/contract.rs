@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 195525dc1ce221d786ad06f7f2ba8617f960eedecf02de1328976ecfd059fbbb
+// sha256: 7d3fb08cd4d45a80d26a613eff484f9efe14b954f692d227249165ec54c31fbb
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "195525dc1ce221d786ad06f7f2ba8617f960eedecf02de1328976ecfd059fbbb";
+    "7d3fb08cd4d45a80d26a613eff484f9efe14b954f692d227249165ec54c31fbb";
 pub const RELEASE_VERSION: &str = "8.0.13";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -3462,7 +3462,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. Optional work_title/work_objective describe a distinct semantic Work Session without creating another execution authority. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable conversation-owned lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. One hashed host chat/conversation owns one live repository lease and one semantic Work Session; repeated opens from that same conversation reuse both, while optional work_title/work_objective append child Turn metadata. A different host conversation cannot attach to the live repository and receives RepositoryInUse. Raw host session identifiers are never stored. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

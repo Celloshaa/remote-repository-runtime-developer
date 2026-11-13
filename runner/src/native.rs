@@ -553,7 +553,7 @@ async fn open_ephemeral_workspace(
         ));
     }
     let token = lease::mint(&runner.lease_owner);
-    let entry = Arc::new(Lease::new(token, workspace, built.runtime));
+    let entry = Arc::new(Lease::new(token, workspace, built.runtime, None));
     if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
     {
         drop(project_read);
@@ -642,6 +642,7 @@ async fn open_repository(
             ));
         }
     };
+    let conversation_owner_hash = crate::activity::transport::current_host_session_hash();
     if let Some(existing) = runner.leases.get_by_workspace(&workspace.id) {
         if cancellation.is_cancelled() {
             return Ok(tool_error(
@@ -649,18 +650,19 @@ async fn open_repository(
                 "open_repository was cancelled by the client",
             ));
         }
-        match existing.execution.retain_owner() {
-            Ok(()) => {
-                drop(project_read);
-                return open_repository_output(
-                    runner,
-                    existing,
-                    input.work_title.as_deref(),
-                    input.work_objective.as_deref(),
-                );
-            }
-            Err(conflict) => return Ok(execution_conflict(conflict, "open_repository")),
+        if !existing.conversation_matches(conversation_owner_hash.as_deref()) {
+            return Ok(tool_error(
+                ToolErrorContentCode::RepositoryInUse,
+                "repository is already open by another host conversation; close the owning repository or use a distinct repository/workspace",
+            ));
         }
+        drop(project_read);
+        return open_repository_output(
+            runner,
+            existing,
+            input.work_title.as_deref(),
+            input.work_objective.as_deref(),
+        );
     }
 
     let build = core::build_runtime(&runner.config_dir, &workspace);
@@ -685,21 +687,29 @@ async fn open_repository(
         ));
     }
     let token = lease::mint(&runner.lease_owner);
-    let entry = Arc::new(Lease::new(token, workspace, built.runtime));
+    let entry = Arc::new(Lease::new(
+        token,
+        workspace,
+        built.runtime,
+        conversation_owner_hash.clone(),
+    ));
     if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
     {
         drop(project_read);
         entry.runtime.close().await;
         if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
-            return match existing.execution.retain_owner() {
-                Ok(()) => open_repository_output(
-                    runner,
-                    existing,
-                    input.work_title.as_deref(),
-                    input.work_objective.as_deref(),
-                ),
-                Err(conflict) => Ok(execution_conflict(conflict, "open_repository")),
-            };
+            if !existing.conversation_matches(conversation_owner_hash.as_deref()) {
+                return Ok(tool_error(
+                    ToolErrorContentCode::RepositoryInUse,
+                    "repository is already open by another host conversation; close the owning repository or use a distinct repository/workspace",
+                ));
+            }
+            return open_repository_output(
+                runner,
+                existing,
+                input.work_title.as_deref(),
+                input.work_objective.as_deref(),
+            );
         }
         return Ok(tool_error(
             ToolErrorContentCode::RepositoryInUse,
@@ -949,32 +959,54 @@ fn open_work_session(
     runner: &Runner,
     lease: &Arc<Lease>,
     title: Option<&str>,
+    objective: Option<&str>,
 ) -> Result<(Arc<crate::activity::Session>, Value)> {
     let continuity = work_continuity(runner, lease)?;
-    let Some(title) = title else {
-        return Ok((current_work_session(lease), continuity));
-    };
-    let title = title.trim();
-    if title.is_empty() || title.chars().any(char::is_control) {
+    let title = title.map(str::trim);
+    if title.is_some_and(|title| title.is_empty() || title.chars().any(char::is_control)) {
         anyhow::bail!(
             "work_title must be non-empty human-readable text without control characters"
         );
     }
-    let session = Arc::new(crate::activity::Session::titled(title.to_owned()));
-    if runner.activity_enabled()
-        && crate::activity::begin_session(&runner.config_dir, lease, &session).is_err()
-    {
-        session.mark_degraded();
-    }
-    lease
-        .sessions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(session.id.clone(), Arc::clone(&session));
-    *lease
+
+    let current_id = lease
         .current_session
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.id.clone());
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let session = if let Some(current_id) = current_id {
+        lease
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&current_id)
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&lease.activity))
+    } else {
+        let session = Arc::new(match title {
+            Some(title) => crate::activity::Session::titled(title.to_owned()),
+            None => crate::activity::Session::new(),
+        });
+        if runner.activity_enabled()
+            && crate::activity::begin_session(&runner.config_dir, lease, &session).is_err()
+        {
+            session.mark_degraded();
+        }
+        lease
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(session.id.clone(), Arc::clone(&session));
+        *lease
+            .current_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.id.clone());
+        session
+    };
+
+    if title.is_some() || objective.is_some() {
+        crate::activity::begin_turn(&runner.config_dir, lease, &session, title, objective)?;
+    }
     lease.activity.changed.notify_waiters();
     Ok((session, continuity))
 }
@@ -989,7 +1021,8 @@ fn open_repository_output(
         Ok(tools) => tools,
         Err(failure) => return core_failure(failure),
     };
-    let (session, continuity) = match open_work_session(runner, &lease, work_title) {
+    let (session, continuity) = match open_work_session(runner, &lease, work_title, work_objective)
+    {
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
@@ -2007,12 +2040,128 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .unwrap(),
         )
     }
+    #[cfg(windows)]
+    async fn dispatch_fixture_with_host_session(
+        runner: &Runner,
+        name: &str,
+        arguments: Value,
+        host_session: &str,
+    ) -> Value {
+        let body = serde_json::to_vec(&json!({
+            "jsonrpc":"2.0",
+            "id":1,
+            "params":{"_meta":{"openai/session":host_session}}
+        }))
+        .unwrap();
+        let capture = Arc::new(crate::activity::transport::Capture::new(
+            body.into(),
+            &hyper::HeaderMap::new(),
+        ));
+        crate::activity::transport::REQUEST
+            .scope(capture, dispatch_fixture(runner, name, arguments))
+            .await
+    }
 
     #[cfg(windows)]
     fn structured_content(value: &Value) -> &Value {
         value
             .get("structuredContent")
             .expect("tool result must contain structuredContent")
+    }
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn same_host_chat_reuses_repository_lease_and_work_session_with_child_turns() {
+        let (root, repository, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"First turn",
+                "work_objective":"Establish the conversation-owned repository."
+            }),
+            "chat-a",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        let lease_token = first["lease"].as_str().unwrap().to_owned();
+        let session = first["work_session"].as_str().unwrap().to_owned();
+
+        let second = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Second turn",
+                "work_objective":"Continue the same chat without a new Work Session."
+            }),
+            "chat-a",
+        )
+        .await;
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let second = structured_content(&second);
+        assert_eq!(second["lease"], lease_token);
+        assert_eq!(second["work_session"], session);
+
+        let snapshot =
+            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&session)).unwrap();
+        let turns = snapshot["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["title"], "First turn");
+        assert_eq!(turns[1]["title"], "Second turn");
+        assert!(
+            crate::activity::delete(&root, &repository, &runner.leases, &session).is_err(),
+            "the live semantic Work Session must be protected from deletion"
+        );
+
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease_token,"work_session":session}),
+            "chat-a",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn different_host_chat_cannot_attach_to_live_repository() {
+        let (root, _, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Owner turn"}),
+            "chat-owner",
+        )
+        .await;
+        let first = structured_content(&first);
+        let lease_token = first["lease"].as_str().unwrap().to_owned();
+        let session = first["work_session"].as_str().unwrap().to_owned();
+
+        let rejected = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Foreign turn"}),
+            "chat-other",
+        )
+        .await;
+        assert_eq!(rejected.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&rejected)["code"], "RepositoryInUse");
+
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease_token,"work_session":session}),
+            "chat-owner",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     #[cfg(windows)]
@@ -2801,7 +2950,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .unwrap();
         let repository = std::fs::canonicalize(repository).unwrap();
         let workspace = crate::workspace::repository(&repository, "test", &repository).unwrap();
-        let lease = Lease::new("execution-wait-test".into(), workspace, runtime);
+        let lease = Lease::new("execution-wait-test".into(), workspace, runtime, None);
         let running = crate::host_job::test_running_job(&repository, &repository).unwrap();
         (repository, lease, running)
     }

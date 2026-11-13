@@ -9,6 +9,7 @@ import {
   readActivity,
   readCompleteActivityJobOutput,
   readCompleteActivityPayload,
+  purgeActivityHistory,
 } from '../src/api/activity';
 import {
   checkpointFreshness,
@@ -67,6 +68,10 @@ function snapshot(revision = 'rev-1') {
     ending: null,
     jobs: [],
     transport: [],
+    pagination: {
+      sessions: { limit: 20, next_cursor: null, has_more: false },
+      history: { limit: 100, next_cursor: null, has_more: false },
+    },
   };
 }
 
@@ -76,6 +81,33 @@ test('Activity project/session identity accepts canonical path metadata differen
   assert.equal(value.repository, 'C:\\Canonical\\Alpha');
   assert.equal(value.spans[0].repository, '/mnt/c/Canonical/Alpha');
   assert.equal(value.checkpoints[0].repository, '/different/presentation/path');
+});
+test('Activity turns are nested under the selected Work Session and old snapshots normalize to no turns', () => {
+  const legacy = parseActivitySnapshot(snapshot(), 'Alpha', 'session-1');
+  assert.deepEqual(legacy.turns, []);
+
+  const withTurns = {
+    ...snapshot(),
+    turns: [{
+      turn_id: 'turn-1',
+      session_id: 'session-1',
+      started_at: 4,
+      title: 'Continue release',
+      objective: 'Finish the selected release slice',
+    }],
+  };
+  const parsed = parseActivitySnapshot(withTurns, 'Alpha', 'session-1');
+  assert.equal(parsed.turns.length, 1);
+  assert.equal(parsed.turns[0].title, 'Continue release');
+
+  const wrongSession = {
+    ...withTurns,
+    turns: [{ ...withTurns.turns[0], session_id: 'other-session' }],
+  };
+  assert.throws(
+    () => parseActivitySnapshot(wrongSession, 'Alpha', 'session-1'),
+    (error) => error instanceof ActivityRequestError && error.kind === 'data-incompatible',
+  );
 });
 
 test('Activity checkpoints preserve supported semantic kinds and reject unknown kinds', () => {
@@ -154,10 +186,10 @@ class FakeEventSource {
   }
 
   snapshot(value: unknown): void {
-    const event = new MessageEvent<string>('activity.snapshot', {
+    const event = new MessageEvent<string>('activity.changed', {
       data: JSON.stringify(value),
     });
-    for (const listener of this.listeners.get('activity.snapshot') ?? []) listener(event);
+    for (const listener of this.listeners.get('activity.changed') ?? []) listener(event);
   }
 }
 
@@ -391,6 +423,41 @@ test('complete diagnostic readers reconstruct paged evidence and reject gaps', a
     globalThis.fetch = original;
   }
 });
+test('Activity purge client sends explicit bounded DELETE parameters only on demand', async () => {
+  const original = globalThis.fetch;
+  const requests: { url: URL; method?: string }[] = [];
+  try {
+    globalThis.fetch = async (input, init) => {
+      requests.push({
+        url: new URL(String(input), 'http://activity.test'),
+        method: init?.method,
+      });
+      return new Response(JSON.stringify({ deleted: 2 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    assert.equal(
+      await purgeActivityHistory('runner', 'Alpha', { before: 12345 }),
+      2,
+    );
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, 'DELETE');
+    assert.equal(requests[0].url.searchParams.get('project'), 'Alpha');
+    assert.equal(requests[0].url.searchParams.get('purge_before'), '12345');
+    assert.equal(requests[0].url.searchParams.has('purge_from'), false);
+    assert.equal(requests[0].url.searchParams.has('purge_to'), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('Activity view/store keeps live observation demand-driven', () => {
+  const store = readFileSync('ui/src/app/store.ts', 'utf8');
+  assert.match(store, /if \(view !== 'activity' \|\| path !== state\.workspacePath\) stopActivityObservation\(\)/);
+  assert.match(store, /activityObserver\?\.close\(\)/);
+  assert.match(store, /if \(!runner \|\| !project \|\| state\.view !== 'activity'\) return/);
+});
 
 test('semantic Activity labels are primary while opaque identities remain diagnostic-only', () => {
   const source = readFileSync('ui/src/features/activity/ActivityView.tsx', 'utf8');
@@ -427,7 +494,7 @@ test('Activity observer relies on EventSource reconnect and resumes without dupl
     let lastGood = 'rev-1';
     const observer = observeActivity('runner', 'Alpha', 'session-1', 'rev-1', {
       onOpen: () => states.push('live'),
-      onSnapshot: (value) => {
+      onChanged: (value) => {
         lastGood = value.revision;
         applied.push(value.revision);
       },
@@ -493,7 +560,7 @@ test('Desktop Activity bridge contract is push-only with explicit subscribe/unsu
   assert.match(desktop, /activitySubscriptions\.set\(subscriptionId, callbacks\)/);
   assert.match(desktop, /request<\{ subscribed: boolean \}>\('activity\.subscribe'/);
   assert.match(desktop, /request<\{ unsubscribed: boolean \}>\('activity\.unsubscribe'/);
-  assert.match(desktop, /callbacks\.onSnapshot\(streamEvent\.data, streamEvent\.revision\)/);
+  assert.match(desktop, /callbacks\.onChanged\(streamEvent\.data, streamEvent\.revision\)/);
   assert.match(desktop, /callbacks\.onReconnecting\(\)/);
   assert.match(bridge, /HttpCompletionOption\.ResponseHeadersRead/);
   assert.match(bridge, /Last-Event-ID/);
