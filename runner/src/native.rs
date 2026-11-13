@@ -983,11 +983,30 @@ fn open_work_session(
             .cloned()
             .unwrap_or_else(|| Arc::clone(&lease.activity))
     } else {
-        let session = Arc::new(match title {
-            Some(title) => crate::activity::Session::titled(title.to_owned()),
-            None => crate::activity::Session::new(),
-        });
-        if runner.activity_enabled()
+        let restored = lease
+            .conversation_owner_hash
+            .as_deref()
+            .map(|owner| {
+                crate::activity::resumable_host_session(
+                    &runner.config_dir,
+                    &lease.canonical_repository,
+                    owner,
+                )
+            })
+            .transpose()?
+            .flatten();
+        let (session, is_new) = match restored {
+            Some(session) => (Arc::new(session), false),
+            None => (
+                Arc::new(match title {
+                    Some(title) => crate::activity::Session::titled(title.to_owned()),
+                    None => crate::activity::Session::new(),
+                }),
+                true,
+            ),
+        };
+        if is_new
+            && runner.activity_enabled()
             && crate::activity::begin_session(&runner.config_dir, lease, &session).is_err()
         {
             session.mark_degraded();
@@ -2140,6 +2159,82 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         )
         .await;
         assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn same_host_chat_restores_unended_work_session_after_runner_reload() {
+        let (root, repository, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Before restart",
+                "work_objective":"Create one persistent conversation Work Session."
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        let session = first["work_session"].as_str().unwrap().to_owned();
+        let lease_token = first["lease"].as_str().unwrap().to_owned();
+
+        // A real Runner restart tears down provider children without ending the semantic
+        // Work Session. Mirror that lifecycle so Windows does not retain the fixture script.
+        runner
+            .leases
+            .get(&lease_token)
+            .unwrap()
+            .runtime
+            .close()
+            .await;
+        drop(runner);
+
+        let restarted = Runner::load(root.clone()).unwrap();
+        let reopened = dispatch_fixture_with_host_session(
+            &restarted,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"After restart",
+                "work_objective":"Resume the same host conversation without a new Work Session."
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_ne!(
+            reopened.get("isError"),
+            Some(&Value::Bool(true)),
+            "{reopened}"
+        );
+        let reopened = structured_content(&reopened);
+        assert_eq!(reopened["work_session"], session);
+
+        let snapshot =
+            crate::activity::snapshot(&root, &repository, &restarted.leases, Some(&session))
+                .unwrap();
+        let turns = snapshot["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["title"], "Before restart");
+        assert_eq!(turns[1]["title"], "After restart");
+
+        let closed = dispatch_fixture_with_host_session(
+            &restarted,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":reopened["lease"].as_str().unwrap(),
+                "work_session":session
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        drop(restarted);
         std::fs::remove_dir_all(root).unwrap();
     }
 

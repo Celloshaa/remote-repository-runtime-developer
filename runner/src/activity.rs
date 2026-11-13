@@ -635,6 +635,26 @@ impl Session {
         }
     }
 
+    pub(crate) fn restored(
+        id: String,
+        started_at: u64,
+        title: Option<String>,
+        sequence: u64,
+        authored_semantic: u64,
+    ) -> Self {
+        Self {
+            id,
+            started_at,
+            title,
+            state: Mutex::new(State {
+                sequence,
+                authored_semantic,
+                ..State::default()
+            }),
+            changed: Notify::new(),
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.state().running != 0
     }
@@ -2641,6 +2661,104 @@ fn checkpoint_value(checkpoint: &Checkpoint) -> Value {
     value
 }
 
+fn resumable_session_state(path: &Path) -> Result<(u64, u64)> {
+    let Some(records) = journal_records(path)? else {
+        return Ok((0, 0));
+    };
+    let mut sequence = 0_u64;
+    let mut authored_semantic = 0_u64;
+    for record in records {
+        match record {
+            Record::Span { event_sequence, .. } => {
+                sequence = sequence.max(event_sequence);
+            }
+            Record::Checkpoint { event_sequence, .. } => {
+                sequence = sequence.max(event_sequence);
+                authored_semantic = authored_semantic.saturating_add(1);
+            }
+            Record::Operation {
+                event_sequence: Some(event_sequence),
+                ..
+            } => {
+                sequence = sequence.max(event_sequence);
+            }
+            _ => {}
+        }
+    }
+    Ok((sequence, authored_semantic))
+}
+
+pub(crate) fn resumable_host_session(
+    config: &Path,
+    repository: &Path,
+    host_session_hash: &str,
+) -> Result<Option<Session>> {
+    let directory = root(config, repository)?;
+    if !directory.exists() {
+        return Ok(None);
+    }
+    private_directory(&config.join("activity"))?;
+    private_directory(&directory)?;
+
+    let index = ensure_session_index(&directory)?;
+    let mut before = None;
+    let mut seen = HashSet::new();
+    let mut candidate: Option<Session> = None;
+    loop {
+        let (entries, next) =
+            reverse_lines(&index, before, SESSION_PAGE_MAX, SESSION_INDEX_LINE_LIMIT)?;
+        for (_, line) in entries {
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            let entry: SessionIndexEntry =
+                serde_json::from_slice(&line).context("Invalid Activity session index entry")?;
+            if !seen.insert(entry.session_id.clone()) {
+                continue;
+            }
+            let path = file(&directory, &entry.session_id)?;
+            let Some((session_id, started_at, title, context)) = session_header(&path)? else {
+                continue;
+            };
+            if session_id != entry.session_id {
+                bail!("Activity journal path does not match its session identity");
+            }
+            let matches_host = context
+                .as_ref()
+                .and_then(|value| value.pointer("/client/host_session_hash"))
+                .and_then(Value::as_str)
+                == Some(host_session_hash);
+            if !matches_host {
+                continue;
+            }
+            let Some(summary) = session_summary(&path)? else {
+                continue;
+            };
+            if !summary["ending"].is_null() {
+                continue;
+            }
+            if candidate
+                .as_ref()
+                .is_none_or(|current| started_at < current.started_at)
+            {
+                let (sequence, authored_semantic) = resumable_session_state(&path)?;
+                candidate = Some(Session::restored(
+                    session_id,
+                    started_at,
+                    title,
+                    sequence,
+                    authored_semantic,
+                ));
+            }
+        }
+        let Some(next) = next else {
+            break;
+        };
+        before = Some(next);
+    }
+    Ok(candidate)
+}
+
 pub(crate) fn prior_host_session(
     config: &Path,
     repository: &Path,
@@ -4265,6 +4383,51 @@ mod tests {
         value.source_revisions = Some(json!({"plan":"plan-a"}));
         assert_eq!(classify_checkpoint(Some((&value, 5)), "plan-a"), "stale");
         assert_eq!(classify_checkpoint(Some((&value, 4)), "plan-a"), "fresh");
+    }
+
+    #[test]
+    fn resumable_host_session_restores_sequence_and_checkpoint_state() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let session = Session::new();
+        let path = file(&directory, &session.id).unwrap();
+        append(
+            &path,
+            &Record::Session {
+                session_id: session.id.clone(),
+                started_at: session.started_at,
+                title: Some("Persisted chat".into()),
+                context: Some(json!({"client":{"host_session_hash":"known-host"}})),
+            },
+            None,
+        )
+        .unwrap();
+        append(
+            &path,
+            &Record::Checkpoint {
+                event_id: Uuid::new_v4().to_string(),
+                event_sequence: 7,
+                checkpoint: checkpoint(&session, 7, 100, "Persisted milestone"),
+            },
+            None,
+        )
+        .unwrap();
+
+        let restored = resumable_host_session(&config, &repository, "known-host")
+            .unwrap()
+            .expect("same host must restore its unended Work Session");
+        assert_eq!(restored.id, session.id);
+        let state = restored.state();
+        assert_eq!(state.sequence, 7);
+        assert_eq!(state.authored_semantic, 1);
+        drop(state);
+
+        fs::remove_dir_all(config).unwrap();
     }
 
     #[test]

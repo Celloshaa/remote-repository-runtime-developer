@@ -835,6 +835,50 @@ fn validate_browser_devtools_version(
     Ok(())
 }
 
+fn browser_http_response_len(response: &[u8]) -> std::result::Result<Option<usize>, String> {
+    let Some(header_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Ok(None);
+    };
+    let header = std::str::from_utf8(&response[..header_end])
+        .map_err(|_| "the fixed Browser listener returned non-UTF-8 HTTP headers".to_owned())?;
+    let mut content_length = None;
+    for line in header.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err("the fixed Browser listener returned malformed HTTP headers".to_owned());
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return Err(
+                    "the fixed Browser listener returned duplicate Content-Length headers"
+                        .to_owned(),
+                );
+            }
+            content_length = Some(value.trim().parse::<usize>().map_err(|_| {
+                "the fixed Browser listener returned an invalid Content-Length".to_owned()
+            })?);
+        } else if name.eq_ignore_ascii_case("transfer-encoding")
+            && !value.trim().eq_ignore_ascii_case("identity")
+        {
+            return Err(
+                "the fixed Browser listener returned unsupported transfer encoding".to_owned(),
+            );
+        }
+    }
+    let Some(content_length) = content_length else {
+        return Ok(None);
+    };
+    let total = header_end
+        .checked_add(4)
+        .and_then(|value| value.checked_add(content_length))
+        .ok_or_else(|| {
+            "the fixed Browser listener returned an oversized health response".to_owned()
+        })?;
+    if total > BROWSER_DEVTOOLS_RESPONSE_LIMIT {
+        return Err("the fixed Browser listener returned an oversized health response".to_owned());
+    }
+    Ok(Some(total))
+}
+
 fn probe_browser_devtools(address: SocketAddr) -> BrowserDevtoolsProbe {
     let mut stream = match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
         Ok(stream) => stream,
@@ -874,6 +918,14 @@ fn probe_browser_devtools(address: SocketAddr) -> BrowserDevtoolsProbe {
                     );
                 }
                 response.extend_from_slice(&buffer[..read]);
+                match browser_http_response_len(&response) {
+                    Ok(Some(total)) if response.len() >= total => {
+                        response.truncate(total);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(reason) => return BrowserDevtoolsProbe::Invalid(reason),
+                }
             }
             Err(error)
                 if matches!(
@@ -1304,6 +1356,41 @@ mod tests {
             std::io::Write::flush(&mut stream).unwrap();
         });
         (address, handle)
+    }
+
+    #[test]
+    fn browser_accepts_complete_keep_alive_cdp_response_without_waiting_for_eof() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let body = serde_json::json!({
+            "Browser": "Chrome/157.0.0.0",
+            "Protocol-Version": "1.3",
+            "webSocketDebuggerUrl": format!(
+                "ws://127.0.0.1:{}/devtools/browser/keep-alive",
+                address.port()
+            )
+        })
+        .to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = std::io::Read::read(&mut stream, &mut request).unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            std::io::Write::write_all(&mut stream, response.as_bytes()).unwrap();
+            std::io::Write::flush(&mut stream).unwrap();
+            std::thread::sleep(Duration::from_millis(750));
+        });
+
+        let probe = probe_browser_devtools(address);
+        server.join().unwrap();
+        assert_eq!(
+            probe,
+            BrowserDevtoolsProbe::Healthy(format!("http://{address}"))
+        );
     }
 
     #[test]
