@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 4847d27a6a4d68ae08dbf7b895f697a8877293e1dd8d60f22303cc9b9c7bf45a
+// sha256: d65cb4f41d40f1244ec28a6920669c1ed13a2dfccedde48dc1ee21679af1a1c3
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "4847d27a6a4d68ae08dbf7b895f697a8877293e1dd8d60f22303cc9b9c7bf45a";
+export const CONTRACT_SHA256 = "d65cb4f41d40f1244ec28a6920669c1ed13a2dfccedde48dc1ee21679af1a1c3";
 export const RELEASE_VERSION = "8.0.14";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -61,8 +61,8 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
     "title": "Runner Memory"
   },
   {
-    "access": "Open a repository/workspace, then use discover_tools for chrome-devtools and invoke the selected browser tool.",
-    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection with the same profile and login state.",
+    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. Browser executable/profile/CDP paths are private Runner state and must never be constructed or supplied by the model.",
+    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
   },
@@ -136,7 +136,7 @@ export const SERVER_DISCOVER_RESULT = {
     },
     "tools": {}
   },
-  "instructions": "Developer is a local-first engineering MCP. Start with capabilities for the high-level map. Before machine-specific discovery or trial-and-error, search runner_memory on that Runner. create/open_repository own Project lifecycle; after open use discover_tools for detailed tools. Long work MUST use manage_execution and MCP Tasks; the host follows Task pollIntervalMs until terminal and subscriptions/listen may deliver state changes. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned; use chrome-devtools only. Existing Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp is task authority; files use Octofs.",
+  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific discovery/trial-and-error, search runner_memory on that Runner. Project lifecycle uses manage_projects/open_repository; after open use discover_tools. Long work MUST use manage_execution and MCP Tasks; follow pollIntervalMs=2000 or subscriptions/listen until terminal. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"

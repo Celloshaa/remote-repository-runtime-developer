@@ -222,7 +222,7 @@ fn browser_supported(config_dir: &Path, config: &RuntimeConfig) -> bool {
             })
             .and_then(|activation| activation.resources.get("entry").cloned())
             .is_some_and(|path| Path::new(&path).is_file())
-            && crate::windows_release::chrome_stable_path().is_ok();
+            && crate::windows_release::chrome_stable_path(config_dir).is_ok();
         (local_skill
             || crate::windows_release::packaged_skill_path(config_dir, BROWSER_SKILL).is_some())
             && browser_available

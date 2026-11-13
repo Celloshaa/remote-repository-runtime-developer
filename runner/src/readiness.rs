@@ -150,7 +150,7 @@ fn windows_browser_managed(
         config_dir,
         server,
         skill_available,
-        crate::windows_release::chrome_stable_path().is_ok(),
+        crate::windows_release::chrome_stable_path(config_dir).is_ok(),
     )
 }
 
@@ -173,21 +173,21 @@ pub async fn browser(
             server,
             crate::windows_release::packaged_skill_path(config_dir, "chrome-devtools").is_some(),
         );
-        let chrome = crate::windows_release::chrome_stable_path().ok();
+        let chrome_available = crate::windows_release::chrome_stable_path(config_dir).is_ok();
+        let profile_managed = crate::resource_resolver::Resolver::new(config_dir)
+            .browser_profile()
+            .is_ok();
         json!({
             "configured": true,
             "state": if managed {"ready"} else {"misconfigured"},
-            "launcher": "Developer Browser (Google Chrome Stable)",
-            "mcp_launcher": server.command,
-            "chrome": chrome.as_ref().map(|path| path.to_string_lossy().into_owned()),
-            "profile": crate::resource_resolver::Resolver::new(config_dir)
-                .browser_profile()
-                .ok()
-                .map(|resource| resource.path.to_string_lossy().into_owned()),
+            "launcher": "Developer Browser",
+            "mcp_provider": "chrome-devtools-mcp",
+            "chrome_resource": if chrome_available {"resolved"} else {"missing"},
+            "profile_resource": if profile_managed {"managed"} else {"unavailable"},
             "remediation": if managed {
-                "Developer opens Google Chrome Stable with the dedicated persistent Developer Browser profile and Chrome's official loopback remote-debugging port. chrome-devtools-mcp attaches directly to that Developer-owned endpoint, so model control requires no owner consent prompt. The profile remains persistent for normal Google sign-in, and Developer never adds automation flags."
-            } else if chrome.is_none() {
-                "Install Google Chrome Stable in a standard Windows location, then retry Developer Browser."
+                "Use Developer-provided Chrome MCP page tools only. Developer resolves the Chrome executable, persistent profile and loopback CDP endpoint internally; models must not construct or inspect those paths/ports."
+            } else if !chrome_available {
+                "Install Google Chrome Stable in a standard Windows location or repair the Developer-managed Browser resource, then retry Developer Browser."
             } else {
                 "Install or repair the Browser component from Tools, then reconcile this Runner."
             }
@@ -204,12 +204,12 @@ pub async fn browser(
         json!({
             "configured": true,
             "state": if managed {"ready"} else {"misconfigured"},
-            "launcher": expected_launcher,
-            "mcp_launcher": expected_mcp,
+            "launcher": "Developer Browser",
+            "mcp_provider": "chrome-devtools-mcp",
             "remediation": if managed {
-                "The first Chrome DevTools tool call reuses a healthy dedicated persistent browser or starts it automatically. Stale endpoint metadata is discarded when no live profile process exists; manual sign-in remains explicit and mutually exclusive."
+                "Use Developer-provided Chrome MCP page tools only. Developer owns browser/profile/CDP resolution internally and model-facing tools never require those paths."
             } else {
-                "Reconcile this Runner with the current release so the Browser lifecycle launcher owns reuse/start selection and the official chrome-devtools-mcp provider owns the CDP session."
+                "Reconcile this Runner with the current release so Developer owns Browser lifecycle and the official chrome-devtools-mcp provider owns the CDP session."
             }
         })
     }
@@ -300,8 +300,9 @@ mod tests {
         )
         .await;
         assert_eq!(current_result["state"], "ready");
-        assert_eq!(current_result["launcher"], launcher);
-        assert_eq!(current_result["mcp_launcher"], mcp_launcher);
+        assert_eq!(current_result["launcher"], "Developer Browser");
+        assert_eq!(current_result["mcp_provider"], "chrome-devtools-mcp");
+        assert!(current_result.get("mcp_launcher").is_none());
         std::fs::remove_file(launcher).unwrap();
         std::fs::remove_file(mcp_launcher).unwrap();
     }

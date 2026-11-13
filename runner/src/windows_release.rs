@@ -728,21 +728,31 @@ const BROWSER_DEVTOOLS_ACTIVE_PORT: &str = "DevToolsActivePort";
 const BROWSER_DEVTOOLS_START_TIMEOUT: Duration = Duration::from_secs(10);
 const BROWSER_DEVTOOLS_PORT: u16 = 32_990;
 
-pub(crate) fn chrome_stable_path() -> Result<PathBuf> {
-    let root = std::env::var_os("PROGRAMFILES")
-        .context("BROWSER_START_FAILED: PROGRAMFILES is unavailable")?;
-    let chrome = PathBuf::from(root)
-        .join("Google")
+pub(crate) fn chrome_stable_path(config_dir: &Path) -> Result<PathBuf> {
+    if let Ok(resource) =
+        crate::resource_resolver::Resolver::new(config_dir).startup("browser.chrome")
+        && resource.path.is_file()
+    {
+        return Ok(resource.path);
+    }
+
+    let suffix = Path::new("Google")
         .join("Chrome")
         .join("Application")
         .join("chrome.exe");
-    if !chrome.is_file() {
-        anyhow::bail!(
-            "BROWSER_START_FAILED: canonical Google Chrome Stable is unavailable at {}",
-            chrome.display()
-        );
+    for root in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+    {
+        let candidate = PathBuf::from(root).join(&suffix);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
     }
-    Ok(chrome)
+
+    anyhow::bail!(
+        "BROWSER_START_FAILED: Google Chrome Stable is unavailable from Developer startup authority or standard Windows installation roots"
+    )
 }
 
 fn browser_startup_lock(profile: &Path) -> Result<crate::platform::ExclusiveFileLock> {
@@ -807,7 +817,7 @@ fn browser_startup_timeout_message(
         "BROWSER_CDP_UNHEALTHY: Developer Browser did not expose fixed endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT}; check for an existing process occupying that port"
     ))
 }
-fn launch_browser(profile: &Path) -> Result<String> {
+fn launch_browser(config_dir: &Path, profile: &Path) -> Result<String> {
     fs::create_dir_all(profile).with_context(|| {
         format!(
             "cannot create Developer Browser profile {}",
@@ -830,7 +840,7 @@ fn launch_browser(profile: &Path) -> Result<String> {
         })?;
     }
 
-    let chrome = chrome_stable_path()?;
+    let chrome = chrome_stable_path(config_dir)?;
     let mut child = StdCommand::new(&chrome)
         .args(browser_chrome_arguments(profile))
         .stdin(Stdio::null())
@@ -908,7 +918,7 @@ pub(crate) fn native_stdio(
         let profile = crate::resource_resolver::Resolver::new(config_dir)
             .browser_profile()?
             .path;
-        let browser_url = launch_browser(&profile)?;
+        let browser_url = launch_browser(config_dir, &profile)?;
         return Ok((
             node.to_string_lossy().into_owned(),
             browser_mcp_arguments(&entry, &browser_url, args),
@@ -1120,6 +1130,35 @@ mod tests {
             std::fs::read(source.join("runtime.json")).unwrap(),
             source_bytes
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn browser_chrome_path_prefers_startup_resource_authority() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-browser-chrome-resource-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let chrome = root.join("managed-chrome.exe");
+        std::fs::write(&chrome, b"fixture").unwrap();
+        let startup = serde_json::json!({
+            "schema": 1,
+            "release": crate::contract::RELEASE_VERSION,
+            "resources": {
+                "browser.chrome": {
+                    "management": "system",
+                    "kind": "file",
+                    "path": chrome.to_string_lossy()
+                }
+            }
+        });
+        std::fs::write(
+            root.join("startup.json"),
+            serde_json::to_vec_pretty(&startup).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(chrome_stable_path(&root).unwrap(), chrome);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

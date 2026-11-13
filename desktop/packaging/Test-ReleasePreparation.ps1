@@ -189,7 +189,7 @@ try {
   Check ($issText -match 'Register-DeveloperIdentity\.ps1[\s\S]*-PackageName ""__PACKAGE_NAME__""') "Installer must pass the package identity into the refresh step"
   Check ($issText -match 'Filename:\s*"\{app\}\\Developer\.exe"[\s\S]*Flags:\s*nowait runasoriginaluser') "Installer must relaunch Developer after both interactive and silent upgrades"
   Check ($issText -notmatch 'skipifsilent') "Silent upgrades must never leave Developer stopped"
-Check ($issText -match 'RestartApplications=yes') "Installer must enable restart semantics after update shutdown"
+  Check ($issText -match 'RestartApplications=no') "Installer must not independently restart processes; explicit post-bootstrap Developer relaunch is the single restart authority"
   Check ($issText -match "ExtractTemporaryFile\('Stop-DeveloperForUpdate\.ps1'\)") "Existing-install upgrades must extract the bundled pre-copy shutdown helper"
   Check ($issText -match 'Stop-DeveloperForUpdate\.ps1[\s\S]*-InstallRoot "'' \+ ExistingInstallRoot') "Update shutdown must receive the exact preserved install root"
   Check ($scriptText -match 'Stop-DeveloperForUpdate\.ps1') "Windows release staging must package the update shutdown helper"

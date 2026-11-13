@@ -178,6 +178,63 @@ struct BrowserPageState {
     owned: BTreeSet<u32>,
     selected: Option<u32>,
 }
+fn browser_page_access_error(
+    state: Option<&BrowserPageState>,
+    actual: &str,
+    arguments: &JsonObject,
+) -> Option<String> {
+    for forbidden in [
+        "browserUrl",
+        "browser_url",
+        "executablePath",
+        "executable_path",
+        "userDataDir",
+        "user_data_dir",
+        "profile",
+        "profilePath",
+        "profile_path",
+        "cdpUrl",
+        "cdp_url",
+        "port",
+        "all",
+    ] {
+        if arguments.contains_key(forbidden) {
+            return Some(format!(
+                "BROWSER_ARGUMENT_FORBIDDEN: {forbidden} is internal Developer Browser state; use only the page-level Chrome MCP arguments exposed by Developer"
+            ));
+        }
+    }
+    if matches!(actual, "new_page" | "list_pages") {
+        return None;
+    }
+    let Some(state) = state else {
+        return Some(
+            "PAGE_HANDLE_STALE: this Work Session owns no Browser page yet; open a new page or list your current pages first"
+                .into(),
+        );
+    };
+    if matches!(actual, "select_page" | "close_page") {
+        let page_id = arguments
+            .get("pageId")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok());
+        return match page_id {
+            Some(page_id) if state.owned.contains(&page_id) => None,
+            Some(_) => Some(
+                "PAGE_NOT_OWNED: the requested Browser page belongs to another Work Session or is stale"
+                    .into(),
+            ),
+            None => Some("PAGE_HANDLE_STALE: Browser pageId is missing or invalid".into()),
+        };
+    }
+    match state.selected {
+        Some(page_id) if state.owned.contains(&page_id) => None,
+        _ => Some(
+            "PAGE_HANDLE_STALE: no Browser page owned by this Work Session is selected; open or select one of your pages first"
+                .into(),
+        ),
+    }
+}
 
 fn active_work_session_id() -> String {
     crate::activity::ACTIVE_SESSION
@@ -220,7 +277,10 @@ fn filter_browser_page_text(text: &str, owned: &BTreeSet<u32>) -> String {
         }
     }
     if saw_page && !kept_page {
-        lines.push("No pages are owned by this Work Session. Call new_page first or use list_pages {all:true} for explicit diagnostics.".into());
+        lines.push(
+            "No Browser pages are owned by this Work Session. Open a new page with the Developer-provided Chrome MCP tools."
+                .into(),
+        );
     }
     lines.join("\n")
 }
@@ -256,9 +316,6 @@ fn filter_browser_page_result(
 }
 
 fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
-    if actual != "list_pages" {
-        return Ok(tool);
-    }
     let mut encoded = serde_json::to_value(tool).context("cannot encode Browser tool schema")?;
     let object = encoded
         .as_object_mut()
@@ -266,27 +323,63 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
     let schema = object
         .get_mut("inputSchema")
         .and_then(Value::as_object_mut)
-        .context("Browser list_pages input schema is missing")?;
-    let properties = schema
-        .entry("properties")
-        .or_insert_with(|| Value::Object(JsonObject::new()))
-        .as_object_mut()
-        .context("Browser list_pages properties are invalid")?;
-    properties.insert(
-        "all".into(),
-        json!({
-            "type":"boolean",
-            "default":false,
-            "description":"Default false: show only pages owned by this Work Session. Set true only for explicit diagnostics that need every Developer Browser page."
-        }),
-    );
-    object.insert(
-        "description".into(),
-        Value::String(
-            "List Browser pages. By default Developer filters the result to pages owned by this Work Session; set all=true only for explicit diagnostics.".into(),
-        ),
-    );
-    serde_json::from_value(encoded).context("cannot augment Browser list_pages schema")
+        .context("Browser tool input schema is missing")?;
+
+    for forbidden in [
+        "browserUrl",
+        "browser_url",
+        "executablePath",
+        "executable_path",
+        "userDataDir",
+        "user_data_dir",
+        "profile",
+        "profilePath",
+        "profile_path",
+        "cdpUrl",
+        "cdp_url",
+        "port",
+    ] {
+        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.remove(forbidden);
+        }
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|value| {
+            value.as_str().is_none_or(|name| {
+                !matches!(
+                    name,
+                    "all"
+                        | "browserUrl"
+                        | "browser_url"
+                        | "executablePath"
+                        | "executable_path"
+                        | "userDataDir"
+                        | "user_data_dir"
+                        | "profile"
+                        | "profilePath"
+                        | "profile_path"
+                        | "cdpUrl"
+                        | "cdp_url"
+                        | "port"
+                )
+            })
+        });
+    }
+
+    if actual == "list_pages" {
+        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.remove("all");
+        }
+        object.insert(
+            "description".into(),
+            Value::String(
+                "List only Browser pages owned by this Work Session. Developer never exposes other sessions' or pre-existing tabs to model-facing page enumeration."
+                    .into(),
+            ),
+        );
+    }
+
+    serde_json::from_value(encoded).context("cannot harden Browser tool schema")
 }
 
 pub struct Runtime {
@@ -616,9 +709,6 @@ impl Runtime {
                 {
                     return Ok(CallToolResult::structured_error(json!({"message":message})));
                 }
-                let list_all = server_name == "chrome-devtools"
-                    && actual == "list_pages"
-                    && arguments.get("all").and_then(Value::as_bool) == Some(true);
                 let provider = self.ensure_provider(server_name, cancellation).await?;
                 if !provider
                     .tools
@@ -647,7 +737,7 @@ impl Runtime {
 
                 match first {
                     Ok(result) => self
-                        .browser_postflight(actual, arguments, list_all, result)
+                        .browser_postflight(actual, arguments, result)
                         .await
                         .map_err(ExecutionFailure::Internal),
                     Err(ExecutionFailure::Internal(first_error)) => {
@@ -667,7 +757,7 @@ impl Runtime {
                             .await
                         {
                             Ok(result) => self
-                                .browser_postflight(actual, arguments, list_all, result)
+                                .browser_postflight(actual, arguments, result)
                                 .await
                                 .map_err(ExecutionFailure::Internal),
                             Err(ExecutionFailure::Internal(second_error)) => {
@@ -686,42 +776,15 @@ impl Runtime {
         }
     }
     async fn browser_preflight(&self, actual: &str, arguments: &JsonObject) -> Option<String> {
-        if matches!(actual, "new_page" | "list_pages") {
-            return None;
-        }
         let session = active_work_session_id();
         let pages = self.browser_pages.lock().await;
-        let Some(state) = pages.get(&session) else {
-            return Some(
-                "PAGE_HANDLE_STALE: this Work Session owns no Browser page yet; call chrome-devtools__new_page or list_pages before page operations".into(),
-            );
-        };
-        if matches!(actual, "select_page" | "close_page") {
-            let page_id = arguments
-                .get("pageId")
-                .and_then(Value::as_u64)
-                .and_then(|value| u32::try_from(value).ok());
-            return match page_id {
-                Some(page_id) if state.owned.contains(&page_id) => None,
-                Some(_) => Some(
-                    "PAGE_NOT_OWNED: the requested Browser page belongs to another Work Session or is stale".into(),
-                ),
-                None => Some("PAGE_HANDLE_STALE: Browser pageId is missing or invalid".into()),
-            };
-        }
-        match state.selected {
-            Some(page_id) if state.owned.contains(&page_id) => None,
-            _ => Some(
-                "PAGE_HANDLE_STALE: no Browser page owned by this Work Session is selected; call new_page or select_page".into(),
-            ),
-        }
+        browser_page_access_error(pages.get(&session), actual, arguments)
     }
 
     async fn browser_postflight(
         &self,
         actual: &str,
         arguments: &JsonObject,
-        list_all: bool,
         result: CallToolResult,
     ) -> Result<CallToolResult> {
         let session = active_work_session_id();
@@ -761,7 +824,7 @@ impl Runtime {
         }
         let owned = state.owned.clone();
         drop(pages);
-        if matches!(actual, "new_page" | "list_pages") && !list_all {
+        if matches!(actual, "new_page" | "list_pages") {
             filter_browser_page_result(result, &owned)
         } else {
             Ok(result)
@@ -1117,7 +1180,7 @@ impl Runtime {
     fn capability_description(name: &str, provider: &str, description: &str) -> String {
         if provider == "chrome-devtools" || name == "chrome-devtools" {
             format!(
-                "Developer Browser: use this Developer-owned persistent Chrome directly; never launch or discover another browser. UI automation, screenshots, DOM/network/performance inspection use the same managed Browser. {description}"
+                "Developer Browser: use only these Developer-provided Chrome MCP page tools. Never launch Chrome yourself, construct or inspect browser/profile filesystem paths, choose a CDP port/URL, or attach to another browser. Page visibility, selection, control and close are scoped to this Work Session; close_page can close only a page this Work Session owns. {description}"
             )
         } else if provider == "terminal" || name == "terminal" {
             format!(
@@ -3634,26 +3697,78 @@ Start-Sleep -Seconds 600
     }
 
     #[test]
-    fn browser_list_pages_schema_exposes_explicit_all_diagnostics_only() {
+    fn browser_list_pages_schema_is_session_scoped_and_pathless() {
         let tool: Tool = serde_json::from_value(json!({
             "name":"list_pages",
             "description":"List pages.",
-            "inputSchema":{"type":"object","properties":{}}
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "all":{"type":"boolean"},
+                    "browserUrl":{"type":"string"},
+                    "userDataDir":{"type":"string"}
+                }
+            }
         }))
         .unwrap();
         let tool = augment_browser_tool(tool, "list_pages").unwrap();
         let encoded = serde_json::to_value(tool).unwrap();
-        assert_eq!(
-            encoded.pointer("/inputSchema/properties/all/default"),
-            Some(&Value::Bool(false))
+        assert!(encoded.pointer("/inputSchema/properties/all").is_none());
+        assert!(
+            encoded
+                .pointer("/inputSchema/properties/browserUrl")
+                .is_none()
         );
         assert!(
             encoded
-                .pointer("/description")
-                .and_then(Value::as_str)
-                .unwrap()
-                .contains("Work Session")
+                .pointer("/inputSchema/properties/userDataDir")
+                .is_none()
         );
+        let description = encoded
+            .pointer("/description")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(description.contains("owned by this Work Session"));
+        assert!(description.contains("never exposes other sessions"));
+    }
+    #[test]
+    fn browser_close_and_select_reject_foreign_or_unowned_pages() {
+        let first = BrowserPageState {
+            owned: BTreeSet::from([11_u32]),
+            selected: Some(11),
+        };
+        let second = BrowserPageState {
+            owned: BTreeSet::from([22_u32]),
+            selected: Some(22),
+        };
+        let own = json!({"pageId":11}).as_object().unwrap().clone();
+        let foreign = json!({"pageId":22}).as_object().unwrap().clone();
+
+        assert!(browser_page_access_error(Some(&first), "close_page", &own).is_none());
+        assert!(
+            browser_page_access_error(Some(&first), "close_page", &foreign)
+                .is_some_and(|message| message.starts_with("PAGE_NOT_OWNED"))
+        );
+        assert!(
+            browser_page_access_error(Some(&second), "select_page", &own)
+                .is_some_and(|message| message.starts_with("PAGE_NOT_OWNED"))
+        );
+        assert!(browser_page_access_error(None, "list_pages", &JsonObject::new()).is_none());
+    }
+    #[test]
+    fn browser_rejects_model_supplied_profile_cdp_and_global_page_arguments() {
+        for (name, value) in [
+            ("browserUrl", json!("http://127.0.0.1:9999")),
+            ("userDataDir", json!("C:\\other-profile")),
+            ("port", json!(9999)),
+            ("all", json!(true)),
+        ] {
+            let mut arguments = JsonObject::new();
+            arguments.insert(name.to_string(), value);
+            let error = browser_page_access_error(None, "list_pages", &arguments)
+                .expect("internal Browser argument must be rejected");
+            assert!(error.starts_with("BROWSER_ARGUMENT_FORBIDDEN"), "{error}");
+        }
     }
 
     #[tokio::test]
@@ -3699,8 +3814,9 @@ Start-Sleep -Seconds 600
             "Open a new tab.",
         );
         assert!(browser.contains("Developer Browser"));
-        assert!(browser.contains("never launch or discover another browser"));
-
+        assert!(browser.contains("Never launch Chrome yourself"));
+        assert!(browser.contains("filesystem paths"));
+        assert!(browser.contains("close_page can close only a page this Work Session owns"));
         let terminal = Runtime::capability_description(
             "terminal__terminal_operate",
             "terminal",

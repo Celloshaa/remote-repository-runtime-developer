@@ -223,6 +223,13 @@ fn resource_map(
             file_resource(install_root.join(relative), release)?,
         );
     }
+    let managed_chrome = install_root.join("browser").join("chrome.exe");
+    if managed_chrome.is_file() {
+        resources.insert(
+            "browser.chrome".to_string(),
+            file_resource(managed_chrome, release)?,
+        );
+    }
     resources.insert(
         "desktop.static".to_string(),
         directory_resource(install_root.join("wwwroot"), Some(release))?,
@@ -409,6 +416,28 @@ mod tests {
             install_json["listen"].as_str().unwrap()
         ));
         assert_eq!(install_json["release"], crate::embedded::RELEASE);
+
+        fs::remove_dir_all(install.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn bootstrap_registers_optional_install_relative_managed_browser() {
+        let (install, config) = fixture();
+        let chrome = install.join("browser").join("chrome.exe");
+        fs::create_dir_all(chrome.parent().unwrap()).unwrap();
+        fs::write(&chrome, b"managed chrome fixture").unwrap();
+
+        run(&config, &install, None, &RelocationRoots::default()).unwrap();
+        let startup: Value =
+            serde_json::from_slice(&fs::read(config.join("startup.json")).unwrap()).unwrap();
+        assert_eq!(
+            startup["resources"]["browser.chrome"]["path"],
+            chrome.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            startup["resources"]["browser.chrome"]["management"],
+            "developer"
+        );
+        assert_eq!(startup["resources"]["browser.chrome"]["kind"], "file");
 
         fs::remove_dir_all(install.parent().unwrap()).unwrap();
     }
