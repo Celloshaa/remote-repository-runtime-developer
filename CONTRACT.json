@@ -21,6 +21,74 @@
     "storage": "private 0700 instance activity/<sha256-canonical-repository>/<uuid-session>.jsonl, 0600 append-only metadata records; no automatic retention timer; owner may delete one non-live session or purge non-live history by explicit age/date range; purge removes only Activity journals/private payloads/derived indexes and never Shrimp, code, Runner Memory, credentials or canonical managed-job output; no power-loss transaction guarantee"
   },
   "authority": "Normative wire contract. Generated TypeScript/Rust types MUST be generated from this file; hand-written duplicate wire types are prohibited.",
+  "capabilityTaxonomy": [
+    {
+      "access": "Use runner_memory directly before opening a repository, or discover/invoke the same runner_memory authority from an open lease when the request depends on this machine.",
+      "description": "Verified operational memory bound to one persistent Runner. Search it before machine-specific discovery or trial-and-error; record only stable facts and procedures that prevent future rediscovery.",
+      "id": "runner-memory",
+      "title": "Runner Memory"
+    },
+    {
+      "access": "Open a repository/workspace, then use discover_tools for chrome-devtools and invoke the selected browser tool.",
+      "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection with the same profile and login state.",
+      "id": "browser",
+      "title": "Browser"
+    },
+    {
+      "access": "Open a repository/workspace, then invoke manage_execution.",
+      "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Long work uses MCP Tasks automatically and is not model-polled.",
+      "id": "execution-tasks",
+      "title": "Execution & MCP Tasks"
+    },
+    {
+      "access": "Use manage_terminal for existing Windows consoles; discover terminal tools for Developer PTYs.",
+      "description": "Interact with existing Windows Console/ConPTY sessions and Developer-created PTY/REPL sessions without SendKeys or focus injection.",
+      "id": "terminals",
+      "title": "Terminals"
+    },
+    {
+      "access": "Open a repository/workspace, discover Octofs when needed, then invoke the exact file tool.",
+      "description": "Repository/workspace file reading, search and exact edits through the host-native Octofs provider.",
+      "id": "files",
+      "title": "Files"
+    },
+    {
+      "access": "Open a repository, then discover the specific GitNexus/LSP capability by intent.",
+      "description": "Code graph, impact analysis, API shape analysis and language intelligence through GitNexus/LSP capabilities.",
+      "id": "code-intelligence",
+      "title": "Code Intelligence"
+    },
+    {
+      "access": "Open a repository, then discover Shrimp tools; do not create a parallel task store.",
+      "description": "Shrimp is the sole persistent task-state authority for plans, task execution guidance and acceptance verification.",
+      "id": "task-authority",
+      "title": "Shrimp Task Planning & Authority"
+    },
+    {
+      "access": "Use discover_tools/load_skill inside a lease; manage_skills owns installation and enablement.",
+      "description": "Reusable engineering workflows and project-enabled skills with explicit loading and Runner-global lifecycle management.",
+      "id": "skills",
+      "title": "Skills"
+    },
+    {
+      "access": "Use manage_projects/manage_workspaces before a lease, then open the selected repository or workspace explicitly.",
+      "description": "Create, open and inspect registered repositories and durable workspaces while keeping repository lifecycle separate from execution state.",
+      "id": "projects-workspaces",
+      "title": "Projects & Workspaces"
+    },
+    {
+      "access": "Use manage_mcp for Runner-global provider lifecycle; inside a lease use discover_tools/invoke for exact provider capabilities.",
+      "description": "Manage configured MCP providers and external integration capabilities without exposing every child tool eagerly.",
+      "id": "integrations-mcp",
+      "title": "Integrations & MCP"
+    },
+    {
+      "access": "Use manage_artifacts/manage_credentials/manage_components/onboarding/get_logs as dedicated owner controls.",
+      "description": "Owner-scoped portable artifacts, credentials, components, onboarding and Runner observability remain dedicated top-level controls rather than project or task state.",
+      "id": "owner-operations",
+      "title": "Owner Operations"
+    }
+  ],
   "cloudflareAccess": {
     "browserApplication": {
       "managedOAuth": true,
@@ -60,78 +128,9 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.13",
+    "serverVersion": "8.0.14",
     "skillsCliVersion": "1.5.22"
   },
-
-  "capabilityTaxonomy": [
-    {
-      "id": "runner-memory",
-      "title": "Runner Memory",
-      "description": "Verified operational memory bound to one persistent Runner. Search it before machine-specific discovery or trial-and-error; record only stable facts and procedures that prevent future rediscovery.",
-      "access": "Use runner_memory directly before opening a repository when the request depends on this machine."
-    },
-    {
-      "id": "browser",
-      "title": "Browser",
-      "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection with the same profile and login state.",
-      "access": "Open a repository/workspace, then use discover_tools for chrome-devtools and invoke the selected browser tool."
-    },
-    {
-      "id": "execution-tasks",
-      "title": "Execution & MCP Tasks",
-      "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Long work uses MCP Tasks automatically and is not model-polled.",
-      "access": "Open a repository/workspace, then invoke manage_execution."
-    },
-    {
-      "id": "terminals",
-      "title": "Terminals",
-      "description": "Interact with existing Windows Console/ConPTY sessions and Developer-created PTY/REPL sessions without SendKeys or focus injection.",
-      "access": "Use manage_terminal for existing Windows consoles; discover terminal tools for Developer PTYs."
-    },
-    {
-      "id": "files",
-      "title": "Files",
-      "description": "Repository/workspace file reading, search and exact edits through the host-native Octofs provider.",
-      "access": "Open a repository/workspace, discover Octofs when needed, then invoke the exact file tool."
-    },
-    {
-      "id": "code-intelligence",
-      "title": "Code Intelligence",
-      "description": "Code graph, impact analysis, API shape analysis and language intelligence through GitNexus/LSP capabilities.",
-      "access": "Open a repository, then discover the specific GitNexus/LSP capability by intent."
-    },
-    {
-      "id": "task-authority",
-      "title": "Shrimp Task Planning & Authority",
-      "description": "Shrimp is the sole persistent task-state authority for plans, task execution guidance and acceptance verification.",
-      "access": "Open a repository, then discover Shrimp tools; do not create a parallel task store."
-    },
-    {
-      "id": "skills",
-      "title": "Skills",
-      "description": "Reusable engineering workflows and project-enabled skills with explicit loading and Runner-global lifecycle management.",
-      "access": "Use discover_tools/load_skill inside a lease; manage_skills owns installation and enablement."
-    },
-    {
-      "id": "projects-workspaces",
-      "title": "Projects & Workspaces",
-      "description": "Create, open and inspect registered repositories and durable workspaces while keeping repository lifecycle separate from execution state.",
-      "access": "Use manage_projects/manage_workspaces before a lease, then open the selected repository or workspace explicitly."
-    },
-    {
-      "id": "integrations-mcp",
-      "title": "Integrations & MCP",
-      "description": "Manage configured MCP providers and external integration capabilities without exposing every child tool eagerly.",
-      "access": "Use manage_mcp for Runner-global provider lifecycle; inside a lease use discover_tools/invoke for exact provider capabilities."
-    },
-    {
-      "id": "owner-operations",
-      "title": "Owner Operations",
-      "description": "Owner-scoped portable artifacts, credentials, components, onboarding and Runner observability remain dedicated top-level controls rather than project or task state.",
-      "access": "Use manage_artifacts/manage_credentials/manage_components/onboarding/get_logs as dedicated owner controls."
-    }
-  ],
   "contract": "remote-repository-runtime",
   "deploymentAddressing": {
     "authority": "Cloudflare account/zone selection is owner-confirmed installation state. The Developer product owns one stable Worker/public endpoint identity; release versions and build numbers never participate in provider resource names. Each machine owns only its exact-username Runner origin/Tunnel/listener identity.",
@@ -3649,6 +3648,7 @@
       "shell",
       "load_skill",
       "manage_execution",
+      "runner_memory",
       "manage_operation",
       "manage_terminal",
       "read_continuity",
@@ -3824,7 +3824,6 @@
     "type": "object"
   },
   "publicTools": {
-
     "capabilities": {
       "annotations": {
         "destructiveHint": false,
@@ -3845,178 +3844,39 @@
             "items": {
               "additionalProperties": false,
               "properties": {
-                "access": {"type": "string"},
-                "description": {"type": "string"},
-                "id": {"type": "string"},
-                "title": {"type": "string"}
+                "access": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
               },
-              "required": ["id", "title", "description", "access"],
+              "required": [
+                "id",
+                "title",
+                "description",
+                "access"
+              ],
               "type": "object"
             },
             "type": "array"
           },
-          "kind": {"const": "developer_capabilities"}
+          "kind": {
+            "const": "developer_capabilities"
+          }
         },
-        "required": ["kind", "capabilities"],
+        "required": [
+          "kind",
+          "capabilities"
+        ],
         "type": "object"
       }
-    },
-    "runner_memory": {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Runner Memory is verified operational memory owned by one persistent Runner/machine. Before machine-specific discovery or trial-and-error, search this Runner first. search returns only bounded snippets and metadata; get returns one full record by id. Before recording, search for an existing record and update it when applicable. Record only verified stable machine-specific facts/procedures that prevent future rediscovery; never store transient output, noisy observations, credentials or secrets. Automatic/global memory does not exist: model writes are locked to the selected Runner.",
-      "inputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "list"},
-              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "runner"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "search"},
-              "limit": {"default": 5, "maximum": 10, "minimum": 1, "type": "integer"},
-              "query": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"},
-              "snippet_chars": {"default": 320, "maximum": 800, "minimum": 1, "type": "integer"}
-            },
-            "required": ["action", "runner", "query"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "get"},
-              "id": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "runner", "id"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "record-or-update"},
-              "content": {"minLength": 1, "type": "string"},
-              "id": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"},
-              "tags": {"items": {"minLength": 1, "type": "string"}, "type": "array"}
-            },
-            "required": ["action", "runner", "content", "tags"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {"const": "forget"},
-              "id": {"minLength": 1, "type": "string"},
-              "runner": {"minLength": 1, "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$", "type": "string"}
-            },
-            "required": ["action", "runner", "id"],
-            "type": "object"
-          }
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {"const": "runner_memory_list"},
-              "memories": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "id": {"type": "string"},
-                    "runner": {"type": "string"},
-                    "tags": {"items": {"type": "string"}, "type": "array"},
-                    "updated_at": {"type": "integer"}
-                  },
-                  "required": ["id", "runner", "tags", "updated_at"],
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "runner": {"type": "string"}
-            },
-            "required": ["kind", "runner", "memories"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "kind": {"const": "runner_memory_search"},
-              "limit": {"type": "integer"},
-              "memories": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "exact_phrase": {"type": "boolean"},
-                    "exact_tags": {"type": "integer"},
-                    "id": {"type": "string"},
-                    "matched_terms": {"items": {"type": "string"}, "type": "array"},
-                    "runner": {"type": "string"},
-                    "score": {"type": "integer"},
-                    "snippet": {"type": "string"},
-                    "tags": {"items": {"type": "string"}, "type": "array"},
-                    "updated_at": {"type": "integer"}
-                  },
-                  "required": ["id", "runner", "tags", "updated_at", "score", "matched_terms", "exact_phrase", "exact_tags", "snippet"],
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "ranking": {"type": "object"},
-              "runner": {"type": "string"},
-              "snippet_chars": {"type": "integer"},
-              "total": {"type": "integer"}
-            },
-            "required": ["kind", "runner", "memories", "total"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "memory": {
-                "additionalProperties": false,
-                "properties": {
-                  "content": {"type": "string"},
-                  "id": {"type": "string"},
-                  "runner": {"type": "string"},
-                  "tags": {"items": {"type": "string"}, "type": "array"},
-                  "updated_at": {"type": "integer"}
-                },
-                "required": ["id", "runner", "content", "tags", "updated_at"],
-                "type": "object"
-              }
-            },
-            "required": ["memory"],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "forgotten": {"type": "string"},
-              "runner": {"type": "string"}
-            },
-            "required": ["forgotten", "runner"],
-            "type": "object"
-          }
-        ],
-        "type": "object"
-      },
-      "publicRunnerHeader": true,
-      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged to that exact Runner. Runner Memory is machine-global and requires no repository lease."
     },
     "close_repository": {
       "annotations": {
@@ -6952,6 +6812,347 @@
         "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
       },
       "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the unchanged body to that Runner. Internal /r/<slug> calls may omit runner; when present Runner validates it equals self slug."
+    },
+    "runner_memory": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Runner Memory is verified operational memory owned by one persistent Runner/machine. Before machine-specific discovery or trial-and-error, search this Runner first. search returns only bounded snippets and metadata; get returns one full record by id. Before recording, search for an existing record and update it when applicable. Record only verified stable machine-specific facts/procedures that prevent future rediscovery; never store transient output, noisy observations, credentials or secrets. Automatic/global memory does not exist: model writes are locked to the selected Runner.",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "runner"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "search"
+              },
+              "limit": {
+                "default": 5,
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "snippet_chars": {
+                "default": 320,
+                "maximum": 800,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action",
+              "runner",
+              "query"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "get"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "runner",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "record-or-update"
+              },
+              "content": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "tags": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "action",
+              "runner",
+              "content",
+              "tags"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "forget"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "runner",
+              "id"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "runner_memory_list"
+              },
+              "memories": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "runner": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "updated_at": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "runner",
+                    "tags",
+                    "updated_at"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "runner": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "runner",
+              "memories"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "runner_memory_search"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "memories": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "exact_phrase": {
+                      "type": "boolean"
+                    },
+                    "exact_tags": {
+                      "type": "integer"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "matched_terms": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "runner": {
+                      "type": "string"
+                    },
+                    "score": {
+                      "type": "integer"
+                    },
+                    "snippet": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "updated_at": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "runner",
+                    "tags",
+                    "updated_at",
+                    "score",
+                    "matched_terms",
+                    "exact_phrase",
+                    "exact_tags",
+                    "snippet"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "ranking": {
+                "type": "object"
+              },
+              "runner": {
+                "type": "string"
+              },
+              "snippet_chars": {
+                "type": "integer"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "runner",
+              "memories",
+              "total"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "memory": {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "updated_at": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "runner",
+                  "content",
+                  "tags",
+                  "updated_at"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "memory"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "forgotten": {
+                "type": "string"
+              },
+              "runner": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "forgotten",
+              "runner"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "publicRunnerHeader": true,
+      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged to that exact Runner. Runner Memory is machine-global and requires no repository lease."
     }
   },
   "repositoryGit": {
@@ -7533,7 +7734,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.13"
+          "version": "8.0.14"
         }
       },
       "cacheScope": "private",
@@ -7615,7 +7816,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.13"
+          "version": "8.0.14"
         }
       },
       "cacheScope": "private",
@@ -7630,7 +7831,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.13",
+  "version": "8.0.14",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -7647,7 +7848,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.13"
+          "const": "8.0.14"
         }
       },
       "required": [

@@ -24,7 +24,7 @@ SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
-RestartApplications=no
+RestartApplications=yes
 SignedUninstaller=yes
 SignTool=developer
 UninstallDisplayIcon={app}\Developer.exe
@@ -126,6 +126,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   SelectedRoot: String;
+  ResultCode: Integer;
 begin
   Result := '';
   if ExistingInstallRoot = '' then
@@ -133,10 +134,32 @@ begin
 
   SelectedRoot := ExpandConstant('{app}');
   if CompareText(AddBackslash(SelectedRoot), AddBackslash(ExistingInstallRoot)) <> 0 then
+  begin
     Result :=
       'Developer is already installed at "' + ExistingInstallRoot +
       '". Upgrades must preserve that install root and owner state. ' +
       'Uninstall explicitly before choosing a different directory.';
+    exit;
+  end;
+
+  ExtractTemporaryFile('Stop-DeveloperForUpdate.ps1');
+  if not Exec(
+    ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+      ExpandConstant('{tmp}\Stop-DeveloperForUpdate.ps1') +
+      '" -InstallRoot "' + ExistingInstallRoot + '"',
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  ) then
+  begin
+    Result := 'Developer could not start the in-place update shutdown helper.';
+    exit;
+  end;
+  if ResultCode <> 0 then
+    Result := 'Developer could not stop the current installation safely for update (exit ' +
+      IntToStr(ResultCode) + ').';
 end;
 
 function GetArtifactRoot(Param: String): String;
@@ -149,6 +172,7 @@ end;
 
 [Files]
 Source: "__STAGE__\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "__STAGE__\Identity\Stop-DeveloperForUpdate.ps1"; Flags: dontcopy
 
 
 [Registry]

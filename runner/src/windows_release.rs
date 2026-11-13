@@ -791,6 +791,22 @@ fn browser_devtools_url(profile: &Path) -> Option<String> {
     Some(format!("http://127.0.0.1:{BROWSER_DEVTOOLS_PORT}"))
 }
 
+fn browser_startup_timeout_message(
+    launcher_exited: bool,
+    deadline_reached: bool,
+) -> Option<String> {
+    if !deadline_reached {
+        return None;
+    }
+    if launcher_exited {
+        return Some(format!(
+            "BROWSER_CDP_UNHEALTHY: Chrome launcher exited and the Developer profile did not expose fixed endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT} before the startup deadline"
+        ));
+    }
+    Some(format!(
+        "BROWSER_CDP_UNHEALTHY: Developer Browser did not expose fixed endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT}; check for an existing process occupying that port"
+    ))
+}
 fn launch_browser(profile: &Path) -> Result<String> {
     fs::create_dir_all(profile).with_context(|| {
         format!(
@@ -829,19 +845,21 @@ fn launch_browser(profile: &Path) -> Result<String> {
         })?;
 
     let deadline = Instant::now() + BROWSER_DEVTOOLS_START_TIMEOUT;
+    let mut launcher_exited = false;
     loop {
         if let Some(url) = browser_devtools_url(profile) {
             return Ok(url);
         }
-        if child.try_wait()?.is_some() {
-            anyhow::bail!(
-                "BROWSER_START_FAILED: Developer Browser exited before exposing fixed CDP endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT}"
-            );
+        if !launcher_exited && child.try_wait()?.is_some() {
+            // Chrome may hand the launch to an already-running process for this exact
+            // persistent profile. Keep the startup lock and wait for DevToolsActivePort
+            // instead of treating the short-lived launcher as Browser failure.
+            launcher_exited = true;
         }
-        if Instant::now() >= deadline {
-            anyhow::bail!(
-                "BROWSER_CDP_UNHEALTHY: Developer Browser did not expose fixed endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT}; check for an existing process occupying that port"
-            );
+        if let Some(message) =
+            browser_startup_timeout_message(launcher_exited, Instant::now() >= deadline)
+        {
+            anyhow::bail!("{message}");
         }
         thread::sleep(Duration::from_millis(50));
     }
@@ -1103,6 +1121,17 @@ mod tests {
             source_bytes
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn browser_launcher_exit_waits_for_fixed_endpoint_until_deadline() {
+        assert!(
+            browser_startup_timeout_message(true, false).is_none(),
+            "Chrome handoff/launcher exit must not fail before the endpoint deadline"
+        );
+        let exited = browser_startup_timeout_message(true, true).unwrap();
+        assert!(exited.contains("Chrome launcher exited"));
+        let running = browser_startup_timeout_message(false, true).unwrap();
+        assert!(running.contains("check for an existing process occupying that port"));
     }
     #[test]
     fn browser_uses_persistent_profile_with_loopback_devtools_endpoint() {

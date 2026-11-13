@@ -1280,6 +1280,21 @@ async fn invoke_leased(
         return report_progress(runner, lease, input);
     }
 
+    if input.tool == crate::runner_memory::TOOL_NAME {
+        let arguments = input.arguments.clone();
+        let outcome = if arguments.get("action").and_then(Value::as_str) == Some("search") {
+            crate::runner_memory::search(&runner.config_dir, &runner.slug, &arguments).await
+        } else {
+            crate::runner_memory::manage(&runner.config_dir, &runner.slug, &arguments)
+        };
+        return match outcome {
+            Ok(value) => structured(value),
+            Err(crate::runner_memory::Failure::Invalid(message)) => {
+                Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
+            }
+            Err(crate::runner_memory::Failure::Internal(error)) => Err(error),
+        };
+    }
     if input.tool == core::EXECUTION_TOOL_NAME {
         return manage_execution(
             runner,

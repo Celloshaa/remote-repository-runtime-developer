@@ -137,6 +137,10 @@ try {
   Check ($scriptText -match '\$env:PYTHON=Resolve-PythonBuildTool') "Windows terminal node-gyp configure must receive the resolved Python executable explicitly"
   Check ($scriptText -match '\$env:PYTHON=\$previousPython') "Windows terminal build must restore caller PYTHON state"
   $componentScriptText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Build-ComponentCatalog.ps1"))
+  $shrimpPatchText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../setup/tooling/patch-shrimp-zod4.mjs"))
+  Check ($shrimpPatchText -match 'rootPath = fileURLToPath\(firstFileRoot\.uri\);') "Shrimp Windows packaging must decode MCP file roots with fileURLToPath"
+  Check ($shrimpPatchText -notmatch 'process\.exit\(0\)') "Shrimp compatibility stages must not skip later patches after an earlier patch is already applied"
+  Check ($shrimpPatchText -match 'root URI decoder changed upstream; expected one legacy decoder') "Shrimp Windows root patch must fail closed on upstream source drift"
   $componentManifest=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "components.manifest.json")|ConvertFrom-Json
   $browserComponent=@($componentManifest.components)|Where-Object {$_.id -eq "browser"}|Select-Object -First 1
   Check ($browserComponent -and $browserComponent.description -match 'Developer-owned Google Chrome Stable') "Browser component must describe the Chrome Stable attach lifecycle"
@@ -178,13 +182,23 @@ try {
   Check ($issText -notmatch "DirExists\(AddBackslash\(Root\) \+ 'components'\)") "A parent components directory alone must never be accepted as verified offline media"
   Check ($issText -match '\[InstallDelete\][\s\S]*Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"') "Installer upgrades must delete the release-owned wwwroot tree before copying the new UI"
   Check (([regex]::Matches($issText,'Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"')).Count -eq 1) "Installer must have exactly one scoped wwwroot replacement rule"
-Check ($issText -match 'UsePreviousAppDir=yes') "Installer upgrades must preserve the previous install directory"
+  Check ($issText -match 'UsePreviousAppDir=yes') "Installer upgrades must preserve the previous install directory"
   Check ($issText -match 'ValueName:\s*"InstallDirectory";\s*ValueData:\s*"\{app\}"') "Installer must persist the canonical install root"
   Check ($issText -match 'PrepareToInstall[\s\S]*Upgrades must preserve that install root and owner state') "Installer must fail closed before copying when an upgrade targets a different directory"
   Check ($issText -match 'PageID = wpSelectDir[\s\S]*ExistingInstallRoot') "Installer must suppress directory relocation during an existing installation upgrade"
   Check ($issText -match 'Register-DeveloperIdentity\.ps1[\s\S]*-PackageName ""__PACKAGE_NAME__""') "Installer must pass the package identity into the refresh step"
   Check ($issText -match 'Filename:\s*"\{app\}\\Developer\.exe"[\s\S]*Flags:\s*nowait runasoriginaluser') "Installer must relaunch Developer after both interactive and silent upgrades"
   Check ($issText -notmatch 'skipifsilent') "Silent upgrades must never leave Developer stopped"
+Check ($issText -match 'RestartApplications=yes') "Installer must enable restart semantics after update shutdown"
+  Check ($issText -match "ExtractTemporaryFile\('Stop-DeveloperForUpdate\.ps1'\)") "Existing-install upgrades must extract the bundled pre-copy shutdown helper"
+  Check ($issText -match 'Stop-DeveloperForUpdate\.ps1[\s\S]*-InstallRoot "'' \+ ExistingInstallRoot') "Update shutdown must receive the exact preserved install root"
+  Check ($scriptText -match 'Stop-DeveloperForUpdate\.ps1') "Windows release staging must package the update shutdown helper"
+
+  $updateShutdownText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Stop-DeveloperForUpdate.ps1"))
+  Check ($updateShutdownText -match 'Join-Path \$root ''Developer\.exe''') "Update shutdown must target Developer.exe only under the selected install root"
+  Check ($updateShutdownText -match 'Join-Path \$root ''repository-runner\.exe''') "Update shutdown must target repository-runner.exe only under the selected install root"
+  Check ($updateShutdownText -match 'taskkill\.exe.*?/PID.*?/T.*?/F') "Update shutdown must terminate the exact selected process tree, including Runner-owned children"
+  Check ($updateShutdownText -notmatch 'DeveloperD8\\instance|Remove-Item') "Update shutdown must never delete or reset owner state"
 
   $identityRegistrationText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Register-DeveloperIdentity.ps1"))
   Check ($identityRegistrationText -match 'Get-AppxPackage -Name \$PackageName') "Identity refresh must find the current user's prior sparse identity"

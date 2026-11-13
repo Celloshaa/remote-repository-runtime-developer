@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const indexPath = path.join(root, 'node_modules', 'mcp-shrimp-task-manager', 'dist', 'index.js');
+const pathsPath = path.join(root, 'node_modules', 'mcp-shrimp-task-manager', 'dist', 'utils', 'paths.js');
 const requireFromShrimp = createRequire(indexPath);
 
 function packageVersion(entrySpecifier, expectedName) {
@@ -49,14 +50,34 @@ const callCount = (source.match(/zodToJsonSchema\(/g) ?? []).length;
 
 if (source.includes(newImport) && callCount === 0) {
   process.stdout.write(`Shrimp Zod 4 compatibility already applied (zod=${zodVersion}, sdk=${sdkVersion}).\n`);
-  process.exit(0);
-}
-if (source.split(oldImport).length - 1 !== 1) throw new Error('Shrimp converter import changed upstream; refusing unknown source shape.');
-if (callCount !== 15) throw new Error(`Shrimp converter call count changed upstream; expected 15, found ${callCount}.`);
+} else {
+  if (source.split(oldImport).length - 1 !== 1) throw new Error('Shrimp converter import changed upstream; refusing unknown source shape.');
+  if (callCount !== 15) throw new Error(`Shrimp converter call count changed upstream; expected 15, found ${callCount}.`);
 
-source = source.replace(oldImport, newImport).replaceAll('zodToJsonSchema(', 'toJSONSchema(');
-if (!source.includes(newImport) || (source.match(/toJSONSchema\(/g) ?? []).length !== 15) {
-  throw new Error('Shrimp Zod 4 compatibility patch did not produce the expected source shape.');
+  source = source.replace(oldImport, newImport).replaceAll('zodToJsonSchema(', 'toJSONSchema(');
+  if (!source.includes(newImport) || (source.match(/toJSONSchema\(/g) ?? []).length !== 15) {
+    throw new Error('Shrimp Zod 4 compatibility patch did not produce the expected source shape.');
+  }
+  fs.writeFileSync(indexPath, source);
+  process.stdout.write(`Shrimp Zod 4 compatibility applied (zod=${zodVersion}, sdk=${sdkVersion}).\n`);
 }
-fs.writeFileSync(indexPath, source);
-process.stdout.write(`Shrimp Zod 4 compatibility applied (zod=${zodVersion}, sdk=${sdkVersion}).\n`);
+let pathsSource = fs.readFileSync(pathsPath, 'utf8');
+const brokenRootDecode = 'rootPath = firstFileRoot.uri.replace("file://", "");';
+const fixedRootDecode = 'rootPath = fileURLToPath(firstFileRoot.uri);';
+if (pathsSource.includes(fixedRootDecode)) {
+  process.stdout.write('Shrimp Windows file-root compatibility already applied.\n');
+} else {
+  const rootDecodeCount = pathsSource.split(brokenRootDecode).length - 1;
+  if (rootDecodeCount !== 1) {
+    throw new Error(`Shrimp root URI decoder changed upstream; expected one legacy decoder, found ${rootDecodeCount}.`);
+  }
+  if (!pathsSource.includes('import { fileURLToPath } from "url";')) {
+    throw new Error('Shrimp paths module no longer imports fileURLToPath; refusing unknown source shape.');
+  }
+  pathsSource = pathsSource.replace(brokenRootDecode, fixedRootDecode);
+  if (!pathsSource.includes(fixedRootDecode) || pathsSource.includes(brokenRootDecode)) {
+    throw new Error('Shrimp Windows file-root compatibility patch did not produce the expected source shape.');
+  }
+  fs.writeFileSync(pathsPath, pathsSource);
+  process.stdout.write('Shrimp Windows file-root compatibility applied.\n');
+}

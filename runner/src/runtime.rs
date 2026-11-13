@@ -2277,6 +2277,7 @@ fn validate_native_arguments(schema: &JsonObject, arguments: &JsonObject) -> Res
                 "string" => value.is_string(),
                 "integer" => value.as_u64().is_some() || value.as_i64().is_some(),
                 "null" => value.is_null(),
+                "boolean" => value.is_boolean(),
                 "object" => value.is_object(),
                 _ => false,
             }) {
@@ -2362,6 +2363,7 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
     ];
     tools.push(contract_tool("discover_tools")?);
     tools.push(contract_tool("manage_execution")?);
+    tools.push(contract_tool("runner_memory")?);
     tools.push(contract_tool("manage_operation")?);
     tools.push(contract_tool("manage_terminal")?);
     tools.push(contract_tool("read_continuity")?);
@@ -2395,8 +2397,11 @@ fn contract_tool(name: &str) -> Result<Tool> {
         .context("CONTRACT.json is invalid")?;
     let definition = contract
         .pointer(&format!("/innerTools/{name}"))
+        .or_else(|| contract.pointer(&format!("/publicTools/{name}")))
         .and_then(Value::as_object)
-        .with_context(|| format!("CONTRACT.json is missing innerTools.{name}"))?;
+        .with_context(|| {
+            format!("CONTRACT.json is missing innerTools/publicTools definition for {name}")
+        })?;
     let mut tool = serde_json::Map::new();
     tool.insert("name".into(), Value::String(name.to_string()));
     tool.insert(
@@ -3521,6 +3526,7 @@ Start-Sleep -Seconds 600
                 "load_skill",
                 "discover_tools",
                 "manage_execution",
+                "runner_memory",
                 "manage_operation",
                 "manage_terminal",
                 "read_continuity",
@@ -3530,6 +3536,30 @@ Start-Sleep -Seconds 600
                 "manage_skills",
                 "gitnexus_readiness"
             ]
+        );
+    }
+    #[test]
+    fn native_terminal_schema_accepts_execute_boolean_and_rejects_wrong_type() {
+        let tool = contract_tool("manage_terminal").unwrap();
+        let valid = json!({
+            "action":"send",
+            "terminal_ref":"winconsole:42:99",
+            "input":"echo ok",
+            "send_to":"powershell.exe",
+            "execute":true
+        });
+        validate_native_arguments(&tool.input_schema, valid.as_object().unwrap())
+            .expect("manage_terminal execute=true must match its declared schema");
+
+        let invalid = json!({
+            "action":"send",
+            "terminal_ref":"winconsole:42:99",
+            "input":"echo ok",
+            "send_to":"powershell.exe",
+            "execute":"true"
+        });
+        assert!(
+            validate_native_arguments(&tool.input_schema, invalid.as_object().unwrap()).is_err()
         );
     }
 
@@ -3586,7 +3616,7 @@ Start-Sleep -Seconds 600
         assert!(names.contains(&"manage_execution"));
         assert!(!names.contains(&"gitnexus_readiness"));
         assert!(!names.contains(&"manage_skills"));
-        assert!(!names.contains(&"manage_learning"));
+        assert!(names.contains(&"runner_memory"));
 
         runtime.close().await;
         std::fs::remove_dir_all(root).unwrap();

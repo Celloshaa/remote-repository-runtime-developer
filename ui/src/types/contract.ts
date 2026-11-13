@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 7d3fb08cd4d45a80d26a613eff484f9efe14b954f692d227249165ec54c31fbb
+// sha256: 4847d27a6a4d68ae08dbf7b895f697a8877293e1dd8d60f22303cc9b9c7bf45a
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,12 +8,12 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "7d3fb08cd4d45a80d26a613eff484f9efe14b954f692d227249165ec54c31fbb";
-export const RELEASE_VERSION = "8.0.13";
+export const CONTRACT_SHA256 = "4847d27a6a4d68ae08dbf7b895f697a8877293e1dd8d60f22303cc9b9c7bf45a";
+export const RELEASE_VERSION = "8.0.14";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"8.0.13"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"8.0.14"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -55,7 +55,7 @@ export type ToolErrorCode = (typeof TOOL_ERROR_CODES)[number];
 
 export const DEVELOPER_CAPABILITY_TAXONOMY = [
   {
-    "access": "Use runner_memory directly before opening a repository when the request depends on this machine.",
+    "access": "Use runner_memory directly before opening a repository, or discover/invoke the same runner_memory authority from an open lease when the request depends on this machine.",
     "description": "Verified operational memory bound to one persistent Runner. Search it before machine-specific discovery or trial-and-error; record only stable facts and procedures that prevent future rediscovery.",
     "id": "runner-memory",
     "title": "Runner Memory"
@@ -125,7 +125,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.13"
+      "version": "8.0.14"
     }
   },
   "cacheScope": "private",
@@ -9433,7 +9433,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "8.0.13";
+export type VersionResponseReleaseVersion = "8.0.14";
 
 export interface VersionResponse {
   "contract_sha256": string;

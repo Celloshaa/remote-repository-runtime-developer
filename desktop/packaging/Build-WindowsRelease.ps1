@@ -1035,6 +1035,7 @@ foreach($row in $rows){
   Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Register-DeveloperIdentity.ps1") -Destination $identityDir -Force
   Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Unregister-DeveloperIdentity.ps1") -Destination $identityDir -Force
   $setupStage=$stage
+  Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Stop-DeveloperForUpdate.ps1") -Destination $identityDir -Force
 }
 
 if(-not $setupStage -or -not $identityPackage){
