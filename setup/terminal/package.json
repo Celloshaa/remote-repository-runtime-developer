@@ -3,6 +3,10 @@
   "version": "2.8.1",
   "description": "Model Context Protocol server for shell command execution, terminal sessions, and retained output management",
   "main": "dist/index.js",
+  "overrides": {
+    "@hono/node-server": "2.1.8",
+    "hono": "4.13.18"
+  },
   "exports": {
     ".": "./dist/index.js",
     "./tool-runtime": "./dist/runtime/tool-runtime.js"
