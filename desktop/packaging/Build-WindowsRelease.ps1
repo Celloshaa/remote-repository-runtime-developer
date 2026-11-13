@@ -415,30 +415,32 @@ function Expand-TerminalSource([string]$Version,[string]$ExpectedSha,[string]$De
   }
 }
 
-function Restore-TerminalComponentBundle([string]$Bundle,[string]$ExpectedSha,[string]$Arch,[string]$Stage) {
-  if($Arch -ne "x64"){throw "Pinned terminal component cache is currently x64-only"}
-  if(-not(Test-Path -LiteralPath $Bundle)){throw "Pinned terminal component cache is missing: $Bundle"}
+function Restore-TerminalNativeAddons([string]$Bundle,[string]$ExpectedSha,[string]$Arch,[string]$NodePtyVersion,[string]$Destination) {
+  if($Arch -ne "x64"){throw "Pinned terminal native cache is currently x64-only"}
+  if(-not(Test-Path -LiteralPath $Bundle)){throw "Pinned terminal native cache is missing: $Bundle"}
   $actual=Sha $Bundle
-  if($actual -ne $ExpectedSha){throw "Pinned terminal component cache SHA mismatch: $actual"}
-  $tmp=Join-Path $Work ("terminal-component-cache-"+[guid]::NewGuid())
+  if($actual -ne $ExpectedSha){throw "Pinned terminal native cache SHA mismatch: $actual"}
+  $tmp=Join-Path $Work ("terminal-native-cache-"+[guid]::NewGuid())
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $tmp|Out-Null
   Run "tar.exe" @("-xzf",$Bundle,"-C",$tmp)
-  $windowsSource=Join-Path $tmp "terminal"
-  foreach($required in @(
-    (Join-Path $windowsSource "dist/index.js"),
-    (Join-Path $windowsSource "node_modules/node-pty/build/Release/conpty.node"),
-    (Join-Path $windowsSource "node_modules/node-pty/build/Release/conpty_console_list.node")
-  )){
-    if(-not(Test-Path -LiteralPath $required)){throw "Pinned Windows terminal component cache is incomplete: $required"}
+  try {
+    $cachedPty=Join-Path $tmp "terminal/node_modules/node-pty"
+    $cachedPackage=Get-Content -Raw (Join-Path $cachedPty "package.json")|ConvertFrom-Json
+    if($cachedPackage.version -ne $NodePtyVersion){throw "Pinned terminal native cache node-pty version mismatch"}
+    $target=Join-Path $Destination "node_modules/node-pty/build/Release"
+    New-Item -ItemType Directory -Force $target|Out-Null
+    foreach($required in @("conpty.node","conpty_console_list.node")){
+      $source=Join-Path $cachedPty ("build/Release/"+$required)
+      if(-not(Test-Path -LiteralPath $source)){throw "Pinned terminal native cache is incomplete: $required"}
+      Copy-Item -LiteralPath $source -Destination (Join-Path $target $required) -Force
+    }
+  } finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   }
-  $windowsDestination=Join-Path $Stage "runtime/terminal"
-  New-Item -ItemType Directory -Force (Split-Path -Parent $windowsDestination)|Out-Null
-  Copy-Item -LiteralPath $windowsSource -Destination $windowsDestination -Recurse -Force
-  Remove-Item -Recurse -Force $tmp
 }
 
-function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$ExpectedSha,[string]$NodePtyVersion,[string]$Arch,[string]$Destination) {
+function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$ExpectedSha,[string]$NodePtyVersion,[string]$Arch,[string]$Destination,[string]$NativeBundle,[string]$NativeBundleSha) {
   Expand-TerminalSource $Version $ExpectedSha $Destination
   $npm=Join-Path $NodeRoot "npm.cmd"
   Run $npm @("ci","--omit=dev","--ignore-scripts","--no-audit","--prefix",$Destination)
@@ -446,6 +448,10 @@ function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$Exp
   $ptyRoot=Join-Path $Destination "node_modules/node-pty"
   $ptyPackage=Get-Content -Raw (Join-Path $ptyRoot "package.json")|ConvertFrom-Json
   if($ptyPackage.version -ne $NodePtyVersion){throw "node-pty version mismatch in Windows terminal runtime"}
+  $node=Join-Path $NodeRoot "node.exe"
+  if($NativeBundle) {
+    Restore-TerminalNativeAddons $NativeBundle $NativeBundleSha $Arch $NodePtyVersion $Destination
+  } else {
 
   # node-pty 1.0.0 conditionally set _WIN32_WINNT only for old Node ABIs. Modern Windows SDKs
   # define PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE themselves, which skips node-pty local PFN
@@ -462,7 +468,6 @@ function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$Exp
   $conptySource=[regex]::Replace($conptySource,$legacyPattern,$replacement,1)
   [IO.File]::WriteAllText($conptySourcePath,$conptySource,(New-Object Text.UTF8Encoding($false)))
 
-  $node=Join-Path $NodeRoot "node.exe"
   $nodeGyp=Join-Path $NodeRoot "node_modules/npm/node_modules/node-gyp/bin/node-gyp.js"
   if(-not(Test-Path $nodeGyp)){throw "Developer-owned Node runtime is missing node-gyp"}
 
@@ -513,6 +518,7 @@ function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$Exp
   } finally {
     $env:_CL_=$previousClAppend
   }
+  }
 
   # Windows packages intentionally follow current upstream node-pty policy: ConPTY only.
   # Do not build the obsolete winpty fallback, whose pty.vcxproj is incompatible with modern MSVC.
@@ -521,6 +527,9 @@ function Install-WindowsTerminal([string]$NodeRoot,[string]$Version,[string]$Exp
       throw "Windows terminal runtime is missing node-pty ConPTY addon: $required"
     }
   }
+  # A hash-pinned native cache may outlive the surrounding JS dependency tree. Always install
+  # the current lockfile above, then prove the cached addons load against the current packaged Node ABI.
+  Run $node @("-e","const p=require(process.argv[1]);if(typeof p.spawn!=='function')process.exit(2);console.log('node-pty-native-ok')",$ptyRoot)
   if(-not(Test-Path (Join-Path $Destination "dist/index.js"))){throw "Windows terminal runtime is missing mcp-shell-server"}
   # npm's bulk advisory endpoint can transiently reset a healthy Windows connection.
   # The audit remains mandatory: retry on Windows, then run the same official npm audit
@@ -874,13 +883,15 @@ foreach($row in $rows){
   Octofs $OctofsVersion $octofsTarget $octofsSha (Join-Path $stage "runtime/octofs/octofs.exe")
 
   # Interactive PTY is a separate pinned Windows provider tree because mcp-shell-server
-  # retains its own MCP SDK/Zod dependency graph and a native Windows node-pty addon.
+  # retains its own MCP SDK/Zod dependency graph and a native Windows node-pty addon. Reuse only
+  # the two hash-pinned native addons; the JS tree is always installed from the current lockfile.
   $windowsTerminalRoot=Join-Path $stage "runtime/terminal"
-  if($TerminalComponentBundle -and $arch -eq "x64") {
-    Restore-TerminalComponentBundle $TerminalComponentBundle $TerminalComponentX64Sha $arch $stage
-  } else {
-    Install-WindowsTerminal $nodeRuntime $McpShellVersion $McpShellSha $NodePtyVersion $arch $windowsTerminalRoot
+  $terminalNativeBundle=$TerminalComponentBundle
+  if(-not $terminalNativeBundle -and $arch -eq "x64") {
+    $candidate=Join-Path $BuildRoot "cache/terminal-component-x64.tar.gz"
+    if(Test-Path -LiteralPath $candidate){$terminalNativeBundle=$candidate}
   }
+  Install-WindowsTerminal $nodeRuntime $McpShellVersion $McpShellSha $NodePtyVersion $arch $windowsTerminalRoot $terminalNativeBundle $TerminalComponentX64Sha
 
   # Materialize npm-backed providers as independent component trees from the official registry.
   # The signed component hash freezes the complete dependency closure; no provider artifact carries
