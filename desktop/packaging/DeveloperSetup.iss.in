@@ -12,6 +12,7 @@ DefaultDirName={autopf}\__INSTALL_DIR_NAME__
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableDirPage=no
+UsePreviousAppDir=yes
 OutputDir=__OUTPUT_DIR__
 OutputBaseFilename=__OUTPUT_BASE_FILENAME__
 Compression=lzma2
@@ -41,7 +42,36 @@ Type: filesandordirs; Name: "{app}\wwwroot"
 [Code]
 var
   ArtifactRootPage: TInputDirWizardPage;
+  ExistingInstallRoot: String;
 
+function DefaultInstallRoot(): String;
+begin
+  Result := ExpandConstant('{autopf}\__INSTALL_DIR_NAME__');
+end;
+
+function LoadExistingInstallRoot(): String;
+var
+  Candidate: String;
+begin
+  Result := '';
+  if RegQueryStringValue(
+    HKCU,
+    'Software\OpenAI\Developer\Installations\__PACKAGE_NAME__',
+    'InstallDirectory',
+    Candidate
+  ) then
+  begin
+    if FileExists(AddBackslash(Candidate) + 'Developer.exe') then
+    begin
+      Result := Candidate;
+      exit;
+    end;
+  end;
+
+  Candidate := DefaultInstallRoot();
+  if FileExists(AddBackslash(Candidate) + 'Developer.exe') then
+    Result := Candidate;
+end;
 function DefaultArtifactRoot(): String;
 var
   SourceRoot: String;
@@ -68,6 +98,9 @@ end;
 
 procedure InitializeWizard;
 begin
+ExistingInstallRoot := LoadExistingInstallRoot();
+  if ExistingInstallRoot <> '' then
+    WizardForm.DirEdit.Text := ExistingInstallRoot;
   ArtifactRootPage := CreateInputDirPage(
     wpSelectDir,
     'Local components and artifacts',
@@ -82,7 +115,28 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
+  if (PageID = wpSelectDir) and (ExistingInstallRoot <> '') then
+  begin
+    Result := True;
+    exit;
+  end;
   Result := (PageID = ArtifactRootPage.ID) and HasKnownArtifactRoot(DefaultArtifactRoot());
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  SelectedRoot: String;
+begin
+  Result := '';
+  if ExistingInstallRoot = '' then
+    exit;
+
+  SelectedRoot := ExpandConstant('{app}');
+  if CompareText(AddBackslash(SelectedRoot), AddBackslash(ExistingInstallRoot)) <> 0 then
+    Result :=
+      'Developer is already installed at "' + ExistingInstallRoot +
+      '". Upgrades must preserve that install root and owner state. ' +
+      'Uninstall explicitly before choosing a different directory.';
 end;
 
 function GetArtifactRoot(Param: String): String;
@@ -99,6 +153,7 @@ Source: "__STAGE__\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cre
 
 [Registry]
 Root: HKCU; Subkey: "Software\OpenAI\Developer\Installations\__PACKAGE_NAME__"; ValueType: string; ValueName: "ConfigDirectory"; ValueData: "{localappdata}\__STATE_ROOT__\instance"; Flags: createvalueifdoesntexist uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\OpenAI\Developer\Installations\__PACKAGE_NAME__"; ValueType: string; ValueName: "InstallDirectory"; ValueData: "{app}"; Flags: createvalueifdoesntexist uninsdeletevalue uninsdeletekeyifempty
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\Developer.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\Developer.exe"; WorkingDir: "{app}"; Tasks: desktopicon
@@ -106,8 +161,8 @@ Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\Developer.exe"; WorkingDir:
 
 [Run]
 Filename: "{app}\repository-setup.exe"; Parameters: "desktop-bootstrap --config-dir ""{reg:HKCU\Software\OpenAI\Developer\Installations\__PACKAGE_NAME__,ConfigDirectory|{localappdata}\__STATE_ROOT__\instance}"" --install-root ""{app}"" --media-root ""{code:GetArtifactRoot}"""; StatusMsg: "Preparing Developer runtime authority…"; Flags: runhidden waituntilterminated runasoriginaluser
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Identity\Register-DeveloperIdentity.ps1"" -PackagePath ""{app}\Identity\Developer.Identity.msix"" -ExternalLocation ""{app}"""; StatusMsg: "Registering Developer package identity…"; Flags: runhidden waituntilterminated runasoriginaluser
-Filename: "{app}\Developer.exe"; Description: "Launch Developer"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Identity\Register-DeveloperIdentity.ps1"" -PackagePath ""{app}\Identity\Developer.Identity.msix"" -ExternalLocation ""{app}"" -PackageName ""__PACKAGE_NAME__"""; StatusMsg: "Refreshing Developer package identity…"; Flags: runhidden waituntilterminated runasoriginaluser
+Filename: "{app}\Developer.exe"; Description: "Launch Developer"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Identity\Unregister-DeveloperIdentity.ps1"" -PackageName ""__PACKAGE_NAME__"""; Flags: runhidden waituntilterminated; RunOnceId: "DeveloperSparseIdentity"

@@ -178,6 +178,18 @@ try {
   Check ($issText -notmatch "DirExists\(AddBackslash\(Root\) \+ 'components'\)") "A parent components directory alone must never be accepted as verified offline media"
   Check ($issText -match '\[InstallDelete\][\s\S]*Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"') "Installer upgrades must delete the release-owned wwwroot tree before copying the new UI"
   Check (([regex]::Matches($issText,'Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"')).Count -eq 1) "Installer must have exactly one scoped wwwroot replacement rule"
+Check ($issText -match 'UsePreviousAppDir=yes') "Installer upgrades must preserve the previous install directory"
+  Check ($issText -match 'ValueName:\s*"InstallDirectory";\s*ValueData:\s*"\{app\}"') "Installer must persist the canonical install root"
+  Check ($issText -match 'PrepareToInstall[\s\S]*Upgrades must preserve that install root and owner state') "Installer must fail closed before copying when an upgrade targets a different directory"
+  Check ($issText -match 'PageID = wpSelectDir[\s\S]*ExistingInstallRoot') "Installer must suppress directory relocation during an existing installation upgrade"
+  Check ($issText -match 'Register-DeveloperIdentity\.ps1[\s\S]*-PackageName ""__PACKAGE_NAME__""') "Installer must pass the package identity into the refresh step"
+  Check ($issText -match 'Filename:\s*"\{app\}\\Developer\.exe"[\s\S]*Flags:\s*nowait runasoriginaluser') "Installer must relaunch Developer after both interactive and silent upgrades"
+  Check ($issText -notmatch 'skipifsilent') "Silent upgrades must never leave Developer stopped"
+
+  $identityRegistrationText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Register-DeveloperIdentity.ps1"))
+  Check ($identityRegistrationText -match 'Get-AppxPackage -Name \$PackageName') "Identity refresh must find the current user's prior sparse identity"
+  Check ($identityRegistrationText -match 'Remove-AppxPackage -Package \$_\.PackageFullName') "Identity refresh must remove the prior sparse identity before registering the new version"
+  Check ($identityRegistrationText -match 'Add-AppxPackage .* -ForceUpdateFromAnyVersion') "Identity refresh must register the signed new sparse package against the preserved external location"
   $desktopProgramText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../Developer.Desktop/Program.cs"))
   $singleInstanceGate=$desktopProgramText.IndexOf('if (!instance.IsCurrent)',[StringComparison]::Ordinal)
   $agentStart=$desktopProgramText.IndexOf('AgentProcessHost.EnsureStarted(configuration)',[StringComparison]::Ordinal)
