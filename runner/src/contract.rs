@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 1ec1dbe18696e78a60ab82d14cf0344315489fbb8fe98de98969c35efaa86ab2
+// sha256: b0b8c2fb2ade6b953dce0f109883f6fe582feca83e8233d837497d57c4bf0b0c
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "1ec1dbe18696e78a60ab82d14cf0344315489fbb8fe98de98969c35efaa86ab2";
-pub const RELEASE_VERSION: &str = "8.0.12";
+    "b0b8c2fb2ade6b953dce0f109883f6fe582feca83e8233d837497d57c4bf0b0c";
+pub const RELEASE_VERSION: &str = "8.0.13";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
 pub const NODE_BUILD_VERSION: &str = "24.18.1";
@@ -133,15 +133,18 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.12"
+      "version": "8.0.13"
     }
   },
   "cacheScope": "private",
   "capabilities": {
     "events": {},
+    "extensions": {
+      "io.modelcontextprotocol/tasks": {}
+    },
     "tools": {}
   },
-  "instructions": "Call tools/list. Pre-lease calls name Runner. Repositories: manage_projects create {project} creates under repository_root; create {project,working_dirs:[folder]} onboards one existing folder; clone_repository {github_repository} imports GitHub. open_repository only opens registered repos. On ExecutionInProgress retry the same repository action; never fallback to an Ephemeral Workspace. open_ephemeral_workspace is only for non-Git work. Check manage_artifacts before acquisition. manage_mcp owns MCPs; manage_workspaces owns Workspaces. Echo lease exactly on invoke/close. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open invoke discover_tools. Files use Octofs.",
+  "instructions": "Developer is a local-first engineering MCP for repos/workspaces: execution, Browser, terminals, files, code graph/LSP, Shrimp, artifacts/MCPs. Start tools/list; pre-lease name Runner. create registers/creates; open_repository opens registered repos; retry ExecutionInProgress. After open use discover_tools. Long work MUST use manage_execution and MCP Tasks. The host follows each Task pollIntervalMs until terminal; subscriptions/listen may additionally deliver real state/input/terminal changes. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned; use chrome-devtools only. Existing Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp is task authority; files use Octofs.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -8766,8 +8769,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "8.0.12")]
-    V8012,
+    #[serde(rename = "8.0.13")]
+    V8013,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

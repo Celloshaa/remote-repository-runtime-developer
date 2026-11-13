@@ -126,7 +126,37 @@ enum ProviderState {
 
 struct Provider {
     config: ServerConfig,
-    state: Mutex<ProviderState>,
+    state: Arc<Mutex<ProviderState>>,
+    browser_states: Mutex<BTreeMap<String, Arc<Mutex<ProviderState>>>>,
+}
+
+impl Provider {
+    fn new(config: ServerConfig) -> Self {
+        Self {
+            config,
+            state: Arc::new(Mutex::new(ProviderState::NotStarted)),
+            browser_states: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    async fn state_for(&self, name: &str) -> Arc<Mutex<ProviderState>> {
+        if name != "chrome-devtools" {
+            return Arc::clone(&self.state);
+        }
+        let session = active_work_session_id();
+        let mut states = self.browser_states.lock().await;
+        Arc::clone(
+            states
+                .entry(session)
+                .or_insert_with(|| Arc::new(Mutex::new(ProviderState::NotStarted))),
+        )
+    }
+
+    async fn all_states(&self) -> Vec<Arc<Mutex<ProviderState>>> {
+        let mut states = vec![Arc::clone(&self.state)];
+        states.extend(self.browser_states.lock().await.values().cloned());
+        states
+    }
 }
 
 type CapabilityEntry = (String, String, &'static str, String, Option<usize>);
@@ -143,6 +173,122 @@ struct CapabilityIndex {
     provider_documents: BTreeMap<String, Vec<crate::retrieval::Document>>,
 }
 
+#[derive(Default)]
+struct BrowserPageState {
+    owned: BTreeSet<u32>,
+    selected: Option<u32>,
+}
+
+fn active_work_session_id() -> String {
+    crate::activity::ACTIVE_SESSION
+        .try_with(|session| session.id.clone())
+        .unwrap_or_else(|_| "__bootstrap__".into())
+}
+
+fn browser_page_id(line: &str) -> Option<u32> {
+    let (prefix, _) = line.trim_start().split_once(':')?;
+    (!prefix.is_empty() && prefix.chars().all(|character| character.is_ascii_digit()))
+        .then(|| prefix.parse::<u32>().ok())
+        .flatten()
+}
+
+fn browser_selected_page(value: &Value) -> Option<u32> {
+    match value {
+        Value::String(text) => text
+            .lines()
+            .find(|line| line.contains("[selected]"))
+            .and_then(browser_page_id),
+        Value::Array(values) => values.iter().find_map(browser_selected_page),
+        Value::Object(values) => values.values().find_map(browser_selected_page),
+        _ => None,
+    }
+}
+
+fn filter_browser_page_text(text: &str, owned: &BTreeSet<u32>) -> String {
+    let mut saw_page = false;
+    let mut kept_page = false;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if let Some(page_id) = browser_page_id(line) {
+            saw_page = true;
+            if owned.contains(&page_id) {
+                kept_page = true;
+                lines.push(line.to_string());
+            }
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    if saw_page && !kept_page {
+        lines.push("No pages are owned by this Work Session. Call new_page first or use list_pages {all:true} for explicit diagnostics.".into());
+    }
+    lines.join("\n")
+}
+
+fn filter_browser_page_value(value: &mut Value, owned: &BTreeSet<u32>) {
+    match value {
+        Value::String(text) => {
+            if text.lines().any(|line| browser_page_id(line).is_some()) {
+                *text = filter_browser_page_text(text, owned);
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                filter_browser_page_value(value, owned);
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values_mut() {
+                filter_browser_page_value(value, owned);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn filter_browser_page_result(
+    result: CallToolResult,
+    owned: &BTreeSet<u32>,
+) -> Result<CallToolResult> {
+    let mut encoded = serde_json::to_value(result).context("cannot encode Browser tool result")?;
+    filter_browser_page_value(&mut encoded, owned);
+    serde_json::from_value(encoded).context("cannot decode filtered Browser tool result")
+}
+
+fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
+    if actual != "list_pages" {
+        return Ok(tool);
+    }
+    let mut encoded = serde_json::to_value(tool).context("cannot encode Browser tool schema")?;
+    let object = encoded
+        .as_object_mut()
+        .context("Browser tool schema is not an object")?;
+    let schema = object
+        .get_mut("inputSchema")
+        .and_then(Value::as_object_mut)
+        .context("Browser list_pages input schema is missing")?;
+    let properties = schema
+        .entry("properties")
+        .or_insert_with(|| Value::Object(JsonObject::new()))
+        .as_object_mut()
+        .context("Browser list_pages properties are invalid")?;
+    properties.insert(
+        "all".into(),
+        json!({
+            "type":"boolean",
+            "default":false,
+            "description":"Default false: show only pages owned by this Work Session. Set true only for explicit diagnostics that need every Developer Browser page."
+        }),
+    );
+    object.insert(
+        "description".into(),
+        Value::String(
+            "List Browser pages. By default Developer filters the result to pages owned by this Work Session; set all=true only for explicit diagnostics.".into(),
+        ),
+    );
+    serde_json::from_value(encoded).context("cannot augment Browser list_pages schema")
+}
+
 pub struct Runtime {
     repository: PathBuf,
     config_dir: PathBuf,
@@ -157,6 +303,7 @@ pub struct Runtime {
     routes: BTreeMap<String, (String, String)>,
     capability_index: CapabilityIndex,
     providers: BTreeMap<String, Provider>,
+    browser_pages: Mutex<BTreeMap<String, BrowserPageState>>,
     execution: crate::execution_target::ResolvedExecutionTarget,
 }
 
@@ -212,15 +359,7 @@ impl Runtime {
         // Optional providers remain lazy. Core checks only required host file tools before issuing a model lease.
         let providers = configured_servers
             .into_iter()
-            .map(|(name, config)| {
-                (
-                    name,
-                    Provider {
-                        config,
-                        state: Mutex::new(ProviderState::NotStarted),
-                    },
-                )
-            })
+            .map(|(name, config)| (name, Provider::new(config)))
             .collect();
         let mut catalog = runner_owned_catalog()?;
         if workspace.kind == crate::workspace::WorkspaceKind::Ephemeral {
@@ -249,6 +388,7 @@ impl Runtime {
             routes,
             capability_index,
             providers,
+            browser_pages: Mutex::new(BTreeMap::new()),
             execution,
         })
     }
@@ -396,7 +536,12 @@ impl Runtime {
         }
         if matches!(
             tool,
-            "shell" | "load_skill" | "discover_tools" | "read_continuity" | "verify_engineering"
+            "shell"
+                | "load_skill"
+                | "discover_tools"
+                | "manage_terminal"
+                | "read_continuity"
+                | "verify_engineering"
         ) {
             let descriptor = self
                 .catalog
@@ -417,6 +562,15 @@ impl Runtime {
                 _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
                 result = self.discover_tools_cancellable(arguments, cancellation) => result.map_err(ExecutionFailure::Internal),
             },
+            #[cfg(windows)]
+            "manage_terminal" => {
+                match crate::windows_console::manage(&self.config_dir, arguments).await {
+                    Ok(value) => Ok(CallToolResult::structured(value)),
+                    Err(error) => Ok(CallToolResult::structured_error(
+                        json!({"message": error.to_string()}),
+                    )),
+                }
+            }
             "read_continuity" => {
                 let cursor = required_string(arguments, "cursor")?;
                 let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(8);
@@ -460,6 +614,14 @@ impl Runtime {
                 ) {
                     return Ok(CallToolResult::structured_error(json!({"message":message})));
                 }
+                if server_name == "chrome-devtools"
+                    && let Some(message) = self.browser_preflight(actual, arguments).await
+                {
+                    return Ok(CallToolResult::structured_error(json!({"message":message})));
+                }
+                let list_all = server_name == "chrome-devtools"
+                    && actual == "list_pages"
+                    && arguments.get("all").and_then(Value::as_bool) == Some(true);
                 let provider = self.ensure_provider(server_name, cancellation).await?;
                 if !provider
                     .tools
@@ -478,22 +640,149 @@ impl Runtime {
                     &self.repository,
                 );
                 let request = CallToolRequestParams::new(actual.to_owned())
-                    .with_arguments(provider_arguments);
-                self.call_provider_tool(server_name, &provider, request, cancellation)
-                    .await
+                    .with_arguments(provider_arguments.clone());
+                let first = self
+                    .call_provider_tool(server_name, &provider, request, cancellation)
+                    .await;
+                if server_name != "chrome-devtools" {
+                    return first;
+                }
+
+                match first {
+                    Ok(result) => self
+                        .browser_postflight(actual, arguments, list_all, result)
+                        .await
+                        .map_err(ExecutionFailure::Internal),
+                    Err(ExecutionFailure::Internal(first_error)) => {
+                        self.invalidate_provider_if_current(server_name, &provider)
+                            .await;
+                        provider.child.close().await;
+                        let repaired = self.ensure_provider(server_name, cancellation).await?;
+                        if !matches!(actual, "new_page" | "list_pages") {
+                            return Ok(CallToolResult::structured_error(json!({
+                                "message":"PAGE_HANDLE_STALE: Developer Browser recovered after a CDP failure; previous raw page IDs/selections are invalid. Call new_page or list_pages and continue with a current page."
+                            })));
+                        }
+                        let retry = CallToolRequestParams::new(actual.to_owned())
+                            .with_arguments(provider_arguments);
+                        match self
+                            .call_provider_tool(server_name, &repaired, retry, cancellation)
+                            .await
+                        {
+                            Ok(result) => self
+                                .browser_postflight(actual, arguments, list_all, result)
+                                .await
+                                .map_err(ExecutionFailure::Internal),
+                            Err(ExecutionFailure::Internal(second_error)) => {
+                                Ok(CallToolResult::structured_error(json!({
+                                    "message": format!(
+                                        "BROWSER_CDP_UNHEALTHY: bounded Browser repair failed; initial error: {first_error:#}; retry error: {second_error:#}"
+                                    )
+                                })))
+                            }
+                            Err(other) => Err(other),
+                        }
+                    }
+                    Err(other) => Err(other),
+                }
             }
+        }
+    }
+    async fn browser_preflight(&self, actual: &str, arguments: &JsonObject) -> Option<String> {
+        if matches!(actual, "new_page" | "list_pages") {
+            return None;
+        }
+        let session = active_work_session_id();
+        let pages = self.browser_pages.lock().await;
+        let Some(state) = pages.get(&session) else {
+            return Some(
+                "PAGE_HANDLE_STALE: this Work Session owns no Browser page yet; call chrome-devtools__new_page or list_pages before page operations".into(),
+            );
+        };
+        if matches!(actual, "select_page" | "close_page") {
+            let page_id = arguments
+                .get("pageId")
+                .and_then(Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok());
+            return match page_id {
+                Some(page_id) if state.owned.contains(&page_id) => None,
+                Some(_) => Some(
+                    "PAGE_NOT_OWNED: the requested Browser page belongs to another Work Session or is stale".into(),
+                ),
+                None => Some("PAGE_HANDLE_STALE: Browser pageId is missing or invalid".into()),
+            };
+        }
+        match state.selected {
+            Some(page_id) if state.owned.contains(&page_id) => None,
+            _ => Some(
+                "PAGE_HANDLE_STALE: no Browser page owned by this Work Session is selected; call new_page or select_page".into(),
+            ),
+        }
+    }
+
+    async fn browser_postflight(
+        &self,
+        actual: &str,
+        arguments: &JsonObject,
+        list_all: bool,
+        result: CallToolResult,
+    ) -> Result<CallToolResult> {
+        let session = active_work_session_id();
+        let selected_from_result = serde_json::to_value(&result)
+            .ok()
+            .as_ref()
+            .and_then(browser_selected_page);
+        let mut pages = self.browser_pages.lock().await;
+        let state = pages.entry(session).or_default();
+        match actual {
+            "new_page" => {
+                if let Some(page_id) = selected_from_result {
+                    state.owned.insert(page_id);
+                    state.selected = Some(page_id);
+                }
+            }
+            "select_page" => {
+                if let Some(page_id) = arguments
+                    .get("pageId")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                {
+                    state.selected = Some(page_id);
+                }
+            }
+            "close_page" => {
+                if let Some(page_id) = arguments
+                    .get("pageId")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                {
+                    state.owned.remove(&page_id);
+                }
+                state.selected = None;
+            }
+            _ => {}
+        }
+        let owned = state.owned.clone();
+        drop(pages);
+        if matches!(actual, "new_page" | "list_pages") && !list_all {
+            filter_browser_page_result(result, &owned)
+        } else {
+            Ok(result)
         }
     }
 
     pub async fn close(&self) {
         let mut children = Vec::new();
         for provider in self.providers.values() {
-            let mut state = provider.state.lock().await;
-            if let ProviderState::Ready(ready) = &*state {
-                children.push(Arc::clone(&ready.child));
+            for state in provider.all_states().await {
+                let mut state = state.lock().await;
+                if let ProviderState::Ready(ready) = &*state {
+                    children.push(Arc::clone(&ready.child));
+                }
+                *state = ProviderState::NotStarted;
             }
-            *state = ProviderState::NotStarted;
         }
+        self.browser_pages.lock().await.clear();
         join_all(children.into_iter().map(|child| async move {
             child.close().await;
         }))
@@ -504,9 +793,16 @@ impl Runtime {
         let Some(provider) = self.providers.get(name) else {
             return;
         };
-        let mut state = provider.state.lock().await;
+        let state = provider.state_for(name).await;
+        let mut state = state.lock().await;
         if matches!(&*state, ProviderState::Ready(ready) if Arc::ptr_eq(ready, current)) {
             *state = ProviderState::NotStarted;
+        }
+        if name == "chrome-devtools" {
+            self.browser_pages
+                .lock()
+                .await
+                .remove(&active_work_session_id());
         }
     }
     async fn call_provider_tool(
@@ -722,9 +1018,10 @@ impl Runtime {
         if !provider.config.enabled {
             return Err(anyhow!("Provider {name:?} is disabled on this Runner").into());
         }
+        let state = provider.state_for(name).await;
         let mut state = tokio::select! {
             _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
-            state = provider.state.lock() => state,
+            state = state.lock() => state,
         };
         match &*state {
             ProviderState::Ready(ready) => return Ok(ready.clone()),
@@ -745,7 +1042,11 @@ impl Runtime {
         let (child, tools) = match started {
             Ok(started) => started,
             Err(error) => {
-                *state = ProviderState::Unavailable;
+                *state = if name == "chrome-devtools" {
+                    ProviderState::NotStarted
+                } else {
+                    ProviderState::Unavailable
+                };
                 return Err(error.context(format!("Provider {name:?} could not initialize or list its tools; other capabilities remain available")).into());
             }
         };
@@ -787,8 +1088,19 @@ impl Runtime {
                 allow.is_none_or(|allow| allow.iter().any(|name| name == tool.name.as_ref()))
             })
             .map(|tool| {
-                let public_name = format!("{name}__{}", tool.name);
-                rename_tool(tool, &public_name)
+                let actual = tool.name.to_string();
+                let public_name = format!("{name}__{actual}");
+                let description = Self::capability_description(
+                    &public_name,
+                    name,
+                    tool.description.as_deref().unwrap_or(""),
+                );
+                let tool = rename_tool(tool, &public_name, Some(&description))?;
+                if name == "chrome-devtools" {
+                    augment_browser_tool(tool, &actual)
+                } else {
+                    Ok(tool)
+                }
             })
             .collect::<Result<Vec<_>>>()?;
         let ready = Arc::new(ProviderReady { child, tools });
@@ -808,7 +1120,11 @@ impl Runtime {
     fn capability_description(name: &str, provider: &str, description: &str) -> String {
         if provider == "chrome-devtools" || name == "chrome-devtools" {
             format!(
-                "Developer Browser: local persistent Chrome for UI testing, browser automation, screenshots, DOM/network/performance inspection through Chrome DevTools MCP. {description}"
+                "Developer Browser: use this Developer-owned persistent Chrome directly; never launch or discover another browser. UI automation, screenshots, DOM/network/performance inspection use the same managed Browser. {description}"
+            )
+        } else if provider == "terminal" || name == "terminal" {
+            format!(
+                "Developer interactive terminal: PTY/REPL sessions only. Do not use this for unattended long-running build, broad test, package, install/download, compiler or linker work; use manage_execution so the job is durable. {description}"
             )
         } else {
             description.to_string()
@@ -1395,6 +1711,13 @@ impl Runtime {
             };
             (content, Some(path))
         };
+        let content = if root == "chrome-devtools" {
+            format!(
+                "## Developer integration override\n\nInside Developer, ignore upstream instructions that ask the model/user to launch Chrome, run npx, choose a browser executable/profile/port, or edit MCP launch configuration. Developer owns one visible persistent Chrome/profile/fixed loopback endpoint and the chrome-devtools tools are attach-only clients. Use Developer-provided chrome-devtools tools directly; page visibility/selection is Work-Session scoped and stale page IDs after recovery must be reacquired.\n\n{content}"
+            )
+        } else {
+            content
+        };
         let args = arguments.get("args").and_then(Value::as_str);
         let text = if let Some(args) = args {
             format!("# Loaded Skill: {requested}\n\n{content}\n\nArguments: {args}")
@@ -1462,6 +1785,9 @@ fn provider_call_arguments(
     repository: &Path,
 ) -> JsonObject {
     let mut adapted = arguments.clone();
+    if server_name == "chrome-devtools" && actual == "list_pages" {
+        adapted.remove("all");
+    }
     if server_name == "terminal"
         && actual == "terminal_operate"
         && !adapted.contains_key("terminal_id")
@@ -1585,76 +1911,44 @@ async fn observe_child_task(
 
     loop {
         if let Some(stream) = subscription.as_mut() {
-            tokio::select! {
-                next = stream.next() => {
-                    match next {
-                        Ok(Some(ServerNotification::TaskStatusNotification(notification))) => {
-                            let task = notification.params.task;
-                            if task.task.task_id != downstream_task_id {
-                                continue;
-                            }
-                            let terminal = task.status().is_terminal();
-                            poll_interval_ms = task
-                                .task
-                                .poll_interval_ms
-                                .unwrap_or(poll_interval_ms)
-                                .clamp(250, 30_000);
-                            crate::task_bridge::update(
-                                config_dir,
-                                repository,
-                                bridge_id,
-                                task,
-                            )?;
-                            if terminal {
-                                return Ok(());
-                            }
-                        }
-                        Ok(Some(_)) => {}
-                        Ok(None) | Err(_) => subscription = None,
+            match stream.next().await {
+                Ok(Some(ServerNotification::TaskStatusNotification(notification))) => {
+                    let task = notification.params.task;
+                    if task.task.task_id != downstream_task_id {
+                        continue;
                     }
-                }
-                _ = tokio::time::sleep(Duration::from_millis(poll_interval_ms)) => {
-                    let snapshot = peer
-                        .get_task(GetTaskParams::new(downstream_task_id.to_string()))
-                        .await
-                        .map_err(anyhow::Error::new)
-                        .context("downstream tasks/get watchdog failed")?;
-                    let terminal = snapshot.task.status().is_terminal();
-                    poll_interval_ms = snapshot
-                        .task
+                    let terminal = task.status().is_terminal();
+                    poll_interval_ms = task
                         .task
                         .poll_interval_ms
                         .unwrap_or(poll_interval_ms)
                         .clamp(250, 30_000);
-                    crate::task_bridge::update(
-                        config_dir,
-                        repository,
-                        bridge_id,
-                        snapshot.task,
-                    )?;
+                    crate::task_bridge::update(config_dir, repository, bridge_id, task)?;
                     if terminal {
                         return Ok(());
                     }
                 }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => subscription = None,
             }
-        } else {
-            tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
-            let snapshot = peer
-                .get_task(GetTaskParams::new(downstream_task_id.to_string()))
-                .await
-                .map_err(anyhow::Error::new)
-                .context("downstream tasks/get fallback failed")?;
-            let terminal = snapshot.task.status().is_terminal();
-            poll_interval_ms = snapshot
-                .task
-                .task
-                .poll_interval_ms
-                .unwrap_or(poll_interval_ms)
-                .clamp(250, 30_000);
-            crate::task_bridge::update(config_dir, repository, bridge_id, snapshot.task)?;
-            if terminal {
-                return Ok(());
-            }
+            continue;
+        }
+        tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
+        let snapshot = peer
+            .get_task(GetTaskParams::new(downstream_task_id.to_string()))
+            .await
+            .map_err(anyhow::Error::new)
+            .context("downstream tasks/get fallback failed")?;
+        let terminal = snapshot.task.status().is_terminal();
+        poll_interval_ms = snapshot
+            .task
+            .task
+            .poll_interval_ms
+            .unwrap_or(poll_interval_ms)
+            .clamp(250, 30_000);
+        crate::task_bridge::update(config_dir, repository, bridge_id, snapshot.task)?;
+        if terminal {
+            return Ok(());
         }
     }
 }
@@ -1698,6 +1992,88 @@ fn workspace_child_client(repository: &Path) -> Result<ChildClient> {
         root: Root::new(child_root_uri(repository)?),
     })
 }
+fn migrate_legacy_shrimp_data_dir(repository: &Path, configured: &str) -> Result<()> {
+    if Path::new(configured).is_absolute() {
+        return Ok(());
+    }
+    let canonical = repository.join(configured);
+    let repository_name = repository
+        .file_name()
+        .context("Shrimp repository root has no final path component")?;
+    let legacy = canonical.join(repository_name);
+    let legacy_tasks = legacy.join("tasks.json");
+    if !legacy_tasks.is_file() {
+        return Ok(());
+    }
+
+    std::fs::create_dir_all(&canonical).with_context(|| {
+        format!(
+            "cannot create canonical Shrimp data directory {}",
+            canonical.display()
+        )
+    })?;
+    let canonical_tasks = canonical.join("tasks.json");
+    if canonical_tasks.is_file()
+        && std::fs::read(&canonical_tasks)? != std::fs::read(&legacy_tasks)?
+    {
+        let memory = canonical.join("memory");
+        std::fs::create_dir_all(&memory)?;
+        let archive = memory.join(format!(
+            "tasks_memory_developer_pre_roots_{}.json",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::rename(&canonical_tasks, &archive).with_context(|| {
+            format!(
+                "cannot archive stale Shrimp task authority {}",
+                canonical_tasks.display()
+            )
+        })?;
+    } else if canonical_tasks.is_file() {
+        std::fs::remove_file(&legacy_tasks)?;
+    }
+
+    if legacy_tasks.is_file() {
+        std::fs::rename(&legacy_tasks, &canonical_tasks).with_context(|| {
+            format!(
+                "cannot migrate Shrimp task authority from {} to {}",
+                legacy_tasks.display(),
+                canonical_tasks.display()
+            )
+        })?;
+    }
+
+    let legacy_memory = legacy.join("memory");
+    if legacy_memory.is_dir() {
+        let canonical_memory = canonical.join("memory");
+        std::fs::create_dir_all(&canonical_memory)?;
+        for entry in std::fs::read_dir(&legacy_memory)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let source = entry.path();
+            let mut destination = canonical_memory.join(entry.file_name());
+            if destination.exists() {
+                if std::fs::read(&destination)? == std::fs::read(&source)? {
+                    std::fs::remove_file(&source)?;
+                    continue;
+                }
+                let stem = destination
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("tasks_memory");
+                destination = canonical_memory.join(format!(
+                    "{stem}_developer_migrated_{}.json",
+                    uuid::Uuid::new_v4().simple()
+                ));
+            }
+            std::fs::rename(&source, &destination)?;
+        }
+        let _ = std::fs::remove_dir(&legacy_memory);
+    }
+    let _ = std::fs::remove_dir(&legacy);
+    Ok(())
+}
 
 async fn start_child(
     config_dir: &Path,
@@ -1709,17 +2085,14 @@ async fn start_child(
     let client = workspace_child_client(repository)?;
 
     let service = if let Some(command_name) = config.command.as_deref() {
-        let mut environment = config.env.clone();
         if matches!(execution, crate::execution_target::ExecutionTarget::Native)
             && server_name == "shrimp"
-            && let Some(value) = environment.get("DATA_DIR").cloned()
-            && Path::new(&value).is_relative()
+            && let Some(value) = config.env.get("DATA_DIR")
+            && Path::new(value).is_relative()
         {
-            environment.insert(
-                "DATA_DIR".into(),
-                repository.join(value).to_string_lossy().into_owned(),
-            );
+            migrate_legacy_shrimp_data_dir(repository, value)?;
         }
+        let mut environment = config.env.clone();
         for (name, credential) in &config.env_credentials {
             environment.insert(name.clone(), crate::vault::read(config_dir, credential)?);
         }
@@ -1739,6 +2112,19 @@ async fn start_child(
             environment.insert("MCP_SHELL_DEFAULT_WORKDIR".into(), workdir.clone());
             environment.insert("MCP_SHELL_ALLOWED_WORKDIRS".into(), workdir);
         }
+        #[cfg(windows)]
+        let stdio_repository = if server_name == "terminal"
+            && matches!(execution, crate::execution_target::ExecutionTarget::Native)
+        {
+            let path = crate::resource_resolver::Resolver::new(config_dir)
+                .temp_state()?
+                .path
+                .join("terminal-provider");
+            std::fs::create_dir_all(&path)?;
+            path
+        } else {
+            repository.to_path_buf()
+        };
         #[cfg(windows)]
         let command = if config.lifecycle == ServerLifecycle::Release {
             if let Some((release_server, activation)) =
@@ -1760,19 +2146,24 @@ async fn start_child(
                 crate::execution_target::ExecutionTarget::Native.local_stdio_command(
                     &native_command,
                     &native_args,
-                    repository,
+                    &stdio_repository,
                     &environment,
                 )?
             } else {
                 execution.local_stdio_command(
                     command_name,
                     &config.args,
-                    repository,
+                    &stdio_repository,
                     &environment,
                 )?
             }
         } else {
-            execution.local_stdio_command(command_name, &config.args, repository, &environment)?
+            execution.local_stdio_command(
+                command_name,
+                &config.args,
+                &stdio_repository,
+                &environment,
+            )?
         };
         #[cfg(not(windows))]
         let command =
@@ -1975,6 +2366,7 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
     tools.push(contract_tool("discover_tools")?);
     tools.push(contract_tool("manage_execution")?);
     tools.push(contract_tool("manage_operation")?);
+    tools.push(contract_tool("manage_terminal")?);
     tools.push(contract_tool("read_continuity")?);
     tools.push(contract_tool("manage_learning")?);
     tools.push(contract_tool("report_progress")?);
@@ -2034,13 +2426,16 @@ fn contract_tool(name: &str) -> Result<Tool> {
     tool_from_json(Value::Object(tool))
 }
 
-fn rename_tool(tool: Tool, name: &str) -> Result<Tool> {
+fn rename_tool(tool: Tool, name: &str, description: Option<&str>) -> Result<Tool> {
     let mut encoded =
         serde_json::to_value(tool).context("cannot encode MCP child tool declaration")?;
     let object = encoded
         .as_object_mut()
         .context("MCP child tool declaration is not an object")?;
     object.insert("name".into(), Value::String(name.to_string()));
+    if let Some(description) = description {
+        object.insert("description".into(), Value::String(description.to_string()));
+    }
     serde_json::from_value(encoded).context("cannot prefix MCP child tool declaration")
 }
 
@@ -2550,13 +2945,7 @@ for line in sys.stdin:
             } else {
                 None
             };
-            runtime.providers.insert(
-                name.into(),
-                Provider {
-                    config,
-                    state: Mutex::new(ProviderState::NotStarted),
-                },
-            );
+            runtime.providers.insert(name.into(), Provider::new(config));
         }
         runtime.verify_file_workspace().await.unwrap();
         let mut saved = RuntimeConfig::load(&root).unwrap();
@@ -2636,13 +3025,9 @@ for line in sys.stdin:
         let mut remote_browser = runtime.providers["healthy"].config.clone();
         remote_browser.command = None;
         remote_browser.url = Some("https://no-network.invalid".into());
-        runtime.providers.insert(
-            "chrome-devtools".into(),
-            Provider {
-                config: remote_browser,
-                state: Mutex::new(ProviderState::NotStarted),
-            },
-        );
+        runtime
+            .providers
+            .insert("chrome-devtools".into(), Provider::new(remote_browser));
         assert!(
             runtime
                 .ensure_provider("chrome-devtools", &cancel)
@@ -2654,13 +3039,9 @@ for line in sys.stdin:
         let mut broken = runtime.providers["healthy"].config.clone();
         broken.args[2] = "ready".into();
         broken.tools = None;
-        runtime.providers.insert(
-            "octofs".into(),
-            Provider {
-                config: broken,
-                state: Mutex::new(ProviderState::NotStarted),
-            },
-        );
+        runtime
+            .providers
+            .insert("octofs".into(), Provider::new(broken));
         assert!(
             runtime.verify_file_workspace().await.is_err(),
             "incomplete file provider is not model readiness"
@@ -3115,16 +3496,19 @@ Start-Sleep -Seconds 600
             .unwrap();
         let managed_description = managed.description.as_deref().unwrap_or_default();
         assert!(managed_description.contains("broad validation/test"));
-        assert!(managed_description.contains("Non-Tasks clients are kept attached"));
+        assert!(managed_description.contains("MCP-Tasks-only"));
+        assert!(managed_description.contains("pollIntervalMs=2000"));
+        assert!(managed_description.contains("non-Tasks run is rejected before job creation"));
         assert!(
-            managed_description.contains("wait remains an optional caller-selected diagnostic")
+            managed_description.contains("status/wait/output are recovery/diagnostic surfaces")
         );
-        assert!(managed_description.contains("without replay"));
+        assert!(!managed_description.contains("immediate running result"));
 
         let instructions = crate::core::server_instructions();
-        assert!(instructions.contains("Use shell only for short bounded commands"));
-        assert!(instructions.contains("MUST use manage_execution run"));
-        assert!(instructions.contains("invoke discover_tools"));
+        assert!(instructions.starts_with("Developer is "));
+        assert!(instructions.contains("Long work MUST use manage_execution"));
+        assert!(instructions.contains("After open use discover_tools"));
+        assert!(instructions.contains("Browser is Developer-owned"));
     }
 
     #[test]
@@ -3142,6 +3526,7 @@ Start-Sleep -Seconds 600
                 "discover_tools",
                 "manage_execution",
                 "manage_operation",
+                "manage_terminal",
                 "read_continuity",
                 "manage_learning",
                 "report_progress",
@@ -3213,18 +3598,105 @@ Start-Sleep -Seconds 600
     }
 
     #[test]
+    fn browser_page_filter_keeps_only_work_session_owned_pages() {
+        let owned = BTreeSet::from([2_u32]);
+        let source = "1: https://one.invalid/\n2: https://two.invalid/ [selected]\n3: https://three.invalid/";
+        let filtered = filter_browser_page_text(source, &owned);
+        assert!(!filtered.contains("1: https://one.invalid/"));
+        assert!(filtered.contains("2: https://two.invalid/ [selected]"));
+        assert!(!filtered.contains("3: https://three.invalid/"));
+        assert_eq!(browser_selected_page(&Value::String(filtered)), Some(2));
+    }
+
+    #[test]
+    fn browser_list_pages_schema_exposes_explicit_all_diagnostics_only() {
+        let tool: Tool = serde_json::from_value(json!({
+            "name":"list_pages",
+            "description":"List pages.",
+            "inputSchema":{"type":"object","properties":{}}
+        }))
+        .unwrap();
+        let tool = augment_browser_tool(tool, "list_pages").unwrap();
+        let encoded = serde_json::to_value(tool).unwrap();
+        assert_eq!(
+            encoded.pointer("/inputSchema/properties/all/default"),
+            Some(&Value::Bool(false))
+        );
+        assert!(
+            encoded
+                .pointer("/description")
+                .and_then(Value::as_str)
+                .unwrap()
+                .contains("Work Session")
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_provider_state_is_isolated_per_work_session_only() {
+        let provider = Provider::new(
+            serde_json::from_value(json!({
+                "lifecycle":"owner",
+                "execution_binding":"host",
+                "enabled":true,
+                "command":"fixture"
+            }))
+            .unwrap(),
+        );
+        let first = Arc::new(crate::activity::Session::new());
+        let second = Arc::new(crate::activity::Session::new());
+
+        let first_browser = crate::activity::ACTIVE_SESSION
+            .scope(Arc::clone(&first), provider.state_for("chrome-devtools"))
+            .await;
+        let same_browser = crate::activity::ACTIVE_SESSION
+            .scope(Arc::clone(&first), provider.state_for("chrome-devtools"))
+            .await;
+        let second_browser = crate::activity::ACTIVE_SESSION
+            .scope(Arc::clone(&second), provider.state_for("chrome-devtools"))
+            .await;
+        assert!(Arc::ptr_eq(&first_browser, &same_browser));
+        assert!(!Arc::ptr_eq(&first_browser, &second_browser));
+
+        let first_terminal = crate::activity::ACTIVE_SESSION
+            .scope(first, provider.state_for("terminal"))
+            .await;
+        let second_terminal = crate::activity::ACTIVE_SESSION
+            .scope(second, provider.state_for("terminal"))
+            .await;
+        assert!(Arc::ptr_eq(&first_terminal, &second_terminal));
+    }
+
+    #[test]
+    fn exact_provider_tool_descriptions_explain_developer_authority() {
+        let browser = Runtime::capability_description(
+            "chrome-devtools__new_page",
+            "chrome-devtools",
+            "Open a new tab.",
+        );
+        assert!(browser.contains("Developer Browser"));
+        assert!(browser.contains("never launch or discover another browser"));
+
+        let terminal = Runtime::capability_description(
+            "terminal__terminal_operate",
+            "terminal",
+            "Operate a PTY.",
+        );
+        assert!(terminal.contains("interactive terminal"));
+        assert!(terminal.contains("use manage_execution"));
+    }
+
+    #[test]
     fn semantic_provider_cards_are_compact_and_schema_free() {
         fn provider(enabled: bool) -> Provider {
-            Provider {
-                config: serde_json::from_value(json!({
+            Provider::new(
+                serde_json::from_value(json!({
                     "lifecycle":"owner",
                     "execution_binding":"repository",
                     "enabled": enabled,
                     "command": "fixture"
                 }))
                 .unwrap(),
-                state: Mutex::new(ProviderState::NotStarted),
-            }
+            )
         }
 
         let providers = BTreeMap::from([
@@ -3247,6 +3719,7 @@ Start-Sleep -Seconds 600
             routes: BTreeMap::new(),
             capability_index: CapabilityIndex::default(),
             providers,
+            browser_pages: Mutex::new(BTreeMap::new()),
             execution: crate::execution_target::ResolvedExecutionTarget {
                 target: crate::execution_target::ExecutionTarget::Native,
                 storage_warning: None,
@@ -3345,6 +3818,7 @@ Start-Sleep -Seconds 600
             routes,
             capability_index,
             providers: BTreeMap::new(),
+            browser_pages: Mutex::new(BTreeMap::new()),
             execution: crate::execution_target::ResolvedExecutionTarget {
                 target: crate::execution_target::ExecutionTarget::Native,
                 storage_warning: None,
@@ -3521,6 +3995,7 @@ Start-Sleep -Seconds 600
             routes: BTreeMap::new(),
             capability_index: CapabilityIndex::default(),
             providers: BTreeMap::new(),
+            browser_pages: Mutex::new(BTreeMap::new()),
             execution: crate::execution_target::ResolvedExecutionTarget {
                 target: crate::execution_target::ExecutionTarget::Native,
                 storage_warning: None,
@@ -3567,6 +4042,57 @@ Start-Sleep -Seconds 600
         let root = serde_json::to_value(&client.root).unwrap();
         assert_eq!(root["uri"], uri);
     }
+    #[test]
+    fn shrimp_data_dir_migration_promotes_provider_authority_once() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-shrimp-data-migration-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let repository = root.join("repo-name");
+        let canonical = repository.join(".developer/planner");
+        let legacy = canonical.join("repo-name");
+        std::fs::create_dir_all(legacy.join("memory")).unwrap();
+
+        let stale = br#"{"tasks":[{"id":"old","name":"old","status":"completed"}]}"#;
+        let current = br#"{"tasks":[{"id":"new","name":"new","status":"pending"}]}"#;
+        let old_memory = br#"{"tasks":[{"id":"archive","name":"archive","status":"completed"}]}"#;
+        std::fs::write(canonical.join("tasks.json"), stale).unwrap();
+        std::fs::write(legacy.join("tasks.json"), current).unwrap();
+        std::fs::write(legacy.join("memory/tasks_memory_provider.json"), old_memory).unwrap();
+
+        migrate_legacy_shrimp_data_dir(&repository, ".developer/planner").unwrap();
+
+        assert_eq!(
+            std::fs::read(canonical.join("tasks.json")).unwrap(),
+            current
+        );
+        assert!(!legacy.exists());
+        let memory = canonical.join("memory");
+        let archived = std::fs::read_dir(&memory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        assert!(
+            archived
+                .iter()
+                .any(|path| std::fs::read(path).unwrap() == stale),
+            "stale canonical plan must be retained as Shrimp memory"
+        );
+        assert!(
+            archived
+                .iter()
+                .any(|path| std::fs::read(path).unwrap() == old_memory),
+            "provider memory must migrate into the canonical Shrimp memory directory"
+        );
+
+        migrate_legacy_shrimp_data_dir(&repository, ".developer/planner").unwrap();
+        assert_eq!(
+            std::fs::read(canonical.join("tasks.json")).unwrap(),
+            current
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -3590,6 +4116,7 @@ Start-Sleep -Seconds 600
             routes: BTreeMap::new(),
             capability_index: CapabilityIndex::default(),
             providers: BTreeMap::new(),
+            browser_pages: Mutex::new(BTreeMap::new()),
             execution: crate::execution_target::ResolvedExecutionTarget {
                 target: crate::execution_target::ExecutionTarget::Native,
                 storage_warning: None,
@@ -3667,6 +4194,7 @@ Start-Sleep -Seconds 600
             routes: BTreeMap::new(),
             capability_index: CapabilityIndex::default(),
             providers: BTreeMap::new(),
+            browser_pages: Mutex::new(BTreeMap::new()),
             execution: crate::execution_target::ResolvedExecutionTarget {
                 target: crate::execution_target::ExecutionTarget::Native,
                 storage_warning: None,
@@ -3770,6 +4298,7 @@ Start-Sleep -Seconds 600
             routes: BTreeMap::new(),
             capability_index: CapabilityIndex::default(),
             providers: BTreeMap::new(),
+            browser_pages: Mutex::new(BTreeMap::new()),
             execution: crate::execution_target::ResolvedExecutionTarget {
                 target: crate::execution_target::ExecutionTarget::Native,
                 storage_warning: None,

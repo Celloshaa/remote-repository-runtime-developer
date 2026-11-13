@@ -726,26 +726,23 @@ fn ensure_native_lsp_config(
 const BROWSER_STARTUP_LOCK: &str = "browser-startup.lock";
 const BROWSER_DEVTOOLS_ACTIVE_PORT: &str = "DevToolsActivePort";
 const BROWSER_DEVTOOLS_START_TIMEOUT: Duration = Duration::from_secs(10);
+const BROWSER_DEVTOOLS_PORT: u16 = 32_990;
 
 pub(crate) fn chrome_stable_path() -> Result<PathBuf> {
-    let mut candidates = Vec::new();
-    for variable in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
-        if let Some(root) = std::env::var_os(variable) {
-            candidates.push(
-                PathBuf::from(root)
-                    .join("Google")
-                    .join("Chrome")
-                    .join("Application")
-                    .join("chrome.exe"),
-            );
-        }
+    let root = std::env::var_os("PROGRAMFILES")
+        .context("BROWSER_START_FAILED: PROGRAMFILES is unavailable")?;
+    let chrome = PathBuf::from(root)
+        .join("Google")
+        .join("Chrome")
+        .join("Application")
+        .join("chrome.exe");
+    if !chrome.is_file() {
+        anyhow::bail!(
+            "BROWSER_START_FAILED: canonical Google Chrome Stable is unavailable at {}",
+            chrome.display()
+        );
     }
-    candidates
-        .into_iter()
-        .find(|candidate| candidate.is_file())
-        .context(
-            "Google Chrome Stable is not installed in a supported Windows location; install Chrome Stable, then retry Developer Browser",
-        )
+    Ok(chrome)
 }
 
 fn browser_startup_lock(profile: &Path) -> Result<crate::platform::ExclusiveFileLock> {
@@ -761,14 +758,18 @@ fn browser_startup_lock(profile: &Path) -> Result<crate::platform::ExclusiveFile
         .truncate(false)
         .open(root.join(BROWSER_STARTUP_LOCK))
         .context("cannot open Developer Browser startup lock")?;
-    crate::platform::ExclusiveFileLock::new(file, "cannot lock Developer Browser startup")
+    crate::platform::ExclusiveFileLock::new(
+        file,
+        "BROWSER_PROFILE_LOCKED: cannot lock Developer Browser startup",
+    )
 }
 
 fn browser_chrome_arguments(profile: &Path) -> Vec<String> {
     vec![
         format!("--user-data-dir={}", profile.display()),
-        "--remote-debugging-port=0".into(),
+        format!("--remote-debugging-port={BROWSER_DEVTOOLS_PORT}"),
         "--remote-debugging-address=127.0.0.1".into(),
+        "--no-proxy-server".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
     ]
@@ -782,9 +783,12 @@ fn browser_devtools_url(profile: &Path) -> Option<String> {
         .trim()
         .parse::<u16>()
         .ok()?;
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    if port != BROWSER_DEVTOOLS_PORT {
+        return None;
+    }
+    let address = SocketAddr::from(([127, 0, 0, 1], BROWSER_DEVTOOLS_PORT));
     TcpStream::connect_timeout(&address, Duration::from_millis(250)).ok()?;
-    Some(format!("http://127.0.0.1:{port}"))
+    Some(format!("http://127.0.0.1:{BROWSER_DEVTOOLS_PORT}"))
 }
 
 fn launch_browser(profile: &Path) -> Result<String> {
@@ -811,22 +815,32 @@ fn launch_browser(profile: &Path) -> Result<String> {
     }
 
     let chrome = chrome_stable_path()?;
-    StdCommand::new(&chrome)
+    let mut child = StdCommand::new(&chrome)
         .args(browser_chrome_arguments(profile))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("cannot start Google Chrome Stable {}", chrome.display()))?;
+        .with_context(|| {
+            format!(
+                "BROWSER_START_FAILED: cannot start canonical Google Chrome Stable {}",
+                chrome.display()
+            )
+        })?;
 
     let deadline = Instant::now() + BROWSER_DEVTOOLS_START_TIMEOUT;
     loop {
         if let Some(url) = browser_devtools_url(profile) {
             return Ok(url);
         }
+        if child.try_wait()?.is_some() {
+            anyhow::bail!(
+                "BROWSER_START_FAILED: Developer Browser exited before exposing fixed CDP endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT}"
+            );
+        }
         if Instant::now() >= deadline {
             anyhow::bail!(
-                "Google Chrome Stable did not expose the Developer Browser loopback DevTools endpoint"
+                "BROWSER_CDP_UNHEALTHY: Developer Browser did not expose fixed endpoint 127.0.0.1:{BROWSER_DEVTOOLS_PORT}; check for an existing process occupying that port"
             );
         }
         thread::sleep(Duration::from_millis(50));
@@ -1102,12 +1116,16 @@ mod tests {
         assert!(
             chrome_args
                 .iter()
-                .any(|arg| arg == "--remote-debugging-port=0")
+                .any(|arg| arg == "--remote-debugging-port=32990")
         );
         assert!(
             chrome_args
                 .iter()
                 .any(|arg| arg == "--remote-debugging-address=127.0.0.1")
+        );
+        assert!(
+            chrome_args.iter().any(|arg| arg == "--no-proxy-server"),
+            "Developer Browser must be DIRECT-by-default even when Windows has a user proxy"
         );
         for forbidden in ["--enable-automation", "--disable-sync"] {
             assert!(

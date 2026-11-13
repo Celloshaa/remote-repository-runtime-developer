@@ -79,7 +79,7 @@ test('contract exposes SDK-valid top-level public Runner-header projections with
 
 test('Thin Router forwards public pre-lease Runner calls byte-for-byte from Mcp-Param-Runner', async () => {
   const original = globalThis.fetch;
-  const body = '{ "jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"open_repository","arguments":{"runner":"runner","repository":"repo"}} }';
+  const body = '{ "jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"open_repository","arguments":{"runner":"runner","repository":"repo"},"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}} }';
   let seen = false;
   globalThis.fetch = async (input, options) => {
     seen = true;
@@ -177,12 +177,22 @@ test('SDK-backed Control MCP owns discovery and generated catalog', async () => 
   );
   assert.equal(discovery.status, 200);
   const discovered = await discovery.json() as {
-    result?: { supportedVersions?: string[]; capabilities?: Record<string, unknown> };
+    result?: {
+      supportedVersions?: string[];
+      capabilities?: {
+        tools?: Record<string, unknown>;
+        events?: Record<string, unknown>;
+        extensions?: Record<string, unknown>;
+      };
+    };
   };
   assert.ok(discovered.result?.supportedVersions?.includes(MCP_REVISION));
   assert.deepEqual(discovered.result?.capabilities?.tools, {});
   assert.deepEqual(discovered.result?.capabilities?.events, {});
-  assert.equal(discovered.result?.capabilities?.tasks, undefined);
+  assert.deepEqual(
+    discovered.result?.capabilities?.extensions?.['io.modelcontextprotocol/tasks'],
+    {},
+  );
 
   const listed = await routePublicMcp(
     request('tools/list', payload('tools/list', 'list')),

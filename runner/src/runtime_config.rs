@@ -12,7 +12,6 @@ use crate::execution_target::ExecutionTargetConfig;
 
 pub const FILE_NAME: &str = "runtime.json";
 pub const SKILLS_DIR: &str = "skills";
-
 pub const HOST_FILE_TOOLS: &[&str] = &["view", "text_editor", "batch_edit", "extract_lines"];
 pub const PTY_TOOLS: &[&str] = &[
     "terminal_operate",

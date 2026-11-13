@@ -60,7 +60,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.12",
+    "serverVersion": "8.0.13",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -1789,8 +1789,8 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Controller for independent long-running shell executions. Use run for build, broad validation/test, package, install/download, compiler/linker, or any command with uncertain duration. Each run starts exactly one durable host_job. Tasks-capable MCP clients automatically receive a standard Task and event-driven subscriptions/listen notifications. Non-Tasks clients are kept attached to that exact job inside the originating tools/call until terminal state, explicit caller cancellation, or a real transport/platform interruption; the model never has to discover or poll a wait mechanism for correctness. If delivery is interrupted, the same durable job remains pending completion awareness and is surfaced automatically by repository/session continuity without replay. wait remains an optional caller-selected diagnostic observation window only. Use stop only for explicit cancellation. status returns newest-first durable jobs in bounded pages for recovery/history. output returns bounded log windows with next_offset continuation.",
-      "executionSemantics": "Runner-owned leased inner tool. run allocates a per-execution durable job directory and exact job_id. A caller-supplied idempotency_key binds identical command, captured target, deadline and compute parameters to that durable job under its existing per-job lock; retries return the same running or terminal job, and different parameters with the same key are rejected. Omission starts an independent job. There is no repository-global execution slot, scheduler, queue or semaphore. Jobs may overlap each other and ordinary foreground tools. Each job owns state.json, result.json, cancel and host.log; these remain the sole execution/result truth. A separate awareness.pending marker is delivery state only and is created for new jobs; it never changes execution truth or permits replay. timeout_secs on run is optional and only an explicitly supplied value creates a job deadline. Tasks-capable callers receive CreateTaskResult; tasks/get reads the same durable job, subscriptions/listen observes JobEvents/process exit without recurring polling, and notifications/tasks carries the full DetailedTask terminal state. Non-Tasks callers never receive a detached running result for a managed job: the originating tools/call observes the exact job event-driven until terminal, explicit caller cancellation, or real transport interruption. Interrupted delivery leaves awareness.pending intact; open_repository continuity bootstrap surfaces terminal completion debt and a do-not-repeat instruction until an explicit terminal observation or successful task notification acknowledges delivery. wait is optional diagnostics for one existing job and accepts any positive caller-selected observation window; expiry returns current state without stopping/replaying the job. status is recovery/history only. output reads exact host.log bytes incrementally with a default 16384-byte window and maximum 65536 bytes per call. stop targets exactly one job_id. Runner restart rediscovers durable state and never replays work.",
+      "description": "Controller for independent durable long-running executions. Use run for builds, broad validation/test, packages, installs/downloads, compiler/linker work, or any command with uncertain duration. Long work is MCP-Tasks-only: run requires the per-request io.modelcontextprotocol/tasks client capability and returns CreateTaskResult with pollIntervalMs=2000. The host continues tasks/get at the Task cadence until terminal; the model never chooses or polls status/wait for normal completion. subscriptions/listen provides event-driven Task state/input/terminal notifications. A non-Tasks run is rejected before job creation with Missing Required Client Capability. Durable host_job state remains execution truth and recovery storage. Use stop/tasks/cancel only for explicit cancellation; status/wait/output are recovery/diagnostic surfaces.",
+      "executionSemantics": "Runner-owned leased inner tool. run allocates exactly one durable job directory and job_id after verifying the outer request declared io.modelcontextprotocol/tasks. A caller-supplied idempotency_key binds identical command, captured target, deadline and compute parameters to that durable job under its per-job lock; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, queue, semaphore, alternate wait path or model-selected follow-up loop. state.json, result.json, cancel and host.log remain the sole execution/result truth; awareness.pending is recovery delivery state only and never permits replay. timeout_secs creates a deadline only when explicitly supplied. The tools/call returns CreateTaskResult; tasks/get reads the same durable job with pollIntervalMs=2000 until terminal, while subscriptions/listen emits actual Task state/input/terminal changes. A caller without Tasks receives -32021 before manage_execution run starts. stop or tasks/cancel are explicit cancellation; status/wait/output exist only for recovery/diagnostics. Runner restart rediscovers durable state and never replays work.",
       "inputSchema": {
         "oneOf": [
           {
@@ -2963,6 +2963,96 @@
         "type": "object"
       }
     },
+    "manage_terminal": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Developer-native access to already-open Windows console/ConPTY terminals such as Windows Terminal, PowerShell, cmd and Codex. list discovers attachable console groups without focusing or resizing them. read returns recent screen-buffer text and process identities. send writes console input only to the exact terminal_ref after send_to matches a process in that console; wildcard targets are forbidden. Use terminal__terminal_operate for PTYs created by Developer and manage_terminal for terminals that were already open outside Developer.",
+      "executionSemantics": "Windows-only Runner capability. A short-lived child helper detaches from its own console, attaches to the selected existing console, performs one bounded list/read/send operation and detaches. terminal_ref binds the console root PID plus process creation identity so PID reuse fails closed as TERMINAL_STALE. send revalidates the console process group immediately before WriteConsoleInputW and requires send_to to match an exact process basename/path or pid:<PID>; no SendKeys, focus, resize, debugger, process injection or background daemon is used.",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "read"
+              },
+              "lines": {
+                "default": 40,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "terminal_ref": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "terminal_ref"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "send"
+              },
+              "execute": {
+                "default": false,
+                "type": "boolean"
+              },
+              "input": {
+                "maxLength": 16384,
+                "type": "string"
+              },
+              "send_to": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "terminal_ref": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "terminal_ref",
+              "input",
+              "send_to"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "type": "object"
+      }
+    },
     "read_continuity": {
       "annotations": {
         "destructiveHint": false,
@@ -3844,6 +3934,7 @@
       "load_skill",
       "manage_execution",
       "manage_operation",
+      "manage_terminal",
       "read_continuity",
       "manage_learning",
       "report_progress",
@@ -3852,7 +3943,7 @@
       "manage_skills",
       "gitnexus_readiness"
     ],
-    "shellOrchestrationGuidance": "Use shell for short bounded commands. Use manage_execution for indeterminate build/test/package/install/download/compiler work so independent work can continue concurrently. Completion observation is protocol/runtime-owned: Tasks-capable clients receive Task/subscription updates automatically, and non-Tasks clients remain attached to the exact durable job inside the original invocation. The model must not poll status/wait to make terminal outcomes visible. If transport continuity is interrupted, open_repository continuity automatically surfaces pending terminal completion debt; never restart equivalent work because observation stopped. status and wait are diagnostics/recovery only, and output is persisted logs. Serialize only jobs known to share an exclusive build/cache lock; otherwise preserve concurrency. Required host-native Octofs is the sole model-facing repository file authority: view, text_editor, batch_edit, extract_lines. Developer-native write/edit are absent. Octofs shell/workdir are not exposed. Interactive terminal is PTY-only: terminal_operate, terminal_list, terminal_get_info, terminal_close; normal commands remain Developer shell/manage_execution. Browser lifecycle belongs to Components/Capabilities.",
+    "shellOrchestrationGuidance": "Use shell only for short bounded commands. Every indeterminate build/test/package/install/download/compiler operation MUST use manage_execution and therefore MCP Tasks; the host follows Task pollIntervalMs=2000 until terminal and may also subscribe to state changes. There is no normal non-Tasks long-work fallback and the model never needs status/wait polling for completion. status/wait/output are recovery/diagnostics only. Required host-native Octofs owns repository file access. Developer PTYs use terminal__terminal_operate/list/get_info/close. Already-open Windows console/ConPTY sessions use manage_terminal list/read/send with stale-reference and process guards; never guess a terminal id or use SendKeys. Browser lifecycle belongs to Developer and models call chrome-devtools directly without process/profile/port discovery.",
     "skillTool": "load_skill reads packaged/project-consumed Developer skill resources from the instance skills directory",
     "sourceOfTruth": "Runner-owned tools plus each configured child MCP server's native tools/list at lease materialization"
   },
@@ -7533,15 +7624,18 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.12"
+          "version": "8.0.13"
         }
       },
       "cacheScope": "private",
       "capabilities": {
         "events": {},
+        "extensions": {
+          "io.modelcontextprotocol/tasks": {}
+        },
         "tools": {}
       },
-      "instructions": "Call tools/list. Pre-lease calls name Runner. Repositories: manage_projects create {project} creates under repository_root; create {project,working_dirs:[folder]} onboards one existing folder; clone_repository {github_repository} imports GitHub. open_repository only opens registered repos. On ExecutionInProgress retry the same repository action; never fallback to an Ephemeral Workspace. open_ephemeral_workspace is only for non-Git work. Check manage_artifacts before acquisition. manage_mcp owns MCPs; manage_workspaces owns Workspaces. Echo lease exactly on invoke/close. Use shell only for short bounded commands; builds/tests/packages/installs MUST use manage_execution run. After open invoke discover_tools. Files use Octofs.",
+      "instructions": "Developer is a local-first engineering MCP for repos/workspaces: execution, Browser, terminals, files, code graph/LSP, Shrimp, artifacts/MCPs. Start tools/list; pre-lease name Runner. create registers/creates; open_repository opens registered repos; retry ExecutionInProgress. After open use discover_tools. Long work MUST use manage_execution and MCP Tasks. The host follows each Task pollIntervalMs until terminal; subscriptions/listen may additionally deliver real state/input/terminal changes. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned; use chrome-devtools only. Existing Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp is task authority; files use Octofs.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -7608,7 +7702,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.12"
+          "version": "8.0.13"
         }
       },
       "cacheScope": "private",
@@ -7623,7 +7717,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.12",
+  "version": "8.0.13",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -7640,7 +7734,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.12"
+          "const": "8.0.13"
         }
       },
       "required": [

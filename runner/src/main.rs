@@ -42,6 +42,8 @@ mod task_bridge;
 mod usage;
 mod vault;
 #[cfg(windows)]
+mod windows_console;
+#[cfg(windows)]
 mod windows_release;
 mod workspace;
 
@@ -96,6 +98,14 @@ fn run() -> Result<()> {
     {
         arguments.remove(0);
         return platform::run_shell_helper(arguments);
+    }
+    #[cfg(windows)]
+    if arguments
+        .first()
+        .is_some_and(|value| value == windows_console::HELPER_COMMAND)
+    {
+        arguments.remove(0);
+        return windows_console::run_helper(arguments);
     }
     if arguments
         .first()

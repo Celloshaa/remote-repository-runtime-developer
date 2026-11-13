@@ -112,6 +112,34 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
             ),
         );
     }
+    let tooling: Value = serde_json::from_str(&read(root, "setup/tooling/package.json")?)
+        .context("setup/tooling/package.json is invalid")?;
+    let packaged_browser = tooling
+        .pointer("/dependencies/chrome-devtools-mcp")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if packaged_browser != pins.chrome_devtools_mcp_release {
+        fail(
+            &mut failures,
+            "pins",
+            format!(
+                "chrome-devtools runtime release expected {}, packaging selects {packaged_browser}",
+                pins.chrome_devtools_mcp_release
+            ),
+        );
+    }
+    let browser_provenance = read(root, "skills/chrome-devtools/PROVENANCE.md")?;
+    if !browser_provenance.contains(&format!(
+        "Package: chrome-devtools-mcp {}",
+        pins.chrome_devtools_mcp_release
+    )) || !browser_provenance.contains(&format!("Commit: {}", pins.chrome_devtools_mcp_commit))
+    {
+        fail(
+            &mut failures,
+            "pins",
+            "chrome-devtools release.toml, packaged runtime, and vendored Skill provenance must describe the same upstream release/commit",
+        );
+    }
     let node = capture(root, "node", &["--version"])
         .unwrap_or_default()
         .trim_start_matches('v')
@@ -2009,8 +2037,10 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !native.contains("managed_execution_wait(")
         || !native.contains("managed_execution_wait_terminal(")
         || !native.contains("JobEvents::new(")
-        || !mcp_server.contains("if !tasks_supported")
-        || !mcp_server.contains("await_non_tasks_result")
+        || !mcp_server.contains("client_capabilities()")
+        || !mcp_server.contains("capabilities.supports_tasks()")
+        || !mcp_server.contains("Self::project_call_result(result, tasks_supported")
+        || mcp_server.contains("await_non_tasks_result")
         || !mcp_server.contains("mark_task_delivered")
         || !mcp_server.contains("bridged_task(")
         || !task_bridge.contains("pub awareness_pending: bool")
@@ -2027,13 +2057,19 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
             .is_some_and(|value| value.contains("fail closed"))
         || !managed_execution_semantics.contains("awareness.pending")
         || !managed_execution_semantics
-            .contains("Non-Tasks callers never receive a detached running result")
-        || !managed_execution_semantics.contains("wait is optional diagnostics")
+            .contains("A caller without Tasks receives -32021 before manage_execution run starts")
+        || !managed_execution_semantics.contains("pollIntervalMs=2000")
+        || managed_execution_semantics.contains("Non-Tasks callers receive")
+        || !mcp_server.contains("missing_required_client_capability")
+        || !mcp_server.contains("ClientCapabilities::builder().enable_tasks().build()")
+        || !mcp_server.contains(".with_poll_interval_ms(TASK_POLL_INTERVAL_MS)")
+        || !mcp_server.contains("const TASK_POLL_INTERVAL_MS: u64 = 2_000")
+        || mcp_server.contains("sleep(std::time::Duration::from_secs(liveness_secs))")
         || managed_execution_semantics.contains("1-10 second")
         || contract.pointer("/innerTools/manage_operation").is_none()
     {
         failures.push(
-            "managed execution must provide model-unaware terminal delivery: Tasks notification or attached non-Tasks observation, plus durable reconnect debt, without polling correctness or an arbitrary wait ceiling".into(),
+            "managed execution long work must use one MCP Tasks lifecycle: require Tasks before job creation, expose pollIntervalMs=2000, keep subscriptions event-driven, preserve durable recovery truth, and provide no normal non-Tasks fallback".into(),
         );
     }
 
@@ -2422,7 +2458,37 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
             ),
         );
     }
+    if contract
+        .pointer("/serverDiscover/result/capabilities/extensions/io.modelcontextprotocol~1tasks")
+        .is_none()
+    {
+        fail(
+            &mut failures,
+            "model-comprehension",
+            "public server/discover must advertise io.modelcontextprotocol/tasks",
+        );
+    }
+    if !server_instructions.starts_with("Developer is ") {
+        fail(
+            &mut failures,
+            "model-comprehension",
+            "server instructions must introduce Developer before workflow details",
+        );
+    }
 
+    let server_instructions_lower = server_instructions.to_ascii_lowercase();
+    if !server_instructions_lower.contains("long work must use manage_execution and mcp tasks")
+        || !server_instructions_lower.contains("pollintervalms")
+        || !server_instructions_lower.contains("subscriptions/listen")
+        || !server_instructions_lower
+            .contains("non-tasks clients cannot start manage_execution run")
+    {
+        fail(
+            &mut failures,
+            "model-comprehension",
+            "server instructions must make MCP Tasks mandatory for long work, expose the Task polling cadence, keep subscriptions event-driven, and reject non-Tasks manage_execution runs",
+        );
+    }
     if !failures.is_empty() {
         bail!("model comprehension gate failed:\n{}", failures.join("\n"));
     }

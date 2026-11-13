@@ -2068,7 +2068,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
         assert_eq!(opened.get("isError"), Some(&Value::Bool(true)));
         assert!(runner.leases.live_leases().is_empty());
-        std::fs::remove_dir_all(root).unwrap();
+        drop(runner);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(windows)]
