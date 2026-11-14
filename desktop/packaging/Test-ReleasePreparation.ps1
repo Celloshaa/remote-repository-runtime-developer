@@ -198,6 +198,8 @@ try {
   Check ($updateShutdownText -match 'Join-Path \$root ''Developer\.exe''') "Update shutdown must target Developer.exe only under the selected install root"
   Check ($updateShutdownText -match 'Join-Path \$root ''repository-runner\.exe''') "Update shutdown must target repository-runner.exe only under the selected install root"
   Check ($updateShutdownText -match 'taskkill\.exe.*?/PID.*?/T.*?/F') "Update shutdown must terminate the exact selected process tree, including Runner-owned children"
+  Check ($updateShutdownText -match 'if \(\$remainingRoot\.Count -eq 0\)') "Update shutdown success must depend on install-root executables being gone"
+  Check ($updateShutdownText -notmatch '\$remainingKnown') "Update shutdown must not fail merely because an external descendant survives or reparents"
   Check ($updateShutdownText -notmatch 'DeveloperD8\\instance|Remove-Item') "Update shutdown must never delete or reset owner state"
 
   $identityRegistrationText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Register-DeveloperIdentity.ps1"))

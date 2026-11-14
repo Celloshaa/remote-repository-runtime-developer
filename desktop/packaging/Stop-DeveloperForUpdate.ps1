@@ -62,13 +62,8 @@ do {
       $exe -and ($targetPaths -contains $exe)
     }
   )
-  $remainingKnown = @(
-    foreach ($knownPid in $known) {
-      if (Get-Process -Id $knownPid -ErrorAction SilentlyContinue) { $knownPid }
-    }
-  )
-  if ($remainingRoot.Count -eq 0 -and $remainingKnown.Count -eq 0) {
-    Write-Output "Stopped Developer update process tree for $root"
+  if ($remainingRoot.Count -eq 0) {
+    Write-Output "Stopped Developer install-root processes for $root"
     exit 0
   }
   Start-Sleep -Milliseconds 150
