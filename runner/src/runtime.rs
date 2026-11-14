@@ -315,6 +315,13 @@ fn filter_browser_page_result(
     serde_json::from_value(encoded).context("cannot decode filtered Browser tool result")
 }
 
+fn browser_tool_result_may_list_pages(actual: &str) -> bool {
+    matches!(
+        actual,
+        "new_page" | "list_pages" | "select_page" | "close_page"
+    )
+}
+
 fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
     let mut encoded = serde_json::to_value(tool).context("cannot encode Browser tool schema")?;
     let object = encoded
@@ -824,7 +831,7 @@ impl Runtime {
         }
         let owned = state.owned.clone();
         drop(pages);
-        if matches!(actual, "new_page" | "list_pages") {
+        if browser_tool_result_may_list_pages(actual) {
             filter_browser_page_result(result, &owned)
         } else {
             Ok(result)
@@ -3694,6 +3701,14 @@ Start-Sleep -Seconds 600
         assert!(filtered.contains("2: https://two.invalid/ [selected]"));
         assert!(!filtered.contains("3: https://three.invalid/"));
         assert_eq!(browser_selected_page(&Value::String(filtered)), Some(2));
+    }
+
+    #[test]
+    fn browser_page_result_filter_covers_page_listing_tool_results() {
+        for tool in ["new_page", "list_pages", "select_page", "close_page"] {
+            assert!(browser_tool_result_may_list_pages(tool), "{tool}");
+        }
+        assert!(!browser_tool_result_may_list_pages("navigate_page"));
     }
 
     #[test]
