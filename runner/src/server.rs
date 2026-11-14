@@ -840,7 +840,8 @@ async fn mcp_post(
         .is_some_and(|value| colab_offload_enabled(Some(value)));
 
     let handler =
-        crate::mcp_server::DeveloperServer::new(Arc::clone(&runner), colab_offload_enabled);
+        crate::mcp_server::DeveloperServer::new(Arc::clone(&runner), colab_offload_enabled)
+            .with_request_capture(Arc::clone(&capture));
     let config = StreamableHttpServerConfig::default()
         .disable_allowed_hosts()
         .disable_allowed_origins()

@@ -26,6 +26,7 @@ const TASK_POLL_INTERVAL_MS: u64 = 2_000;
 pub struct DeveloperServer {
     runner: Arc<Runner>,
     colab_offload_enabled: bool,
+    request_capture: Option<Arc<crate::activity::transport::Capture>>,
 }
 
 impl DeveloperServer {
@@ -33,7 +34,16 @@ impl DeveloperServer {
         Self {
             runner,
             colab_offload_enabled,
+            request_capture: None,
         }
+    }
+
+    pub fn with_request_capture(
+        mut self,
+        capture: Arc<crate::activity::transport::Capture>,
+    ) -> Self {
+        self.request_capture = Some(capture);
+        self
     }
 
     fn stamp_complete_result_type(mut result: CallToolResult) -> CallToolResult {
@@ -949,24 +959,26 @@ impl ServerHandler for DeveloperServer {
                 name: request.name.into_owned(),
                 arguments: request.arguments.unwrap_or_default(),
             };
-            let result = crate::activity::REQUEST_ID
-                .scope(context.id.clone(), async {
-                    native::dispatch_native(
-                        self.runner.as_ref(),
-                        &call,
-                        Some(&self.runner.slug),
-                        self.colab_offload_enabled,
-                        &cancellation,
-                    )
-                    .await
-                })
+            let dispatch = crate::activity::REQUEST_ID.scope(context.id.clone(), async {
+                native::dispatch_native(
+                    self.runner.as_ref(),
+                    &call,
+                    Some(&self.runner.slug),
+                    self.colab_offload_enabled,
+                    &cancellation,
+                )
                 .await
-                .map_err(|error| {
-                    rmcp::ErrorData::internal_error(
-                        format!("Developer tool failed: {error:#}"),
-                        None,
-                    )
-                })?;
+            });
+            let result = if let Some(capture) = &self.request_capture {
+                crate::activity::transport::REQUEST
+                    .scope(Arc::clone(capture), dispatch)
+                    .await
+            } else {
+                dispatch.await
+            }
+            .map_err(|error| {
+                rmcp::ErrorData::internal_error(format!("Developer tool failed: {error:#}"), None)
+            })?;
             let (Outcome::Tool(result) | Outcome::Cancelled(result)) = result;
             let result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
                 .map_err(|error| {
@@ -1119,6 +1131,89 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             content["lease"].as_str().unwrap().to_string(),
             content["work_session"].as_str().unwrap().to_string(),
         )
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn sdk_call_tool_rebinds_http_request_capture_for_conversation_ownership() {
+        use rmcp::model::{ClientCapabilities, ClientConfig};
+        use rmcp::{ClientLifecycleMode, serve_client_with_lifecycle, serve_server};
+
+        let (root, repository, runner) = zero_poll_runner_fixture();
+        let host_session = "sdk-http-host-session";
+        let capture_body = serde_json::to_vec(&serde_json::json!({
+            "jsonrpc":"2.0",
+            "id":1,
+            "method":"tools/call",
+            "params":{
+                "_meta":{"openai/session":host_session}
+            }
+        }))
+        .unwrap();
+        let capture = Arc::new(crate::activity::transport::Capture::new(
+            hyper::body::Bytes::from(capture_body),
+            &hyper::HeaderMap::new(),
+        ));
+        let client_config = ClientConfig::new(
+            ClientCapabilities::builder().build(),
+            Implementation::new("capture-propagation-test", "1.0.0"),
+        )
+        .with_protocol_version(ProtocolVersion::V_2026_07_28);
+        let (client_transport, server_transport) = tokio::io::duplex(64 * 1024);
+        let (server_service, client_service) = tokio::join!(
+            serve_server(
+                DeveloperServer::new(Arc::clone(&runner), false)
+                    .with_request_capture(Arc::clone(&capture)),
+                server_transport
+            ),
+            serve_client_with_lifecycle(
+                client_config,
+                client_transport,
+                ClientLifecycleMode::Discover {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                },
+            ),
+        );
+        let server_service = server_service.expect("server MCP lifecycle should start");
+        let client_service = client_service.expect("client MCP lifecycle should start");
+
+        let response = client_service
+            .call_tool_once(
+                CallToolRequestParams::new("open_repository").with_arguments(
+                    serde_json::json!({
+                        "repository":"Fixture",
+                        "runner":"fixture",
+                        "work_title":"Capture propagation"
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            )
+            .await
+            .expect("open_repository should succeed through the SDK boundary");
+        assert!(matches!(response, CallToolResponse::Complete(_)));
+
+        let lease = runner
+            .leases
+            .get_by_repository(&repository)
+            .expect("open_repository must create the repository lease");
+        let expected_owner = <sha2::Sha256 as sha2::Digest>::digest(host_session.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(
+            lease.conversation_owner_hash.as_deref(),
+            Some(expected_owner.as_str()),
+            "SDK handler must preserve the HTTP request Capture for conversation ownership"
+        );
+
+        client_service.cancel().await.unwrap();
+        server_service.cancel().await.unwrap();
+        lease.runtime.close().await;
+        drop(lease);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
