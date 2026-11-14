@@ -744,29 +744,6 @@ fn running_jobs(lease: &Lease) -> Result<Vec<Value>> {
     )
 }
 
-fn terminal_completion_debts(lease: &Lease) -> Result<Vec<Value>> {
-    Ok(crate::host_job::pending_terminal_jobs(
-        lease.runtime.config_dir(),
-        &lease.canonical_repository,
-    )?
-    .into_iter()
-    .map(|job| {
-        json!({
-            "operation_ref": format!("job:{}", job.job_id),
-            "job_id": job.job_id,
-            "status": job.state,
-            "classification": managed_execution_classification(&job.state),
-            "started_at": job.started_at,
-            "completed_at": job.completed_at,
-            "exit_code": job.exit_code,
-            "result_available": true,
-            "result_via": "manage_operation status",
-            "output_via": "manage_operation output",
-            "acknowledgement": "pending"
-        })
-    })
-    .collect())
-}
 fn bridged_task_awareness_debts(lease: &Lease) -> Result<Vec<Value>> {
     crate::task_bridge::reconcile_stale(lease.runtime.config_dir(), &lease.canonical_repository)?;
     Ok(crate::task_bridge::pending_awareness(
@@ -821,7 +798,6 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         .context("Shrimp continuity has no plan revision")?;
     let material = crate::activity::continuity_material(&runner.config_dir, lease, plan_revision)?;
 
-    let terminal_completions = terminal_completion_debts(lease)?;
     let bridged_task_awareness = bridged_task_awareness_debts(lease)?;
     let mut do_not_repeat = plan["do_not_repeat"]
         .as_array()
@@ -831,17 +807,6 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    for completion in &terminal_completions {
-        if let Some(operation_ref) = completion["operation_ref"].as_str() {
-            do_not_repeat.push(Value::String(format!(
-                "Do not restart {operation_ref}; its durable terminal result already exists."
-            )));
-            unresolved_items.push(Value::String(format!(
-                "Managed execution {operation_ref} reached terminal state {}; inspect its existing result before continuing.",
-                completion["status"].as_str().unwrap_or("unknown")
-            )));
-        }
-    }
     for awareness in &bridged_task_awareness {
         if let Some(operation_ref) = awareness["operation_ref"].as_str() {
             do_not_repeat.push(Value::String(format!(
@@ -876,7 +841,6 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         "operations": material.operations,
         "unresolved_operation_total": material.unresolved_operation_total,
         "running_jobs": running_jobs(lease)?,
-        "terminal_completions": terminal_completions.clone(),
         "bridged_task_awareness": bridged_task_awareness.clone(),
         "model_activity_enabled": runner.activity_enabled(),
         "execution_environment": lease.runtime.execution_target(),
@@ -888,7 +852,7 @@ fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
         &lease.canonical_repository,
         crate::activity::transport::current_host_session_hash().as_deref(),
     )?;
-    if suppressed && terminal_completions.is_empty() && bridged_task_awareness.is_empty() {
+    if suppressed && bridged_task_awareness.is_empty() {
         return Ok(json!({
             "suppressed": true,
             "bootstrap_revision": bootstrap_revision,
@@ -1045,13 +1009,19 @@ fn open_repository_output(
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
-    let Value::Object(continuity) = continuity else {
+    let Value::Object(mut continuity) = continuity else {
         return Ok(Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
             "continuity bootstrap must be a JSON object"
         ))));
     };
+    if continuity.get("suppressed").and_then(Value::as_bool) != Some(true)
+        && let Ok(Some(handoff)) =
+            crate::handoff::bootstrap(&lease.canonical_repository, &session.id)
+    {
+        continuity.insert("handoff".into(), handoff);
+    }
     let instructions = format!(
-        "{}\n\n{}.\n\nLease capabilities: {}. Work Session: {}. Every invoke and close_repository requires work_state; record_update only when meaningful semantic state changed, otherwise continue_current.",
+        "{}\n\n{}.\n\nLease capabilities: {}. Work Session: {}. Every invoke and close_repository requires work_state; record_update only when meaningful semantic state changed, otherwise continue_current. Handoff is a bounded current-state projection in .handoff/<work-session-id>.md; older handoffs stay on disk and should be read only when needed.",
         crate::engineering::bootstrap_instructions(&lease.project_instructions),
         lease.runtime.execution_instruction(),
         lease.runtime.capability_summary(),
@@ -1112,6 +1082,15 @@ fn close_journal_kind(
     }
 }
 
+fn record_handoff_projection(
+    lease: &Lease,
+    session: &crate::activity::Session,
+    kind: crate::activity::JournalKind,
+    text: &str,
+) -> bool {
+    crate::handoff::record(&lease.canonical_repository, session, kind, text).unwrap_or(false)
+}
+
 fn apply_invoke_work_state(
     runner: &Runner,
     lease: &Lease,
@@ -1126,12 +1105,12 @@ fn apply_invoke_work_state(
             "report_progress is itself the semantic update; use work_state mode continue_current to avoid duplicate Journal entries",
         ));
     }
-    if !runner.activity_enabled() {
-        return Ok(());
-    }
     match &input.work_state {
         InvokeInputWorkState::ContinueCurrent(_) => {
-            if input.tool != "report_progress" && !session.has_checkpoint() {
+            if runner.activity_enabled()
+                && input.tool != "report_progress"
+                && !session.has_checkpoint()
+            {
                 return Err(tool_error(
                     ToolErrorContentCode::InvalidConfig,
                     "this Work Session has no semantic state yet; use work_state record_update once with a meaningful finding, decision, milestone, verification, blocker, or handoff",
@@ -1139,15 +1118,19 @@ fn apply_invoke_work_state(
             }
         }
         InvokeInputWorkState::RecordUpdate(update) => {
-            if let Err(error) = crate::activity::record_checkpoint(
-                &runner.config_dir,
-                &runner.slug,
-                lease,
-                invoke_journal_kind(update.kind),
-                &update.text,
-            ) {
+            let kind = invoke_journal_kind(update.kind);
+            if runner.activity_enabled()
+                && let Err(error) = crate::activity::record_checkpoint(
+                    &runner.config_dir,
+                    &runner.slug,
+                    lease,
+                    kind,
+                    &update.text,
+                )
+            {
                 return Err(Outcome::Tool(mcp::internal_tool_error(&error)));
             }
+            let _ = record_handoff_projection(lease, session, kind, &update.text);
         }
     }
     Ok(())
@@ -1159,12 +1142,9 @@ fn apply_close_work_state(
     session: &crate::activity::Session,
     input: &CloseRepositoryInput,
 ) -> std::result::Result<(), Outcome> {
-    if !runner.activity_enabled() {
-        return Ok(());
-    }
     match &input.work_state {
         CloseRepositoryInputWorkState::ContinueCurrent(_) => {
-            if !session.has_checkpoint() {
+            if runner.activity_enabled() && !session.has_checkpoint() {
                 return Err(tool_error(
                     ToolErrorContentCode::InvalidConfig,
                     "this Work Session has no semantic state to close; use work_state record_update with the final meaningful verification, blocker, handoff, or other current state",
@@ -1172,15 +1152,19 @@ fn apply_close_work_state(
             }
         }
         CloseRepositoryInputWorkState::RecordUpdate(update) => {
-            if let Err(error) = crate::activity::record_checkpoint(
-                &runner.config_dir,
-                &runner.slug,
-                lease,
-                close_journal_kind(update.kind),
-                &update.text,
-            ) {
+            let kind = close_journal_kind(update.kind);
+            if runner.activity_enabled()
+                && let Err(error) = crate::activity::record_checkpoint(
+                    &runner.config_dir,
+                    &runner.slug,
+                    lease,
+                    kind,
+                    &update.text,
+                )
+            {
                 return Err(Outcome::Tool(mcp::internal_tool_error(&error)));
             }
+            let _ = record_handoff_projection(lease, session, kind, &update.text);
         }
     }
     Ok(())
@@ -1381,17 +1365,26 @@ fn report_progress(runner: &Runner, lease: &Lease, input: &InvokeInput) -> Resul
             "report_progress.text must be 1-480 characters of owner-safe prose without URLs, credentials, secrets, raw commands, or code",
         ));
     }
-    if !runner.activity_enabled() {
-        return Ok(Outcome::Tool(mcp::structured_result(
-            serde_json::json!({"recorded": false}),
-        )));
-    }
-    match crate::activity::record_checkpoint(&runner.config_dir, &runner.slug, lease, kind, text) {
-        Ok(()) => Ok(Outcome::Tool(mcp::structured_result(
-            serde_json::json!({"recorded": true}),
-        ))),
-        Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
-    }
+    let activity_recorded = if runner.activity_enabled() {
+        match crate::activity::record_checkpoint(
+            &runner.config_dir,
+            &runner.slug,
+            lease,
+            kind,
+            text,
+        ) {
+            Ok(()) => true,
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        }
+    } else {
+        false
+    };
+    let session = crate::activity::current_session(lease);
+    let handoff_recorded = record_handoff_projection(lease, &session, kind, text);
+    Ok(Outcome::Tool(mcp::structured_result(serde_json::json!({
+        "recorded": activity_recorded,
+        "handoff_recorded": handoff_recorded
+    }))))
 }
 
 fn managed_execution_wait_timeout(timeout_secs: i64) -> Option<Duration> {
@@ -2122,6 +2115,28 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let first = structured_content(&first);
         let lease_token = first["lease"].as_str().unwrap().to_owned();
         let session = first["work_session"].as_str().unwrap().to_owned();
+        let first_activity = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"},
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"finding",
+                    "text":"First Turn Activity is linked."
+                }
+            }),
+            "chat-a",
+        )
+        .await;
+        assert_ne!(
+            first_activity.get("isError"),
+            Some(&Value::Bool(true)),
+            "{first_activity}"
+        );
 
         let second = dispatch_fixture_with_host_session(
             &runner,
@@ -2139,6 +2154,42 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let second = structured_content(&second);
         assert_eq!(second["lease"], lease_token);
         assert_eq!(second["work_session"], session);
+        let second_activity = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"},
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"verification",
+                    "text":"Second Turn Activity is linked."
+                }
+            }),
+            "chat-a",
+        )
+        .await;
+        assert_ne!(
+            second_activity.get("isError"),
+            Some(&Value::Bool(true)),
+            "{second_activity}"
+        );
+        let handoff_files = std::fs::read_dir(repository.join(".handoff"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .collect::<Vec<_>>();
+        assert_eq!(handoff_files.len(), 1);
+        assert_eq!(
+            handoff_files[0].file_name().to_string_lossy(),
+            format!("{session}.md")
+        );
+        let handoff_content = std::fs::read_to_string(handoff_files[0].path()).unwrap();
+        assert!(
+            handoff_content
+                .contains("## Objective\nContinue the same chat without a new Work Session.")
+        );
 
         let snapshot =
             crate::activity::snapshot(&root, &repository, &runner.leases, Some(&session)).unwrap();
@@ -2146,6 +2197,21 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0]["title"], "First turn");
         assert_eq!(turns[1]["title"], "Second turn");
+        let first_turn = turns[0]["turn_id"].as_str().unwrap();
+        let second_turn = turns[1]["turn_id"].as_str().unwrap();
+        assert_ne!(first_turn, second_turn);
+        let spans = snapshot["spans"].as_array().unwrap();
+        let checkpoints = snapshot["checkpoints"].as_array().unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(checkpoints.len(), 2);
+        for (record, turn_id) in spans.iter().zip([first_turn, second_turn]) {
+            assert_eq!(record["session_id"].as_str(), Some(session.as_str()));
+            assert_eq!(record["turn_id"].as_str(), Some(turn_id));
+        }
+        for (record, turn_id) in checkpoints.iter().zip([first_turn, second_turn]) {
+            assert_eq!(record["session_id"].as_str(), Some(session.as_str()));
+            assert_eq!(record["turn_id"].as_str(), Some(turn_id));
+        }
         assert!(
             crate::activity::delete(&root, &repository, &runner.leases, &session).is_err(),
             "the live semantic Work Session must be protected from deletion"
@@ -2326,7 +2392,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn open_repository_surfaces_pending_terminal_completion_without_replay() {
+    async fn open_repository_keeps_terminal_history_out_of_bootstrap_without_replay() {
         let (root, repository, runner) = runner_fixture();
         let running = crate::host_job::test_running_job(&root, &repository).unwrap();
         let job_id = running.job_id().to_string();
@@ -2357,11 +2423,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
         let continuity = &structured_content(&opened)["continuity"];
         assert!(
-            continuity["terminal_completions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|completion| completion["job_id"].as_str() == Some(job_id.as_str()))
+            continuity.get("terminal_completions").is_none(),
+            "terminal job history must stay in execution authority, not bootstrap continuity"
         );
         assert!(
             continuity["do_not_repeat"]
@@ -2369,7 +2432,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 .unwrap()
                 .iter()
                 .filter_map(Value::as_str)
-                .any(|text| text.contains(&format!("job:{job_id}")))
+                .all(|text| !text.contains(&format!("job:{job_id}"))),
+            "mechanically enforced terminal-job state must not inflate model bootstrap context"
         );
         assert_eq!(
             crate::host_job::statuses(&root, &repository)
@@ -2541,6 +2605,14 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             checkpoints[0]["text"],
             "The requested Activity boundary is now verified."
         );
+        let handoff_path = repository
+            .join(".handoff")
+            .join(format!("{work_session}.md"));
+        let handoff_before_continue = std::fs::read_to_string(&handoff_path).unwrap();
+        assert!(
+            handoff_before_continue
+                .contains("## Verified State\nThe requested Activity boundary is now verified.")
+        );
 
         let continued = dispatch_fixture(
             &runner,
@@ -2562,6 +2634,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             unchanged["checkpoints"].as_array().unwrap().len(),
             1,
             "continue_current must not create Journal spam"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&handoff_path).unwrap(),
+            handoff_before_continue,
+            "continue_current must not rewrite semantic handoff state"
         );
 
         let closed = dispatch_fixture(
@@ -2587,6 +2664,110 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert_eq!(checkpoints.len(), 2);
         assert_eq!(checkpoints[1]["kind"], "handoff");
         assert_eq!(ended["ending"]["outcome"], "completed");
+        let final_handoff = std::fs::read_to_string(&handoff_path).unwrap();
+        assert!(final_handoff.contains(
+            "## Next Safe Action\nActivity continuity is ready for the next planned phase."
+        ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn fresh_host_chat_bootstraps_predecessor_handoff() {
+        let (root, _, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"First handoff session"
+            }),
+            "chat-handoff-a",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        let first_lease = first["lease"].as_str().unwrap().to_owned();
+        let first_session = first["work_session"].as_str().unwrap().to_owned();
+
+        let recorded = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":first_lease,
+                "work_session":first_session,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"},
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"handoff",
+                    "text":"Resume from the verified predecessor state."
+                }
+            }),
+            "chat-handoff-a",
+        )
+        .await;
+        assert_ne!(
+            recorded.get("isError"),
+            Some(&Value::Bool(true)),
+            "{recorded}"
+        );
+
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":first_lease,
+                "work_session":first_session,
+                "outcome":"completed",
+                "work_state":{"mode":"continue_current"}
+            }),
+            "chat-handoff-a",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let second = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Fresh successor session"
+            }),
+            "chat-handoff-b",
+        )
+        .await;
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let second = structured_content(&second);
+        assert_ne!(second["work_session"], first_session);
+        assert_eq!(second["continuity"]["handoff"]["source"], "predecessor");
+        assert_eq!(second["continuity"]["handoff"]["session_id"], first_session);
+        assert!(
+            second["continuity"]["handoff"]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Resume from the verified predecessor state.")
+        );
+
+        let cleanup = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":second["lease"].as_str().unwrap(),
+                "work_session":second["work_session"].as_str().unwrap(),
+                "outcome":"completed",
+                "work_state":{
+                    "mode":"record_update",
+                    "kind":"handoff",
+                    "text":"Successor session accepted predecessor handoff."
+                }
+            }),
+            "chat-handoff-b",
+        )
+        .await;
+        assert_eq!(structured_content(&cleanup)["closed"], true);
         std::fs::remove_dir_all(root).unwrap();
     }
 

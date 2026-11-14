@@ -12,6 +12,7 @@ import {
   purgeActivityHistory,
 } from '../src/api/activity';
 import {
+  activityTurnGroups,
   checkpointFreshness,
   providerDiagnostics,
   relativeAge,
@@ -110,6 +111,65 @@ test('Activity turns are nested under the selected Work Session and old snapshot
   );
 });
 
+test('Activity turn grouping assigns each record once and keeps legacy records accessible', () => {
+  const base = snapshot();
+  const turn = {
+    turn_id: 'turn-new',
+    session_id: 'session-1',
+    started_at: 20,
+    title: 'Current turn',
+    objective: 'Finish the bounded UI slice',
+  };
+  const spans = [
+    { ...base.spans[0], span_id: 'activity-1', turn_id: 'turn-new', tool: 'shell', sequence: 20, started_at: 20 },
+    { ...base.spans[0], span_id: 'execution-1', turn_id: 'turn-new', tool: 'manage_execution', sequence: 21, started_at: 21 },
+    { ...base.spans[0], span_id: 'learning-1', turn_id: 'turn-new', tool: 'runner_memory', sequence: 22, started_at: 22 },
+    { ...base.spans[0], span_id: 'missing-turn-1', turn_id: 'turn-missing', tool: 'shell', sequence: 12, started_at: 12 },
+    { ...base.spans[0], span_id: 'legacy-1', turn_id: null, tool: 'shell', sequence: 5, started_at: 5 },
+  ];
+  const checkpoints = [
+    { ...base.checkpoints[0], checkpoint_id: 'checkpoint-current', turn_id: 'turn-new', sequence: 23, created_at: 23 },
+    { ...base.checkpoints[0], checkpoint_id: 'checkpoint-legacy', turn_id: null, sequence: 6, created_at: 6 },
+  ];
+  const operations = [{
+    operation_ref: 'operation-current',
+    session_id: 'session-1',
+    turn_id: 'turn-new',
+    tool: 'fixture__deferred',
+    started_at: 24,
+    updated_at: 25,
+    status: 'success',
+  }];
+
+  const groups = activityTurnGroups(
+    [turn],
+    spans as Parameters<typeof activityTurnGroups>[1],
+    checkpoints as Parameters<typeof activityTurnGroups>[2],
+    operations,
+  );
+  const current = groups.find(group => group.turn_id === 'turn-new');
+  assert.ok(current);
+  assert.deepEqual(current.activity.map(span => span.span_id), ['activity-1']);
+  assert.deepEqual(current.execution.map(span => span.span_id), ['execution-1']);
+  assert.deepEqual(current.learning.map(span => span.span_id), ['learning-1']);
+  assert.deepEqual(current.checkpoints.map(item => item.checkpoint_id), ['checkpoint-current']);
+  assert.deepEqual(current.operations.map(item => item.operation_ref), ['operation-current']);
+
+  const missing = groups.find(group => group.turn_id === 'turn-missing');
+  assert.equal(missing?.label, 'Earlier turn · metadata not loaded');
+  const legacy = groups.at(-1);
+  assert.equal(legacy?.turn_id, null);
+  assert.equal(legacy?.label, 'Earlier / unassigned');
+
+  const groupedSpanIds = groups.flatMap(group => [
+    ...group.activity,
+    ...group.execution,
+    ...group.learning,
+  ]).map(span => span.span_id);
+  assert.equal(new Set(groupedSpanIds).size, spans.length);
+  assert.deepEqual(new Set(groupedSpanIds), new Set(spans.map(span => span.span_id)));
+});
+
 test('Activity checkpoints preserve supported semantic kinds and reject unknown kinds', () => {
   const typed = snapshot();
   (typed.checkpoints[0] as typeof typed.checkpoints[0] & { kind?: string }).kind = 'verification';
@@ -130,9 +190,50 @@ test('Activity view renders semantic checkpoint labels from kind', () => {
   assert.match(source, /journalKindLabel\[item\.kind\]/);
 });
 
+test('Activity view presents Repository > Work Session > Turn hierarchy without diagnostic duplication', () => {
+  const source = readFileSync('ui/src/features/activity/ActivityView.tsx', 'utf8');
+  for (const label of [
+    'Repository',
+    'Work Session',
+    'Handoff',
+    'Activity',
+    'Execution',
+    'Learning',
+    'Semantic checkpoints',
+  ]) {
+    assert.ok(source.includes(label), label);
+  }
+  assert.match(source, /activityTurnGroups/);
+  assert.match(source, /Load older Journal/);
+  const model = readFileSync('ui/src/features/activity/model.ts', 'utf8');
+  assert.match(model, /Earlier \/ unassigned/);
+  const store = readFileSync('ui/src/app/store.ts', 'utf8');
+  assert.match(store, /turns: mergeActivityRows\(snapshot\.turns, page\.turns/);
+  const diagnostics = source.slice(source.indexOf('Session diagnostics'));
+  assert.doesNotMatch(diagnostics, />Tool activity</);
+  assert.doesNotMatch(diagnostics, />Deferred operations</);
+  assert.match(diagnostics, />Request and provider boundaries</);
+});
+
 test('Activity parser reports schema/project mismatch as data incompatible', () => {
   assert.throws(
     () => parseActivitySnapshot({ ...snapshot(), project: 'Beta' }, 'Alpha', 'session-1'),
+    (error) => error instanceof ActivityRequestError && error.kind === 'data-incompatible',
+  );
+});
+
+test('Activity parser rejects malformed turn identities on child records', () => {
+  const invalidSpan = snapshot();
+  (invalidSpan.spans[0] as typeof invalidSpan.spans[0] & { turn_id?: unknown }).turn_id = 42;
+  assert.throws(
+    () => parseActivitySnapshot(invalidSpan, 'Alpha', 'session-1'),
+    (error) => error instanceof ActivityRequestError && error.kind === 'data-incompatible',
+  );
+
+  const invalidCheckpoint = snapshot();
+  (invalidCheckpoint.checkpoints[0] as typeof invalidCheckpoint.checkpoints[0] & { turn_id?: unknown }).turn_id = {};
+  assert.throws(
+    () => parseActivitySnapshot(invalidCheckpoint, 'Alpha', 'session-1'),
     (error) => error instanceof ActivityRequestError && error.kind === 'data-incompatible',
   );
 });

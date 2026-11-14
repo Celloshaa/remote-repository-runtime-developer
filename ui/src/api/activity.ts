@@ -156,6 +156,7 @@ function validOperation(operation: ActivityOperation, selected: string | null): 
   return !!operation &&
     typeof operation.operation_ref === 'string' &&
     operation.session_id === selected &&
+    (operation.turn_id === undefined || operation.turn_id === null || typeof operation.turn_id === 'string') &&
     typeof operation.tool === 'string' &&
     safeInteger(operation.started_at) &&
     safeInteger(operation.updated_at) &&
@@ -253,6 +254,7 @@ export function parseActivitySnapshot(
         typeof checkpoint.repository !== 'string' ||
         !checkpoint.repository ||
         checkpoint.session_id !== data.selected ||
+        (checkpoint.turn_id !== undefined && checkpoint.turn_id !== null && typeof checkpoint.turn_id !== 'string') ||
         typeof checkpoint.checkpoint_id !== 'string' ||
         typeof checkpoint.runner !== 'string' ||
         typeof checkpoint.lease !== 'string' ||
@@ -271,6 +273,7 @@ export function parseActivitySnapshot(
         typeof span.repository !== 'string' ||
         !span.repository ||
         span.session_id !== data.selected ||
+        (span.turn_id !== undefined && span.turn_id !== null && typeof span.turn_id !== 'string') ||
         typeof span.span_id !== 'string' ||
         typeof span.trace_id !== 'string' ||
         typeof span.lease !== 'string' ||

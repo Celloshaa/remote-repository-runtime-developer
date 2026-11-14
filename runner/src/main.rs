@@ -18,6 +18,7 @@ mod engineering;
 mod events;
 mod execution_environment;
 mod execution_target;
+mod handoff;
 mod host_job;
 mod lease;
 mod mcp;

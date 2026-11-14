@@ -11,6 +11,7 @@ import { Button } from '../../design/primitives/Button';
 import {
   callTitle,
   activityTextDirection,
+  activityTurnGroups,
   checkpointFreshness,
   duration,
   journalKindLabel,
@@ -41,6 +42,7 @@ import './activity.css';
 interface ProgressItem {
   id: string;
   sequence: number;
+  turn_id: string | null;
   task_id: string | null;
   kind: ActivityJournalKind;
   text: string;
@@ -56,6 +58,7 @@ function coalesceProgress(items: ProgressItem[]): ProgressItem[] {
     if (
       item.continuation_of &&
       prior?.continuation_of === item.continuation_of &&
+      prior.turn_id === item.turn_id &&
       prior.task_id === item.task_id
     ) {
       prior.continuation_count += item.continuation_count;
@@ -200,6 +203,7 @@ export function ActivityView(props: {
         .map(item => ({
           id: item.checkpoint_id,
           sequence: item.sequence,
+          turn_id: item.turn_id ?? null,
           task_id: item.task_id,
           kind: item.kind ?? 'milestone',
           text: item.text,
@@ -223,25 +227,50 @@ export function ActivityView(props: {
       props.ending,
     ),
   );
-  const visibleEvidence = spans;
   const visibleProgress = createMemo(() =>
     progressItems().filter(item => !props.taskFilter || item.task_id === props.taskFilter),
   );
+  const turnGroups = createMemo(() => {
+    const groups = activityTurnGroups(
+      props.turns,
+      spans().filter(span => !props.taskFilter || span.task_id === props.taskFilter),
+      props.checkpoints.filter(
+        item =>
+          item.repository === props.repository
+          && item.session_id === props.session
+          && (item.kind ?? 'milestone') !== 'handoff'
+          && (!props.taskFilter || item.task_id === props.taskFilter),
+      ),
+      props.taskFilter
+        ? []
+        : props.operations.filter(operation => operation.session_id === props.session),
+    );
+    if (!props.taskFilter) return groups;
+    return groups.filter(group =>
+      group.activity.length
+      + group.execution.length
+      + group.learning.length
+      + group.checkpoints.length
+      + group.operations.length > 0,
+    );
+  });
+  const sessionHandoff = createMemo(() =>
+    progressItems().find(item => !item.continuation_of && item.kind === 'handoff'),
+  );
+  const progressForTurn = (turnId: string | null) =>
+    visibleProgress().filter(item => item.turn_id === turnId && item.kind !== 'handoff');
   const task = (id: string) => props.tasks.find(candidate => candidate.id === id);
   const currentSession = () =>
     props.sessions.find(session => session.session_id === props.session);
-  const latestTurn = createMemo(() => props.turns.at(-1));
+  const latestTurn = createMemo(() =>
+    props.turns.reduce<ActivityTurn | undefined>(
+      (latest, turn) => !latest || turn.started_at > latest.started_at ? turn : latest,
+      undefined,
+    ),
+  );
   const currentTask = createMemo(() => {
     const inProgress = props.tasks.filter(candidate => candidate.status === 'in_progress');
     return inProgress.length === 1 ? inProgress[0] : undefined;
-  });
-  const currentTaskHandoff = createMemo(() => {
-    const planTask = currentTask();
-    return planTask
-      ? progressItems().find(
-          item => !item.continuation_of && item.kind === 'handoff' && item.task_id === planTask.id,
-        )
-      : undefined;
   });
   const freshness = createMemo(() =>
     checkpointFreshness(props.checkpoints, props.planRevision),
@@ -456,6 +485,134 @@ async function purgeHistory(
     if (dialog?.open) dialog.close();
   });
 
+
+  const spanRows = (items: ActivitySpan[]) => (
+    <ol class="activity-list activity-turn-records">
+      <For each={items}>
+        {span => (
+          <li class="activity-row" data-status={span.status} data-span-id={span.span_id}>
+            <time
+              class="rr-machine"
+              dir="ltr"
+              datetime={new Date(span.started_at).toISOString()}
+              title={new Date(span.started_at).toISOString()}
+            >
+              {new Date(span.started_at).toLocaleTimeString([], { hour12: false })} · {relativeAge(span.started_at, now())}
+            </time>
+            <div class="activity-call">
+              <button
+                class="activity-inspect"
+                onClick={() => inspect(span)}
+                aria-label={`${callTitle(span)} — inspect call diagnostics, ${statusLabel[span.status]}`}
+              >
+                <strong>{callTitle(span)}</strong>
+              </button>
+              <p class="activity-narrative">
+                <span dir={activityTextDirection(span.summary)}>{span.summary}</span>
+                <Show when={span.detail}>
+                  {detail => <> · <span dir={activityTextDirection(detail())}>{detail()}</span></>}
+                </Show>
+              </p>
+              <div class="activity-context">
+                <span>{span.tool}{span.action ? ' · ' + span.action : ''}</span>
+                <Show when={span.task_id}>
+                  {id => (
+                    <button class="activity-task-link" onClick={() => props.onPlan(id())}>
+                      {span.plan_progress?.task?.name ?? task(id())?.name ?? 'Recorded Task'} · View in Plan
+                    </button>
+                  )}
+                </Show>
+                <Show when={(parallel().get(span.span_id) ?? 0) > 0}>
+                  <span>Overlaps {parallel().get(span.span_id)} calls</span>
+                </Show>
+              </div>
+            </div>
+            <div class="activity-outcome">
+              <span>
+                {span.status === 'running' && props.connection !== 'live'
+                  ? 'Running at last observation'
+                  : statusLabel[span.status]}
+              </span>
+              <span>
+                {duration(span, now())}
+                {span.status === 'running' ? ' elapsed' : ''}
+              </span>
+            </div>
+          </li>
+        )}
+      </For>
+    </ol>
+  );
+
+  const checkpointRows = (items: ProgressItem[]) => (
+    <ol class="activity-list activity-turn-records">
+      <For each={items}>
+        {item => (
+          <li
+            class="activity-row activity-row--checkpoint"
+            classList={{ 'activity-row--continuation': !!item.continuation_of }}
+            data-checkpoint-id={item.id}
+            data-kind={item.kind}
+            data-continuation={item.continuation_of ? 'true' : 'false'}
+          >
+            <time
+              class="rr-machine"
+              dir="ltr"
+              datetime={new Date(item.created_at).toISOString()}
+            >
+              {new Date(item.created_at).toLocaleTimeString([], { hour12: false })} · {relativeAge(item.created_at, now())}
+            </time>
+            <div>
+              <div class="activity-context">
+                <strong>
+                  {item.continuation_of
+                    ? 'Continuing current work'
+                    : journalKindLabel[item.kind]}
+                </strong>
+                <Show when={item.task_id}>
+                  {id => (
+                    <button class="activity-task-link" onClick={() => props.onPlan(id())}>
+                      {task(id())?.name ?? 'Recorded Task'} · View in Plan
+                    </button>
+                  )}
+                </Show>
+              </div>
+              <Show
+                when={item.continuation_of}
+                fallback={<p class="activity-checkpoint" dir={activityTextDirection(item.text)}>{item.text}</p>}
+              >
+                <div class="activity-continuation">
+                  <blockquote dir={activityTextDirection(item.text)}>{item.text}</blockquote>
+                  <p>
+                    {item.continuation_count === 1
+                      ? 'Still current · confirmed before this operation'
+                      : `Still current · confirmed across ${item.continuation_count} operations`}
+                  </p>
+                </div>
+              </Show>
+            </div>
+          </li>
+        )}
+      </For>
+    </ol>
+  );
+
+  const operationRows = (items: ActivityOperation[]) => (
+    <ul class="activity-operation-list activity-turn-records">
+      <For each={items}>
+        {operation => (
+          <li>
+            <strong>{operation.tool}</strong>
+            <span>{operation.status}</span>
+            <span>Updated {new Date(operation.updated_at).toLocaleString()}</span>
+            <Show when={operation.result?.job_id}>
+              <span>Output available in Runs</span>
+            </Show>
+          </li>
+        )}
+      </For>
+    </ul>
+  );
   return (
     <section
       ref={workspace}
@@ -472,9 +629,10 @@ async function purgeHistory(
     >
       <div class="activity-heading">
         <div>
-          <h2>Activity</h2>
+          <span class="activity-kicker">Repository</span>
+          <h2>{props.project || basename(props.repository)}</h2>
           <p class="activity-orientation">
-            {props.project || basename(props.repository)} · newest first ·{' '}
+            Activity · newest first ·{' '}
             {props.connection === 'history' ? 'recorded activity' : 'live activity'}
           </p>
         </div>
@@ -525,6 +683,7 @@ async function purgeHistory(
 
       <div class="activity-semantic-head" aria-label="Selected Work Session">
         <div>
+          <span class="activity-kicker">Work Session</span>
           <h3>{sessionTitle(currentSession(), props.project || 'Work Session')}</h3>
           <Show
             when={latestTurn()?.objective?.trim() || currentSession()?.objective?.trim()}
@@ -555,34 +714,28 @@ async function purgeHistory(
             </p>
           )}
         </Show>
-<Show when={props.turns.length}>
-          <div class="activity-current-task">
-            <span>Turns</span>
-            <ol class="activity-list">
-              <For each={props.turns}>
-                {turn => (
-                  <li>
-                    <div>
-                      <strong>{turn.title?.trim() || 'Untitled turn'}</strong>
-                      <span>{new Date(turn.started_at).toLocaleString()}</span>
-                    </div>
-                    <Show when={turn.objective?.trim()}>
-                      {objective => <p>{objective()}</p>}
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ol>
-          </div>
+        <Show when={sessionHandoff()}>
+          {handoff => (
+            <div class="activity-handoff" aria-label="Work Session handoff">
+              <div class="activity-handoff__head">
+                <span class="activity-kicker">Handoff</span>
+                <Show when={handoff().task_id}>
+                  {id => (
+                    <button class="activity-task-link" onClick={() => props.onPlan(id())}>
+                      {task(id())?.name ?? 'Recorded Task'} · View in Plan
+                    </button>
+                  )}
+                </Show>
+              </div>
+              <p dir={activityTextDirection(handoff().text)}>{handoff().text}</p>
+            </div>
+          )}
         </Show>
         <Show when={currentTask()}>
           {planTask => (
             <div class="activity-current-task">
               <span>Current Task</span>
               <button onClick={() => props.onPlan(planTask().id)}>{planTask().name}</button>
-              <Show when={currentTaskHandoff()}>
-                {handoff => <p>Next action: {handoff().text}</p>}
-              </Show>
             </div>
           )}
         </Show>
@@ -607,11 +760,11 @@ async function purgeHistory(
         ref={timeline}
         onScroll={onScroll}
         role="region"
-        aria-label="Newest-first Work Session Journal"
+        aria-label="Work Session turns"
         tabindex="0"
       >
         <Show
-          when={visibleProgress().length}
+          when={turnGroups().length}
           fallback={
             <div class="activity-empty">
               <h3>
@@ -624,7 +777,7 @@ async function purgeHistory(
                   ? 'Model Activity is off. Mechanical telemetry remains available in Session diagnostics.'
                   : props.taskFilter && progressItems().length
                     ? 'This Work Session has Journal history, but none is associated with the selected Task.'
-                    : 'Journal entries appear when meaningful work state changes.'}
+                    : 'Turn records appear as Activity, Execution, Learning, and semantic checkpoints.'}
               </p>
               <Show when={props.taskFilter}>
                 <Button onClick={() => props.onTaskFilter('')}>Show all Journal entries</Button>
@@ -632,56 +785,81 @@ async function purgeHistory(
             </div>
           }
         >
-          <ol class="activity-list">
-            <For each={visibleProgress()}>
-              {item => (
-                <li
-                  class="activity-row activity-row--checkpoint"
-                  classList={{ 'activity-row--continuation': !!item.continuation_of }}
-                  data-checkpoint-id={item.id}
-                  data-kind={item.kind}
-                  data-continuation={item.continuation_of ? 'true' : 'false'}
-                >
-                  <time
-                    class="rr-machine"
-                    dir="ltr"
-                    datetime={new Date(item.created_at).toISOString()}
+          <div class="activity-tree">
+            <For each={turnGroups()}>
+              {(group, index) => {
+                const checkpoints = () => progressForTurn(group.turn_id);
+                const recordCount = () =>
+                  group.activity.length
+                  + group.execution.length
+                  + group.learning.length
+                  + group.operations.length
+                  + checkpoints().length;
+                return (
+                  <details
+                    class="activity-turn"
+                    classList={{ 'activity-turn--unassigned': group.unassigned }}
+                    open={index() === 0 && !group.unassigned}
+                    data-turn-id={group.turn_id ?? 'unassigned'}
                   >
-                    {new Date(item.created_at).toLocaleTimeString([], { hour12: false })} · {relativeAge(item.created_at, now())}
-                  </time>
-                  <div>
-                    <div class="activity-context">
-                      <strong>
-                        {item.continuation_of
-                          ? 'Continuing current work'
-                          : journalKindLabel[item.kind]}
-                      </strong>
-                      <Show when={item.task_id}>
-                        {id => (
-                          <button class="activity-task-link" onClick={() => props.onPlan(id())}>
-                            {task(id())?.name ?? 'Recorded Task'} · View in Plan
-                          </button>
-                        )}
+                    <summary>
+                      <span class="activity-turn-summary-main">
+                        <strong>{group.label}</strong>
+                        <Show when={group.started_at > 0}>
+                          <time datetime={new Date(group.started_at).toISOString()}>
+                            {new Date(group.started_at).toLocaleString()}
+                          </time>
+                        </Show>
+                      </span>
+                      <span class="activity-turn-summary-meta">
+                        {recordCount()} record{recordCount() === 1 ? '' : 's'}
+                      </span>
+                    </summary>
+                    <div class="activity-turn-body">
+                      <Show when={group.objective}>
+                        {objective => <p class="activity-turn-objective">{objective()}</p>}
+                      </Show>
+
+                      <Show when={group.activity.length}>
+                        <section class="activity-turn-section" aria-label="Activity">
+                          <h4>Activity</h4>
+                          {spanRows(group.activity)}
+                        </section>
+                      </Show>
+
+                      <Show when={group.execution.length || group.operations.length}>
+                        <section class="activity-turn-section" aria-label="Execution">
+                          <h4>Execution</h4>
+                          <Show when={group.execution.length}>{spanRows(group.execution)}</Show>
+                          <Show when={group.operations.length}>{operationRows(group.operations)}</Show>
+                        </section>
+                      </Show>
+
+                      <Show when={group.learning.length}>
+                        <section class="activity-turn-section" aria-label="Learning">
+                          <h4>Learning</h4>
+                          {spanRows(group.learning)}
+                        </section>
+                      </Show>
+
+                      <Show when={checkpoints().length}>
+                        <section class="activity-turn-section" aria-label="Semantic checkpoints">
+                          <h4>Semantic checkpoints</h4>
+                          {checkpointRows(checkpoints())}
+                        </section>
+                      </Show>
+
+                      <Show when={recordCount() === 0}>
+                        <p class="activity-diagnostic-muted">
+                          This Turn is recorded, but its child records have not been loaded in the current history page.
+                        </p>
                       </Show>
                     </div>
-                    <Show
-                      when={item.continuation_of}
-                      fallback={<p class="activity-checkpoint" dir={activityTextDirection(item.text)}>{item.text}</p>}
-                    >
-                      <div class="activity-continuation">
-                        <blockquote dir={activityTextDirection(item.text)}>{item.text}</blockquote>
-                        <p>
-                          {item.continuation_count === 1
-                            ? 'Still current · confirmed before this operation'
-                            : `Still current · confirmed across ${item.continuation_count} operations`}
-                        </p>
-                      </div>
-                    </Show>
-                  </div>
-                </li>
-              )}
+                  </details>
+                );
+              }}
             </For>
-          </ol>
+          </div>
         </Show>
       </div>
 
@@ -748,85 +926,6 @@ async function purgeHistory(
             {status => <p class="activity-diagnostic-muted">{status()}</p>}
           </Show>
 
-          <section aria-labelledby="activity-tools-title">
-            <h3 id="activity-tools-title">Tool activity</h3>
-            <Show
-              when={visibleEvidence().length}
-              fallback={
-                <p class="activity-diagnostic-muted">
-                  No mechanical tool activity was recorded for this Work Session.
-                </p>
-              }
-            >
-              <ol class="activity-list">
-                <For each={visibleEvidence()}>
-                  {span => (
-                    <li
-                      class="activity-row"
-                      data-status={span.status}
-                      data-span-id={span.span_id}
-                    >
-                      <time
-                        class="rr-machine"
-                        dir="ltr"
-                        datetime={new Date(span.started_at).toISOString()}
-                        title={new Date(span.started_at).toISOString()}
-                      >
-                        {new Date(span.started_at).toLocaleTimeString([], { hour12: false })} · {relativeAge(span.started_at, now())}
-                      </time>
-                      <div class="activity-call">
-                        <button
-                          class="activity-inspect"
-                          onClick={() => inspect(span)}
-                          aria-label={
-                            callTitle(span) +
-                            ' — inspect call diagnostics, ' +
-                            statusLabel[span.status]
-                          }
-                        >
-                          <strong>{callTitle(span)}</strong>
-                        </button>
-                        <p class="activity-narrative">
-                          <span dir={activityTextDirection(span.summary)}>{span.summary}</span>
-                          <Show when={span.detail}>
-                            {detail => <> · <span dir={activityTextDirection(detail())}>{detail()}</span></>}
-                          </Show>
-                        </p>
-                        <div class="activity-context">
-                          <span>{span.tool}{span.action ? ' · ' + span.action : ''}</span>
-                          <Show when={span.task_id}>
-                            {id => (
-                              <button
-                                class="activity-task-link"
-                                onClick={() => props.onPlan(id())}
-                              >
-                                {span.plan_progress?.task?.name ?? task(id())?.name ?? 'Recorded Task'}
-                                {' '}· View in Plan
-                              </button>
-                            )}
-                          </Show>
-                          <Show when={(parallel().get(span.span_id) ?? 0) > 0}>
-                            <span>Overlaps {parallel().get(span.span_id)} calls</span>
-                          </Show>
-                        </div>
-                      </div>
-                      <div class="activity-outcome">
-                        <span>
-                          {span.status === 'running' && props.connection !== 'live'
-                            ? 'Running at last observation'
-                            : statusLabel[span.status]}
-                        </span>
-                        <span>
-                          {duration(span, now())}
-                          {span.status === 'running' ? ' elapsed' : ''}
-                        </span>
-                      </div>
-                    </li>
-                  )}
-                </For>
-              </ol>
-            </Show>
-          </section>
 
           <section aria-labelledby="activity-continuity-title">
             <h3 id="activity-continuity-title">Continuity</h3>
@@ -1004,25 +1103,6 @@ async function purgeHistory(
             </Show>
           </section>
 
-          <Show when={props.operations.length}>
-            <section aria-labelledby="activity-operations-title">
-              <h3 id="activity-operations-title">Deferred operations</h3>
-              <ul class="activity-operation-list">
-                <For each={props.operations}>
-                  {operation => (
-                    <li>
-                      <strong>{operation.tool}</strong>
-                      <span>{operation.status}</span>
-                      <span>Updated {new Date(operation.updated_at).toLocaleString()}</span>
-                      <Show when={operation.result?.job_id}>
-                        <span>Output available in Runs</span>
-                      </Show>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </section>
-          </Show>
 
           <section aria-labelledby="activity-identity-title">
             <h3 id="activity-identity-title">Technical identity</h3>

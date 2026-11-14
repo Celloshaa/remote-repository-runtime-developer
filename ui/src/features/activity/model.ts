@@ -45,6 +45,7 @@ export interface ActivitySessionContext {
 export interface ActivitySpan {
   span_id: string;
   session_id: string;
+  turn_id?: string | null;
   trace_id: string;
   parent_span_id: string | null;
   request_id?: unknown;
@@ -66,6 +67,7 @@ export interface ActivitySpan {
 export interface ActivityCheckpoint {
   checkpoint_id: string;
   session_id: string;
+  turn_id?: string | null;
   sequence: number;
   repository: string;
   runner: string;
@@ -121,6 +123,7 @@ export interface ActivityTransportBoundary {
 export interface ActivityOperation {
   operation_ref: string;
   session_id: string;
+  turn_id?: string | null;
   tool: string;
   started_at: number;
   updated_at: number;
@@ -167,6 +170,20 @@ export interface ActivityTurn {
   started_at: number;
   title?: string | null;
   objective?: string | null;
+}
+
+export interface ActivityTurnGroup {
+  turn_id: string | null;
+  turn: ActivityTurn | null;
+  label: string;
+  objective: string | null;
+  started_at: number;
+  unassigned: boolean;
+  activity: ActivitySpan[];
+  execution: ActivitySpan[];
+  learning: ActivitySpan[];
+  checkpoints: ActivityCheckpoint[];
+  operations: ActivityOperation[];
 }
 
 export interface ActivityTask {
@@ -217,6 +234,86 @@ export function planProgress(tasks: ActivityTask[]): PlanProgress {
 
 export function newestFirst(spans: ActivitySpan[]): ActivitySpan[] {
   return [...spans].sort((a, b) => b.started_at - a.started_at || b.sequence - a.sequence);
+}
+
+function spanCategory(span: ActivitySpan): 'activity' | 'execution' | 'learning' {
+  if (span.tool === 'manage_execution') return 'execution';
+  if (span.tool === 'runner_memory' || span.tool === 'manage_learning' || span.tool === 'load_skill') {
+    return 'learning';
+  }
+  return 'activity';
+}
+
+export function activityTurnGroups(
+  turns: ActivityTurn[],
+  spans: ActivitySpan[],
+  checkpoints: ActivityCheckpoint[],
+  operations: ActivityOperation[],
+): ActivityTurnGroup[] {
+  const groups = new Map<string, ActivityTurnGroup>();
+  const key = (turnId: string | null | undefined) => turnId ?? '__unassigned__';
+  const ensure = (turnId: string | null | undefined, turn: ActivityTurn | null = null) => {
+    const identity = key(turnId);
+    const existing = groups.get(identity);
+    if (existing) {
+      if (turn && !existing.turn) {
+        existing.turn = turn;
+        existing.label = turn.title?.trim() || 'Untitled turn';
+        existing.objective = turn.objective?.trim() || null;
+        existing.started_at = turn.started_at;
+      }
+      return existing;
+    }
+    const group: ActivityTurnGroup = {
+      turn_id: turnId ?? null,
+      turn,
+      label: turn
+        ? turn.title?.trim() || 'Untitled turn'
+        : turnId
+          ? 'Earlier turn · metadata not loaded'
+          : 'Earlier / unassigned',
+      objective: turn?.objective?.trim() || null,
+      started_at: turn?.started_at ?? 0,
+      unassigned: turnId == null,
+      activity: [],
+      execution: [],
+      learning: [],
+      checkpoints: [],
+      operations: [],
+    };
+    groups.set(identity, group);
+    return group;
+  };
+
+  for (const turn of turns) ensure(turn.turn_id, turn);
+  for (const span of spans) {
+    const group = ensure(span.turn_id);
+    group[spanCategory(span)].push(span);
+    if (!group.turn) group.started_at = Math.max(group.started_at, span.started_at);
+  }
+  for (const checkpoint of checkpoints) {
+    const group = ensure(checkpoint.turn_id);
+    group.checkpoints.push(checkpoint);
+    if (!group.turn) group.started_at = Math.max(group.started_at, checkpoint.created_at);
+  }
+  for (const operation of operations) {
+    const group = ensure(operation.turn_id);
+    group.operations.push(operation);
+    if (!group.turn) group.started_at = Math.max(group.started_at, operation.started_at);
+  }
+
+  for (const group of groups.values()) {
+    group.activity = newestFirst(group.activity);
+    group.execution = newestFirst(group.execution);
+    group.learning = newestFirst(group.learning);
+    group.checkpoints.sort((a, b) => b.created_at - a.created_at || b.sequence - a.sequence);
+    group.operations.sort((a, b) => b.started_at - a.started_at);
+  }
+
+  return [...groups.values()].sort((a, b) => {
+    if (a.unassigned !== b.unassigned) return a.unassigned ? 1 : -1;
+    return b.started_at - a.started_at;
+  });
 }
 
 export function callTitle(span: ActivitySpan): string {

@@ -767,6 +767,43 @@ enum Unavailable {
     Eligible,
     Invalid,
 }
+
+#[derive(Clone, Copy)]
+struct VectorizeFailure {
+    availability: Unavailable,
+    http_status: Option<u16>,
+    error_code: Option<u64>,
+}
+
+impl VectorizeFailure {
+    fn eligible() -> Self {
+        Self {
+            availability: Unavailable::Eligible,
+            http_status: None,
+            error_code: None,
+        }
+    }
+
+    fn invalid() -> Self {
+        Self {
+            availability: Unavailable::Invalid,
+            http_status: None,
+            error_code: None,
+        }
+    }
+
+    fn transport(error: &reqwest::Error) -> Self {
+        if error.is_connect() || error.is_timeout() {
+            Self::eligible()
+        } else {
+            Self::invalid()
+        }
+    }
+
+    fn is_eligible(self) -> bool {
+        matches!(self.availability, Unavailable::Eligible)
+    }
+}
 impl Client {
     fn new(config_dir: &Path) -> Result<Self> {
         Ok(Self {
@@ -853,14 +890,14 @@ impl Client {
     }
 }
 
-fn vectorize_failure(status: reqwest::StatusCode, body: &Value) -> Unavailable {
+fn vectorize_failure(status: reqwest::StatusCode, body: &Value) -> VectorizeFailure {
     let codes = body["errors"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|error| error["code"].as_u64())
         .collect::<Vec<_>>();
-    if status.is_server_error()
+    let availability = if status.is_server_error()
         || status.as_u16() == 401
         || status.as_u16() == 429
         || codes.iter().any(|code| [10000, 9109].contains(code))
@@ -868,6 +905,11 @@ fn vectorize_failure(status: reqwest::StatusCode, body: &Value) -> Unavailable {
         Unavailable::Eligible
     } else {
         Unavailable::Invalid
+    };
+    VectorizeFailure {
+        availability,
+        http_status: Some(status.as_u16()),
+        error_code: codes.first().copied(),
     }
 }
 
@@ -901,7 +943,7 @@ impl Client {
         &self,
         account: &Account,
         runner: &str,
-    ) -> std::result::Result<(), Unavailable> {
+    ) -> std::result::Result<(), VectorizeFailure> {
         let index = runner_memory_index_name(runner);
         let url = format!(
             "{}/accounts/{}/vectorize/v2/indexes/{}",
@@ -913,13 +955,7 @@ impl Client {
             .bearer_auth(&account.api_token)
             .send()
             .await
-            .map_err(|error| {
-                if error.is_connect() || error.is_timeout() {
-                    Unavailable::Eligible
-                } else {
-                    Unavailable::Invalid
-                }
-            })?;
+            .map_err(|error| VectorizeFailure::transport(&error))?;
         let status = response.status();
         let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
         if status.is_success() && body["success"] != false {
@@ -934,7 +970,7 @@ impl Client {
             {
                 return Ok(());
             }
-            return Err(Unavailable::Invalid);
+            return Err(VectorizeFailure::invalid());
         }
         if status.as_u16() != 404 {
             return Err(vectorize_failure(status, &body));
@@ -954,13 +990,7 @@ impl Client {
             }))
             .send()
             .await
-            .map_err(|error| {
-                if error.is_connect() || error.is_timeout() {
-                    Unavailable::Eligible
-                } else {
-                    Unavailable::Invalid
-                }
-            })?;
+            .map_err(|error| VectorizeFailure::transport(&error))?;
         let status = response.status();
         let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
         if status.is_success() && body["success"] != false {
@@ -975,7 +1005,7 @@ impl Client {
         account: &Account,
         runner: &str,
         memory_ids: &[String],
-    ) -> std::result::Result<BTreeMap<String, IndexedRunnerMemoryVector>, Unavailable> {
+    ) -> std::result::Result<BTreeMap<String, IndexedRunnerMemoryVector>, VectorizeFailure> {
         let mut indexed = BTreeMap::new();
         for chunk in memory_ids.chunks(100) {
             let vector_ids = chunk
@@ -994,13 +1024,7 @@ impl Client {
                 .json(&json!({"ids": vector_ids}))
                 .send()
                 .await
-                .map_err(|error| {
-                    if error.is_connect() || error.is_timeout() {
-                        Unavailable::Eligible
-                    } else {
-                        Unavailable::Invalid
-                    }
-                })?;
+                .map_err(|error| VectorizeFailure::transport(&error))?;
             let status = response.status();
             let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
             if !status.is_success() || body["success"] == false {
@@ -1033,7 +1057,7 @@ impl Client {
         account: &Account,
         runner: &str,
         rows: &[(String, String, Vec<f64>)],
-    ) -> std::result::Result<(), Unavailable> {
+    ) -> std::result::Result<(), VectorizeFailure> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -1050,10 +1074,6 @@ impl Client {
             ndjson.push_str(&line.to_string());
             ndjson.push('\n');
         }
-        let part = reqwest::multipart::Part::text(ndjson)
-            .file_name("runner-memory.ndjson")
-            .mime_str("application/x-ndjson")
-            .map_err(|_| Unavailable::Invalid)?;
         let response = self
             .http
             .post(format!(
@@ -1063,16 +1083,11 @@ impl Client {
                 runner_memory_index_name(runner)
             ))
             .bearer_auth(&account.api_token)
-            .multipart(reqwest::multipart::Form::new().part("body", part))
+            .header(reqwest::header::CONTENT_TYPE, "application/x-ndjson")
+            .body(ndjson)
             .send()
             .await
-            .map_err(|error| {
-                if error.is_connect() || error.is_timeout() {
-                    Unavailable::Eligible
-                } else {
-                    Unavailable::Invalid
-                }
-            })?;
+            .map_err(|error| VectorizeFailure::transport(&error))?;
         let status = response.status();
         let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
         if status.is_success() && body["success"] != false {
@@ -1088,7 +1103,7 @@ impl Client {
         runner: &str,
         vector: &[f64],
         top_k: usize,
-    ) -> std::result::Result<Vec<String>, Unavailable> {
+    ) -> std::result::Result<Vec<String>, VectorizeFailure> {
         let response = self
             .http
             .post(format!(
@@ -1106,13 +1121,7 @@ impl Client {
             }))
             .send()
             .await
-            .map_err(|error| {
-                if error.is_connect() || error.is_timeout() {
-                    Unavailable::Eligible
-                } else {
-                    Unavailable::Invalid
-                }
-            })?;
+            .map_err(|error| VectorizeFailure::transport(&error))?;
         let status = response.status();
         let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
         if !status.is_success() || body["success"] == false {
@@ -1131,18 +1140,18 @@ impl Client {
         runner: &str,
         vector: &[f64],
         top_k: usize,
-    ) -> std::result::Result<(Vec<String>, &'static str), Unavailable> {
+    ) -> std::result::Result<(Vec<String>, &'static str), VectorizeFailure> {
         for (role, account) in indexes {
             match self
                 .query_runner_memory_vectors(account, runner, vector, top_k)
                 .await
             {
                 Ok(ids) => return Ok((ids, *role)),
-                Err(Unavailable::Eligible) => continue,
-                Err(Unavailable::Invalid) => return Err(Unavailable::Invalid),
+                Err(error) if error.is_eligible() => continue,
+                Err(error) => return Err(error),
             }
         }
-        Err(Unavailable::Eligible)
+        Err(VectorizeFailure::eligible())
     }
     async fn delete_runner_memory_vectors(
         &self,
@@ -1180,7 +1189,7 @@ impl Client {
             let status = response.status();
             let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
             if !status.is_success() || body["success"] == false {
-                return Err(vectorize_failure(status, &body));
+                return Err(vectorize_failure(status, &body).availability);
             }
         }
         Ok(())
@@ -1385,6 +1394,17 @@ pub async fn rank_runner_memory(
             "quality_equivalent":false
         }),
     };
+    let degraded_vectorize = |stage: &str, failure: VectorizeFailure| {
+        let mut ranking = degraded("semantic_request_or_contract_error");
+        ranking.state["vectorize_stage"] = json!(stage);
+        if let Some(status) = failure.http_status {
+            ranking.state["vectorize_http_status"] = json!(status);
+        }
+        if let Some(code) = failure.error_code {
+            ranking.state["vectorize_error_code"] = json!(code);
+        }
+        ranking
+    };
     if documents.is_empty() || query.trim().is_empty() {
         return degraded("empty_query_or_corpus");
     }
@@ -1443,22 +1463,18 @@ pub async fn rank_runner_memory(
     for (role, account) in accounts {
         match client.ensure_runner_memory_index(account, runner).await {
             Ok(()) => {}
-            Err(Unavailable::Eligible) => continue,
-            Err(Unavailable::Invalid) if role == "primary" => {
-                return degraded("semantic_request_or_contract_error");
-            }
-            Err(Unavailable::Invalid) => continue,
+            Err(error) if error.is_eligible() => continue,
+            Err(error) if role == "primary" => return degraded_vectorize("index", error),
+            Err(_) => continue,
         }
         let indexed = match client
             .runner_memory_indexed_vectors(account, runner, &memory_ids)
             .await
         {
             Ok(indexed) => indexed,
-            Err(Unavailable::Eligible) => continue,
-            Err(Unavailable::Invalid) if role == "primary" => {
-                return degraded("semantic_request_or_contract_error");
-            }
-            Err(Unavailable::Invalid) => continue,
+            Err(error) if error.is_eligible() => continue,
+            Err(error) if role == "primary" => return degraded_vectorize("get_by_ids", error),
+            Err(_) => continue,
         };
         let stale = documents
             .iter()
@@ -1571,11 +1587,9 @@ pub async fn rank_runner_memory(
                 mirrored_vectors = mirrored_vectors.saturating_add(upserts.len());
                 ready_indexes.push((index.role, index.account));
             }
-            Err(Unavailable::Eligible) => {}
-            Err(Unavailable::Invalid) if index.role == "primary" => {
-                return degraded("semantic_request_or_contract_error");
-            }
-            Err(Unavailable::Invalid) => {}
+            Err(error) if error.is_eligible() => {}
+            Err(error) if index.role == "primary" => return degraded_vectorize("upsert", error),
+            Err(_) => {}
         }
     }
 
@@ -1622,13 +1636,13 @@ pub async fn rank_runner_memory(
         .await
     {
         Ok(result) => result,
-        Err(Unavailable::Eligible) => {
+        Err(error) if error.is_eligible() => {
             let mut recovery = local_recovery().await;
             recovery.state["storage"] = json!("local_semantic_recovery");
             recovery.state["vectorize"] = json!("query_unavailable");
             return recovery;
         }
-        Err(Unavailable::Invalid) => return degraded("semantic_request_or_contract_error"),
+        Err(error) => return degraded_vectorize("query", error),
     };
 
     let known_ids = memory_ids.iter().collect::<BTreeSet<_>>();
@@ -1876,9 +1890,12 @@ mod tests {
                     .nth(1)
                     .unwrap()
                     .to_owned();
+                let request_body = &bytes[end..end + length];
                 captured.lock().unwrap().push((
                     path,
-                    serde_json::from_slice(&bytes[end..end + length]).unwrap(),
+                    serde_json::from_slice(request_body).unwrap_or_else(
+                        |_| json!({"__raw": String::from_utf8_lossy(request_body)}),
+                    ),
                 ));
                 let body = value.to_string();
                 write!(stream,"HTTP/1.1 {status} fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
@@ -2196,14 +2213,46 @@ mod tests {
             400,
             json!({"success":false,"errors":[{"code":5004}]}),
         )]);
-        assert!(matches!(
-            client
-                .query_runner_memory_indexes(&indexes, "runner-a", &vector(0), 5)
-                .await,
-            Err(Unavailable::Invalid)
-        ));
+        let failure = match client
+            .query_runner_memory_indexes(&indexes, "runner-a", &vector(0), 5)
+            .await
+        {
+            Err(failure) => failure,
+            Ok(_) => panic!("invalid primary Vectorize request must not use backup"),
+        };
+        assert!(matches!(failure.availability, Unavailable::Invalid));
+        assert_eq!(failure.http_status, Some(400));
+        assert_eq!(failure.error_code, Some(5004));
         handle.join().unwrap();
         assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn vectorize_upsert_uses_raw_ndjson_body() {
+        let (client, calls, handle) = peer(vec![(
+            200,
+            json!({"success":true,"result":{"mutationId":"fixture-mutation"}}),
+        )]);
+        client
+            .upsert_runner_memory_vectors(
+                &account('a'),
+                "runner-a",
+                &[("memory-a".into(), "hash-a".into(), vector(0))],
+            )
+            .await
+            .unwrap_or_else(|_| panic!("raw NDJSON upsert should succeed"));
+        handle.join().unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/upsert"));
+        assert!(
+            calls[0].1.get("__raw").is_none(),
+            "raw single-line NDJSON should be captured as its JSON row, not multipart bytes"
+        );
+        let row = &calls[0].1;
+        assert_eq!(row["metadata"]["memory_id"], "memory-a");
+        assert_eq!(row["metadata"]["content_hash"], "hash-a");
+        assert_eq!(row["values"].as_array().map(Vec::len), Some(DIMENSIONS));
     }
     #[tokio::test]
     async fn native_paraphrase_and_unchanged_document_cache() {

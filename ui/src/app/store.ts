@@ -1474,6 +1474,7 @@ export function createAppStore() {
           checkpoints: mergeActivityRows(snapshot.checkpoints, page.checkpoints, value => value.checkpoint_id),
           transport: mergeActivityRows(snapshot.transport, page.transport, value => value.event_id),
           operations: mergeActivityRows(snapshot.operations, page.operations, value => value.operation_ref),
+          turns: mergeActivityRows(snapshot.turns, page.turns, value => value.turn_id),
           ending: snapshot.ending ?? page.ending,
           pagination: {
             ...snapshot.pagination,

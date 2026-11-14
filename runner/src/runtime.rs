@@ -152,6 +152,14 @@ impl Provider {
         )
     }
 
+    async fn discovery_state_for(&self, name: &str) -> Option<Arc<Mutex<ProviderState>>> {
+        if name != "chrome-devtools" {
+            return Some(Arc::clone(&self.state));
+        }
+        let session = active_work_session_id();
+        self.browser_states.lock().await.get(&session).cloned()
+    }
+
     async fn all_states(&self) -> Vec<Arc<Mutex<ProviderState>>> {
         let mut states = vec![Arc::clone(&self.state)];
         states.extend(self.browser_states.lock().await.values().cloned());
@@ -1417,24 +1425,28 @@ impl Runtime {
         for (name, provider) in &self.providers {
             let state = if !provider.config.enabled {
                 "disabled"
-            } else if let Ok(state) = provider.state.try_lock() {
-                match &*state {
-                    ProviderState::NotStarted => "not_started",
-                    ProviderState::Unavailable => "unavailable",
-                    ProviderState::Ready(ready) => {
-                        for tool in &ready.tools {
-                            let (_, actual) = tool
-                                .name
-                                .split_once("__")
-                                .context("invalid provider tool name")?;
-                            routes.insert(tool.name.to_string(), (name.clone(), actual.into()));
-                            catalog.push(tool.clone());
+            } else if let Some(state) = provider.discovery_state_for(name).await {
+                if let Ok(state) = state.try_lock() {
+                    match &*state {
+                        ProviderState::NotStarted => "not_started",
+                        ProviderState::Unavailable => "unavailable",
+                        ProviderState::Ready(ready) => {
+                            for tool in &ready.tools {
+                                let (_, actual) = tool
+                                    .name
+                                    .split_once("__")
+                                    .context("invalid provider tool name")?;
+                                routes.insert(tool.name.to_string(), (name.clone(), actual.into()));
+                                catalog.push(tool.clone());
+                            }
+                            "ready"
                         }
-                        "ready"
                     }
+                } else {
+                    "starting"
                 }
             } else {
-                "starting"
+                "not_started"
             };
             states.insert(name.clone(), state);
         }
@@ -3841,8 +3853,8 @@ Start-Sleep -Seconds 600
         assert!(terminal.contains("use manage_execution"));
     }
 
-    #[test]
-    fn semantic_provider_cards_are_compact_and_schema_free() {
+    #[tokio::test]
+    async fn semantic_provider_cards_are_compact_and_schema_free() {
         fn provider(enabled: bool) -> Provider {
             Provider::new(
                 serde_json::from_value(json!({
@@ -3904,6 +3916,56 @@ Start-Sleep -Seconds 600
             "semantic provider cards grew to {} serialized bytes",
             serialized.len()
         );
+        let browser = &runtime.providers["chrome-devtools"];
+        assert!(
+            browser
+                .discovery_state_for("chrome-devtools")
+                .await
+                .is_none()
+        );
+        let initial = runtime
+            .discover_tools(json!({"limit":100}).as_object().unwrap())
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(
+            initial["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|card| {
+                    card["name"] == "chrome-devtools" && card["state"] == "not_started"
+                })
+        );
+        assert!(
+            browser
+                .discovery_state_for("chrome-devtools")
+                .await
+                .is_none()
+        );
+
+        let session_state = browser.state_for("chrome-devtools").await;
+        *session_state.lock().await = ProviderState::Unavailable;
+        let projected = runtime
+            .discover_tools(json!({"limit":100}).as_object().unwrap())
+            .await
+            .unwrap()
+            .structured_content
+            .unwrap();
+        assert!(
+            projected["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|card| {
+                    card["name"] == "chrome-devtools" && card["state"] == "unavailable"
+                })
+        );
+        assert!(matches!(
+            *browser.state.lock().await,
+            ProviderState::NotStarted
+        ));
     }
 
     #[tokio::test]

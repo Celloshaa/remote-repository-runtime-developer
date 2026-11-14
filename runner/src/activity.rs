@@ -603,6 +603,8 @@ fn session_page(
 struct State {
     sequence: u64,
     task: Option<String>,
+    current_turn_id: Option<String>,
+    current_objective: Option<String>,
     degraded: bool,
     running: usize,
     authored_semantic: u64,
@@ -641,6 +643,8 @@ impl Session {
         title: Option<String>,
         sequence: u64,
         authored_semantic: u64,
+        current_turn_id: Option<String>,
+        current_objective: Option<String>,
     ) -> Self {
         Self {
             id,
@@ -649,6 +653,8 @@ impl Session {
             state: Mutex::new(State {
                 sequence,
                 authored_semantic,
+                current_turn_id,
+                current_objective,
                 ..State::default()
             }),
             changed: Notify::new(),
@@ -661,6 +667,18 @@ impl Session {
 
     pub(crate) fn has_checkpoint(&self) -> bool {
         self.state().authored_semantic != 0
+    }
+
+    pub(crate) fn current_turn_id(&self) -> Option<String> {
+        self.state().current_turn_id.clone()
+    }
+
+    pub(crate) fn current_objective(&self) -> Option<String> {
+        self.state().current_objective.clone()
+    }
+
+    pub(crate) fn current_task_id(&self) -> Option<String> {
+        self.state().task.clone()
     }
 
     pub(crate) fn mark_degraded(&self) {
@@ -683,7 +701,7 @@ tokio::task_local! {
     pub(crate) static ACTIVE_SESSION: Arc<Session>;
 }
 
-fn current_session(lease: &Lease) -> Arc<Session> {
+pub(crate) fn current_session(lease: &Lease) -> Arc<Session> {
     ACTIVE_SESSION
         .try_with(Arc::clone)
         .unwrap_or_else(|_| Arc::clone(&lease.activity))
@@ -719,6 +737,8 @@ tokio::task_local! {
 pub(crate) struct Span {
     span_id: String,
     session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
     trace_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_id: Option<rmcp::model::RequestId>,
@@ -743,6 +763,8 @@ pub(crate) struct Span {
 pub(crate) struct Operation {
     pub operation_ref: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     pub tool: String,
     pub started_at: u64,
     pub updated_at: u64,
@@ -755,6 +777,8 @@ pub(crate) struct Operation {
 pub(crate) struct Checkpoint {
     checkpoint_id: String,
     session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
     sequence: u64,
     repository: String,
     runner: String,
@@ -930,6 +954,10 @@ pub(crate) fn begin_turn(
             context: Some(transport::session_context(lease)),
         }),
     )?;
+    let mut state = session.state();
+    state.current_turn_id = Some(turn.turn_id.clone());
+    state.current_objective = turn.objective.clone();
+    drop(state);
     session.changed.notify_waiters();
     Ok(turn)
 }
@@ -1778,6 +1806,7 @@ fn projected_span(
     runner: &str,
     lease_identity: &str,
     task_id: Option<String>,
+    turn_id: Option<String>,
     input: &InvokeInput,
     known: bool,
     sequence: u64,
@@ -1814,6 +1843,7 @@ fn projected_span(
     Span {
         span_id: Uuid::new_v4().to_string(),
         session_id: session.id.clone(),
+        turn_id,
         trace_id: session.id.clone(),
         request_id: REQUEST_ID.try_with(Clone::clone).ok(),
         parent_span_id: None,
@@ -1860,6 +1890,7 @@ pub(crate) fn start(
         runner,
         &lease.token(),
         state.task.clone(),
+        state.current_turn_id.clone(),
         input,
         known,
         state.sequence,
@@ -1942,6 +1973,7 @@ pub(crate) fn record_checkpoint(
     let checkpoint = Checkpoint {
         checkpoint_id: Uuid::new_v4().to_string(),
         session_id: session.id.clone(),
+        turn_id: state.current_turn_id.clone(),
         sequence: state.sequence,
         repository: lease.canonical_repository.to_string_lossy().into_owned(),
         runner: runner.to_owned(),
@@ -2113,6 +2145,7 @@ pub(crate) fn start_operation(
     let operation = Operation {
         operation_ref: operation_ref.to_owned(),
         session_id,
+        turn_id: session.state().current_turn_id.clone(),
         tool: tool.to_owned(),
         started_at,
         updated_at: started_at,
@@ -2155,9 +2188,12 @@ pub(crate) fn finish_operation(
             transport::store_value(config, &lease.canonical_repository, &session.id, value)
         })
         .transpose()?;
+    let turn_id = operation(config, &lease.canonical_repository, operation_ref)?
+        .and_then(|operation| operation.turn_id);
     let operation = Operation {
         operation_ref: operation_ref.to_owned(),
         session_id,
+        turn_id,
         tool: tool.to_owned(),
         started_at,
         updated_at: now(),
@@ -2649,6 +2685,9 @@ fn checkpoint_value(checkpoint: &Checkpoint) -> Value {
         "kind": checkpoint.kind,
         "created_at": checkpoint.created_at,
     });
+    if let Some(turn_id) = &checkpoint.turn_id {
+        value["turn_id"] = Value::String(turn_id.clone());
+    }
     if let Some(task_id) = &checkpoint.task_id {
         value["task_id"] = Value::String(task_id.clone());
     }
@@ -2661,14 +2700,20 @@ fn checkpoint_value(checkpoint: &Checkpoint) -> Value {
     value
 }
 
-fn resumable_session_state(path: &Path) -> Result<(u64, u64)> {
+fn resumable_session_state(path: &Path) -> Result<(u64, u64, Option<String>, Option<String>)> {
     let Some(records) = journal_records(path)? else {
-        return Ok((0, 0));
+        return Ok((0, 0, None, None));
     };
     let mut sequence = 0_u64;
     let mut authored_semantic = 0_u64;
+    let mut current_turn_id = None;
+    let mut current_objective = None;
     for record in records {
         match record {
+            Record::Turn { turn } => {
+                current_turn_id = Some(turn.turn_id);
+                current_objective = turn.objective;
+            }
             Record::Span { event_sequence, .. } => {
                 sequence = sequence.max(event_sequence);
             }
@@ -2685,7 +2730,12 @@ fn resumable_session_state(path: &Path) -> Result<(u64, u64)> {
             _ => {}
         }
     }
-    Ok((sequence, authored_semantic))
+    Ok((
+        sequence,
+        authored_semantic,
+        current_turn_id,
+        current_objective,
+    ))
 }
 
 pub(crate) fn resumable_host_session(
@@ -2741,13 +2791,16 @@ pub(crate) fn resumable_host_session(
                 .as_ref()
                 .is_none_or(|current| started_at < current.started_at)
             {
-                let (sequence, authored_semantic) = resumable_session_state(&path)?;
+                let (sequence, authored_semantic, current_turn_id, current_objective) =
+                    resumable_session_state(&path)?;
                 candidate = Some(Session::restored(
                     session_id,
                     started_at,
                     title,
                     sequence,
                     authored_semantic,
+                    current_turn_id,
+                    current_objective,
                 ));
             }
         }
@@ -4017,6 +4070,7 @@ mod tests {
         Span {
             span_id: Uuid::new_v4().to_string(),
             session_id: session.id.clone(),
+            turn_id: session.state().current_turn_id.clone(),
             trace_id: session.id.clone(),
             request_id: None,
             parent_span_id: None,
@@ -4040,6 +4094,7 @@ mod tests {
         Checkpoint {
             checkpoint_id: Uuid::new_v4().to_string(),
             session_id: session.id.clone(),
+            turn_id: session.state().current_turn_id.clone(),
             sequence,
             repository: "/fixture/repo".into(),
             runner: "fixture".into(),
@@ -4311,6 +4366,7 @@ mod tests {
                 operation: Operation {
                     operation_ref: format!("call:{}:{}", session.id, Uuid::new_v4()),
                     session_id: session.id.clone(),
+                    turn_id: None,
                     tool: "fixture__deferred".into(),
                     started_at: 1,
                     updated_at,
@@ -4407,6 +4463,21 @@ mod tests {
             None,
         )
         .unwrap();
+        let persisted_turn = Uuid::new_v4().to_string();
+        append(
+            &path,
+            &Record::Turn {
+                turn: Turn {
+                    turn_id: persisted_turn.clone(),
+                    session_id: session.id.clone(),
+                    started_at: 99,
+                    title: Some("Persisted turn".into()),
+                    objective: Some("Persisted objective".into()),
+                },
+            },
+            None,
+        )
+        .unwrap();
         append(
             &path,
             &Record::Checkpoint {
@@ -4425,6 +4496,14 @@ mod tests {
         let state = restored.state();
         assert_eq!(state.sequence, 7);
         assert_eq!(state.authored_semantic, 1);
+        assert_eq!(
+            state.current_objective.as_deref(),
+            Some("Persisted objective")
+        );
+        assert_eq!(
+            state.current_turn_id.as_deref(),
+            Some(persisted_turn.as_str())
+        );
         drop(state);
 
         fs::remove_dir_all(config).unwrap();
@@ -4587,6 +4666,7 @@ mod tests {
                 checkpoint: Checkpoint {
                     checkpoint_id: Uuid::new_v4().to_string(),
                     session_id: session.id.clone(),
+                    turn_id: None,
                     sequence: 1,
                     repository: "/fixture/repo".into(),
                     runner: "fixture".into(),
@@ -4632,6 +4712,7 @@ mod tests {
             Path::new("/fixture/repo"),
             "fixture",
             "secret bearer lease",
+            None,
             None,
             &input,
             true,
@@ -4952,6 +5033,7 @@ mod tests {
                 operation: Operation {
                     operation_ref: operation_ref.clone(),
                     session_id: session.id.clone(),
+                    turn_id: Some("turn-a".into()),
                     tool: "fixture__slow".into(),
                     started_at: 10,
                     updated_at: 10,
@@ -4968,12 +5050,14 @@ mod tests {
             .unwrap();
         assert_eq!(reconciled.status, Status::Unknown);
         assert!(reconciled.result.is_none());
+        assert_eq!(reconciled.turn_id.as_deref(), Some("turn-a"));
 
         let persisted = operation(&config, &repository, &operation_ref)
             .unwrap()
             .unwrap();
         assert_eq!(persisted.status, Status::Unknown);
         assert_eq!(persisted.started_at, 10);
+        assert_eq!(persisted.turn_id.as_deref(), Some("turn-a"));
         assert!(
             operation_result(&config, &repository, &persisted)
                 .unwrap()
@@ -5031,6 +5115,7 @@ mod correlation_tests {
                 "fixture",
                 "fixture",
                 None,
+                None,
                 &input,
                 false,
                 1,
@@ -5059,6 +5144,7 @@ mod correlation_tests {
         legacy.as_object_mut().unwrap().remove("request_id");
         let decoded: Span = serde_json::from_value(legacy).unwrap();
         assert!(decoded.request_id.is_none());
+        assert!(decoded.turn_id.is_none());
     }
     #[test]
     fn activity_setting_defaults_enabled_and_persists() {
@@ -5111,6 +5197,7 @@ mod correlation_tests {
             "fixture",
             "bearer",
             Some(task.clone()),
+            None,
             &input,
             false,
             1,
