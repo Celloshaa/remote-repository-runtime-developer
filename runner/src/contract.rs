@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: d65cb4f41d40f1244ec28a6920669c1ed13a2dfccedde48dc1ee21679af1a1c3
+// sha256: 970c802baa4c8e3195a406282a82c827c47b9c0b2eaef8837d18640d23b6d23d
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "d65cb4f41d40f1244ec28a6920669c1ed13a2dfccedde48dc1ee21679af1a1c3";
-pub const RELEASE_VERSION: &str = "8.0.14";
+    "970c802baa4c8e3195a406282a82c827c47b9c0b2eaef8837d18640d23b6d23d";
+pub const RELEASE_VERSION: &str = "8.0.15";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
 pub const NODE_BUILD_VERSION: &str = "24.18.1";
@@ -146,7 +146,7 @@ pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
   },
   {
     "access": "Open a repository/workspace, then invoke manage_execution.",
-    "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Long work uses MCP Tasks automatically and is not model-polled.",
+    "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Tasks-capable clients receive native MCP Tasks; non-Tasks clients receive the same durable managed job reference and can observe it with manage_execution.",
     "id": "execution-tasks",
     "title": "Execution & MCP Tasks"
   },
@@ -203,7 +203,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.14"
+      "version": "8.0.15"
     }
   },
   "cacheScope": "private",
@@ -214,7 +214,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific discovery/trial-and-error, search runner_memory on that Runner. Project lifecycle uses manage_projects/open_repository; after open use discover_tools. Long work MUST use manage_execution and MCP Tasks; follow pollIntervalMs=2000 or subscriptions/listen until terminal. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
+  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution. Tasks-capable clients receive MCP Tasks: follow pollIntervalMs=2000 or subscriptions/listen. Non-Tasks clients receive the durable job result and use status/wait/output. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -9605,8 +9605,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "8.0.14")]
-    V8014,
+    #[serde(rename = "8.0.15")]
+    V8015,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

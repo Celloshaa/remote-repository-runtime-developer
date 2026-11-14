@@ -3579,18 +3579,20 @@ Start-Sleep -Seconds 600
             .unwrap();
         let managed_description = managed.description.as_deref().unwrap_or_default();
         assert!(managed_description.contains("broad validation/test"));
-        assert!(managed_description.contains("MCP-Tasks-only"));
+        assert!(managed_description.contains("Tasks-capable clients receive CreateTaskResult"));
         assert!(managed_description.contains("pollIntervalMs=2000"));
-        assert!(managed_description.contains("non-Tasks run is rejected before job creation"));
         assert!(
-            managed_description.contains("status/wait/output are recovery/diagnostic surfaces")
+            managed_description
+                .contains("Non-Tasks clients receive the same durable host_job reference")
         );
+        assert!(managed_description.contains("status/wait/output"));
+        assert!(!managed_description.contains("rejected before job creation"));
         assert!(!managed_description.contains("immediate running result"));
 
         let instructions = crate::core::server_instructions();
         assert!(instructions.starts_with("Developer is "));
         assert!(instructions.contains("Long work MUST use manage_execution"));
-        assert!(instructions.contains("after open use discover_tools"));
+        assert!(instructions.contains("then discover_tools"));
         assert!(instructions.contains("Browser is Developer-owned"));
     }
 

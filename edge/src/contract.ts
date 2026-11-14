@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: d65cb4f41d40f1244ec28a6920669c1ed13a2dfccedde48dc1ee21679af1a1c3
+// sha256: 970c802baa4c8e3195a406282a82c827c47b9c0b2eaef8837d18640d23b6d23d
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "d65cb4f41d40f1244ec28a6920669c1ed13a2dfccedde48dc1ee21679af1a1c3";
-export const RELEASE_VERSION = "8.0.14";
+export const CONTRACT_SHA256 = "970c802baa4c8e3195a406282a82c827c47b9c0b2eaef8837d18640d23b6d23d";
+export const RELEASE_VERSION = "8.0.15";
 export const MCP_REVISION = "2026-07-28";
 export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"8.0.14"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"8.0.15"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -70,7 +70,7 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
   },
   {
     "access": "Open a repository/workspace, then invoke manage_execution.",
-    "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Long work uses MCP Tasks automatically and is not model-polled.",
+    "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Tasks-capable clients receive native MCP Tasks; non-Tasks clients receive the same durable managed job reference and can observe it with manage_execution.",
     "id": "execution-tasks",
     "title": "Execution & MCP Tasks"
   },
@@ -127,7 +127,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.14"
+      "version": "8.0.15"
     }
   },
   "cacheScope": "private",
@@ -138,7 +138,7 @@ export const SERVER_DISCOVER_RESULT = {
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific discovery/trial-and-error, search runner_memory on that Runner. Project lifecycle uses manage_projects/open_repository; after open use discover_tools. Long work MUST use manage_execution and MCP Tasks; follow pollIntervalMs=2000 or subscriptions/listen until terminal. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
+  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution. Tasks-capable clients receive MCP Tasks: follow pollIntervalMs=2000 or subscriptions/listen. Non-Tasks clients receive the durable job result and use status/wait/output. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -9435,7 +9435,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "8.0.14";
+export type VersionResponseReleaseVersion = "8.0.15";
 
 export interface VersionResponse {
   "contract_sha256": string;

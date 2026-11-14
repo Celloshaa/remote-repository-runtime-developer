@@ -252,12 +252,26 @@ impl DeveloperServer {
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let result = Self::stamp_complete_result_type(result);
         if let Some(task) = Self::create_task_from_operation_result(&result, runner_slug)? {
-            if !tasks_supported {
+            if tasks_supported {
+                return Ok(CallToolResponse::Task(task));
+            }
+            let managed_job = result
+                .structured_content
+                .as_ref()
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|structured| {
+                    structured.get("job").is_some()
+                        && structured
+                            .get("operation_ref")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|operation_ref| operation_ref.starts_with("job:"))
+                });
+            if !managed_job {
                 return Err(rmcp::ErrorData::missing_required_client_capability(
                     ClientCapabilities::builder().enable_tasks().build(),
                 ));
             }
-            return Ok(CallToolResponse::Task(task));
+            return Ok(Self::stamp_runner_memory_review(result, runner_slug).into());
         }
         Ok(Self::stamp_runner_memory_review(result, runner_slug).into())
     }
@@ -938,22 +952,6 @@ impl ServerHandler for DeveloperServer {
             let tasks_supported = context
                 .client_capabilities()
                 .is_some_and(|capabilities| capabilities.supports_tasks());
-            let requires_tasks = request.name == "invoke"
-                && request.arguments.as_ref().is_some_and(|arguments| {
-                    arguments.get("tool").and_then(serde_json::Value::as_str)
-                        == Some("manage_execution")
-                        && arguments
-                            .get("arguments")
-                            .and_then(serde_json::Value::as_object)
-                            .and_then(|arguments| arguments.get("action"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some("run")
-                });
-            if requires_tasks && !tasks_supported {
-                return Err(rmcp::ErrorData::missing_required_client_capability(
-                    ClientCapabilities::builder().enable_tasks().build(),
-                ));
-            }
             let cancellation = context.ct.clone();
             let call = ToolCall {
                 name: request.name.into_owned(),
@@ -1372,7 +1370,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     }
     #[tokio::test]
     #[cfg(windows)]
-    async fn non_tasks_client_cannot_start_managed_execution() {
+    async fn non_tasks_client_can_start_managed_execution_with_job_result() {
         use rmcp::model::{ClientCapabilities, ClientConfig};
         use rmcp::{ClientLifecycleMode, serve_client_with_lifecycle, serve_server};
 
@@ -1401,7 +1399,68 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let server_service = server_service.expect("server MCP lifecycle should start");
         let client_service = client_service.expect("client MCP lifecycle should start");
 
-        let error = client_service
+        let response = client_service
+            .call_tool_once(
+                CallToolRequestParams::new("invoke").with_arguments(
+                    serde_json::json!({
+                        "lease": lease.clone(),
+                        "work_session": work_session.clone(),
+                        "tool": "manage_execution",
+                        "arguments": {
+                            "action": "run",
+                            "command": "Write-Output non-tasks-ok",
+                            "idempotency_key": "non-tasks-can-start"
+                        },
+                        "work_state": {
+                            "mode":"record_update",
+                            "kind":"verification",
+                            "text":"Non-Tasks managed execution fallback regression is running."
+                        }
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            )
+            .await
+            .expect("non-Tasks clients should receive a durable managed job result");
+
+        let job_id = match response {
+            CallToolResponse::Complete(result) => {
+                let structured = result
+                    .structured_content
+                    .as_ref()
+                    .and_then(serde_json::Value::as_object)
+                    .expect("managed execution should return structured job state");
+                assert_eq!(
+                    structured.get("state"),
+                    Some(&serde_json::json!("running")),
+                    "unexpected non-Tasks managed start payload: {structured:?}"
+                );
+                assert!(
+                    structured
+                        .get("operation_ref")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|operation_ref| operation_ref.starts_with("job:")),
+                    "missing managed operation_ref in {structured:?}"
+                );
+                let job = structured
+                    .get("job")
+                    .and_then(serde_json::Value::as_object)
+                    .expect("managed execution should expose job state");
+                assert_eq!(
+                    job.get("command"),
+                    Some(&serde_json::json!("Write-Output non-tasks-ok"))
+                );
+                job.get("job_id")
+                    .and_then(serde_json::Value::as_str)
+                    .expect("managed execution should expose job id")
+                    .to_owned()
+            }
+            other => panic!("expected complete durable job result, got {other:?}"),
+        };
+
+        let terminal = client_service
             .call_tool_once(
                 CallToolRequestParams::new("invoke").with_arguments(
                     serde_json::json!({
@@ -1409,9 +1468,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                         "work_session": work_session,
                         "tool": "manage_execution",
                         "arguments": {
-                            "action": "run",
-                            "command": "Start-Sleep -Seconds 30; Write-Output must-not-start",
-                            "idempotency_key": "non-tasks-must-not-start"
+                            "action": "wait",
+                            "job_id": job_id,
+                            "timeout_secs": 10
                         },
                         "work_state": {"mode":"continue_current"}
                     })
@@ -1421,15 +1480,27 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 ),
             )
             .await
-            .expect_err("managed execution must require the Tasks client capability");
-        assert!(
-            error.to_string().contains("-32021")
-                || error
-                    .to_string()
-                    .to_ascii_lowercase()
-                    .contains("missing required client capability"),
-            "unexpected MCP error: {error}"
-        );
+            .expect("non-Tasks clients should be able to observe the durable job");
+
+        match terminal {
+            CallToolResponse::Complete(result) => {
+                let structured = result
+                    .structured_content
+                    .as_ref()
+                    .and_then(serde_json::Value::as_object)
+                    .expect("terminal managed execution should be structured");
+                assert_eq!(
+                    structured.get("state"),
+                    Some(&serde_json::json!("complete"))
+                );
+                let job = structured
+                    .get("job")
+                    .and_then(serde_json::Value::as_object)
+                    .expect("terminal managed execution should expose job state");
+                assert_eq!(job.get("state"), Some(&serde_json::json!("completed")));
+            }
+            other => panic!("expected terminal complete result, got {other:?}"),
+        }
 
         client_service.cancel().await.unwrap();
         server_service.cancel().await.unwrap();
@@ -1755,7 +1826,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     }
 
     #[test]
-    fn running_operation_requires_tasks_capability() {
+    fn managed_running_operation_uses_task_or_complete_fallback() {
         let running = CallToolResult::structured(serde_json::json!({
             "state": "running",
             "operation_ref": "job:job-1",
@@ -1787,12 +1858,22 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             other => panic!("expected task response, got {other:?}"),
         }
 
-        let error = DeveloperServer::project_call_result(running, false, "runner")
-            .expect_err("running operations must not fall back outside MCP Tasks");
-        assert_eq!(
-            error.code,
-            rmcp::model::ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
-        );
+        let fallback = DeveloperServer::project_call_result(running, false, "runner").unwrap();
+        match fallback {
+            CallToolResponse::Complete(result) => {
+                let structured = result
+                    .structured_content
+                    .as_ref()
+                    .and_then(serde_json::Value::as_object)
+                    .expect("non-Tasks managed job fallback should stay structured");
+                assert_eq!(structured.get("state"), Some(&serde_json::json!("running")));
+                assert_eq!(
+                    structured.get("operation_ref"),
+                    Some(&serde_json::json!("job:job-1"))
+                );
+            }
+            other => panic!("expected complete managed job fallback, got {other:?}"),
+        }
     }
 
     #[test]

@@ -2110,9 +2110,9 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
             .is_some_and(|value| value.contains("fail closed"))
         || !managed_execution_semantics.contains("awareness.pending")
         || !managed_execution_semantics
-            .contains("A caller without Tasks receives -32021 before manage_execution run starts")
+            .contains("Non-Tasks callers receive the durable managed job result")
         || !managed_execution_semantics.contains("pollIntervalMs=2000")
-        || managed_execution_semantics.contains("Non-Tasks callers receive")
+        || !managed_execution_semantics.contains("status/wait/output")
         || !mcp_server.contains("missing_required_client_capability")
         || !mcp_server.contains("ClientCapabilities::builder().enable_tasks().build()")
         || !mcp_server.contains(".with_poll_interval_ms(TASK_POLL_INTERVAL_MS)")
@@ -2122,7 +2122,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || contract.pointer("/innerTools/manage_operation").is_none()
     {
         failures.push(
-            "managed execution long work must use one MCP Tasks lifecycle: require Tasks before job creation, expose pollIntervalMs=2000, keep subscriptions event-driven, preserve durable recovery truth, and provide no normal non-Tasks fallback".into(),
+            "managed execution must preserve one durable host_job truth: Tasks-capable clients receive native MCP Tasks with pollIntervalMs=2000 and event-driven subscriptions, while non-Tasks clients receive the same durable job result and observe it through status/wait/output; deferred child operations remain Tasks-only".into(),
         );
     }
 
@@ -2530,16 +2530,17 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
     }
 
     let server_instructions_lower = server_instructions.to_ascii_lowercase();
-    if !server_instructions_lower.contains("long work must use manage_execution and mcp tasks")
+    if !server_instructions_lower.contains("long work must use manage_execution")
+        || !server_instructions_lower.contains("tasks-capable clients receive mcp tasks")
         || !server_instructions_lower.contains("pollintervalms")
         || !server_instructions_lower.contains("subscriptions/listen")
-        || !server_instructions_lower
-            .contains("non-tasks clients cannot start manage_execution run")
+        || !server_instructions_lower.contains("non-tasks clients receive the durable job result")
+        || !server_instructions_lower.contains("status/wait/output")
     {
         fail(
             &mut failures,
             "model-comprehension",
-            "server instructions must make MCP Tasks mandatory for long work, expose the Task polling cadence, keep subscriptions event-driven, and reject non-Tasks manage_execution runs",
+            "server instructions must route all long work through manage_execution, expose native MCP Tasks and cadence for capable clients, and expose the durable job-result observation path for non-Tasks clients",
         );
     }
     if !failures.is_empty() {

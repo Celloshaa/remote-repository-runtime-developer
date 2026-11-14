@@ -36,7 +36,7 @@
     },
     {
       "access": "Open a repository/workspace, then invoke manage_execution.",
-      "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Long work uses MCP Tasks automatically and is not model-polled.",
+      "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Tasks-capable clients receive native MCP Tasks; non-Tasks clients receive the same durable managed job reference and can observe it with manage_execution.",
       "id": "execution-tasks",
       "title": "Execution & MCP Tasks"
     },
@@ -128,7 +128,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.14",
+    "serverVersion": "8.0.15",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -1857,8 +1857,8 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Controller for independent durable long-running executions. Use run for builds, broad validation/test, packages, installs/downloads, compiler/linker work, or any command with uncertain duration. Long work is MCP-Tasks-only: run requires the per-request io.modelcontextprotocol/tasks client capability and returns CreateTaskResult with pollIntervalMs=2000. The host continues tasks/get at the Task cadence until terminal; the model never chooses or polls status/wait for normal completion. subscriptions/listen provides event-driven Task state/input/terminal notifications. A non-Tasks run is rejected before job creation with Missing Required Client Capability. Durable host_job state remains execution truth and recovery storage. Use stop/tasks/cancel only for explicit cancellation; status/wait/output are recovery/diagnostic surfaces.",
-      "executionSemantics": "Runner-owned leased inner tool. run allocates exactly one durable job directory and job_id after verifying the outer request declared io.modelcontextprotocol/tasks. A caller-supplied idempotency_key binds identical command, captured target, deadline and compute parameters to that durable job under its per-job lock; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, queue, semaphore, alternate wait path or model-selected follow-up loop. state.json, result.json, cancel and host.log remain the sole execution/result truth; awareness.pending is recovery delivery state only and never permits replay. timeout_secs creates a deadline only when explicitly supplied. The tools/call returns CreateTaskResult; tasks/get reads the same durable job with pollIntervalMs=2000 until terminal, while subscriptions/listen emits actual Task state/input/terminal changes. A caller without Tasks receives -32021 before manage_execution run starts. stop or tasks/cancel are explicit cancellation; status/wait/output exist only for recovery/diagnostics. Runner restart rediscovers durable state and never replays work.",
+      "description": "Controller for independent durable long-running executions. Use run for builds, broad validation/test, packages, installs/downloads, compiler/linker work, or uncertain-duration commands. Tasks-capable clients receive CreateTaskResult with pollIntervalMs=2000 and may use subscriptions/listen for event-driven Task updates. Non-Tasks clients receive the same durable host_job reference as a complete tool result and may observe it with status/wait/output. Durable host_job state remains execution truth. Use stop/tasks/cancel only for explicit cancellation.",
+      "executionSemantics": "Runner-owned leased inner tool. run allocates exactly one durable job directory and job_id after normal lease validation. A caller-supplied idempotency_key binds identical command, captured target, deadline and compute parameters to that durable job under its per-job lock; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, queue, semaphore or duplicate execution path. state.json, result.json, cancel and host.log remain the sole execution/result truth; awareness.pending is recovery delivery state only and never permits replay. timeout_secs creates a deadline only when explicitly supplied. Tasks-capable tools/call returns CreateTaskResult; tasks/get reads the same durable job with pollIntervalMs=2000 and subscriptions/listen emits Task changes. Non-Tasks callers receive the durable managed job result from the same host_job and use status/wait/output to observe completion; no work is replayed or duplicated. stop or tasks/cancel are explicit cancellation. Runner restart rediscovers durable state and never replays work.",
       "inputSchema": {
         "oneOf": [
           {
@@ -3658,7 +3658,7 @@
       "manage_skills",
       "gitnexus_readiness"
     ],
-    "shellOrchestrationGuidance": "Use shell only for short bounded commands. Every indeterminate build/test/package/install/download/compiler operation MUST use manage_execution and therefore MCP Tasks; the host follows Task pollIntervalMs=2000 until terminal and may also subscribe to state changes. There is no normal non-Tasks long-work fallback and the model never needs status/wait polling for completion. status/wait/output are recovery/diagnostics only. Required host-native Octofs owns repository file access. Developer PTYs use terminal__terminal_operate/list/get_info/close. Already-open Windows console/ConPTY sessions use manage_terminal list/read/send with stale-reference and process guards; never guess a terminal id or use SendKeys. Browser lifecycle/resources belong to Developer: models use only page-level chrome-devtools MCP tools, never shell/process discovery, browser/profile paths, executable paths, CDP URLs/ports or global tab enumeration. Browser page visibility/control/close is Work-Session scoped.",
+    "shellOrchestrationGuidance": "Use shell only for short bounded commands. Every indeterminate build/test/package/install/download/compiler operation MUST use manage_execution. Tasks-capable clients use native MCP Tasks with pollIntervalMs=2000 and may subscribe to state changes. Non-Tasks clients receive the same durable job result and use status/wait/output; shell is never a long-work fallback. Required host-native Octofs owns repository file access. Developer PTYs use terminal__terminal_operate/list/get_info/close. Already-open Windows console/ConPTY sessions use manage_terminal list/read/send with stale-reference and process guards; never guess a terminal id or use SendKeys. Browser lifecycle/resources belong to Developer: models use only page-level chrome-devtools MCP tools, never shell/process discovery, browser/profile paths, executable paths, CDP URLs/ports or global tab enumeration. Browser page visibility/control/close is Work-Session scoped.",
     "skillTool": "load_skill reads packaged/project-consumed Developer skill resources from the instance skills directory",
     "sourceOfTruth": "Runner-owned tools plus each configured child MCP server's native tools/list at lease materialization"
   },
@@ -7734,7 +7734,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.14"
+          "version": "8.0.15"
         }
       },
       "cacheScope": "private",
@@ -7745,7 +7745,7 @@
         },
         "tools": {}
       },
-      "instructions": "Developer is local-first. Start with capabilities. Before machine-specific discovery/trial-and-error, search runner_memory on that Runner. Project lifecycle uses manage_projects/open_repository; after open use discover_tools. Long work MUST use manage_execution and MCP Tasks; follow pollIntervalMs=2000 or subscriptions/listen until terminal. Non-Tasks clients cannot start manage_execution run. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
+      "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution. Tasks-capable clients receive MCP Tasks: follow pollIntervalMs=2000 or subscriptions/listen. Non-Tasks clients receive the durable job result and use status/wait/output. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -7816,7 +7816,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.14"
+          "version": "8.0.15"
         }
       },
       "cacheScope": "private",
@@ -7831,7 +7831,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.14",
+  "version": "8.0.15",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -7848,7 +7848,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.14"
+          "const": "8.0.15"
         }
       },
       "required": [
