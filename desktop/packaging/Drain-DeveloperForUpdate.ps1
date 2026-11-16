@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory=$true)][string]$InstallRoot,
-  [Parameter(Mandatory=$true)][string]$CandidateRoot
+  [Parameter(Mandatory=$true)][string]$CandidateRoot,
+  [Parameter(Mandatory=$true)][string]$ConfigDirectory
 )
 
 $ErrorActionPreference='Stop'
@@ -21,14 +22,25 @@ function Is-UnderRoot([string]$Path,[string]$Root) {
 
 $install = Normalize-Path $InstallRoot
 $candidate = Normalize-Path $CandidateRoot
+$config = Normalize-Path $ConfigDirectory
 if (-not $install -or -not (Test-Path -LiteralPath $install -PathType Container)) {
   throw "Developer install root is invalid or missing: $InstallRoot"
 }
 if (-not $candidate -or -not (Test-Path -LiteralPath $candidate -PathType Container)) {
   throw "Developer candidate root is invalid or missing: $CandidateRoot"
 }
+if (-not $config -or -not (Test-Path -LiteralPath $config -PathType Container)) {
+  throw "Developer config directory is invalid or missing: $ConfigDirectory"
+}
 if (-not (Is-UnderRoot $candidate $install)) {
   throw "Developer candidate root must be inside the stable install root."
+}
+
+$candidateRunner = Join-Path $candidate 'repository-runner.exe'
+$generationHostAvailable = $false
+if (Test-Path -LiteralPath $candidateRunner -PathType Leaf) {
+  & $candidateRunner windows-generation --config-dir $config status *> $null
+  $generationHostAvailable = $LASTEXITCODE -eq 0
 }
 
 function Get-OldDeveloperProcesses {
@@ -38,6 +50,11 @@ function Get-OldDeveloperProcesses {
       return $false
     }
     $name = [IO.Path]::GetFileName($exe)
+    if ($generationHostAvailable -and $name -eq 'repository-runner.exe') {
+      # The stable generation host owns both its own old executable and draining private cores.
+      # Killing either here would bypass affinity/job blockers and violate zero-downtime cutover.
+      return $false
+    }
     return $name -in @('Developer.exe','repository-runner.exe')
   })
 }
@@ -45,6 +62,16 @@ function Get-OldDeveloperProcesses {
 $old = @(Get-OldDeveloperProcesses)
 $desktops = @($old | Where-Object { [IO.Path]::GetFileName((Normalize-Path $_.ExecutablePath)) -eq 'Developer.exe' })
 
+if ($generationHostAvailable -and $desktops.Count -gt 0) {
+  $candidateDesktop = Join-Path $candidate 'Developer.exe'
+  if (-not (Test-Path -LiteralPath $candidateDesktop -PathType Leaf)) {
+    throw "Developer candidate Desktop is missing for release handoff: $candidateDesktop"
+  }
+  $handoff = Start-Process -FilePath $candidateDesktop -ArgumentList @('--config-dir',('"{0}"' -f $config),'--release-handoff') -PassThru -Wait
+  if ($handoff.ExitCode -ne 0) {
+    throw "Developer Desktop release handoff failed with exit code $($handoff.ExitCode)."
+  }
+}
 foreach ($process in $desktops) {
   $desktop = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
   if ($desktop) {
@@ -62,8 +89,10 @@ do {
   Start-Sleep -Milliseconds 150
 } while ([DateTime]::UtcNow -lt $deadline)
 
-# Cutover has already completed before this helper is called. Force termination is therefore
-# only a bounded post-cutover fallback for exact old Developer/Runner executables.
+# Cutover has already completed before this helper is called. When a generation host is present,
+# repository-runner.exe processes are deliberately excluded above; this bounded fallback therefore
+# applies only to old Desktop processes. Legacy one-time migration retains the previous exact
+# Runner/Desktop fallback.
 $remaining = @(Get-OldDeveloperProcesses)
 foreach ($process in $remaining) {
   if (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue) {

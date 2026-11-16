@@ -118,9 +118,8 @@ public sealed class DesktopBridge : IDisposable
                 return await _agent.SendAsync("reconcile_remote_release");
             case "agent.restart":
             {
-                var response = await _agent.SendAsync("restart_agent");
                 await AgentProcessHost.RestartOwnedAsync(_configuration);
-                return response;
+                return await _agent.SendAsync("status");
             }
 
             case "network.apply":

@@ -244,7 +244,7 @@ mod windows {
         config_dir.join(CONTROL_TOKEN_FILE)
     }
 
-    fn load_or_create_control_token(config_dir: &Path) -> Result<String> {
+    pub(super) fn load_or_create_control_token(config_dir: &Path) -> Result<String> {
         let path = control_token_path(config_dir);
         match fs::read(&path) {
             Ok(protected) => {
@@ -608,7 +608,7 @@ mod windows {
     }
 
     pub(super) fn real_runner_work(runner: &Runner) -> (usize, usize) {
-        let mut active_repositories = 0usize;
+        let mut active_repositories = runner.external_foreground_count();
         let mut running_jobs = 0usize;
         let config =
             crate::core::runtime_config::RuntimeConfig::load_or_default(&runner.config_dir)
@@ -641,7 +641,7 @@ mod windows {
             state: "ready".into(),
             pid: std::process::id(),
             release_version: RELEASE_VERSION.into(),
-            lease_count: runner.leases.len(),
+            lease_count: runner.lifecycle_lease_count(),
             running_jobs,
             service_mode,
             tunnel,
@@ -1385,7 +1385,7 @@ mod windows {
             SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
             0,
         );
-        let result = runtime.block_on(crate::server::serve_with_shutdown(
+        let result = runtime.block_on(crate::generation_host::serve_with_shutdown(
             context.config_dir.clone(),
             shutdown,
             true,
@@ -1423,6 +1423,15 @@ mod windows {
         }
         Ok(())
     }
+}
+#[cfg(windows)]
+pub(crate) fn generation_control_token(config_dir: &std::path::Path) -> Result<String> {
+    windows::load_or_create_control_token(config_dir)
+}
+
+#[cfg(windows)]
+pub(crate) fn generation_token_matches(expected: &str, actual: &str) -> bool {
+    token_matches(expected, actual)
 }
 
 #[cfg(windows)]

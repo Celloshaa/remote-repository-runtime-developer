@@ -18,6 +18,8 @@ mod engineering;
 mod events;
 mod execution_environment;
 mod execution_target;
+#[cfg(windows)]
+mod generation_host;
 mod handoff;
 mod host_job;
 mod lease;
@@ -88,6 +90,10 @@ fn run() -> Result<()> {
     let mut raw = std::env::args();
     let _program = raw.next();
     let mut arguments = raw.collect::<Vec<_>>();
+    #[cfg(windows)]
+    if generation_host::is_cli(&arguments) {
+        return generation_host::run_cli(arguments);
+    }
     #[cfg(windows)]
     if agent_lifecycle::is_cli(&arguments) {
         return agent_lifecycle::run_cli(arguments);

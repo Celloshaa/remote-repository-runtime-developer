@@ -48,7 +48,7 @@ struct StartupResource {
     sha256: Option<String>,
 }
 
-fn sha256_file(path: &Path) -> Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String> {
     let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let digest = Sha256::digest(bytes);
     let mut text = String::with_capacity(digest.len() * 2);

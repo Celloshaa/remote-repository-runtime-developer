@@ -232,7 +232,8 @@ begin
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     AddBackslash(CandidateRoot) + 'Identity\Drain-DeveloperForUpdate.ps1" ' +
     '-InstallRoot "' + ExpandConstant('{app}') + '" ' +
-    '-CandidateRoot "' + CandidateRoot + '"';
+    '-CandidateRoot "' + CandidateRoot + '" ' +
+    '-ConfigDirectory "' + ConfigDir + '"';
   RunOriginalChecked(PowerShell, Params, CandidateRoot, 'Developer previous-release drain');
 
   if not ExecAsOriginalUser(

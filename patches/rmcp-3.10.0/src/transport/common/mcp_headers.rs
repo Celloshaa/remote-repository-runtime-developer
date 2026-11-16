@@ -46,6 +46,7 @@ fn extract_name(method: &str, params: Option<&Value>) -> Option<String> {
 }
 
 const TASK_SUBSCRIPTION_RUNNER_HEADER: &str = "Runner";
+const TASK_SUBSCRIPTION_IDS_HEADER: &str = "Task-Ids";
 
 fn routed_task_runner(task_id: &str) -> Option<&str> {
     let routed = task_id.strip_prefix("runner:")?;
@@ -79,6 +80,30 @@ fn subscription_task_runner(params: Option<&Value>) -> Result<Option<String>, &'
         runner = Some(candidate);
     }
     Ok(runner.map(str::to_owned))
+}
+fn subscription_task_ids(params: Option<&Value>) -> Result<Option<String>, &'static str> {
+    let Some(task_ids) = params
+        .and_then(|params| params.get("notifications"))
+        .and_then(Value::as_object)
+        .and_then(|notifications| notifications.get("taskIds"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(None);
+    };
+    if task_ids.is_empty() {
+        return Ok(None);
+    }
+    let mut opaque = Vec::with_capacity(task_ids.len());
+    for task_id in task_ids {
+        opaque.push(
+            task_id
+                .as_str()
+                .ok_or("subscriptions/listen taskIds must contain only strings")?,
+        );
+    }
+    serde_json::to_string(&opaque)
+        .map(Some)
+        .map_err(|_| "subscriptions/listen taskIds cannot be serialized")
 }
 
 /// Converts a JSON primitive to its SEP-2243 string form. Non-primitives yield `None`.
@@ -334,13 +359,19 @@ pub(crate) fn standard_request_headers(
         push(HEADER_MCP_NAME, &encode_header_value(&name));
     }
 
-    if method == "subscriptions/listen"
-        && let Ok(Some(runner)) = subscription_task_runner(params)
-    {
-        push(
-            &format!("{HEADER_MCP_PARAM_PREFIX}{TASK_SUBSCRIPTION_RUNNER_HEADER}"),
-            &encode_header_value(&runner),
-        );
+    if method == "subscriptions/listen" {
+        if let Ok(Some(runner)) = subscription_task_runner(params) {
+            push(
+                &format!("{HEADER_MCP_PARAM_PREFIX}{TASK_SUBSCRIPTION_RUNNER_HEADER}"),
+                &encode_header_value(&runner),
+            );
+        }
+        if let Ok(Some(task_ids)) = subscription_task_ids(params) {
+            push(
+                &format!("{HEADER_MCP_PARAM_PREFIX}{TASK_SUBSCRIPTION_IDS_HEADER}"),
+                &encode_header_value(&task_ids),
+            );
+        }
     }
 
     if method == "tools/call"
@@ -411,6 +442,30 @@ pub(crate) fn validate_request_headers(
                 if decoded != expected {
                     return Err(format!(
                         "{full} header `{decoded}` does not match task Runner `{expected}`"
+                    ));
+                }
+            }
+            (Some(_), None) => {
+                return Err(format!("missing {full} header for task subscription"));
+            }
+            (None, Some(_)) => {
+                return Err(format!(
+                    "unexpected {full} header for non-task subscription"
+                ));
+            }
+            (None, None) => {}
+        }
+
+        let expected = subscription_task_ids(params).map_err(str::to_owned)?;
+        let full = format!("{HEADER_MCP_PARAM_PREFIX}{TASK_SUBSCRIPTION_IDS_HEADER}");
+        let routed = header_str(headers, &full)?;
+        match (expected, routed) {
+            (Some(expected), Some(raw)) => {
+                let decoded = decode_header_value(raw)
+                    .ok_or_else(|| format!("{full} header is not valid Base64"))?;
+                if decoded != expected {
+                    return Err(format!(
+                        "{full} header does not match task subscription ids"
                     ));
                 }
             }
@@ -1060,6 +1115,13 @@ mod tests {
                 headers.get("mcp-param-runner").map(String::as_str),
                 Some("arsha")
             );
+            let encoded = headers
+                .get("mcp-param-task-ids")
+                .expect("task subscription must carry opaque task ids");
+            assert_eq!(
+                super::super::decode_header_value(encoded).as_deref(),
+                Some(r#"["runner:arsha:job:one","runner:arsha:job:two"]"#)
+            );
         }
 
         #[test]
@@ -1254,17 +1316,30 @@ mod tests {
                 "jsonrpc":"2.0","id":1,"method":"subscriptions/listen",
                 "params":{"notifications":{"taskIds":["runner:arsha:job:one"]}}
             });
+            let task_ids =
+                super::super::encode_header_value(r#"["runner:arsha:job:one"]"#);
             let matching = header_map(&[
                 ("Mcp-Method", "subscriptions/listen"),
                 ("Mcp-Param-Runner", "arsha"),
+                ("Mcp-Param-Task-Ids", task_ids.as_str()),
             ]);
             assert!(validate_request_headers(&matching, &request, None).is_ok());
 
             let mismatch = header_map(&[
                 ("Mcp-Method", "subscriptions/listen"),
                 ("Mcp-Param-Runner", "alice"),
+                ("Mcp-Param-Task-Ids", task_ids.as_str()),
             ]);
             assert!(validate_request_headers(&mismatch, &request, None).is_err());
+
+            let wrong_task_ids =
+                super::super::encode_header_value(r#"["runner:arsha:job:other"]"#);
+            let task_mismatch = header_map(&[
+                ("Mcp-Method", "subscriptions/listen"),
+                ("Mcp-Param-Runner", "arsha"),
+                ("Mcp-Param-Task-Ids", wrong_task_ids.as_str()),
+            ]);
+            assert!(validate_request_headers(&task_mismatch, &request, None).is_err());
 
             let missing = header_map(&[("Mcp-Method", "subscriptions/listen")]);
             assert!(validate_request_headers(&missing, &request, None).is_err());

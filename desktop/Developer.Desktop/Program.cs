@@ -7,6 +7,7 @@ namespace Developer.Desktop;
 public static class Program
 {
     private const string RestartRunnerArgument = "--restart-runner";
+    private const string ReleaseHandoffArgument = "--release-handoff";
 
     private static bool RestartRunnerRequested(AppActivationArguments activation)
     {
@@ -18,6 +19,15 @@ public static class Program
             .Any(argument => string.Equals(argument, RestartRunnerArgument, StringComparison.Ordinal));
     }
 
+    private static bool ReleaseHandoffRequested(AppActivationArguments activation)
+    {
+        if (activation.Kind != ExtendedActivationKind.Launch
+            || activation.Data is not Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs launch)
+            return false;
+        return launch.Arguments
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Any(argument => string.Equals(argument, ReleaseHandoffArgument, StringComparison.Ordinal));
+    }
     [STAThread]
     public static void Main(string[] args)
     {
@@ -51,6 +61,12 @@ public static class Program
 
         instance.Activated += (_, activationArgs) =>
         {
+            if (ReleaseHandoffRequested(activationArgs))
+            {
+                AgentProcessHost.DetachForReleaseHandoff();
+                DesktopDiagnostics.Mark("agent-release-handoff-detached");
+                return;
+            }
             if (RestartRunnerRequested(activationArgs))
             {
                 App.MainWindow?.DispatcherQueue.TryEnqueue(async () =>
@@ -58,7 +74,6 @@ public static class Program
                     try
                     {
                         DesktopDiagnostics.Mark("agent-restart-activation");
-                        await new AgentControlClient(configuration).SendAsync("restart_agent");
                         await AgentProcessHost.RestartOwnedAsync(configuration);
                         DesktopDiagnostics.Mark("agent-restart-complete");
                     }

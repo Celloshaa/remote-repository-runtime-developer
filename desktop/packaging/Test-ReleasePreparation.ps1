@@ -210,22 +210,30 @@ try {
   Check ($activationErrors.Count -eq 0) "Activation transaction helper must parse as PowerShell"
   $activationText=[IO.File]::ReadAllText($activationPath)
   $readinessIndex=$activationText.IndexOf("Invoke-SetupStep 'desktop-readiness'",[StringComparison]::Ordinal)
+  $prepareIndex=$activationText.IndexOf("Invoke-Generation 'prepare'",[StringComparison]::Ordinal)
   $bootstrapIndex=$activationText.IndexOf("Invoke-SetupStep 'desktop-bootstrap'",[StringComparison]::Ordinal)
   $identityIndex=$activationText.IndexOf('& $register -PackagePath',[StringComparison]::Ordinal)
-  Check ($readinessIndex -ge 0 -and $bootstrapIndex -gt $readinessIndex -and $identityIndex -gt $bootstrapIndex) "Activation transaction must validate readiness before bootstrap cutover and identity activation"
+  $commitIndex=$activationText.IndexOf("Invoke-Generation 'commit'",[StringComparison]::Ordinal)
+  Check ($readinessIndex -ge 0 -and $prepareIndex -gt $readinessIndex -and $bootstrapIndex -gt $prepareIndex -and $identityIndex -gt $bootstrapIndex -and $commitIndex -gt $identityIndex) "Activation transaction must be readiness -> generation prepare -> startup bootstrap -> identity -> final generation commit"
+  Check ($activationText -match '\$generationPrepared') "Activation transaction must track prepared candidate generation state"
+  Check ($activationText -match "Invoke-Generation 'abort'") "Pre-commit activation failure must abort the prepared candidate generation"
   Check ($activationText -match '\$previousStartup') "Activation transaction must retain the prior startup authority in memory for rollback"
   Check ($activationText -match '\[IO\.File\]::Replace\(\$temporary,\$startup') "Activation rollback must restore startup authority atomically"
-  Check ($activationText -match 'Restore-StartupAuthority') "Identity activation failure must restore the prior startup authority"
+  Check ($activationText -match 'Restore-StartupAuthority') "Pre-generation-commit activation failure must restore prior startup authority"
 
   $drainPath=Join-Path $PSScriptRoot "Drain-DeveloperForUpdate.ps1"
   $drainTokens=$null; $drainErrors=$null
   [void][Management.Automation.Language.Parser]::ParseFile($drainPath,[ref]$drainTokens,[ref]$drainErrors)
   Check ($drainErrors.Count -eq 0) "Post-cutover drain helper must parse as PowerShell"
   $drainText=[IO.File]::ReadAllText($drainPath)
-  Check ($drainText -match 'CloseMainWindow\(\)') "Old Desktop drain must attempt graceful window close first"
-  Check ($drainText -match 'taskkill\.exe.*?/PID.*?/T.*?/F') "Old release drain may use a bounded exact-process force fallback only after cutover"
+  $handoffIndex=$drainText.IndexOf('--release-handoff',[StringComparison]::Ordinal)
+  $closeIndex=$drainText.IndexOf('CloseMainWindow()',[StringComparison]::Ordinal)
+  Check ($handoffIndex -ge 0 -and $closeIndex -gt $handoffIndex) "Old Desktop must detach generation-host ownership before graceful window close"
+  Check ($drainText -match 'taskkill\.exe.*?/PID.*?/T.*?/F') "Old Desktop/legacy drain may use a bounded exact-process force fallback only after cutover"
+  Check ($drainText -match 'windows-generation --config-dir \$config status') "Post-cutover drain must detect the serving generation host through its canonical management surface"
+  Check ($drainText -match '\$generationHostAvailable -and \$name -eq ''repository-runner\.exe''') "Generation-aware drain must exclude host-owned Runner/core processes from packaging taskkill"
   Check ($drainText -match 'Is-UnderRoot \$exe \$candidate') "Old release drain must explicitly exclude the candidate release tree"
-  Check ($drainText -notmatch 'DeveloperD8\\instance|Remove-Item') "Old release drain must never delete or reset owner state"
+  Check ($drainText -notmatch 'Remove-Item') "Old release drain must never delete or reset owner state"
 
   $identityRegistrationText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Register-DeveloperIdentity.ps1"))
   Check ($identityRegistrationText -notmatch 'Remove-AppxPackage') "Identity activation must never unregister the serving sparse package before the candidate registration succeeds"
@@ -240,8 +248,14 @@ try {
   $agentStart=$desktopProgramText.IndexOf('AgentProcessHost.EnsureStarted(configuration)',[StringComparison]::Ordinal)
   Check ($singleInstanceGate -ge 0 -and $agentStart -ge 0 -and $singleInstanceGate -lt $agentStart) "Secondary Desktop instances must redirect before the primary Agent lifecycle is touched"
   Check ($desktopProgramText -match 'secondary-instance-redirect') "Desktop must retain diagnostic evidence for secondary-instance redirect"
+  $agentHostText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../Developer.Desktop/AgentProcessHost.cs"))
+  Check ($agentHostText -match '"generation-host"') "Desktop must launch the stable generation host rather than a semantic core directly"
+  Check ($agentHostText -match '"windows-generation"') "Desktop restart/shutdown must use generation-host management"
+  Check ($agentHostText -match 'DetachForReleaseHandoff') "Desktop must support explicit release ownership detach before installer drain"
+  Check ($agentHostText -match '_releaseHandoff') "ShutdownOwned must preserve the stable host after release ownership detach"
+  Check ($agentHostText -notmatch 'CreateJobObject|AssignProcessToJobObject|JobObjectLimitKillOnJobClose') "Desktop must not kill the stable generation host through a Desktop-lifetime Job Object"
 
-  Write-Output "PASS: release script parses; acquisition/cache reuse, Windows-only runtime payloads, exact Desktop/Online UI identity, mandatory audit retry, side-by-side identity isolation, and primary-only Agent ownership (zero build/signing)"
+  Write-Output "PASS: release script parses; side-by-side generation prepare/commit, startup authority rollback, generation-aware drain, and Desktop/SCM shared host ownership are enforced (zero build/signing)"
 } finally {
   Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

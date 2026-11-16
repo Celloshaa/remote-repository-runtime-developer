@@ -8,7 +8,7 @@ use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use futures_util::stream;
@@ -38,6 +38,20 @@ const EVENT_STREAM: &str = "text/event-stream";
 const OWNER_CAPABILITY_BODY_LIMIT: usize = 16 * 1024;
 // CONTRACT.json.heavyCompute.internalHeader. Missing/unknown is deliberately LOCAL.
 const HEAVY_COMPUTE_HEADER: &str = "X-Repository-Heavy-Compute";
+#[cfg(windows)]
+pub(crate) const GENERATION_LEASE_HEADER: &str = "x-developer-generation-lease";
+#[cfg(windows)]
+pub(crate) const GENERATION_LEASE_RELEASE_HEADER: &str = "x-developer-generation-lease-release";
+#[cfg(windows)]
+pub(crate) const GENERATION_TASK_HEADER: &str = "x-developer-generation-task";
+#[cfg(windows)]
+pub(crate) const GENERATION_TASK_RELEASE_HEADER: &str = "x-developer-generation-task-release";
+#[cfg(windows)]
+pub(crate) const GENERATION_TOKEN_HEADER: &str = "x-developer-generation-token";
+#[cfg(windows)]
+pub(crate) const GENERATION_RESTART_HEADER: &str = "x-developer-generation-restart";
+#[cfg(windows)]
+const GENERATION_SHUTDOWN_PATH: &str = "/_developer/generation/shutdown";
 
 const OWNER_ALL_DOMAINS: &[&str] = &[
     "projects",
@@ -204,6 +218,10 @@ pub(crate) struct Runner {
     pub(crate) slug: String,
     pub(crate) lease_owner: String,
     listen: String,
+    bind_listen: String,
+    generation_token: Option<String>,
+    external_lease_count: AtomicUsize,
+    external_foreground_count: AtomicUsize,
     pub(crate) config_dir: PathBuf,
     pub(crate) leases: LeaseMap,
     pub(crate) project_transition: Arc<tokio::sync::RwLock<()>>,
@@ -237,6 +255,23 @@ fn validate_public_origin(public_origin: Option<String>) -> Result<Vec<String>> 
 impl Runner {
     /// Load and validate the exact installation state of one explicit local instance.
     pub(crate) fn load(config_dir: PathBuf) -> Result<Self> {
+        Self::load_with_generation(config_dir, None, None)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn load_generation_core(
+        config_dir: PathBuf,
+        bind_listen: String,
+        generation_token: String,
+    ) -> Result<Self> {
+        Self::load_with_generation(config_dir, Some(bind_listen), Some(generation_token))
+    }
+
+    fn load_with_generation(
+        config_dir: PathBuf,
+        bind_override: Option<String>,
+        generation_token: Option<String>,
+    ) -> Result<Self> {
         let install = observability::install(&config_dir)?;
         if !crate::lease::is_slug(&install.slug) {
             anyhow::bail!("install.json contains an invalid Runner slug");
@@ -252,6 +287,14 @@ impl Runner {
             IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST && address.port() != 0 => {}
             _ => anyhow::bail!("install listener must be exactly 127.0.0.1:<1..65535>"),
         }
+        let bind_listen = bind_override.unwrap_or_else(|| install.listen.clone());
+        let bind_address: SocketAddr = bind_listen
+            .parse()
+            .with_context(|| format!("Runner bind listener {bind_listen:?} is invalid"))?;
+        match bind_address.ip() {
+            IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST && bind_address.port() != 0 => {}
+            _ => anyhow::bail!("Runner bind listener must be exactly 127.0.0.1:<1..65535>"),
+        }
         let origins = validate_public_origin(install.public_origin)?;
         let activity_enabled = crate::activity::load_settings(&config_dir)?.enabled;
         crate::host_job::reconcile_stale(&config_dir)
@@ -263,6 +306,10 @@ impl Runner {
             slug: install.slug,
             lease_owner: install.lease_owner,
             listen: install.listen,
+            bind_listen,
+            generation_token,
+            external_lease_count: AtomicUsize::new(0),
+            external_foreground_count: AtomicUsize::new(0),
             config_dir,
             leases: LeaseMap::default(),
             project_transition: Arc::new(tokio::sync::RwLock::new(())),
@@ -273,7 +320,7 @@ impl Runner {
         })
     }
 
-    fn origin_allowed(&self, origin: Option<&str>) -> bool {
+    pub(crate) fn origin_allowed(&self, origin: Option<&str>) -> bool {
         match origin {
             // Origin is validated only when present; it is not an authorization mechanism.
             None => true,
@@ -284,6 +331,45 @@ impl Runner {
                 .iter()
                 .any(|allowed| allowed == origin),
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn bind_listen(&self) -> &str {
+        &self.bind_listen
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn generation_token(&self) -> Option<&str> {
+        self.generation_token.as_deref()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_external_lease_count(&self, leases: usize) {
+        self.external_lease_count.store(leases, Ordering::Release);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn begin_external_foreground(&self) {
+        self.external_foreground_count
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn end_external_foreground(&self) {
+        self.external_foreground_count
+            .fetch_sub(1, Ordering::AcqRel);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn lifecycle_lease_count(&self) -> usize {
+        self.leases
+            .len()
+            .saturating_add(self.external_lease_count.load(Ordering::Acquire))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn external_foreground_count(&self) -> usize {
+        self.external_foreground_count.load(Ordering::Acquire)
     }
 
     #[cfg(windows)]
@@ -330,64 +416,112 @@ pub(crate) async fn serve_with_shutdown(
     shutdown: CancellationToken,
     service_mode: bool,
 ) -> Result<()> {
+    serve_instance(config_dir, shutdown, service_mode, None, None, true).await
+}
+
+#[cfg(windows)]
+pub(crate) async fn serve_generation_core(
+    config_dir: PathBuf,
+    bind_listen: String,
+    generation_token: String,
+) -> Result<()> {
+    serve_instance(
+        config_dir,
+        CancellationToken::new(),
+        false,
+        Some(bind_listen),
+        Some(generation_token),
+        false,
+    )
+    .await
+}
+
+async fn serve_instance(
+    config_dir: PathBuf,
+    shutdown: CancellationToken,
+    service_mode: bool,
+    bind_override: Option<String>,
+    generation_token: Option<String>,
+    own_lifecycle: bool,
+) -> Result<()> {
     crate::platform::validate_runner_host()?;
     #[cfg(windows)]
-    {
+    if own_lifecycle {
         crate::remote_access::recover(&config_dir)
             .context("cannot recover an interrupted remote-access configuration change")?;
         crate::windows_release::reconcile(&config_dir)
             .context("cannot reconcile packaged Developer engineering capabilities")?;
     }
-    let runner = Arc::new(Runner::load(config_dir)?);
+    #[cfg(windows)]
+    let runner = Arc::new(match (bind_override, generation_token) {
+        (Some(bind), Some(token)) => Runner::load_generation_core(config_dir, bind, token)?,
+        (None, None) => Runner::load(config_dir)?,
+        _ => anyhow::bail!("generation core bind/token must be supplied together"),
+    });
+    #[cfg(not(windows))]
+    let runner = {
+        let _ = (bind_override, generation_token);
+        Arc::new(Runner::load(config_dir)?)
+    };
 
     #[cfg(windows)]
-    {
-        let baseline_runner = Arc::clone(&runner);
-        tokio::spawn(async move {
-            let providers = active_provider_names(&baseline_runner);
-            match crate::components::mutate(
-                &baseline_runner.config_dir,
-                crate::components::MutationRequest {
-                    action: "install-baseline".into(),
-                    id: None,
-                },
-                &providers,
-                Some(baseline_runner.project_transition.as_ref()),
-            )
-            .await
-            {
-                Ok(_) => {
-                    let _transition = baseline_runner.project_transition.write().await;
-                    if let Err(error) =
-                        crate::windows_release::reconcile(&baseline_runner.config_dir)
-                    {
-                        eprintln!("Developer baseline component reconciliation failed: {error:#}");
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Developer baseline component installation deferred: {error:#}");
-                }
-            }
-        });
+    if own_lifecycle {
+        start_baseline_components(Arc::clone(&runner));
     }
-    let listener = TcpListener::bind(&runner.listen)
-        .await
-        .with_context(|| format!("cannot bind {}", runner.listen))?;
 
-    // Platform readiness is emitted only after the Runner listener is actually bound.
+    let listener = TcpListener::bind(&runner.bind_listen)
+        .await
+        .with_context(|| format!("cannot bind {}", runner.bind_listen))?;
+
+    // Platform readiness is emitted only after the process listener is actually bound.
     crate::platform::notify_ready(std::env::var_os("NOTIFY_SOCKET").as_deref())
         .context("cannot notify the service manager that the Runner is ready")?;
 
     #[cfg(windows)]
-    let _lifecycle =
-        crate::agent_lifecycle::Host::start(Arc::clone(&runner), shutdown.clone(), service_mode)?;
+    let _lifecycle = if own_lifecycle {
+        Some(crate::agent_lifecycle::Host::start(
+            Arc::clone(&runner),
+            shutdown.clone(),
+            service_mode,
+        )?)
+    } else {
+        None
+    };
     #[cfg(not(windows))]
-    let _ = service_mode;
+    let _ = (service_mode, own_lifecycle);
 
     crate::events::start(Arc::clone(&runner), shutdown.clone());
     start_owner_observer(Arc::clone(&runner), shutdown.clone());
-    println!("Runner listening on http://{}", runner.listen);
+    println!("Runner listening on http://{}", runner.bind_listen);
     accept(listener, runner, shutdown).await
+}
+
+#[cfg(windows)]
+pub(crate) fn start_baseline_components(runner: Arc<Runner>) {
+    tokio::spawn(async move {
+        let providers = active_provider_names(&runner);
+        match crate::components::mutate(
+            &runner.config_dir,
+            crate::components::MutationRequest {
+                action: "install-baseline".into(),
+                id: None,
+            },
+            &providers,
+            Some(runner.project_transition.as_ref()),
+        )
+        .await
+        {
+            Ok(_) => {
+                let _transition = runner.project_transition.write().await;
+                if let Err(error) = crate::windows_release::reconcile(&runner.config_dir) {
+                    eprintln!("Developer baseline component reconciliation failed: {error:#}");
+                }
+            }
+            Err(error) => {
+                eprintln!("Developer baseline component installation deferred: {error:#}");
+            }
+        }
+    });
 }
 
 /// One connection per accepted loopback socket. The duplicated read-only socket exists only
@@ -416,6 +550,7 @@ async fn accept(
         let (transport, observer) =
             duplicate_stream(stream).context("cannot create the connection-disconnect observer")?;
         let runner = Arc::clone(&runner);
+        let process_shutdown = shutdown.clone();
         connections.spawn(async move {
             let cancellation = CancellationToken::new();
             let observer_cancellation = cancellation.clone();
@@ -427,7 +562,12 @@ async fn accept(
             let service = service_fn(move |request: Request<Incoming>| {
                 let runner = Arc::clone(&runner);
                 let request_cancellation = service_cancellation.clone();
-                async move { Ok::<_, Infallible>(route(runner, request, &request_cancellation).await) }
+                let process_shutdown = process_shutdown.clone();
+                async move {
+                    Ok::<_, Infallible>(
+                        route(runner, request, &request_cancellation, &process_shutdown).await,
+                    )
+                }
             });
             if let Err(error) = http1::Builder::new()
                 .serve_connection(TokioIo::new(transport), service)
@@ -462,10 +602,30 @@ async fn route(
     runner: Arc<Runner>,
     request: Request<Incoming>,
     cancellation: &CancellationToken,
+    process_shutdown: &CancellationToken,
 ) -> Response<HttpBody> {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
     let mcp_path = runner.mcp_path();
+
+    #[cfg(windows)]
+    if path == GENERATION_SHUTDOWN_PATH {
+        if method != Method::POST {
+            return not_allowed("POST");
+        }
+        let Some(expected) = runner.generation_token() else {
+            return not_found();
+        };
+        let supplied = request
+            .headers()
+            .get(GENERATION_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok());
+        if supplied != Some(expected) {
+            return forbidden();
+        }
+        process_shutdown.cancel();
+        return json_response(StatusCode::OK, &json!({"state":"shutting_down"}));
+    }
 
     if path == format!("{mcp_path}/observe") {
         if method != Method::GET {
@@ -912,6 +1072,55 @@ fn colab_offload_enabled(header: Option<&str>) -> bool {
 }
 
 #[cfg(windows)]
+fn append_generation_handle(headers: &mut hyper::HeaderMap, header: &'static str, handle: &str) {
+    if let Ok(value) = hyper::header::HeaderValue::from_str(handle) {
+        headers.append(header, value);
+    }
+}
+
+#[cfg(windows)]
+fn stamp_generation_affinity_headers(
+    headers: &mut hyper::HeaderMap,
+    method: Option<&str>,
+    name: Option<&str>,
+    bytes: &[u8],
+) {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return;
+    };
+    let Some(result) = value.get("result") else {
+        return;
+    };
+
+    if method == Some("tools/call")
+        && name == Some("open_repository")
+        && let Some(lease) = result
+            .get("structuredContent")
+            .and_then(|structured| structured.get("lease"))
+            .and_then(Value::as_str)
+    {
+        append_generation_handle(headers, GENERATION_LEASE_HEADER, lease);
+    }
+
+    let Some(task_id) = result.get("taskId").and_then(Value::as_str) else {
+        return;
+    };
+    let terminal = result
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| matches!(status, "completed" | "failed" | "cancelled"));
+    append_generation_handle(
+        headers,
+        if terminal {
+            GENERATION_TASK_RELEASE_HEADER
+        } else {
+            GENERATION_TASK_HEADER
+        },
+        task_id,
+    );
+}
+
+#[cfg(windows)]
 fn restart_requested_by_response(bytes: &[u8]) -> bool {
     serde_json::from_slice::<Value>(bytes)
         .ok()
@@ -956,6 +1165,24 @@ async fn mcp_post(
         return forbidden();
     }
     let (mut parts, body) = request.into_parts();
+    #[cfg(windows)]
+    let generation_method = parts
+        .headers
+        .get(crate::contract::HEADER_MCP_METHOD)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    #[cfg(windows)]
+    let generation_name = parts
+        .headers
+        .get(crate::contract::HEADER_MCP_NAME)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    #[cfg(windows)]
+    let generation_lease = parts
+        .headers
+        .get(crate::contract::HEADER_MCP_PARAM_LEASE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     // The SDK uses substring media checks. Parse exact media types before delegation,
     // then canonicalize only these transport headers for its case-sensitive matcher.
     let json_media = parts
@@ -1069,17 +1296,44 @@ async fn mcp_post(
                     .insert(crate::activity::transport::CONTEXT_HEADER, value);
             }
             #[cfg(windows)]
+            if runner.generation_token().is_some() {
+                stamp_generation_affinity_headers(
+                    &mut parts.headers,
+                    generation_method.as_deref(),
+                    generation_name.as_deref(),
+                    &response_bytes,
+                );
+                if generation_method.as_deref() == Some("tools/call")
+                    && generation_name.as_deref() == Some("close_repository")
+                    && let Some(lease) = generation_lease.as_deref()
+                    && runner.leases.get(lease).is_none()
+                {
+                    append_generation_handle(
+                        &mut parts.headers,
+                        GENERATION_LEASE_RELEASE_HEADER,
+                        lease,
+                    );
+                }
+            }
+            #[cfg(windows)]
             if restart_requested_by_response(&response_bytes) {
-                let config_dir = runner.config_dir.clone();
-                tokio::spawn(async move {
-                    // Let the MCP response return to Hyper before activating the existing Desktop
-                    // lifecycle owner. No timer, polling loop, or self-restarting Runner is added.
-                    tokio::task::yield_now().await;
-                    if let Err(error) = crate::agent_lifecycle::request_desktop_restart(&config_dir)
-                    {
-                        eprintln!("Developer Desktop restart activation failed: {error:#}");
-                    }
-                });
+                if runner.generation_token().is_some() {
+                    parts.headers.insert(
+                        GENERATION_RESTART_HEADER,
+                        hyper::header::HeaderValue::from_static("1"),
+                    );
+                } else {
+                    let config_dir = runner.config_dir.clone();
+                    tokio::spawn(async move {
+                        // Legacy direct mode keeps the existing Desktop-owned restart authority.
+                        tokio::task::yield_now().await;
+                        if let Err(error) =
+                            crate::agent_lifecycle::request_desktop_restart(&config_dir)
+                        {
+                            eprintln!("Developer Desktop restart activation failed: {error:#}");
+                        }
+                    });
+                }
             }
             Response::from_parts(parts, Full::new(response_bytes).boxed_unsync())
         }
@@ -3145,6 +3399,10 @@ mod tests {
             slug: "test".into(),
             lease_owner: "fixture-user".into(),
             listen: "127.0.0.1:1".into(),
+            bind_listen: "127.0.0.1:1".into(),
+            generation_token: None,
+            external_lease_count: AtomicUsize::new(0),
+            external_foreground_count: AtomicUsize::new(0),
             leases: LeaseMap::default(),
             project_transition: Arc::new(tokio::sync::RwLock::new(())),
             event_state_lock: tokio::sync::Mutex::new(()),
