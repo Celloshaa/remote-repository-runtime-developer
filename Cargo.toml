@@ -3,7 +3,7 @@ resolver = "3"
 members = ["runner", "setup", "xtask"]
 # Materialised source patches remain path dependencies, never workspace members.
 # Keeping them explicitly excluded makes their own focused Cargo tests runnable.
-exclude = ["dist/goose", "patches/rmcp-3.5.0"]
+exclude = ["dist/goose", "patches/rmcp-3.10.0"]
 
 [workspace.package]
 version = "8.2.0"
@@ -33,11 +33,12 @@ flate2 = { version = "1.1.9", default-features = false, features = ["rust_backen
 tar = "0.4.44"
 libc = "0.2.189"
 
-# rmcp 3.5.0 implements MCP Tasks but upstream still omits taskIds from
-# subscriptions/listen and rejects notifications/tasks through SubscriptionSink.
-# Keep the exact released SDK pinned and carry the minimal protocol-gap patch locally.
+# rmcp 3.10.0 implements MCP 2026-07-28, Tasks and standard routing headers.
+# Upstream still omits taskIds from subscriptions/listen and rejects notifications/tasks
+# through SubscriptionSink; Developer also requires bounded service-task abort on close timeout.
+# Keep the exact released SDK pinned and carry only those minimal gaps locally.
 [patch.crates-io]
-rmcp = { path = "patches/rmcp-3.5.0" }
+rmcp = { path = "patches/rmcp-3.10.0" }
 
 [profile.release]
 strip = true

@@ -388,6 +388,58 @@ test('self-routing Task IDs forward tasks/get to the owning Runner', async () =>
   }
 });
 
+test('self-routing Task IDs forward tasks/update and tasks/cancel to the owning Runner', async () => {
+  const original = globalThis.fetch;
+  let forwards = 0;
+  globalThis.fetch = async (input, options) => {
+    assert.equal(String(input), 'https://runner.example.test/r/runner');
+    const forwarded = JSON.parse(await new Response(options?.body).text()) as {
+      id: string;
+      method: string;
+      params: { taskId: string };
+    };
+    assert.match(forwarded.method, /^tasks\/(update|cancel)$/);
+    assert.equal(forwarded.params.taskId, 'runner:runner:job:job-1');
+    forwards++;
+    return Response.json({ jsonrpc: '2.0', id: forwarded.id, result: {} });
+  };
+  try {
+    for (const [method, extra] of [
+      ['tasks/update', { inputResponses: {} }],
+      ['tasks/cancel', {}],
+    ] as const) {
+      const payload = JSON.stringify({
+        jsonrpc: '2.0',
+        id: method,
+        method,
+        params: {
+          taskId: 'runner:runner:job:job-1',
+          ...extra,
+          _meta: {
+            [REQUEST_META_KEYS[0]]: MCP_REVISION,
+            [REQUEST_META_KEYS[1]]: { tasks: {} },
+          },
+        },
+      });
+      const response = await routePublicMcp(new Request('https://example.test/', {
+        method: 'POST',
+        body: payload,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': MCP_REVISION,
+          'Mcp-Method': method,
+          'Mcp-Name': 'runner:runner:job:job-1',
+        },
+      }), env);
+      assert.equal(response.status, 200);
+    }
+    assert.equal(forwards, 2);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test('events/subscribe routes authenticated principal metadata to one Runner without bearer-token leakage', async () => {
   const original = globalThis.fetch;
   const payload = JSON.stringify({
@@ -553,6 +605,10 @@ test('public task subscription routing is header-driven and never parses mixed t
             'runner:other:job:job-2',
           ],
         },
+        _meta: {
+          [REQUEST_META_KEYS[0]]: MCP_REVISION,
+          [REQUEST_META_KEYS[1]]: { tasks: {} },
+        },
       },
     });
     const response = await routePublicMcp(new Request('https://example.test/', {
@@ -607,7 +663,13 @@ test('managed Runner subscriptions stream without Edge buffering or Activity rec
       jsonrpc: '2.0',
       id: 'managed-listen',
       method: 'subscriptions/listen',
-      params: { notifications: { tools: true } },
+      params: {
+        notifications: { tools: true },
+        _meta: {
+          [REQUEST_META_KEYS[0]]: MCP_REVISION,
+          [REQUEST_META_KEYS[1]]: {},
+        },
+      },
     });
     const responsePromise = routeManagedRunnerMcp(new Request('https://example.test/r/runner', {
       method: 'POST',

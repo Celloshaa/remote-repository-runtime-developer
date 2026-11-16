@@ -149,7 +149,7 @@ export function leaseOwner(lease: string | null): string | null {
 }
 
 
-
+const TASK_METHODS = new Set(['tasks/get', 'tasks/update', 'tasks/cancel']);
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)]
@@ -217,6 +217,15 @@ async function forward(
     responseHeaders.delete(ACTIVITY_CONTEXT_HEADER);
     responseHeaders.delete('Set-Cookie');
 
+    const mediaType = responseHeaders.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
+    if (mediaType === 'text/event-stream') {
+      return new Response(downstream.body, {
+        status: downstream.status,
+        statusText: downstream.statusText,
+        headers: responseHeaders,
+      });
+    }
+
     const responseBytes = new Uint8Array(await downstream.arrayBuffer());
     if (activityContext !== null) {
       try {
@@ -273,6 +282,16 @@ function selectedRunnerFromHeader(request: Request, env: RoutingEnvironment): st
   return runnerMappings(env).some(({ slug }) => slug === selected) ? selected : null;
 }
 
+function selectedRunnerFromTaskName(name: string | null, env: RoutingEnvironment): string | null {
+  if (name === null || !name.startsWith('runner:')) return null;
+  const routed = name.slice('runner:'.length);
+  const separator = routed.indexOf(':');
+  if (separator <= 0 || separator === routed.length - 1) return null;
+  const slug = routed.slice(0, separator);
+  if (!isSlug(slug)) return null;
+  return runnerMappings(env).some(({ slug: registered }) => registered === slug) ? slug : null;
+}
+
 export async function routePublicMcp(
   request: Request,
   env: RoutingEnvironment,
@@ -304,6 +323,20 @@ export async function routePublicMcp(
         : forward(request, slug, env);
     }
     return routeControlMcp(request, env, auth);
+  }
+
+  if (method !== null && TASK_METHODS.has(method)) {
+    const slug = selectedRunnerFromTaskName(name, env);
+    return slug === null
+      ? routingFailure('RunnerNotRegistered', 404)
+      : forward(request, slug, env);
+  }
+
+  if (method === 'subscriptions/listen') {
+    const slug = selectedRunnerFromHeader(request, env);
+    return slug === null
+      ? routingFailure('RunnerNotRegistered', 404)
+      : forward(request, slug, env);
   }
 
   return routeControlMcp(request, env, auth);
