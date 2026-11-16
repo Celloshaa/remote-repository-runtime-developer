@@ -135,7 +135,6 @@ export function HandoffPanel(props: { store: AppStore }): JSX.Element {
                       <Show when={linkedEvent()}>
                         {id => (
                           <Button
-                           
                             onClick={() => openConsoleEvent(event.session_id, event.turn_id, id())}
                           >
                             Open Console event

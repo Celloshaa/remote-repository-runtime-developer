@@ -118,7 +118,6 @@ export function ReportsPanel(props: { store: AppStore }): JSX.Element {
                     </Button>
                   </Show>
                   <Button
-                   
                     onClick={() => void navigator.clipboard.writeText(report.report_id)}
                   >
                     Copy report ID
