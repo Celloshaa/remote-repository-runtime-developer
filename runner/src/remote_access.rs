@@ -29,11 +29,11 @@ fn default_activation_ready() -> bool {
 
 use serde::{Deserialize, Serialize};
 
-const INSTALL_FILE: &str = "install.json";
+pub(crate) const INSTALL_FILE: &str = "install.json";
 pub(crate) const CLOUDFLARE_SECRET_FILE: &str = "cloudflare-api.dpapi";
 pub(crate) const TUNNEL_SECRET_FILE: &str = "tunnel-token.dpapi";
-const LEGACY_CLOUDFLARE_SECRET_FILE: &str = "cloudflare.token";
-const LEGACY_TUNNEL_SECRET_FILE: &str = "tunnel.token";
+pub(crate) const LEGACY_CLOUDFLARE_SECRET_FILE: &str = "cloudflare.token";
+pub(crate) const LEGACY_TUNNEL_SECRET_FILE: &str = "tunnel.token";
 const MARKER_FILE: &str = ".remote-access-transaction.json";
 const INSTALL_BACKUP_FILE: &str = ".remote-access-install.rollback.json";
 const CLOUDFLARE_BACKUP_FILE: &str = ".remote-access-cloudflare.rollback.dpapi";
@@ -46,7 +46,7 @@ const SECRET_LIMIT: usize = 16 * 1024;
 // Cloudflare profiles are durable, inactive-until-selected identities. The live Runner still
 // projects exactly one profile through install.json + the active DPAPI files, so existing runtime
 // and recovery semantics remain unchanged. Profile secrets never appear in the metadata index.
-const PROFILE_INDEX_FILE: &str = "cloudflare-profiles.json";
+pub(crate) const PROFILE_INDEX_FILE: &str = "cloudflare-profiles.json";
 const PROFILE_DIR: &str = "cloudflare-profiles";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

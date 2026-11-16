@@ -6,7 +6,7 @@
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,6 +20,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
@@ -94,9 +95,106 @@ impl OwnerChangeRevisions {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OwnerChangeKind {
-    Configuration,
+    Configuration(OwnerConfigurationDomains),
     Activity,
     Job,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct OwnerConfigurationDomains {
+    projects: bool,
+    connection: bool,
+    execution: bool,
+    capabilities: bool,
+    components: bool,
+    network: bool,
+}
+
+impl OwnerConfigurationDomains {
+    fn is_empty(self) -> bool {
+        !self.projects
+            && !self.connection
+            && !self.execution
+            && !self.capabilities
+            && !self.components
+            && !self.network
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OwnerConfigurationSnapshot {
+    runtime: Option<[u8; 32]>,
+    instance: Option<[u8; 32]>,
+    remote: OwnerRemoteConfigurationSnapshot,
+}
+
+fn owner_file_digest(path: &Path) -> Result<Option<[u8; 32]>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(Sha256::digest(bytes).into())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+type OwnerRemoteConfigurationSnapshot = (
+    Option<[u8; 32]>,
+    Option<[u8; 32]>,
+    Option<[u8; 32]>,
+    Option<[u8; 32]>,
+    Option<[u8; 32]>,
+    Option<[u8; 32]>,
+);
+
+#[cfg(any(windows, test))]
+fn owner_remote_configuration_snapshot(
+    config_dir: &Path,
+) -> Result<OwnerRemoteConfigurationSnapshot> {
+    Ok((
+        owner_file_digest(&config_dir.join(crate::remote_access::INSTALL_FILE))?,
+        owner_file_digest(&config_dir.join(crate::remote_access::CLOUDFLARE_SECRET_FILE))?,
+        owner_file_digest(&config_dir.join(crate::remote_access::TUNNEL_SECRET_FILE))?,
+        owner_file_digest(&config_dir.join(crate::remote_access::LEGACY_CLOUDFLARE_SECRET_FILE))?,
+        owner_file_digest(&config_dir.join(crate::remote_access::LEGACY_TUNNEL_SECRET_FILE))?,
+        owner_file_digest(&config_dir.join(crate::remote_access::PROFILE_INDEX_FILE))?,
+    ))
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn owner_remote_configuration_snapshot(
+    _config_dir: &Path,
+) -> Result<OwnerRemoteConfigurationSnapshot> {
+    Ok((None, None, None, None, None, None))
+}
+
+impl OwnerConfigurationSnapshot {
+    fn load(config_dir: &Path) -> Result<Self> {
+        Ok(Self {
+            runtime: owner_file_digest(&config_dir.join(crate::core::runtime_config::FILE_NAME))?,
+            instance: owner_file_digest(
+                &config_dir.join(crate::execution_target::INSTANCE_SETTINGS_FILE),
+            )?,
+            remote: owner_remote_configuration_snapshot(config_dir)?,
+        })
+    }
+
+    fn changed_domains(&self, previous: &Self) -> OwnerConfigurationDomains {
+        let mut changed = OwnerConfigurationDomains::default();
+        if self.runtime != previous.runtime {
+            changed.projects = true;
+            changed.capabilities = true;
+            changed.components = true;
+        }
+        if self.instance != previous.instance {
+            changed.projects = true;
+            changed.execution = true;
+            changed.network = true;
+        }
+        if self.remote != previous.remote {
+            changed.connection = true;
+            changed.network = true;
+        }
+        changed
+    }
 }
 
 /// The immutable process state of LIFECYCLE.md §18 step 4: the exact Origin values this
@@ -2520,13 +2618,30 @@ async fn any_owner_job_changed(config: &std::path::Path, leases: &LeaseMap) -> R
     result
 }
 
+async fn wait_for_owner_configuration_change(
+    config_dir: &Path,
+) -> Result<OwnerConfigurationDomains> {
+    let events = crate::host_job::DirectoryEvents::new(config_dir)?;
+    let mut previous = OwnerConfigurationSnapshot::load(config_dir)?;
+    loop {
+        events.changed().await?;
+        let current = OwnerConfigurationSnapshot::load(config_dir)?;
+        let changed = current.changed_domains(&previous);
+        previous = current;
+        if !changed.is_empty() {
+            return Ok(changed);
+        }
+    }
+}
+
 async fn wait_for_owner_change(
     runner: &Runner,
     cancellation: &CancellationToken,
 ) -> Result<OwnerChangeKind> {
-    let configuration = crate::host_job::DirectoryEvents::new(&runner.config_dir)?;
     tokio::select! {
-        result = configuration.changed() => result.map(|_| OwnerChangeKind::Configuration),
+        result = wait_for_owner_configuration_change(&runner.config_dir) => {
+            result.map(OwnerChangeKind::Configuration)
+        },
         _ = any_owner_activity_changed(&runner.leases) => Ok(OwnerChangeKind::Activity),
         result = any_owner_job_changed(&runner.config_dir, &runner.leases) => {
             result.map(|_| OwnerChangeKind::Job)
@@ -2546,13 +2661,25 @@ fn publish_owner_change(runner: &Runner, kind: OwnerChangeKind) {
                 current.active_work = current.active_work.saturating_add(1);
                 current.runs = current.runs.saturating_add(1);
             }
-            OwnerChangeKind::Configuration => {
-                current.projects = current.projects.saturating_add(1);
-                current.connection = current.connection.saturating_add(1);
-                current.execution = current.execution.saturating_add(1);
-                current.capabilities = current.capabilities.saturating_add(1);
-                current.components = current.components.saturating_add(1);
-                current.network = current.network.saturating_add(1);
+            OwnerChangeKind::Configuration(changed) => {
+                if changed.projects {
+                    current.projects = current.projects.saturating_add(1);
+                }
+                if changed.connection {
+                    current.connection = current.connection.saturating_add(1);
+                }
+                if changed.execution {
+                    current.execution = current.execution.saturating_add(1);
+                }
+                if changed.capabilities {
+                    current.capabilities = current.capabilities.saturating_add(1);
+                }
+                if changed.components {
+                    current.components = current.components.saturating_add(1);
+                }
+                if changed.network {
+                    current.network = current.network.saturating_add(1);
+                }
             }
         });
 }
@@ -3055,23 +3182,105 @@ mod tests {
         let job = *first.borrow_and_update();
         assert_eq!(job.changed_domains(activity), vec!["active_work", "runs"]);
 
-        publish_owner_change(&runner, OwnerChangeKind::Configuration);
+        publish_owner_change(
+            &runner,
+            OwnerChangeKind::Configuration(OwnerConfigurationDomains {
+                projects: true,
+                capabilities: true,
+                components: true,
+                ..OwnerConfigurationDomains::default()
+            }),
+        );
         first
             .changed()
             .await
-            .expect("configuration update must wake");
-        let configuration = *first.borrow_and_update();
+            .expect("runtime configuration update must wake");
+        let runtime = *first.borrow_and_update();
         assert_eq!(
-            configuration.changed_domains(job),
-            vec![
-                "projects",
-                "connection",
-                "execution",
-                "capabilities",
-                "components",
-                "network"
-            ]
+            runtime.changed_domains(job),
+            vec!["projects", "capabilities", "components"]
         );
+
+        publish_owner_change(
+            &runner,
+            OwnerChangeKind::Configuration(OwnerConfigurationDomains {
+                connection: true,
+                network: true,
+                ..OwnerConfigurationDomains::default()
+            }),
+        );
+        first
+            .changed()
+            .await
+            .expect("remote configuration update must wake");
+        let remote = *first.borrow_and_update();
+        assert_eq!(
+            remote.changed_domains(runtime),
+            vec!["connection", "network"]
+        );
+    }
+
+    #[test]
+    fn owner_configuration_snapshot_filters_unrelated_root_writes() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-owner-config-domains-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let baseline = OwnerConfigurationSnapshot::load(&root).unwrap();
+        std::fs::write(root.join("runner-memory.json"), b"unrelated").unwrap();
+        let unrelated = OwnerConfigurationSnapshot::load(&root).unwrap();
+        assert!(unrelated.changed_domains(&baseline).is_empty());
+
+        std::fs::write(
+            root.join(crate::core::runtime_config::FILE_NAME),
+            b"runtime-authority",
+        )
+        .unwrap();
+        let runtime = OwnerConfigurationSnapshot::load(&root).unwrap();
+        assert_eq!(
+            runtime.changed_domains(&unrelated),
+            OwnerConfigurationDomains {
+                projects: true,
+                capabilities: true,
+                components: true,
+                ..OwnerConfigurationDomains::default()
+            }
+        );
+
+        std::fs::write(
+            root.join(crate::execution_target::INSTANCE_SETTINGS_FILE),
+            b"instance-authority",
+        )
+        .unwrap();
+        let instance = OwnerConfigurationSnapshot::load(&root).unwrap();
+        assert_eq!(
+            instance.changed_domains(&runtime),
+            OwnerConfigurationDomains {
+                projects: true,
+                execution: true,
+                network: true,
+                ..OwnerConfigurationDomains::default()
+            }
+        );
+
+        std::fs::write(
+            root.join(crate::remote_access::INSTALL_FILE),
+            b"remote-authority",
+        )
+        .unwrap();
+        let remote = OwnerConfigurationSnapshot::load(&root).unwrap();
+        assert_eq!(
+            remote.changed_domains(&instance),
+            OwnerConfigurationDomains {
+                connection: true,
+                network: true,
+                ..OwnerConfigurationDomains::default()
+            }
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn protocol_request(body: Bytes) -> Request<Full<Bytes>> {
