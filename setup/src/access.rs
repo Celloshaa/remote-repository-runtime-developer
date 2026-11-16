@@ -238,8 +238,8 @@ const CHATGPT_REDIRECT_URIS: [&str; 2] = [
     "https://chatgpt.com/connector/oauth/*",
 ];
 
-const OAUTH_ACCESS_TOKEN_LIFETIME: &str = "2160h";
-const OAUTH_GRANT_SESSION_DURATION: &str = "8760h";
+const OAUTH_ACCESS_TOKEN_LIFETIME: &str = "15m";
+const OAUTH_GRANT_SESSION_DURATION: &str = "336h";
 
 fn configure_managed_oauth(body: &mut Value, enabled: bool) -> Result<()> {
     let oauth = body

@@ -5,15 +5,15 @@ import { operationalHealth, type ConnectionHealthSnapshot } from '../src/api/con
 
 const health = (): ConnectionHealthSnapshot => ({
   kind:'connection_health',runner:'fixture',state:'online',summary:'Public MCP verified',remote_configured:true,
-  layers:Object.fromEntries(['host','agent','runner','edge','tunnel','auth','mcp','network','runtime']
+  layers:Object.fromEntries(['host','agent','runner','edge','tunnel','auth','mcp','network']
     .map(layer=>[layer,{state:'ready',message:`${layer} verified`}])) as ConnectionHealthSnapshot['layers'],
-  runtime_targets:[],actions:[],evidence:{cloudflare_observability:'ready'},
+  actions:[],evidence:{cloudflare_observability:'ready'},
 });
-test('Online requires public path and runtime; local control never substitutes',()=>{
+test('Online requires the public path; local control never substitutes',()=>{
   const ready=operationalHealth(health(),null,false,null);
   assert.equal(ready.label,'Online');
   assert.equal(ready.detail,'MCP healthy');
-  for(const layer of ['runner','tunnel','edge','auth','mcp','network','runtime'] as const){
+  for(const layer of ['runner','tunnel','edge','auth','mcp','network'] as const){
     const value=health();value.layers[layer]={state:'unknown',message:'Not verified'};
     assert.notEqual(operationalHealth(value,null,false,null).label,'Online',layer);
   }

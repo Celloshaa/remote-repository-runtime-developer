@@ -38,7 +38,8 @@ import { deriveConnectionHealth } from './connection-health';
 const ACTIVITY_EDGE_HEADER = 'x-developer-activity-edge';
 const ACTIVITY_CONTEXT_HEADER = 'x-developer-activity-context';
 const TOOLS_CALL_METHOD = 'tools/call';
-const TASK_METHODS = ['tasks/get', 'tasks/update', 'tasks/cancel'] as const;
+const ACTIVITY_RECEIPT_TIMEOUT_MS = 1_000;
+const RUNNER_REQUEST_TIMEOUT_MS = 40_000;
 const PRE_LEASE_TOOLS: readonly PublicToolName[] = [
   'runner_memory',
   'manage_projects',
@@ -147,14 +148,6 @@ export function leaseOwner(lease: string | null): string | null {
   return isLeaseOwner(owner) ? owner : null;
 }
 
-function taskRunnerSlug(taskId: string | null): string | null {
-  if (taskId === null || !taskId.startsWith('runner:')) return null;
-  const routed = taskId.slice('runner:'.length);
-  const separator = routed.indexOf(':');
-  if (separator <= 0) return null;
-  const slug = routed.slice(0, separator);
-  return isSlug(slug) ? slug : null;
-}
 
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -217,19 +210,12 @@ async function forward(
       headers,
       body: requestBytes,
       redirect: 'manual',
+      signal: AbortSignal.timeout(RUNNER_REQUEST_TIMEOUT_MS),
     });
     const responseHeaders = new Headers(downstream.headers);
     const activityContext = responseHeaders.get(ACTIVITY_CONTEXT_HEADER);
     responseHeaders.delete(ACTIVITY_CONTEXT_HEADER);
     responseHeaders.delete('Set-Cookie');
-
-    if (request.headers.get(HEADER_MCP_METHOD) === 'subscriptions/listen') {
-      return new Response(downstream.body, {
-        status: downstream.status,
-        statusText: downstream.statusText,
-        headers: responseHeaders,
-      });
-    }
 
     const responseBytes = new Uint8Array(await downstream.arrayBuffer());
     if (activityContext !== null) {
@@ -249,6 +235,7 @@ async function forward(
             returned_at: Date.now(),
           }),
           redirect: 'manual',
+          signal: AbortSignal.timeout(ACTIVITY_RECEIPT_TIMEOUT_MS),
         });
       } catch {
         // Activity receipt is fail-open; the Runner MCP response remains authoritative.
@@ -261,6 +248,16 @@ async function forward(
       headers: responseHeaders,
     });
   } catch (error) {
+    const name = error instanceof Error ? error.name : '';
+    const timedOut = name === 'TimeoutError' || name === 'AbortError';
+    if (timedOut) {
+      return routingFailure('RunnerUnreachable', 504, {
+        runner: slug,
+        classification: 'transport_timeout',
+        source: 'edge.downstream_fetch_timeout',
+        cause: error instanceof Error ? error.message : String(error),
+      });
+    }
     return routingFailure('RunnerUnreachable', 502, {
       runner: slug,
       classification: 'transport_down',
@@ -309,20 +306,6 @@ export async function routePublicMcp(
     return routeControlMcp(request, env, auth);
   }
 
-  if ((TASK_METHODS as readonly string[]).includes(method ?? '')) {
-    const slug = taskRunnerSlug(decodedHeader(request.headers.get(HEADER_MCP_NAME)));
-    return slug === null
-      ? routingFailure('InvalidTaskRoute', 400)
-      : forward(request, slug, env);
-  }
-
-  if (method === 'subscriptions/listen') {
-    const slug = selectedRunnerFromHeader(request, env);
-    return slug === null
-      ? routingFailure('InvalidTaskRoute', 400)
-      : forward(request, slug, env);
-  }
-
   return routeControlMcp(request, env, auth);
 }
 
@@ -352,36 +335,6 @@ export async function routeManagedRunnerMcp(
   return forward(request, slug, env);
 }
 
-async function probeExecutionEnvironment(
-  env: RoutingEnvironment,
-  slug: string,
-): Promise<Array<{
-  project?: unknown;
-  effective_target?: unknown;
-  readiness?: unknown;
-  readiness_message?: unknown;
-}>> {
-  const origin = runnerOrigin(env, slug);
-  if (origin === null) return [];
-  const response = await fetch(`${origin}/r/${slug}/execution`, {
-    method: 'GET',
-    headers: {
-      'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-      'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
-    },
-    redirect: 'manual',
-  });
-  if (!response.ok || !response.headers.get('Content-Type')?.includes('application/json')) {
-    return [];
-  }
-  const body = await response.json() as unknown;
-  if (typeof body !== 'object' || body === null || !('projects' in body)) return [];
-  const projects = (body as { projects?: unknown }).projects;
-  return Array.isArray(projects)
-    ? projects.filter((value): value is Record<string, unknown> => typeof value === 'object' && value !== null)
-    : [];
-}
-
 export async function routeMachineConnection(
   request: Request,
   env: RoutingEnvironment,
@@ -406,10 +359,9 @@ export async function routeOwnerConnection(
   if (!runner) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
 
   const deepDiagnostics = new URL(request.url).searchParams.get('diagnostics') === 'tunnel';
-  const [tunnelResult, probeResult, executionResult] = await Promise.allSettled([
+  const [tunnelResult, probeResult] = await Promise.allSettled([
     deepDiagnostics ? tunnelState(env, runner) : Promise.resolve(null),
     probeRunner(env, slug),
-    probeExecutionEnvironment(env, slug),
   ]);
   const tunnel = tunnelResult.status === 'fulfilled' ? tunnelResult.value : null;
   const probe: RunnerProbe = probeResult.status === 'fulfilled'
@@ -421,9 +373,6 @@ export async function routeOwnerConnection(
           ? probeResult.reason.message
           : 'End-to-end MCP probe failed',
       };
-  const executionProjects = executionResult.status === 'fulfilled'
-    ? executionResult.value
-    : [];
   const tunnelStatus = typeof tunnel?.tunnel['status'] === 'string'
     ? tunnel.tunnel['status']
     : undefined;
@@ -441,7 +390,6 @@ export async function routeOwnerConnection(
     mcpOk: probe.ok,
     mcpHttpStatus: probe.http_status,
     mcpCause: probe.cause,
-    executionProjects,
   });
   return Response.json(health, { headers: { 'Cache-Control': 'no-store' } });
 }

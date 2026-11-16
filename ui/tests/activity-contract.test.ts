@@ -10,21 +10,20 @@ import {
   readCompleteActivityJobOutput,
   readCompleteActivityPayload,
   purgeActivityHistory,
+  type ActivitySnapshot,
 } from '../src/api/activity';
 import {
-  activityTurnGroups,
-  checkpointFreshness,
-  providerDiagnostics,
-  relativeAge,
+  chronologicalEvents,
+  consoleEvents,
+  findingReports,
+  handoffHistory,
+  handoffSummary,
+  latestActiveFinding,
+  latestConsoleEvent,
+  type ActivityEvent,
 } from '../src/features/activity/model';
 
-test('Activity relative age labels remain compact and deterministic', () => {
-  assert.equal(relativeAge(100_000, 100_500), '0s ago');
-  assert.equal(relativeAge(100_000, 112_000), '12s ago');
-  assert.equal(relativeAge(100_000, 400_000), '5m ago');
-  assert.equal(relativeAge(100_000, 7_300_000), '2h ago');
-});
-function snapshot(revision = 'rev-1') {
+function snapshot(revision = 'rev-1'): ActivitySnapshot {
   return {
     contract_version: 1,
     project: 'Alpha',
@@ -33,6 +32,37 @@ function snapshot(revision = 'rev-1') {
     selected: 'session-1',
     current: 'session-1',
     sessions: [{ session_id: 'session-1', started_at: 1 }],
+    events: [
+      {
+        event_id: 'event-span',
+        session_id: 'session-1',
+        turn_id: null,
+        timestamp: 2,
+        source: 'tool',
+        tool: 'shell',
+        verb: 'called',
+        text: 'bounded command',
+        status: 'running',
+        task_id: null,
+        references: { span_id: 'span-1' },
+      },
+      {
+        event_id: 'event-checkpoint',
+        session_id: 'session-1',
+        turn_id: null,
+        timestamp: 3,
+        source: 'journal',
+        tool: null,
+        verb: 'milestone',
+        text: 'Still working',
+        task_id: null,
+        references: { checkpoint_id: 'checkpoint-1' },
+      },
+    ],
+    metadata: {
+      sessions: [{ session_id: 'session-1', started_at: 1 }],
+      turns: [],
+    },
     spans: [{
       span_id: 'span-1',
       session_id: 'session-1',
@@ -63,6 +93,7 @@ function snapshot(revision = 'rev-1') {
       created_at: 3,
     }],
     operations: [],
+    turns: [],
     live: true,
     degraded: false,
     enabled: true,
@@ -83,91 +114,168 @@ test('Activity project/session identity accepts canonical path metadata differen
   assert.equal(value.spans[0].repository, '/mnt/c/Canonical/Alpha');
   assert.equal(value.checkpoints[0].repository, '/different/presentation/path');
 });
-test('Activity turns are nested under the selected Work Session and old snapshots normalize to no turns', () => {
+test('Activity flat events require complete turn metadata while legacy null-turn events remain readable', () => {
   const legacy = parseActivitySnapshot(snapshot(), 'Alpha', 'session-1');
-  assert.deepEqual(legacy.turns, []);
+  assert.deepEqual(legacy.events.map(event => event.event_id), ['event-span', 'event-checkpoint']);
+  assert.ok(legacy.events.every(event => event.turn_id == null));
+  assert.equal(legacy.metadata.sessions[0].session_id, 'session-1');
 
-  const withTurns = {
-    ...snapshot(),
-    turns: [{
-      turn_id: 'turn-1',
-      session_id: 'session-1',
-      started_at: 4,
-      title: 'Continue release',
-      objective: 'Finish the selected release slice',
-    }],
-  };
-  const parsed = parseActivitySnapshot(withTurns, 'Alpha', 'session-1');
-  assert.equal(parsed.turns.length, 1);
-  assert.equal(parsed.turns[0].title, 'Continue release');
+  const withTurn = snapshot();
+  withTurn.events[0] = { ...withTurn.events[0], turn_id: 'turn-1' };
+  withTurn.metadata.turns = [{
+    turn_id: 'turn-1',
+    session_id: 'session-1',
+    started_at: 1,
+    title: 'Current turn',
+    objective: 'Finish the selected slice',
+  }];
+  const parsed = parseActivitySnapshot(withTurn, 'Alpha', 'session-1');
+  assert.equal(parsed.metadata.turns[0].title, 'Current turn');
 
-  const wrongSession = {
-    ...withTurns,
-    turns: [{ ...withTurns.turns[0], session_id: 'other-session' }],
-  };
+  const missingMetadata = snapshot();
+  missingMetadata.events[0] = { ...missingMetadata.events[0], turn_id: 'turn-missing' };
   assert.throws(
-    () => parseActivitySnapshot(wrongSession, 'Alpha', 'session-1'),
+    () => parseActivitySnapshot(missingMetadata, 'Alpha', 'session-1'),
+    (error) => error instanceof ActivityRequestError && error.kind === 'data-incompatible',
+  );
+
+  const duplicate = snapshot();
+  duplicate.events[1] = { ...duplicate.events[1], event_id: duplicate.events[0].event_id };
+  assert.throws(
+    () => parseActivitySnapshot(duplicate, 'Alpha', 'session-1'),
     (error) => error instanceof ActivityRequestError && error.kind === 'data-incompatible',
   );
 });
 
-test('Activity turn grouping assigns each record once and keeps legacy records accessible', () => {
-  const base = snapshot();
-  const turn = {
-    turn_id: 'turn-new',
-    session_id: 'session-1',
-    started_at: 20,
-    title: 'Current turn',
-    objective: 'Finish the bounded UI slice',
-  };
-  const spans = [
-    { ...base.spans[0], span_id: 'activity-1', turn_id: 'turn-new', tool: 'shell', sequence: 20, started_at: 20 },
-    { ...base.spans[0], span_id: 'execution-1', turn_id: 'turn-new', tool: 'manage_execution', sequence: 21, started_at: 21 },
-    { ...base.spans[0], span_id: 'learning-1', turn_id: 'turn-new', tool: 'runner_memory', sequence: 22, started_at: 22 },
-    { ...base.spans[0], span_id: 'missing-turn-1', turn_id: 'turn-missing', tool: 'shell', sequence: 12, started_at: 12 },
-    { ...base.spans[0], span_id: 'legacy-1', turn_id: null, tool: 'shell', sequence: 5, started_at: 5 },
+test('R4 projections share session and turn scope while separating Console, Handoff and Reports', () => {
+  const events: ActivityEvent[] = [
+    {
+      event_id: 'tool-a',
+      session_id: 'session-1',
+      turn_id: 'turn-1',
+      timestamp: 10,
+      source: 'tool',
+      tool: 'octofs__view',
+      verb: 'viewed',
+      text: 'Viewed source',
+      status: 'success',
+      references: { span_id: 'span-a' },
+    },
+    {
+      event_id: 'handoff:continuation',
+      session_id: 'session-1',
+      turn_id: 'turn-1',
+      timestamp: 11,
+      source: 'journal',
+      tool: 'octofs__view',
+      verb: 'continuation',
+      text: 'Continue without semantic change.',
+      references: {
+        handoff_id: 'continuation',
+        linked_event_id: 'tool-a',
+      },
+    },
+    {
+      event_id: 'handoff:finding-a',
+      session_id: 'session-1',
+      turn_id: 'turn-1',
+      timestamp: 12,
+      source: 'journal',
+      tool: 'octofs__view',
+      verb: 'finding',
+      text: 'Original finding',
+      references: {
+        handoff_id: 'finding-a',
+        linked_event_id: 'tool-a',
+        finding_state: 'active',
+      },
+    },
+    {
+      event_id: 'tool-b',
+      session_id: 'session-1',
+      turn_id: 'turn-2',
+      timestamp: 13,
+      source: 'tool',
+      tool: 'octofs__view',
+      verb: 'viewed',
+      text: 'Viewed corrected source',
+      status: 'success',
+      references: { span_id: 'span-b' },
+    },
+    {
+      event_id: 'handoff:finding-b',
+      session_id: 'session-1',
+      turn_id: 'turn-2',
+      timestamp: 14,
+      source: 'journal',
+      tool: 'octofs__view',
+      verb: 'finding',
+      text: 'Corrected finding',
+      references: {
+        handoff_id: 'finding-b',
+        linked_event_id: 'tool-b',
+        finding_state: 'active',
+        supersedes_handoff_id: 'finding-a',
+      },
+    },
+    {
+      event_id: 'handoff:handoff',
+      session_id: 'session-1',
+      turn_id: 'turn-2',
+      timestamp: 15,
+      source: 'journal',
+      tool: 'close_repository',
+      verb: 'handoff',
+      text: 'Continue with the corrected state.',
+      references: {
+        handoff_id: 'handoff-final',
+        linked_event_id: 'close-event',
+      },
+    },
+    {
+      event_id: 'other-session',
+      session_id: 'session-2',
+      turn_id: null,
+      timestamp: 16,
+      source: 'tool',
+      tool: 'shell',
+      verb: 'ran',
+      text: 'Other session',
+      status: 'success',
+      references: {},
+    },
   ];
-  const checkpoints = [
-    { ...base.checkpoints[0], checkpoint_id: 'checkpoint-current', turn_id: 'turn-new', sequence: 23, created_at: 23 },
-    { ...base.checkpoints[0], checkpoint_id: 'checkpoint-legacy', turn_id: null, sequence: 6, created_at: 6 },
-  ];
-  const operations = [{
-    operation_ref: 'operation-current',
-    session_id: 'session-1',
-    turn_id: 'turn-new',
-    tool: 'fixture__deferred',
-    started_at: 24,
-    updated_at: 25,
-    status: 'success',
-  }];
 
-  const groups = activityTurnGroups(
-    [turn],
-    spans as Parameters<typeof activityTurnGroups>[1],
-    checkpoints as Parameters<typeof activityTurnGroups>[2],
-    operations,
+  assert.deepEqual(
+    consoleEvents(events, 'session-1').map(event => event.event_id),
+    ['tool-a', 'tool-b'],
   );
-  const current = groups.find(group => group.turn_id === 'turn-new');
-  assert.ok(current);
-  assert.deepEqual(current.activity.map(span => span.span_id), ['activity-1']);
-  assert.deepEqual(current.execution.map(span => span.span_id), ['execution-1']);
-  assert.deepEqual(current.learning.map(span => span.span_id), ['learning-1']);
-  assert.deepEqual(current.checkpoints.map(item => item.checkpoint_id), ['checkpoint-current']);
-  assert.deepEqual(current.operations.map(item => item.operation_ref), ['operation-current']);
+  assert.deepEqual(
+    consoleEvents(events, 'session-1', 'turn-1').map(event => event.event_id),
+    ['tool-a'],
+  );
+  assert.deepEqual(
+    handoffHistory(events, 'session-1').map(event => event.event_id),
+    ['handoff:finding-a', 'handoff:finding-b', 'handoff:handoff'],
+  );
 
-  const missing = groups.find(group => group.turn_id === 'turn-missing');
-  assert.equal(missing?.label, 'Earlier turn · metadata not loaded');
-  const legacy = groups.at(-1);
-  assert.equal(legacy?.turn_id, null);
-  assert.equal(legacy?.label, 'Earlier / unassigned');
+  const reports = findingReports(events, 'session-1');
+  assert.equal(reports[0].state, 'superseded');
+  assert.equal(reports[1].state, 'active');
+  assert.equal(reports[1].supersedes_report_id, 'finding-a');
+  assert.equal(latestActiveFinding(events, 'session-1')?.report_id, 'finding-b');
 
-  const groupedSpanIds = groups.flatMap(group => [
-    ...group.activity,
-    ...group.execution,
-    ...group.learning,
-  ]).map(span => span.span_id);
-  assert.equal(new Set(groupedSpanIds).size, spans.length);
-  assert.deepEqual(new Set(groupedSpanIds), new Set(spans.map(span => span.span_id)));
+  const summary = handoffSummary(events, 'session-1');
+  assert.equal(summary?.next_safe_action, 'Continue with the corrected state.');
+  assert.equal(summary?.findings.length, 1);
+  assert.equal(summary?.findings[0].report_id, 'finding-b');
+  assert.equal(latestConsoleEvent(events, 'session-1')?.event_id, 'tool-b');
+});
+
+test('Activity flat events are rendered in stable chronological order', () => {
+  const events = snapshot().events;
+  const ordered = chronologicalEvents([events[1], events[0]]);
+  assert.deepEqual(ordered.map(event => event.event_id), ['event-span', 'event-checkpoint']);
 });
 
 test('Activity checkpoints preserve supported semantic kinds and reject unknown kinds', () => {
@@ -176,6 +284,10 @@ test('Activity checkpoints preserve supported semantic kinds and reject unknown 
   const parsed = parseActivitySnapshot(typed, 'Alpha', 'session-1');
   assert.equal(parsed.checkpoints[0].kind, 'verification');
 
+  const continuation = snapshot();
+  continuation.checkpoints[0].kind = 'continuation';
+  const continued = parseActivitySnapshot(continuation, 'Alpha', 'session-1');
+  assert.equal(continued.checkpoints[0].kind, 'continuation');
   const invalid = snapshot();
   (invalid.checkpoints[0] as typeof invalid.checkpoints[0] & { kind?: string }).kind = 'other';
   assert.throws(
@@ -184,35 +296,43 @@ test('Activity checkpoints preserve supported semantic kinds and reject unknown 
   );
 });
 
-test('Activity view renders semantic checkpoint labels from kind', () => {
-  const source = readFileSync('ui/src/features/activity/ActivityView.tsx', 'utf8');
-  assert.match(source, /data-kind=\{item\.kind\}/);
-  assert.match(source, /journalKindLabel\[item\.kind\]/);
-});
+test('R4 repository navigation exposes Console, Handoff and Reports without a user-facing Activity tab', () => {
+  const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
+  assert.match(manage, /\{ id: 'console', label: 'Console' \}/);
+  assert.match(manage, /\{ id: 'handoff', label: 'Handoff' \}/);
+  assert.match(manage, /\{ id: 'reports', label: 'Reports' \}/);
+  assert.doesNotMatch(manage, /\{ id: 'activity', label: 'Activity' \}/);
+  assert.doesNotMatch(manage, /ActivityPanel/);
+  assert.match(manage, /HistoryDiagnosticsPanel/);
+  assert.match(manage, /Repository history diagnostics/);
 
-test('Activity view presents Repository > Work Session > Turn hierarchy without diagnostic duplication', () => {
-  const source = readFileSync('ui/src/features/activity/ActivityView.tsx', 'utf8');
-  for (const label of [
-    'Repository',
-    'Work Session',
-    'Handoff',
-    'Activity',
-    'Execution',
-    'Learning',
-    'Semantic checkpoints',
-  ]) {
-    assert.ok(source.includes(label), label);
-  }
-  assert.match(source, /activityTurnGroups/);
-  assert.match(source, /Load older Journal/);
-  const model = readFileSync('ui/src/features/activity/model.ts', 'utf8');
-  assert.match(model, /Earlier \/ unassigned/);
+  const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  assert.match(consoleSource, /aria-label="Console event stream"/);
+  assert.match(consoleSource, /Load older Console events/);
+  assert.match(consoleSource, /timeline\.scrollTop = timeline\.scrollHeight/);
+  assert.match(consoleSource, /top \+ timeline\.scrollHeight - height/);
+  assert.doesNotMatch(consoleSource, /Current Task/);
+  assert.doesNotMatch(consoleSource, /HandoffSummary/);
+  assert.doesNotMatch(consoleSource, /FindingReport/);
+
+  const handoffSource = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
+  assert.match(handoffSource, /Current Handoff summary/);
+  assert.match(handoffSource, /Continuation-only calls are intentionally omitted/);
+
+  const reportsSource = readFileSync('ui/src/features/activity/ReportsPanel.tsx', 'utf8');
+  assert.match(reportsSource, /useSignal<ReportFilter>\('active'\)|createSignal<ReportFilter>\('active'\)/);
+  assert.match(reportsSource, /Superseded/);
+  assert.match(reportsSource, /Resolved/);
+
+  const filters = readFileSync('ui/src/features/activity/HistoryFilters.tsx', 'utf8');
+  assert.match(filters, /Work session/);
+  assert.match(filters, /All turns/);
+
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
-  assert.match(store, /turns: mergeActivityRows\(snapshot\.turns, page\.turns/);
-  const diagnostics = source.slice(source.indexOf('Session diagnostics'));
-  assert.doesNotMatch(diagnostics, />Tool activity</);
-  assert.doesNotMatch(diagnostics, />Deferred operations</);
-  assert.match(diagnostics, />Request and provider boundaries</);
+  assert.match(store, /events: mergeActivityEvents/);
+  assert.match(store, /turn: state\.activityTurn/);
+  assert.match(store, /historyView/);
+  assert.match(store, /activity'\) view = 'console'/);
 });
 
 test('Activity parser reports schema/project mismatch as data incompatible', () => {
@@ -374,84 +494,6 @@ test('Activity parser retains semantic session, transport and deferred-operation
   assert.equal(parsed.operations[0].result?.job_id, 'job-1');
 });
 
-test('checkpoint freshness reports missing, fresh, stale and unavailable independently of Activity availability', () => {
-  assert.equal(checkpointFreshness([], 'plan-1').state, 'missing');
-  const checkpoint = {
-    checkpoint_id: 'checkpoint-1',
-    session_id: 'session-1',
-    sequence: 2,
-    repository: '/repo',
-    runner: 'runner',
-    lease: 'lease',
-    task_id: null,
-    text: 'Verified focused behavior',
-    created_at: 3,
-    source_revisions: { plan: 'plan-1' },
-  };
-  assert.equal(checkpointFreshness([checkpoint], 'plan-1').state, 'fresh');
-  assert.equal(checkpointFreshness([checkpoint], 'plan-2').state, 'stale');
-  assert.equal(checkpointFreshness([checkpoint], null).state, 'unavailable');
-});
-
-test('provider diagnostics distinguish configured, ready, degraded and unavailable', () => {
-  const providers = [
-    {
-      name: 'configured',
-      configured_on_runner: true,
-      enabled: true,
-      readiness_state: 'not-probed',
-      readiness_kind: 'lazy',
-      projects: ['Alpha'],
-      active_projects: [],
-    },
-    {
-      name: 'ready',
-      configured_on_runner: true,
-      enabled: true,
-      readiness_state: 'ready',
-      readiness_kind: 'verified',
-      projects: ['Alpha'],
-      active_projects: [],
-    },
-    {
-      name: 'degraded',
-      configured_on_runner: true,
-      enabled: true,
-      readiness_state: 'not-probed',
-      readiness_kind: 'lazy',
-      projects: ['Alpha'],
-      active_projects: [],
-    },
-    {
-      name: 'unavailable',
-      configured_on_runner: false,
-      enabled: true,
-      readiness_state: 'missing',
-      readiness_kind: 'missing',
-      projects: ['Alpha'],
-      active_projects: [],
-      remediation: 'Install provider',
-    },
-  ];
-  const boundaries = [{
-    event_id: 'failed-event',
-    correlation_id: 'correlation',
-    request_id: null,
-    phase: 'provider_failed' as const,
-    observed_at: 9,
-    provider: 'degraded',
-    payload: null,
-  }];
-  const states = Object.fromEntries(
-    providerDiagnostics(providers, boundaries, 'Alpha').map(provider => [provider.name, provider.state]),
-  );
-  assert.deepEqual(states, {
-    configured: 'configured',
-    degraded: 'degraded',
-    ready: 'ready',
-    unavailable: 'unavailable',
-  });
-});
 
 test('complete diagnostic readers reconstruct paged evidence and reject gaps', async () => {
   const original = globalThis.fetch;
@@ -553,34 +595,19 @@ test('Activity purge client sends explicit bounded DELETE parameters only on dem
   }
 });
 
-test('Activity view/store keeps live observation demand-driven', () => {
+test('Console alone owns live repository-history observation while semantic surfaces keep bounded snapshots', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
-  assert.match(store, /if \(view !== 'activity' \|\| path !== state\.workspacePath\) stopActivityObservation\(\)/);
+  assert.match(store, /const historyView = \(view: string\): boolean => \['overview', 'console', 'handoff', 'reports'\]\.includes\(view\)/);
+  assert.match(store, /const historyLiveView = \(view: string\): boolean => view === 'console'/);
+  assert.match(store, /historyLiveView\(previousView\) && !historyLiveView\(view\)/);
+  assert.match(store, /const needsLiveConsole = historyLiveView\(view\) && !activityObserverLive/);
+  assert.match(store, /const wantsLiveTail = historyLiveView\(state\.view\)/);
+  assert.match(store, /if \(!value\.live \|\| !wantsLiveTail\)/);
+  assert.match(store, /activityConnection: wantsLiveTail \? activityOrientation\(value\) : 'history'/);
   assert.match(store, /activityObserver\?\.close\(\)/);
-  assert.match(store, /if \(!runner \|\| !project \|\| state\.view !== 'activity'\) return/);
+  assert.doesNotMatch(store, /view === 'activity'/);
 });
 
-test('semantic Activity labels are primary while opaque identities remain diagnostic-only', () => {
-  const source = readFileSync('ui/src/features/activity/ActivityView.tsx', 'utf8');
-  assert.doesNotMatch(source, />Latest</);
-  assert.doesNotMatch(source, />Previous</);
-  assert.match(source, /sessionTitle\(session, props\.project \|\| 'Work Session'\)/);
-  const identity = source.indexOf('Technical identity');
-  const selectedHeading = source.indexOf('aria-label="Selected Work Session"');
-  assert.ok(selectedHeading >= 0 && identity > selectedHeading);
-  assert.match(source.slice(identity), />Session</);
-});
-
-test('Plan failure notice does not gate or replace the Activity timeline', () => {
-  const source = readFileSync('ui/src/features/activity/ActivityPanel.tsx', 'utf8');
-  const planNotice = source.indexOf('<Show when={state.planError}>');
-  const activityView = source.indexOf('<ActivityView');
-  assert.ok(planNotice >= 0);
-  assert.ok(activityView > planNotice);
-  const between = source.slice(planNotice, activityView);
-  assert.match(between, /<\/Show>/);
-  assert.doesNotMatch(between, /fallback=/);
-});
 
 test('Activity observer relies on EventSource reconnect and resumes without duplicate application', () => {
   const previous = globalThis.EventSource;

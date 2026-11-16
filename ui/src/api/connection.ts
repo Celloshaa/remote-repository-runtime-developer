@@ -4,7 +4,6 @@ import {
   readDesktopAgentStatus,
   readDesktopConnectionHealth,
 } from '../app/desktop';
-import { readExecutionEnvironment } from './execution';
 
 export type ConnectionState =
   | 'online'
@@ -31,13 +30,6 @@ export interface HealthLayer {
   message: string;
 }
 
-export interface RuntimeTargetDiagnostic {
-  project: string;
-  effective_target: unknown;
-  readiness: string;
-  readiness_message?: string;
-}
-
 export interface ConnectionHealthSnapshot {
   kind: 'connection_health';
   runner: string;
@@ -53,10 +45,13 @@ export interface ConnectionHealthSnapshot {
     mcp: HealthLayer;
     auth: HealthLayer;
     network: HealthLayer;
-    runtime: HealthLayer;
   };
-  runtime_targets: RuntimeTargetDiagnostic[];
   actions: Array<'retry' | 'reconnect_tunnel' | 'diagnose'>;
+  model_work_ready?: boolean;
+  runtime_readiness?: {
+    model_work_ready?: boolean;
+    issues?: string[];
+  };
   evidence: {
     tunnel_status?: string;
     tunnel_connections?: number;
@@ -76,7 +71,6 @@ function isConnectionHealthSnapshot(value: unknown): value is ConnectionHealthSn
     && root.layers !== null
     && typeof root.layers === 'object'
     && !Array.isArray(root.layers)
-    && Array.isArray(root.runtime_targets)
     && Array.isArray(root.actions)
     && root.evidence !== null
     && typeof root.evidence === 'object'
@@ -99,33 +93,11 @@ function desktopTunnelState(value: unknown): string {
 }
 
 async function desktopLocalOnlyHealth(runner: string): Promise<ConnectionHealthSnapshot> {
-  const [rawStatus, execution] = await Promise.all([
-    readDesktopAgentStatus(),
-    readExecutionEnvironment(runner),
-  ]);
+  const rawStatus = await readDesktopAgentStatus();
   const tunnelState = desktopTunnelState(rawStatus);
   if (tunnelState !== 'not_configured') {
     throw new Error('Remote access is configured; Edge health remains authoritative.');
   }
-
-  const targets: RuntimeTargetDiagnostic[] = execution.projects.map(project => ({
-    project: project.project,
-    effective_target: project.effective_target,
-    readiness: project.readiness,
-    ...(project.readiness_message ? { readiness_message: project.readiness_message } : {}),
-  }));
-  const failures = targets.filter(target => !['ready', 'stopped'].includes(target.readiness));
-  const runtime: HealthLayer = failures.length === 0
-    ? {
-        state: 'ready',
-        message: targets.length === 0
-          ? 'No repository runtime target requires attention.'
-          : 'Configured repository execution targets are ready.',
-      }
-    : {
-        state: 'needs_attention',
-        message: `${failures.length} repository execution target${failures.length === 1 ? '' : 's'} require attention.`,
-      };
 
   const notConfigured = (message: string): HealthLayer => ({
     state: 'not_configured',
@@ -150,9 +122,7 @@ async function desktopLocalOnlyHealth(runner: string): Promise<ConnectionHealthS
       mcp: notConfigured('Public MCP is not configured; only setup and recovery controls are available.'),
       auth: notConfigured('Remote service authentication is not configured.'),
       network: notConfigured('No remote provider network path is configured.'),
-      runtime,
     },
-    runtime_targets: targets,
     actions: ['diagnose'],
     evidence: {
       tunnel_status: 'not_configured',
@@ -211,7 +181,7 @@ export function operationalHealth(health: ConnectionHealthSnapshot | null, error
   if (error && network?.application_http.state === 'ready') return { label: 'Needs attention', tone: 'warn', detail: error };
   if (error) return { label: 'Offline', tone: 'warn', detail: error };
   if (!health) return { label: loading ? 'Connecting' : 'Needs setup/attention', tone: 'neutral', detail: 'Public model connectivity has not been verified.' };
-  const required = ['agent','runner','edge','tunnel','auth','mcp','network','runtime'] as const;
+  const required = ['agent','runner','edge','tunnel','auth','mcp','network'] as const;
   if (health.remote_configured && health.state === 'online' && required.every(key => health.layers[key]?.state === 'ready')) return { label: 'Online', tone: 'ok', detail: 'MCP healthy' };
   const failure = required.find(key => health.layers[key]?.state !== 'ready');
   const detail = failure ? `${failure}: ${health.layers[failure]?.message ?? 'Not verified'}` : health.summary;

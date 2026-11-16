@@ -5,6 +5,7 @@ import {
   readDesktopCredentialStatus,
   reconnectDesktopTunnel,
   reconcileDesktopRemoteRelease,
+  restartDesktopAgent,
   type DesktopCredentialStatus,
 } from '../../app/desktop';
 import { Panel } from '../../design/composites/Panel';
@@ -58,7 +59,6 @@ const LAYERS = [
   ['End-to-end MCP', 'mcp'],
   ['Authentication', 'auth'],
   ['Network', 'network'],
-  ['Runtime targets', 'runtime'],
 ] as const;
 
 export function ConnectionHealthPanel(props: {
@@ -69,6 +69,7 @@ export function ConnectionHealthPanel(props: {
   const health = () => state.connectionHealth;
   const [reconnecting, setReconnecting] = createSignal(false);
   const [repairing, setRepairing] = createSignal(false);
+  const [restarting, setRestarting] = createSignal(false);
   const [reconnectError, setReconnectError] = createSignal<string | null>(null);
   const [credentials, setCredentials] = createSignal<DesktopCredentialStatus | null>(null);
   const [primaryAccountId, setPrimaryAccountId] = createSignal('');
@@ -133,6 +134,20 @@ export function ConnectionHealthPanel(props: {
     }
   };
 
+  const restartRunner = async (): Promise<void> => {
+    if (restarting()) return;
+    setRestarting(true);
+    setReconnectError(null);
+    try {
+      await restartDesktopAgent();
+      await props.store.loadConnectionHealth(true);
+    } catch (cause) {
+      setReconnectError(cause instanceof Error ? cause.message : 'Runner restart was refused or failed.');
+    } finally {
+      setRestarting(false);
+    }
+  };
+
   const remoteConfigured = (): boolean => Boolean(
     state.onboarding?.requirements.remote_configured ?? health()?.remote_configured,
   );
@@ -183,6 +198,11 @@ export function ConnectionHealthPanel(props: {
               {repairing() ? 'Repairing…' : 'Repair / reconcile'}
             </Button>
           </Show>
+          <Show when={desktopAvailable()}>
+            <Button disabled={restarting()} onClick={() => void restartRunner()}>
+              {restarting() ? 'Restarting…' : 'Restart Runner'}
+            </Button>
+          </Show>
           <Show when={health()?.actions.includes('diagnose')}>
             <Button onClick={() => props.store.navigate('deployment', null)}>Diagnostics</Button>
           </Show>
@@ -208,6 +228,11 @@ export function ConnectionHealthPanel(props: {
                 <div class="rr-item__actions">
                   <strong>{current().summary}</strong>
                   <Badge tone={tone(current().state)}>{LABELS[current().state]}</Badge>
+                  <Show when={current().model_work_ready !== undefined}>
+                    <Badge tone={current().model_work_ready ? 'ok' : 'warn'}>
+                      {current().model_work_ready ? 'Model work ready' : 'Model work not ready'}
+                    </Badge>
+                  </Show>
                 </div>
                 <span class="rr-item__detail">
                   {current().remote_configured
@@ -308,31 +333,15 @@ export function ConnectionHealthPanel(props: {
                 </For>
               </div>
 
-              <Show when={current().runtime_targets.length > 0}>
-                <details class="rr-owner-settings">
-                  <summary>Repository runtime context</summary>
-                  <For each={current().runtime_targets}>
-                    {(target) => (
-                      <p class="rr-item__detail">
-                        <bdi dir="ltr" class="rr-machine-inline">{target.project}</bdi>
-                        <span> · {target.readiness.replaceAll('_', ' ')}</span>
-                        <Show when={target.readiness_message}>
-                          <span> · {target.readiness_message}</span>
-                        </Show>
-                      </p>
-                    )}
-                  </For>
-                </details>
-              </Show>
 
-              <Show when={needsCredentialAction() || current().layers.runtime.state === 'needs_attention' || !current().remote_configured}>
+              <Show when={needsCredentialAction() || current().model_work_ready === false || !current().remote_configured}>
                 <div class="rr-context-callout rr-context-callout--compact">
                   <div>
                     <strong>Recommended action</strong>
                     <p>
                       {needsCredentialAction()
                         ? 'Review the saved Cloudflare credential in Tokens & proxy.'
-                        : current().layers.runtime.state === 'needs_attention'
+                        : current().model_work_ready === false
                           ? 'Review the repository execution environment that needs attention.'
                           : 'Configure the Primary Cloudflare account and remote access in Tokens & proxy.'}
                     </p>

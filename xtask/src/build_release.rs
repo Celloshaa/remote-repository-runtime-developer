@@ -11,17 +11,24 @@ use crate::contract_codegen;
 use crate::gates;
 use crate::pins::{self, Pins};
 
-fn executable(program: &str) -> &str {
-    if cfg!(windows) && program == "pnpm" {
-        "pnpm.cmd"
+fn process(program: &str, args: &[&str]) -> Command {
+    let mut command = if program == "pnpm" {
+        let mut command = Command::new(if cfg!(windows) {
+            "corepack.cmd"
+        } else {
+            "corepack"
+        });
+        command.arg("pnpm");
+        command
     } else {
-        program
-    }
+        Command::new(program)
+    };
+    command.args(args);
+    command
 }
 
 fn command(root: &Path, program: &str, args: &[&str]) -> Result<()> {
-    let status = Command::new(executable(program))
-        .args(args)
+    let status = process(program, args)
         .current_dir(root)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -35,8 +42,7 @@ fn command(root: &Path, program: &str, args: &[&str]) -> Result<()> {
 }
 
 fn capture(root: &Path, program: &str, args: &[&str]) -> Result<String> {
-    let output = Command::new(executable(program))
-        .args(args)
+    let output = process(program, args)
         .current_dir(root)
         .output()
         .with_context(|| format!("cannot execute {program}"))?;

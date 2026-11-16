@@ -6,7 +6,7 @@ import { Button } from '../../design/primitives/Button';
 import type { AppStore } from '../../app/store';
 
 const HINT =
-  'Cloudflare Worker/Tunnel diagnostics only. Managed execution state and host.log are shown directly under Executions. Developer stores no duplicate deployment or Activity history.';
+  'Cloudflare Worker/Tunnel diagnostics only. Managed execution state and host.log are shown directly under Executions. Developer stores no duplicate deployment or repository history.';
 
 /** `get_logs`: Cloudflare-owned recent activity plus current Tunnel state, no product-owned history. */
 export function DeploymentPanel(props: { store: AppStore }): JSX.Element {

@@ -523,11 +523,11 @@ pub async fn snapshot(
         } else {
             (readiness, readiness_message)
         };
-        let active = leases.get_by_repository(&repository);
+        let active = leases.leases_by_repository(&repository);
         let active_target = active
-            .as_ref()
+            .first()
             .map(|lease| active_view(lease.runtime.execution_target()));
-        let requires_reopen = active.as_ref().is_some_and(|lease| {
+        let requires_reopen = active.iter().any(|lease| {
             !configured_matches_active(&effective_target, lease.runtime.execution_target())
         });
         let running_jobs = crate::host_job::running_jobs(config_dir, &repository)?.len();
@@ -541,7 +541,7 @@ pub async fn snapshot(
             effective_target,
             readiness,
             readiness_message,
-            active_lease: active.is_some(),
+            active_lease: !active.is_empty(),
             active_target,
             requires_reopen,
             running_jobs,

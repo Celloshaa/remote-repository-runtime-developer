@@ -1,6 +1,6 @@
 //! Optional OpenAI MCP Events webhook adapter over Activity event truth.
 //! Subscription metadata is persisted separately only as delivery state; event payloads are
-//! always reconstructed from Activity and operation results remain behind manage_operation.
+//! always reconstructed from Activity and operation results remain behind manage_execution.
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
@@ -971,7 +971,7 @@ fn event_payload(
             "tool":event.tool,
             "status":status,
             "result_available":event.result_available,
-            "result_via":"manage_operation output"
+            "result_via":"manage_execution output"
         },
         "cursor":event.cursor
     }))

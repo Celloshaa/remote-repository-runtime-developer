@@ -627,6 +627,30 @@ fn make_model(contract: &Value) -> Result<Model> {
     {
         bail!("CONTRACT.json openRepositoryResult and private runtime outputSchema differ");
     }
+    for (name, pointer) in [
+        (
+            "ConsoleEvent",
+            "/activity/productProjections/ConsoleEvent/schema",
+        ),
+        (
+            "HandoffRecord",
+            "/activity/productProjections/HandoffRecord/schema",
+        ),
+        (
+            "HandoffSummary",
+            "/activity/productProjections/HandoffSummary/schema",
+        ),
+        (
+            "FindingReport",
+            "/activity/productProjections/FindingReport/schema",
+        ),
+        (
+            "RepositoryContextSnapshot",
+            "/activity/productProjections/RepositoryContextSnapshot/schema",
+        ),
+    ] {
+        root_type(&mut model, name, path(contract, pointer)?)?;
+    }
     root_type(
         &mut model,
         "ManageExecutionInput",
@@ -636,21 +660,6 @@ fn make_model(contract: &Value) -> Result<Model> {
         &mut model,
         "ManageExecutionOutput",
         path(contract, "/innerTools/manage_execution/outputSchema")?,
-    )?;
-    root_type(
-        &mut model,
-        "ManageOperationInput",
-        path(contract, "/innerTools/manage_operation/inputSchema")?,
-    )?;
-    root_type(
-        &mut model,
-        "ReadContinuityInput",
-        path(contract, "/innerTools/read_continuity/inputSchema")?,
-    )?;
-    root_type(
-        &mut model,
-        "ReadContinuityOutput",
-        path(contract, "/innerTools/read_continuity/outputSchema")?,
     )?;
     root_type(
         &mut model,

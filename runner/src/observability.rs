@@ -6,6 +6,7 @@
 //! no Cloudflare telemetry history or usage counter.
 
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -303,8 +304,12 @@ pub(crate) async fn owner_connection_health(
         .as_deref()
         .context("Developer remote access is not configured")?;
     let token = read_token(config_dir)?;
+    // Edge protocol health has an 8s probe budget. Keep the owner-facing round trip
+    // bounded slightly above that so public health can never drift toward Cloudflare's
+    // 125s connected-origin timeout.
     let client = crate::network::client_builder(config_dir)?
         .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
         .build()
         .context("cannot construct Developer connection-health client")?;
     let response = client

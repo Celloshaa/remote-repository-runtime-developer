@@ -163,6 +163,30 @@ export async function probeRunner(
   }
 }
 
+async function restartRunner(env: ControlEnvironment, slug: string) {
+  const origin = runnerOrigin(env, slug);
+  if (origin === null) throw new Error('Runner mapping is absent');
+  const client = new Client(
+    { name: 'repository-runtime-edge-control', version: RELEASE_VERSION },
+    { versionNegotiation: { mode: { pin: MCP_REVISION }, probe: { timeoutMs: 8_000, maxRetries: 0 } } },
+  );
+  const transport = new StreamableHTTPClientTransport(new URL(`${origin}/r/${slug}`), {
+    requestInit: {
+      headers: {
+        'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
+        'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+      },
+      redirect: 'manual',
+    },
+  });
+  try {
+    await client.connect(transport);
+    return await client.callTool({ name: 'manage_runners', arguments: { action: 'restart_runner', runner: slug } });
+  } finally {
+    try { await client.close(); } catch { /* restart may close the Runner after its response is delivered */ }
+  }
+}
+
 function failureLayer(connections: unknown[], probe: RunnerProbe): FailureLayer {
   if (connections.length === 0 || probe.http_status === 403) return 'transport';
   if (!probe.ok) return 'runner_process';
@@ -193,6 +217,23 @@ async function manageRunners(env: ControlEnvironment, args: Record<string, unkno
         'InternalError',
         'Runner inventory could not be resolved',
         { source: 'edge.runners', cause: error instanceof Error ? error.message : String(error) },
+      );
+    }
+  }
+
+  if (args.action === 'restart_runner' && keys === 'action,runner' && isSlug(args.runner)) {
+    const runner = runnerMappings(env).find(({ slug }) => slug === args.runner);
+    if (!runner) {
+      return toolFailure('RunnerNotRegistered', 'requested Runner is not registered', { runner: args.runner });
+    }
+    try {
+      return await restartRunner(env, runner.slug);
+    } catch (error) {
+      return toolFailure(
+        'RunnerRestartFailed',
+        error instanceof Error ? error.message : 'Runner restart request failed',
+        { runner: runner.slug },
+        runner.slug,
       );
     }
   }

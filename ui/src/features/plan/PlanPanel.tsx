@@ -130,7 +130,7 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
     <Show when={state.planError}><div role="alert" class="plan-alert" dir="auto">{state.planError} <span>The last received plan remains visible. Reconnect to resume.</span></div></Show>
     <Show when={state.plan} fallback={<p class="rr-empty">{state.projects?.length ? 'Loading the persisted Plan…' : 'Register a repository on this Machine to inspect its Plan.'}</p>}>
       <Show when={tasks().length > 0} fallback={<>
-        <div class="plan-empty"><h3>No Tasks yet</h3><p>Plan shows intended work and dependencies from Shrimp. Create Tasks with Shrimp when there is work to plan; Activity and Runs do not create Task state here.</p><p>{state.plan?.exists ? 'The selected persisted Plan currently has no Tasks.' : 'No persisted Task plan exists for this repository yet.'}</p></div>
+        <div class="plan-empty"><h3>No Tasks yet</h3><p>Plan shows intended work and dependencies from Shrimp. Create Tasks with Shrimp when there is work to plan; Console and Runs do not create Task state here.</p><p>{state.plan?.exists ? 'The selected persisted Plan currently has no Tasks.' : 'No persisted Task plan exists for this repository yet.'}</p></div>
         <Show when={(state.plan?.plans.length ?? 0) > 1}>
           <div class="plan-selectors"><label>Persisted Plan<select aria-label="Persisted Plan" value={state.planDocument} onChange={e => void load(state.planProject!, e.currentTarget.value)}>
             <For each={state.plan?.plans ?? []}>{plan => <option value={plan.id} selected={state.planDocument===plan.id}>{plan.id === 'current' ? 'Current Plan' : 'Archived · ' + plan.label}</option>}</For>
@@ -209,8 +209,8 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
             <Show when={selectedTask()} fallback={<div class="plan-inspector-empty"><span>↗</span><h3>{selected() ? 'Exact task unavailable' : 'Explore a task'}</h3><p>{selected() ? `Task ${selected()} is not in this displayed document. Its identity has not been replaced.` : 'Select a node or a task from the outline to inspect its goal, prerequisites, acceptance criteria and latest result.'}</p></div>}>
               {task=><><div class="plan-rail-heading">TASK INSPECTOR<Button aria-label="Close task details" onClick={()=>choose('')}>×</Button></div>
                 <div class="plan-inspector-heading"><span class={'plan-detail-status status-'+task().status} dir="ltr">{blocked(task(),byId())?'Blocked':statusLabel(task().status)}</span><h3 dir="auto">{task().name}</h3><code>{task().id}</code></div>
-                <Button onClick={() => props.store.activityLink(task().id, null)}>View task activity</Button>
-                <Show when={state.activity?.project === props.store.workspaceProject()?.name && state.activity?.spans.some(span => span.task_id === task().id)}><p class="plan-updated">Recorded activity available · last observed session</p></Show>
+                <Button onClick={() => props.store.activityLink(task().id, null)}>View in Console</Button>
+                <Show when={state.activity?.project === props.store.workspaceProject()?.name && state.activity?.spans.some(span => span.task_id === task().id)}><p class="plan-updated">Console history available · last observed Work Session</p></Show>
                 <Show when={task().updatedAt}><p class="plan-updated">Updated {new Date(task().updatedAt!).toLocaleString()}</p></Show>
                 {detail('Goal',task().description)}{detail('Implementation',task().implementationGuide)}{detail('Acceptance criteria',task().verificationCriteria)}
                 <section class="plan-detail-section"><h4>Prerequisites · {prerequisites(task()).length}</h4>
@@ -226,7 +226,7 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
           </aside>
         </div>
       </Show>
-      <footer class="plan-source"><span>SOURCE: SHRIMP · <bdi class="rr-machine-inline" dir="ltr">{state.planDocument}</bdi></span><span>Task status comes from Shrimp. Activity and Runs do not infer or duplicate it.</span></footer>
+      <footer class="plan-source"><span>SOURCE: SHRIMP · <bdi class="rr-machine-inline" dir="ltr">{state.planDocument}</bdi></span><span>Task status comes from Shrimp. Console and Runs do not infer or duplicate it.</span></footer>
     </Show>
   </section>;
 }

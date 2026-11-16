@@ -142,6 +142,43 @@ impl Drop for RepositoryTransitionPermit {
     }
 }
 
+#[derive(Debug)]
+struct RepositoryWorkClaim {
+    owner_lease: Option<String>,
+    generation: u64,
+    active_calls: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkClaimFailure {
+    Busy,
+    Superseded,
+}
+
+pub(crate) struct WorkClaimPermit {
+    claims: Arc<Mutex<HashMap<PathBuf, RepositoryWorkClaim>>>,
+    repository: PathBuf,
+    lease_token: String,
+    generation: u64,
+}
+
+impl Drop for WorkClaimPermit {
+    fn drop(&mut self) {
+        let mut claims = self
+            .claims
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(claim) = claims.get_mut(&self.repository) else {
+            return;
+        };
+        if claim.owner_lease.as_deref() == Some(self.lease_token.as_str())
+            && claim.generation == self.generation
+        {
+            claim.active_calls = claim.active_calls.saturating_sub(1);
+        }
+    }
+}
+
 /// One `LeaseEntry`. It contains the immutable repository/runtime authority plus its
 /// live opaque lease token. Reopening the same live repository resumes this exact entry.
 pub struct Lease {
@@ -168,6 +205,13 @@ pub struct Lease {
     /// Explicit current semantic Work Session selected by open_repository(work_title=...).
     /// Omitted work_session calls use this authority rather than timestamp inference.
     pub current_session: Mutex<Option<String>>,
+
+    /// Last repository work-claim generation owned by this lease. Zero persistent state:
+    /// it exists only to reject a superseded lease if it later attempts more work.
+    work_generation: Mutex<Option<u64>>,
+    /// open_repository is access/bootstrap only. Title/objective become a Turn lazily
+    /// when this lease first performs real repository work after an open.
+    pending_turn: Mutex<Option<(Option<String>, Option<String>)>>,
     /// Ephemeral execution handles only. Terminal lifecycle/result authority is Activity.
     /// A Runner restart intentionally drops these handles so persisted running records
     /// become explicit interrupted/unknown operations rather than being replayed.
@@ -200,6 +244,8 @@ impl Lease {
             activity: Arc::new(crate::activity::Session::new()),
             sessions: Mutex::new(HashMap::new()),
             current_session: Mutex::new(None),
+            work_generation: Mutex::new(None),
+            pending_turn: Mutex::new(None),
             operations: Mutex::new(HashMap::new()),
             runtime,
         }
@@ -209,11 +255,31 @@ impl Lease {
         self.token.clone()
     }
     pub(crate) fn conversation_matches(&self, incoming: Option<&str>) -> bool {
-        match (self.conversation_owner_hash.as_deref(), incoming) {
-            (Some(owner), Some(candidate)) => owner == candidate,
-            (None, None) => true,
-            _ => false,
-        }
+        matches!(
+            (self.conversation_owner_hash.as_deref(), incoming),
+            (Some(owner), Some(candidate)) if owner == candidate
+        )
+    }
+
+    pub(crate) fn conversation_conflicts(&self, incoming: Option<&str>) -> bool {
+        matches!(
+            (self.conversation_owner_hash.as_deref(), incoming),
+            (Some(owner), Some(candidate)) if owner != candidate
+        )
+    }
+
+    pub(crate) fn set_pending_turn(&self, title: Option<String>, objective: Option<String>) {
+        *self
+            .pending_turn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((title, objective));
+    }
+
+    pub(crate) fn take_pending_turn(&self) -> Option<(Option<String>, Option<String>)> {
+        self.pending_turn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     fn operations(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<ActiveOperation>>> {
@@ -262,9 +328,15 @@ pub enum InsertRefusal {
     RepositoryInUse,
 }
 
+pub enum RepositoryInsert {
+    Inserted,
+    Existing(Arc<Lease>),
+}
+
 #[derive(Default)]
 pub struct LeaseMap {
     entries: Mutex<HashMap<String, Arc<Lease>>>,
+    work_claims: Arc<Mutex<HashMap<PathBuf, RepositoryWorkClaim>>>,
 }
 
 impl LeaseMap {
@@ -272,6 +344,78 @@ impl LeaseMap {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn work_claims(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, RepositoryWorkClaim>> {
+        self.work_claims
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn enter_repository_work(
+        &self,
+        lease: &Arc<Lease>,
+        durable_job_running: bool,
+    ) -> Result<WorkClaimPermit, WorkClaimFailure> {
+        let token = lease.token();
+        let repository = lease.canonical_repository.clone();
+        let previous_generation = *lease
+            .work_generation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut claims = self.work_claims();
+        let claim = claims
+            .entry(repository.clone())
+            .or_insert(RepositoryWorkClaim {
+                owner_lease: None,
+                generation: 0,
+                active_calls: 0,
+            });
+
+        if claim.owner_lease.as_deref() == Some(token.as_str()) {
+            claim.active_calls = claim.active_calls.saturating_add(1);
+            return Ok(WorkClaimPermit {
+                claims: Arc::clone(&self.work_claims),
+                repository,
+                lease_token: token,
+                generation: claim.generation,
+            });
+        }
+
+        if previous_generation.is_some_and(|generation| generation < claim.generation) {
+            return Err(WorkClaimFailure::Superseded);
+        }
+        if claim.active_calls != 0 || durable_job_running {
+            return Err(WorkClaimFailure::Busy);
+        }
+
+        claim.generation = claim.generation.saturating_add(1).max(1);
+        claim.owner_lease = Some(token.clone());
+        claim.active_calls = 1;
+        *lease
+            .work_generation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(claim.generation);
+
+        Ok(WorkClaimPermit {
+            claims: Arc::clone(&self.work_claims),
+            repository,
+            lease_token: token,
+            generation: claim.generation,
+        })
+    }
+
+    pub(crate) fn repository_has_active_work(&self, path: &Path) -> bool {
+        self.work_claims()
+            .get(path)
+            .is_some_and(|claim| claim.active_calls != 0)
+    }
+
+    pub(crate) fn lease_owns_repository_work(&self, lease: &Lease) -> bool {
+        self.work_claims()
+            .get(&lease.canonical_repository)
+            .and_then(|claim| claim.owner_lease.as_deref())
+            == Some(lease.token.as_str())
     }
 
     /// Re-checks exclusive canonical-path ownership and inserts one entry. Called only for a freshly built lease; the map itself atomically re-checks canonical repository ownership.
@@ -297,6 +441,45 @@ impl LeaseMap {
             .values()
             .find(|entry| entry.canonical_repository == path)
             .cloned()
+    }
+
+    pub fn get_by_repository_for_conversation(
+        &self,
+        path: &Path,
+        conversation_owner_hash: Option<&str>,
+    ) -> Option<Arc<Lease>> {
+        self.entries()
+            .values()
+            .find(|entry| {
+                entry.canonical_repository == path
+                    && entry.conversation_matches(conversation_owner_hash)
+            })
+            .cloned()
+    }
+
+    pub fn leases_by_repository(&self, path: &Path) -> Vec<Arc<Lease>> {
+        self.entries()
+            .values()
+            .filter(|entry| entry.canonical_repository == path)
+            .cloned()
+            .collect()
+    }
+
+    pub fn insert_repository(&self, lease: Arc<Lease>) -> RepositoryInsert {
+        let mut entries = self.entries();
+        if let Some(existing) = entries
+            .values()
+            .find(|entry| {
+                entry.workspace.id == lease.workspace.id
+                    && entry.conversation_matches(lease.conversation_owner_hash.as_deref())
+            })
+            .cloned()
+        {
+            return RepositoryInsert::Existing(existing);
+        }
+        let token = lease.token();
+        entries.insert(token, lease);
+        RepositoryInsert::Inserted
     }
 
     pub fn get_by_workspace(&self, workspace_id: &str) -> Option<Arc<Lease>> {
@@ -341,10 +524,17 @@ impl LeaseMap {
     }
 
     pub fn repositories(&self) -> Vec<PathBuf> {
-        self.entries()
+        let mut repositories = Vec::new();
+        for repository in self
+            .entries()
             .values()
             .map(|entry| entry.canonical_repository.clone())
-            .collect()
+        {
+            if !repositories.contains(&repository) {
+                repositories.push(repository);
+            }
+        }
+        repositories
     }
 
     /// Owner/read-only projections may inspect the currently live repository leases.
@@ -355,7 +545,16 @@ impl LeaseMap {
     }
 
     pub fn remove(&self, token: &str) -> Option<Arc<Lease>> {
-        self.entries().remove(token)
+        let removed = self.entries().remove(token)?;
+        let repository = removed.canonical_repository.clone();
+        let any_repository_lease = self
+            .entries()
+            .values()
+            .any(|entry| entry.canonical_repository == repository);
+        if !any_repository_lease {
+            self.work_claims().remove(&repository);
+        }
+        Some(removed)
     }
 
     /// True when some live lease owns this canonical path; `manage_projects` mutations

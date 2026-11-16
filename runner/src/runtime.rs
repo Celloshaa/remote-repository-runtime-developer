@@ -1,24 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::future::join_all;
+use futures_util::{SinkExt, StreamExt, future::join_all};
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ClientCapabilities,
-    ClientConfig, ContentBlock, ErrorCode, ErrorData as McpError, GetTaskParams, Implementation,
-    ServerNotification, SubscriptionFilter, Tool, UpdateTaskParams,
+    ClientConfig, ContentBlock, ErrorCode, GetTaskParams, Implementation, Tool, UpdateTaskParams,
 };
-#[allow(deprecated)]
-use rmcp::model::{ListRootsResult, Root};
-use rmcp::service::{Peer, RequestContext, RoleClient, RunningService, ServiceError};
+use rmcp::service::{Peer, RoleClient, RunningService, ServiceError};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
 use crate::contract::{JsonObject, OpenRepositoryOutputToolsItem};
@@ -63,29 +61,7 @@ impl From<anyhow::Error> for ExecutionFailure {
     }
 }
 
-// Chrome DevTools MCP still uses MCP Roots to enforce its filesystem sandbox.
-#[allow(deprecated)]
-#[derive(Clone)]
-struct ChildClient {
-    config: ClientConfig,
-    root: Root,
-}
-
-#[allow(deprecated)]
-impl rmcp::ClientHandler for ChildClient {
-    fn get_info(&self) -> ClientConfig {
-        self.config.clone()
-    }
-
-    async fn list_roots(
-        &self,
-        _context: RequestContext<RoleClient>,
-    ) -> std::result::Result<ListRootsResult, McpError> {
-        Ok(ListRootsResult::new(vec![self.root.clone()]))
-    }
-}
-
-type ChildService = RunningService<RoleClient, ChildClient>;
+type ChildService = RunningService<RoleClient, ClientConfig>;
 
 struct Child {
     peer: Peer<RoleClient>,
@@ -118,8 +94,64 @@ struct ProviderReady {
     tools: Vec<Tool>,
 }
 
+#[derive(Clone)]
+enum ProviderStartOutcome {
+    Ready(Arc<ProviderReady>),
+    Failed(String),
+}
+
+struct ProviderStart {
+    cancel: CancellationToken,
+    notify: Notify,
+    outcome: StdMutex<Option<ProviderStartOutcome>>,
+}
+
+impl ProviderStart {
+    fn new() -> Self {
+        Self {
+            cancel: CancellationToken::new(),
+            notify: Notify::new(),
+            outcome: StdMutex::new(None),
+        }
+    }
+
+    fn finish(&self, outcome: ProviderStartOutcome) {
+        let mut current = self
+            .outcome
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.is_none() {
+            *current = Some(outcome);
+        }
+        drop(current);
+        self.notify.notify_waiters();
+    }
+
+    async fn wait(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<ProviderStartOutcome, ExecutionFailure> {
+        loop {
+            let notified = self.notify.notified();
+            if let Some(outcome) = self
+                .outcome
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+            {
+                return Ok(outcome);
+            }
+            tokio::select! {
+                _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
+                _ = notified => {}
+            }
+        }
+    }
+}
+
 enum ProviderState {
     NotStarted,
+    Starting(Arc<ProviderStart>),
     Ready(Arc<ProviderReady>),
     Unavailable,
 }
@@ -167,6 +199,25 @@ impl Provider {
     }
 }
 
+async fn finish_provider_start(
+    state: &Arc<Mutex<ProviderState>>,
+    start: &Arc<ProviderStart>,
+    outcome: ProviderStartOutcome,
+    next: ProviderState,
+) -> bool {
+    let committed = {
+        let mut current = state.lock().await;
+        if matches!(&*current, ProviderState::Starting(active) if Arc::ptr_eq(active, start)) {
+            *current = next;
+            true
+        } else {
+            false
+        }
+    };
+    start.finish(outcome);
+    committed
+}
+
 type CapabilityEntry = (String, String, &'static str, String, Option<usize>);
 
 #[derive(Default)]
@@ -181,36 +232,97 @@ struct CapabilityIndex {
     provider_documents: BTreeMap<String, Vec<crate::retrieval::Document>>,
 }
 
+struct BrowserProxyContext {
+    browser_context_id: String,
+    auth_cancel: Option<CancellationToken>,
+}
+
+impl BrowserProxyContext {
+    fn cancel_auth(&self) {
+        if let Some(cancel) = &self.auth_cancel {
+            cancel.cancel();
+        }
+    }
+}
+
 #[derive(Default)]
 struct BrowserPageState {
     owned: BTreeSet<u32>,
     selected: Option<u32>,
+    proxy_contexts: BTreeMap<u32, BrowserProxyContext>,
 }
+
+const BROWSER_PRIVATE_ARGUMENTS: &[&str] = &[
+    "all",
+    "browserUrl",
+    "browser_url",
+    "executablePath",
+    "executable_path",
+    "userDataDir",
+    "user_data_dir",
+    "profile",
+    "profilePath",
+    "profile_path",
+    "cdpUrl",
+    "cdp_url",
+    "port",
+    "isolatedContext",
+    "browserContext",
+    "browserContextId",
+    "contextId",
+    "proxyUrl",
+    "proxy_url",
+    "proxyServer",
+    "proxy_server",
+    "proxyHost",
+    "proxy_host",
+    "proxyPort",
+    "proxy_port",
+    "proxyUsername",
+    "proxy_username",
+    "proxyPassword",
+    "proxy_password",
+    "pac",
+    "pacUrl",
+    "pac_url",
+    "environment",
+    "env",
+    "chromeArg",
+    "chromeArgs",
+    "chrome_arg",
+    "chrome_args",
+    "wsEndpoint",
+    "ws_endpoint",
+    "wsHeaders",
+    "ws_headers",
+    "lifecycle",
+    "command",
+];
+
 fn browser_page_access_error(
     state: Option<&BrowserPageState>,
     actual: &str,
     arguments: &JsonObject,
 ) -> Option<String> {
-    for forbidden in [
-        "browserUrl",
-        "browser_url",
-        "executablePath",
-        "executable_path",
-        "userDataDir",
-        "user_data_dir",
-        "profile",
-        "profilePath",
-        "profile_path",
-        "cdpUrl",
-        "cdp_url",
-        "port",
-        "all",
-    ] {
-        if arguments.contains_key(forbidden) {
+    for forbidden in BROWSER_PRIVATE_ARGUMENTS {
+        if arguments.contains_key(*forbidden) {
             return Some(format!(
                 "BROWSER_ARGUMENT_FORBIDDEN: {forbidden} is internal Developer Browser state; use only the page-level Chrome MCP arguments exposed by Developer"
             ));
         }
+    }
+    if arguments.contains_key("proxy") && actual != "new_page" {
+        return Some(
+            "BROWSER_ARGUMENT_FORBIDDEN: proxy is available only when opening a new Browser page"
+                .into(),
+        );
+    }
+    if actual == "new_page"
+        && arguments
+            .get("proxy")
+            .is_some_and(|value| !value.is_boolean())
+    {
+        return Some("BROWSER_ARGUMENT_INVALID: proxy must be a boolean".into());
     }
     if matches!(actual, "new_page" | "list_pages") {
         return None;
@@ -340,45 +452,30 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
         .and_then(Value::as_object_mut)
         .context("Browser tool input schema is missing")?;
 
-    for forbidden in [
-        "browserUrl",
-        "browser_url",
-        "executablePath",
-        "executable_path",
-        "userDataDir",
-        "user_data_dir",
-        "profile",
-        "profilePath",
-        "profile_path",
-        "cdpUrl",
-        "cdp_url",
-        "port",
-    ] {
+    for forbidden in BROWSER_PRIVATE_ARGUMENTS {
         if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-            properties.remove(forbidden);
+            properties.remove(*forbidden);
         }
     }
     if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
         required.retain(|value| {
             value.as_str().is_none_or(|name| {
-                !matches!(
-                    name,
-                    "all"
-                        | "browserUrl"
-                        | "browser_url"
-                        | "executablePath"
-                        | "executable_path"
-                        | "userDataDir"
-                        | "user_data_dir"
-                        | "profile"
-                        | "profilePath"
-                        | "profile_path"
-                        | "cdpUrl"
-                        | "cdp_url"
-                        | "port"
-                )
+                name != "all" && !BROWSER_PRIVATE_ARGUMENTS.contains(&name) && name != "proxy"
             })
         });
+    }
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.remove("proxy");
+        if actual == "new_page" {
+            properties.insert(
+                "proxy".into(),
+                json!({
+                    "type":"boolean",
+                    "default":true,
+                    "description":"Use the Runner-configured Browser proxy for this new page. Omit or true uses Developer's protected backend proxy policy; false opens this page direct. Proxy configuration and credentials are never model-visible."
+                }),
+            );
+        }
     }
 
     if actual == "list_pages" {
@@ -393,8 +490,348 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
             ),
         );
     }
+    if actual == "new_page" {
+        let current = object
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        object.insert(
+            "description".into(),
+            Value::String(format!(
+                "{current} Network selection is Developer-owned: proxy defaults to true; set proxy=false only for an explicitly direct page. Never supply proxy/server/auth/PAC/environment/Chrome/CDP/profile/lifecycle configuration."
+            )),
+        );
+    }
 
     serde_json::from_value(encoded).context("cannot harden Browser tool schema")
+}
+
+type BrowserCdpSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn browser_page_matching(value: &Value, marker: &str) -> Option<u32> {
+    match value {
+        Value::String(text) => text
+            .lines()
+            .find(|line| line.contains(marker))
+            .and_then(browser_page_id),
+        Value::Array(values) => values
+            .iter()
+            .find_map(|value| browser_page_matching(value, marker)),
+        Value::Object(values) => values
+            .values()
+            .find_map(|value| browser_page_matching(value, marker)),
+        _ => None,
+    }
+}
+
+fn browser_result_is_error(result: &CallToolResult) -> bool {
+    serde_json::to_value(result)
+        .ok()
+        .and_then(|value| value.get("isError").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+fn browser_proxy_unavailable_result() -> CallToolResult {
+    CallToolResult::structured_error(json!({
+        "code":"BrowserProxyUnavailable",
+        "message":"BROWSER_PROXY_UNAVAILABLE: the Runner-configured Browser proxy is unavailable for this page"
+    }))
+}
+
+async fn browser_cdp_connect() -> Result<BrowserCdpSocket> {
+    #[cfg(windows)]
+    let endpoint = crate::windows_release::browser_devtools_endpoint()?;
+    #[cfg(not(windows))]
+    let endpoint = bail!("Developer Browser proxy contexts are unavailable on this platform");
+
+    let base = reqwest::Url::parse(&endpoint).context("invalid Developer Browser endpoint")?;
+    if base.scheme() != "http"
+        || base.host_str() != Some("127.0.0.1")
+        || base.username() != ""
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        bail!("Developer Browser endpoint is not the expected loopback authority");
+    }
+
+    let version = base
+        .join("/json/version")
+        .context("cannot construct Developer Browser version endpoint")?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let value = client
+        .get(version)
+        .send()
+        .await
+        .context("cannot query Developer Browser endpoint")?
+        .error_for_status()
+        .context("Developer Browser endpoint rejected version query")?
+        .json::<Value>()
+        .await
+        .context("Developer Browser version response is invalid")?;
+    let websocket = value
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .context("Developer Browser version response has no browser WebSocket")?;
+    let websocket_url =
+        reqwest::Url::parse(websocket).context("Developer Browser WebSocket URL is invalid")?;
+    if websocket_url.scheme() != "ws"
+        || websocket_url.host_str() != Some("127.0.0.1")
+        || websocket_url.port() != base.port()
+        || websocket_url.username() != ""
+        || websocket_url.password().is_some()
+        || websocket_url.query().is_some()
+        || websocket_url.fragment().is_some()
+        || !websocket_url.path().starts_with("/devtools/browser/")
+    {
+        bail!("Developer Browser WebSocket is not the expected loopback authority");
+    }
+    let (socket, _) = tokio_tungstenite::connect_async(websocket_url.as_str())
+        .await
+        .context("cannot connect to Developer Browser CDP")?;
+    Ok(socket)
+}
+
+async fn browser_cdp_call(
+    socket: &mut BrowserCdpSocket,
+    id: u64,
+    method: &str,
+    params: Value,
+    session_id: Option<&str>,
+) -> Result<Value> {
+    let mut request = json!({
+        "id": id,
+        "method": method,
+        "params": params,
+    });
+    if let Some(session_id) = session_id {
+        request
+            .as_object_mut()
+            .expect("CDP request object")
+            .insert("sessionId".into(), Value::String(session_id.to_owned()));
+    }
+    socket
+        .send(Message::Text(request.to_string().into()))
+        .await
+        .context("cannot send Developer Browser CDP command")?;
+
+    while let Some(message) = socket.next().await {
+        match message.context("Developer Browser CDP connection failed")? {
+            Message::Text(text) => {
+                let value: Value = serde_json::from_str(text.as_str())
+                    .context("Developer Browser CDP returned invalid JSON")?;
+                if value.get("id").and_then(Value::as_u64) != Some(id) {
+                    continue;
+                }
+                if value.get("error").is_some() {
+                    bail!("Developer Browser CDP command failed");
+                }
+                return Ok(value.get("result").cloned().unwrap_or_else(|| json!({})));
+            }
+            Message::Ping(payload) => {
+                socket
+                    .send(Message::Pong(payload))
+                    .await
+                    .context("cannot answer Developer Browser CDP ping")?;
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    bail!("Developer Browser CDP connection closed before the command completed")
+}
+
+async fn browser_proxy_auth_loop(
+    mut socket: BrowserCdpSocket,
+    session_id: String,
+    username: String,
+    password: String,
+    cancellation: CancellationToken,
+) {
+    let mut next_id = 10_000_u64;
+    loop {
+        let message = tokio::select! {
+            _ = cancellation.cancelled() => break,
+            message = socket.next() => message,
+        };
+        let Some(Ok(message)) = message else {
+            break;
+        };
+        match message {
+            Message::Text(text) => {
+                let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
+                    continue;
+                };
+                if value.get("sessionId").and_then(Value::as_str) != Some(session_id.as_str()) {
+                    continue;
+                }
+                let Some(method) = value.get("method").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(params) = value.get("params").and_then(Value::as_object) else {
+                    continue;
+                };
+                let command =
+                    match method {
+                        "Fetch.requestPaused" => params
+                            .get("requestId")
+                            .and_then(Value::as_str)
+                            .map(|request_id| {
+                                json!({
+                                    "id": next_id,
+                                    "sessionId": session_id,
+                                    "method":"Fetch.continueRequest",
+                                    "params":{"requestId":request_id}
+                                })
+                            }),
+                        "Fetch.authRequired" => {
+                            let request_id = params.get("requestId").and_then(Value::as_str);
+                            let source = params
+                                .get("authChallenge")
+                                .and_then(Value::as_object)
+                                .and_then(|challenge| challenge.get("source"))
+                                .and_then(Value::as_str);
+                            request_id.map(|request_id| {
+                            let response = if source == Some("Proxy") {
+                                json!({
+                                    "response":"ProvideCredentials",
+                                    "username":username,
+                                    "password":password
+                                })
+                            } else {
+                                json!({"response":"Default"})
+                            };
+                            json!({
+                                "id": next_id,
+                                "sessionId": session_id,
+                                "method":"Fetch.continueWithAuth",
+                                "params":{"requestId":request_id,"authChallengeResponse":response}
+                            })
+                        })
+                        }
+                        _ => None,
+                    };
+                let Some(command) = command else {
+                    continue;
+                };
+                next_id = next_id.saturating_add(1);
+                if socket
+                    .send(Message::Text(command.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Message::Ping(payload) => {
+                if socket.send(Message::Pong(payload)).await.is_err() {
+                    break;
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+}
+
+async fn create_browser_proxy_context(
+    policy: crate::network::BrowserProxyPolicy,
+    background: bool,
+) -> Result<(BrowserProxyContext, String)> {
+    let mut socket = browser_cdp_connect().await?;
+    let context = browser_cdp_call(
+        &mut socket,
+        1,
+        "Target.createBrowserContext",
+        json!({
+            "disposeOnDetach": false,
+            "proxyServer": policy.server,
+            "proxyBypassList": policy.bypass,
+        }),
+        None,
+    )
+    .await?;
+    let browser_context_id = context
+        .get("browserContextId")
+        .and_then(Value::as_str)
+        .context("Developer Browser did not create an isolated proxy context")?
+        .to_owned();
+    let marker = format!("about:blank#developer-proxy-{}", uuid::Uuid::new_v4());
+    let target = browser_cdp_call(
+        &mut socket,
+        2,
+        "Target.createTarget",
+        json!({
+            "url": marker,
+            "browserContextId": browser_context_id,
+            "background": background,
+        }),
+        None,
+    )
+    .await?;
+    let target_id = target
+        .get("targetId")
+        .and_then(Value::as_str)
+        .context("Developer Browser proxy context did not create a target")?
+        .to_owned();
+
+    let auth_cancel = if let (Some(username), Some(password)) = (policy.username, policy.password) {
+        let attached = browser_cdp_call(
+            &mut socket,
+            3,
+            "Target.attachToTarget",
+            json!({"targetId":target_id,"flatten":true}),
+            None,
+        )
+        .await?;
+        let session_id = attached
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .context("Developer Browser proxy target could not attach for authentication")?
+            .to_owned();
+        browser_cdp_call(
+            &mut socket,
+            4,
+            "Fetch.enable",
+            json!({"handleAuthRequests":true}),
+            Some(&session_id),
+        )
+        .await?;
+        let cancellation = CancellationToken::new();
+        tokio::spawn(browser_proxy_auth_loop(
+            socket,
+            session_id,
+            username,
+            password,
+            cancellation.clone(),
+        ));
+        Some(cancellation)
+    } else {
+        None
+    };
+
+    Ok((
+        BrowserProxyContext {
+            browser_context_id,
+            auth_cancel,
+        },
+        marker,
+    ))
+}
+
+async fn dispose_browser_proxy_context(context: BrowserProxyContext) -> Result<()> {
+    context.cancel_auth();
+    let mut socket = browser_cdp_connect().await?;
+    browser_cdp_call(
+        &mut socket,
+        1,
+        "Target.disposeBrowserContext",
+        json!({"browserContextId":context.browser_context_id}),
+        None,
+    )
+    .await?;
+    Ok(())
 }
 
 pub struct Runtime {
@@ -551,6 +988,59 @@ impl Runtime {
                 .is_some_and(|(provider, _)| self.providers.contains_key(provider))
     }
 
+    pub async fn invocation_is_read_only(
+        &self,
+        tool: &str,
+        arguments: &JsonObject,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<bool, ExecutionFailure> {
+        if tool == "runner_memory" {
+            return Ok(true);
+        }
+        if tool == "manage_execution" {
+            return match arguments.get("action").and_then(Value::as_str) {
+                Some("status" | "wait" | "output") => Ok(true),
+                Some("run") => {
+                    let Some(idempotency_key) =
+                        arguments.get("idempotency_key").and_then(Value::as_str)
+                    else {
+                        return Ok(false);
+                    };
+                    crate::host_job::request_exists(
+                        &self.config_dir,
+                        &self.repository,
+                        idempotency_key,
+                    )
+                    .map_err(ExecutionFailure::Internal)
+                }
+                _ => Ok(false),
+            };
+        }
+        if let Some(descriptor) = self.catalog.iter().find(|candidate| candidate.name == tool) {
+            return Ok(descriptor
+                .annotations
+                .as_ref()
+                .and_then(|annotations| annotations.read_only_hint)
+                == Some(true));
+        }
+        let Some((provider_name, _)) = tool.split_once("__") else {
+            return Ok(false);
+        };
+        let provider = self.ensure_provider(provider_name, cancellation).await?;
+        let Some(descriptor) = provider
+            .tools
+            .iter()
+            .find(|candidate| candidate.name == tool)
+        else {
+            return Ok(false);
+        };
+        Ok(descriptor
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.read_only_hint)
+            == Some(true))
+    }
+
     pub fn is_child_tool(&self, tool: &str) -> bool {
         self.routes.contains_key(tool)
             || tool
@@ -641,12 +1131,7 @@ impl Runtime {
         }
         if matches!(
             tool,
-            "shell"
-                | "load_skill"
-                | "discover_tools"
-                | "manage_terminal"
-                | "read_continuity"
-                | "verify_engineering"
+            "shell" | "load_skill" | "discover_tools" | "manage_terminal" | "verify_engineering"
         ) {
             let descriptor = self
                 .catalog
@@ -674,26 +1159,6 @@ impl Runtime {
                     Err(error) => Ok(CallToolResult::structured_error(
                         json!({"message": error.to_string()}),
                     )),
-                }
-            }
-            "read_continuity" => {
-                let cursor = required_string(arguments, "cursor")?;
-                let limit = arguments.get("limit").and_then(Value::as_u64).unwrap_or(8);
-                match crate::activity::continuity_page(
-                    &self.config_dir,
-                    &self.repository,
-                    cursor,
-                    usize::try_from(limit).context("continuity limit does not fit usize")?,
-                ) {
-                    Ok(value) => Ok(CallToolResult::structured(value)),
-                    Err(error) if crate::activity::is_continuity_input_error(&error) => {
-                        Err(ExecutionFailure::Tool {
-                            code: crate::contract::ToolErrorContentCode::InvalidConfig,
-                            message: error.to_string(),
-                            details: None,
-                        })
-                    }
-                    Err(error) => Err(ExecutionFailure::Internal(error)),
                 }
             }
             "verify_engineering" => {
@@ -733,6 +1198,17 @@ impl Runtime {
                     return Ok(CallToolResult::structured_error(
                         json!({"message":"Tool is not available from this provider"}),
                     ));
+                }
+                if server_name == "chrome-devtools"
+                    && actual == "new_page"
+                    && arguments
+                        .get("proxy")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true)
+                {
+                    return self
+                        .browser_open_proxied_page(&provider, arguments, cancellation)
+                        .await;
                 }
                 let provider_arguments = provider_call_arguments(
                     server_name,
@@ -796,12 +1272,151 @@ impl Runtime {
         browser_page_access_error(pages.get(&session), actual, arguments)
     }
 
+    async fn browser_open_proxied_page(
+        &self,
+        provider: &Arc<ProviderReady>,
+        arguments: &JsonObject,
+        cancellation: &CancellationToken,
+    ) -> std::result::Result<CallToolResult, ExecutionFailure> {
+        let Some(url) = arguments.get("url").and_then(Value::as_str) else {
+            return Ok(CallToolResult::structured_error(json!({
+                "message":"BROWSER_ARGUMENT_INVALID: new_page requires url"
+            })));
+        };
+        let background = arguments
+            .get("background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let policy = match crate::network::browser_proxy_policy(&self.config_dir) {
+            Ok(policy) => policy,
+            Err(_) => return Ok(browser_proxy_unavailable_result()),
+        };
+        let (context, marker) = match create_browser_proxy_context(policy, background).await {
+            Ok(created) => created,
+            Err(_) => return Ok(browser_proxy_unavailable_result()),
+        };
+
+        let listed = match self
+            .call_provider_tool(
+                "chrome-devtools",
+                provider,
+                CallToolRequestParams::new("list_pages").with_arguments(JsonObject::new()),
+                cancellation,
+            )
+            .await
+        {
+            Ok(result) if !browser_result_is_error(&result) => result,
+            Ok(result) => {
+                let _ = dispose_browser_proxy_context(context).await;
+                return Ok(result);
+            }
+            Err(error) => {
+                let _ = dispose_browser_proxy_context(context).await;
+                return Err(error);
+            }
+        };
+        let page_id = serde_json::to_value(&listed)
+            .ok()
+            .as_ref()
+            .and_then(|value| browser_page_matching(value, &marker));
+        let Some(page_id) = page_id else {
+            let _ = dispose_browser_proxy_context(context).await;
+            return Ok(browser_proxy_unavailable_result());
+        };
+
+        let select_arguments = json!({"pageId":page_id})
+            .as_object()
+            .expect("Browser select arguments")
+            .clone();
+        let selected = match self
+            .call_provider_tool(
+                "chrome-devtools",
+                provider,
+                CallToolRequestParams::new("select_page").with_arguments(select_arguments),
+                cancellation,
+            )
+            .await
+        {
+            Ok(result) if !browser_result_is_error(&result) => result,
+            Ok(result) => {
+                let _ = dispose_browser_proxy_context(context).await;
+                return Ok(result);
+            }
+            Err(error) => {
+                let _ = dispose_browser_proxy_context(context).await;
+                return Err(error);
+            }
+        };
+        drop(selected);
+
+        let mut navigate_arguments = json!({"type":"url","url":url})
+            .as_object()
+            .expect("Browser navigate arguments")
+            .clone();
+        if let Some(timeout) = arguments.get("timeout") {
+            navigate_arguments.insert("timeout".into(), timeout.clone());
+        }
+        let navigated = match self
+            .call_provider_tool(
+                "chrome-devtools",
+                provider,
+                CallToolRequestParams::new("navigate_page").with_arguments(navigate_arguments),
+                cancellation,
+            )
+            .await
+        {
+            Ok(result) if !browser_result_is_error(&result) => result,
+            Ok(result) => {
+                let _ = dispose_browser_proxy_context(context).await;
+                return Ok(result);
+            }
+            Err(error) => {
+                let _ = dispose_browser_proxy_context(context).await;
+                return Err(error);
+            }
+        };
+        drop(navigated);
+
+        let listed = match self
+            .call_provider_tool(
+                "chrome-devtools",
+                provider,
+                CallToolRequestParams::new("list_pages").with_arguments(JsonObject::new()),
+                cancellation,
+            )
+            .await
+        {
+            Ok(result) if !browser_result_is_error(&result) => result,
+            Ok(result) => {
+                let _ = dispose_browser_proxy_context(context).await;
+                return Ok(result);
+            }
+            Err(error) => {
+                let _ = dispose_browser_proxy_context(context).await;
+                return Err(error);
+            }
+        };
+
+        let session = active_work_session_id();
+        let mut pages = self.browser_pages.lock().await;
+        let state = pages.entry(session).or_default();
+        state.owned.insert(page_id);
+        state.selected = Some(page_id);
+        state.proxy_contexts.insert(page_id, context);
+        let owned = state.owned.clone();
+        drop(pages);
+        filter_browser_page_result(listed, &owned).map_err(ExecutionFailure::Internal)
+    }
+
     async fn browser_postflight(
         &self,
         actual: &str,
         arguments: &JsonObject,
         result: CallToolResult,
     ) -> Result<CallToolResult> {
+        if browser_result_is_error(&result) {
+            return Ok(result);
+        }
         let session = active_work_session_id();
         let selected_from_result = serde_json::to_value(&result)
             .ok()
@@ -809,6 +1424,7 @@ impl Runtime {
             .and_then(browser_selected_page);
         let mut pages = self.browser_pages.lock().await;
         let state = pages.entry(session).or_default();
+        let mut context_to_dispose = None;
         match actual {
             "new_page" => {
                 if let Some(page_id) = selected_from_result {
@@ -832,6 +1448,7 @@ impl Runtime {
                     .and_then(|value| u32::try_from(value).ok())
                 {
                     state.owned.remove(&page_id);
+                    context_to_dispose = state.proxy_contexts.remove(&page_id);
                 }
                 state.selected = None;
             }
@@ -839,6 +1456,9 @@ impl Runtime {
         }
         let owned = state.owned.clone();
         drop(pages);
+        if let Some(context) = context_to_dispose {
+            let _ = dispose_browser_proxy_context(context).await;
+        }
         if browser_tool_result_may_list_pages(actual) {
             filter_browser_page_result(result, &owned)
         } else {
@@ -851,13 +1471,32 @@ impl Runtime {
         for provider in self.providers.values() {
             for state in provider.all_states().await {
                 let mut state = state.lock().await;
-                if let ProviderState::Ready(ready) = &*state {
-                    children.push(Arc::clone(&ready.child));
+                match &*state {
+                    ProviderState::Ready(ready) => children.push(Arc::clone(&ready.child)),
+                    ProviderState::Starting(start) => {
+                        start.cancel.cancel();
+                        start.finish(ProviderStartOutcome::Failed(
+                            "Provider initialization cancelled because the runtime is closing"
+                                .into(),
+                        ));
+                    }
+                    ProviderState::NotStarted | ProviderState::Unavailable => {}
                 }
                 *state = ProviderState::NotStarted;
             }
         }
-        self.browser_pages.lock().await.clear();
+        let proxy_contexts = {
+            let mut pages = self.browser_pages.lock().await;
+            let contexts = pages
+                .values_mut()
+                .flat_map(|state| std::mem::take(&mut state.proxy_contexts).into_values())
+                .collect::<Vec<_>>();
+            pages.clear();
+            contexts
+        };
+        for context in proxy_contexts {
+            let _ = dispose_browser_proxy_context(context).await;
+        }
         join_all(children.into_iter().map(|child| async move {
             child.close().await;
         }))
@@ -874,10 +1513,16 @@ impl Runtime {
             *state = ProviderState::NotStarted;
         }
         if name == "chrome-devtools" {
-            self.browser_pages
+            let removed = self
+                .browser_pages
                 .lock()
                 .await
                 .remove(&active_work_session_id());
+            if let Some(mut removed) = removed {
+                for context in std::mem::take(&mut removed.proxy_contexts).into_values() {
+                    let _ = dispose_browser_proxy_context(context).await;
+                }
+            }
         }
     }
     async fn call_provider_tool(
@@ -890,23 +1535,7 @@ impl Runtime {
         let policy = RuntimeConfig::load(&self.config_dir)
             .map_err(ExecutionFailure::Internal)?
             .task_policy;
-        let tasks_supported = provider
-            .child
-            .peer
-            .peer_info()
-            .is_some_and(|info| info.capabilities.supports_tasks());
-        let call = async {
-            if tasks_supported {
-                provider.child.peer.call_tool_once(request).await
-            } else {
-                provider
-                    .child
-                    .peer
-                    .call_tool(request)
-                    .await
-                    .map(CallToolResponse::Complete)
-            }
-        };
+        let call = provider.child.peer.call_tool_once(request);
         let response = tokio::select! {
             _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
             result = tokio::time::timeout(
@@ -1093,38 +1722,131 @@ impl Runtime {
         if !provider.config.enabled {
             return Err(anyhow!("Provider {name:?} is disabled on this Runner").into());
         }
+        if cancellation.is_cancelled() {
+            return Err(ExecutionFailure::Cancelled);
+        }
+
         let state = provider.state_for(name).await;
-        let mut state = tokio::select! {
-            _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
-            state = state.lock() => state,
+        let start = {
+            let mut current = state.lock().await;
+            match &*current {
+                ProviderState::Ready(ready) => return Ok(ready.clone()),
+                ProviderState::Unavailable => {
+                    return Err(anyhow!(
+                        "Provider {name:?} is unavailable; inspect its configuration and start a new session after repair"
+                    )
+                    .into());
+                }
+                ProviderState::Starting(start) => {
+                    let start = Arc::clone(start);
+                    drop(current);
+                    return match start.wait(cancellation).await? {
+                        ProviderStartOutcome::Ready(ready) => Ok(ready),
+                        ProviderStartOutcome::Failed(message) => Err(anyhow!(message).into()),
+                    };
+                }
+                ProviderState::NotStarted => {}
+            }
+
+            if name == "chrome-devtools" && provider.config.command.is_none() {
+                *current = ProviderState::Unavailable;
+                return Err(anyhow!(
+                    "Controlled Browser must use the local host component; repair Browser in Components"
+                )
+                .into());
+            }
+
+            let start = Arc::new(ProviderStart::new());
+            *current = ProviderState::Starting(Arc::clone(&start));
+            start
         };
-        match &*state {
-            ProviderState::Ready(ready) => return Ok(ready.clone()),
-            ProviderState::Unavailable => return Err(anyhow!("Provider {name:?} is unavailable; inspect its configuration and start a new session after repair").into()),
-            ProviderState::NotStarted => {},
-        }
-        if name == "chrome-devtools" && provider.config.command.is_none() {
-            *state = ProviderState::Unavailable;
-            return Err(anyhow!(
-                "Controlled Browser must use the local host component; repair Browser in Components"
-            )
-            .into());
-        }
+
+        let startup_timeout_secs = match RuntimeConfig::load(&self.config_dir) {
+            Ok(config) => config.task_policy.child_call_timeout_secs,
+            Err(error) => {
+                let message = format!(
+                    "Provider {name:?} initialization could not load runtime policy: {error:#}"
+                );
+                finish_provider_start(
+                    &state,
+                    &start,
+                    ProviderStartOutcome::Failed(message.clone()),
+                    ProviderState::NotStarted,
+                )
+                .await;
+                return Err(anyhow!(message).into());
+            }
+        };
+
         let started = tokio::select! {
-            _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
-            result = start_child(&self.config_dir, &self.repository, &self.execution.target, name, &provider.config) => result,
+            _ = cancellation.cancelled() => {
+                let message = format!("Provider {name:?} initialization was cancelled");
+                finish_provider_start(
+                    &state,
+                    &start,
+                    ProviderStartOutcome::Failed(message),
+                    ProviderState::NotStarted,
+                ).await;
+                return Err(ExecutionFailure::Cancelled);
+            }
+            _ = start.cancel.cancelled() => {
+                let message = format!("Provider {name:?} initialization was cancelled because the runtime is closing");
+                finish_provider_start(
+                    &state,
+                    &start,
+                    ProviderStartOutcome::Failed(message),
+                    ProviderState::NotStarted,
+                ).await;
+                return Err(ExecutionFailure::Cancelled);
+            }
+            result = tokio::time::timeout(
+                Duration::from_secs(startup_timeout_secs),
+                start_child(
+                    &self.config_dir,
+                    &self.repository,
+                    &self.execution.target,
+                    name,
+                    &provider.config,
+                ),
+            ) => match result {
+                Ok(result) => result,
+                Err(_) => {
+                    let message = format!(
+                        "Provider {name:?} initialization exceeded {startup_timeout_secs} seconds; retry the provider call"
+                    );
+                    finish_provider_start(
+                        &state,
+                        &start,
+                        ProviderStartOutcome::Failed(message.clone()),
+                        ProviderState::NotStarted,
+                    ).await;
+                    return Err(anyhow!(message).into());
+                }
+            },
         };
+
         let (child, tools) = match started {
             Ok(started) => started,
             Err(error) => {
-                *state = if name == "chrome-devtools" {
+                let message = format!(
+                    "Provider {name:?} could not initialize or list its tools; other capabilities remain available: {error:#}"
+                );
+                let next = if name == "chrome-devtools" {
                     ProviderState::NotStarted
                 } else {
                     ProviderState::Unavailable
                 };
-                return Err(error.context(format!("Provider {name:?} could not initialize or list its tools; other capabilities remain available")).into());
+                finish_provider_start(
+                    &state,
+                    &start,
+                    ProviderStartOutcome::Failed(message.clone()),
+                    next,
+                )
+                .await;
+                return Err(anyhow!(message).into());
             }
         };
+
         let required = match name {
             "octofs" => Some(crate::core::runtime_config::HOST_FILE_TOOLS),
             "terminal" => Some(crate::core::runtime_config::PTY_TOOLS),
@@ -1138,9 +1860,19 @@ impl Runtime {
             })
         {
             child.close().await;
-            *state = ProviderState::Unavailable;
-            return Err(anyhow!("Provider {name:?} configuration omits required tools; repair its component configuration").into());
+            let message = format!(
+                "Provider {name:?} configuration omits required tools; repair its component configuration"
+            );
+            finish_provider_start(
+                &state,
+                &start,
+                ProviderStartOutcome::Failed(message.clone()),
+                ProviderState::Unavailable,
+            )
+            .await;
+            return Err(anyhow!(message).into());
         }
+
         let approved = required.map(|names| {
             names
                 .iter()
@@ -1154,10 +1886,18 @@ impl Runtime {
                 .any(|name| !tools.iter().any(|tool| tool.name.as_ref() == name))
         }) {
             child.close().await;
-            *state = ProviderState::Unavailable;
-            return Err(anyhow!("Provider {name:?} is missing a configured tool").into());
+            let message = format!("Provider {name:?} is missing a configured tool");
+            finish_provider_start(
+                &state,
+                &start,
+                ProviderStartOutcome::Failed(message.clone()),
+                ProviderState::Unavailable,
+            )
+            .await;
+            return Err(anyhow!(message).into());
         }
-        let tools = tools
+
+        let tools = match tools
             .into_iter()
             .filter(|tool| {
                 allow.is_none_or(|allow| allow.iter().any(|name| name == tool.name.as_ref()))
@@ -1177,9 +1917,35 @@ impl Runtime {
                     Ok(tool)
                 }
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()
+        {
+            Ok(tools) => tools,
+            Err(error) => {
+                child.close().await;
+                let message = format!("Provider {name:?} tool projection failed: {error:#}");
+                finish_provider_start(
+                    &state,
+                    &start,
+                    ProviderStartOutcome::Failed(message.clone()),
+                    ProviderState::Unavailable,
+                )
+                .await;
+                return Err(anyhow!(message).into());
+            }
+        };
+
         let ready = Arc::new(ProviderReady { child, tools });
-        *state = ProviderState::Ready(ready.clone());
+        let committed = finish_provider_start(
+            &state,
+            &start,
+            ProviderStartOutcome::Ready(Arc::clone(&ready)),
+            ProviderState::Ready(Arc::clone(&ready)),
+        )
+        .await;
+        if !committed {
+            ready.child.close().await;
+            return Err(ExecutionFailure::Cancelled);
+        }
         Ok(ready)
     }
 
@@ -1339,6 +2105,7 @@ impl Runtime {
         };
         match &*state {
             ProviderState::NotStarted => "not_started",
+            ProviderState::Starting(_) => "starting",
             ProviderState::Ready(_) => "ready",
             ProviderState::Unavailable => "unavailable",
         }
@@ -1429,6 +2196,7 @@ impl Runtime {
                 if let Ok(state) = state.try_lock() {
                     match &*state {
                         ProviderState::NotStarted => "not_started",
+                        ProviderState::Starting(_) => "starting",
                         ProviderState::Unavailable => "unavailable",
                         ProviderState::Ready(ready) => {
                             for tool in &ready.tools {
@@ -1867,6 +2635,10 @@ fn provider_call_arguments(
     if server_name == "chrome-devtools" && actual == "list_pages" {
         adapted.remove("all");
     }
+    if server_name == "chrome-devtools" && actual == "new_page" {
+        adapted.remove("proxy");
+        adapted.remove("isolatedContext");
+    }
     if server_name == "terminal"
         && actual == "terminal_operate"
         && !adapted.contains_key("terminal_id")
@@ -1983,41 +2755,13 @@ async fn observe_child_task(
         return Ok(());
     }
 
-    let filter = SubscriptionFilter::builder()
-        .task_id(downstream_task_id.to_string())
-        .build();
-    let mut subscription = peer.listen(filter).await.ok();
-
     loop {
-        if let Some(stream) = subscription.as_mut() {
-            match stream.next().await {
-                Ok(Some(ServerNotification::TaskStatusNotification(notification))) => {
-                    let task = notification.params.task;
-                    if task.task.task_id != downstream_task_id {
-                        continue;
-                    }
-                    let terminal = task.status().is_terminal();
-                    poll_interval_ms = task
-                        .task
-                        .poll_interval_ms
-                        .unwrap_or(poll_interval_ms)
-                        .clamp(250, 30_000);
-                    crate::task_bridge::update(config_dir, repository, bridge_id, task)?;
-                    if terminal {
-                        return Ok(());
-                    }
-                }
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => subscription = None,
-            }
-            continue;
-        }
         tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
         let snapshot = peer
             .get_task(GetTaskParams::new(downstream_task_id.to_string()))
             .await
             .map_err(anyhow::Error::new)
-            .context("downstream tasks/get fallback failed")?;
+            .context("downstream tasks/get failed")?;
         let terminal = snapshot.task.status().is_terminal();
         poll_interval_ms = snapshot
             .task
@@ -2032,126 +2776,11 @@ async fn observe_child_task(
     }
 }
 
-fn child_root_uri(repository: &Path) -> Result<String> {
-    #[cfg(windows)]
-    let repository = {
-        let text = repository.to_string_lossy();
-        let normalized = if let Some(rest) = text.strip_prefix(r"\\?\")
-            && rest.as_bytes().get(1) == Some(&b':')
-        {
-            rest.to_owned()
-        } else {
-            text.into_owned()
-        };
-        PathBuf::from(normalized)
-    };
-    #[cfg(not(windows))]
-    let repository = repository.to_path_buf();
-
-    reqwest::Url::from_directory_path(&repository)
-        .map(|url| url.to_string())
-        .map_err(|()| {
-            anyhow!(
-                "cannot encode workspace root {} as a file URI",
-                repository.display()
-            )
-        })
-}
-
-#[allow(deprecated)]
-fn workspace_child_client(repository: &Path) -> Result<ChildClient> {
-    Ok(ChildClient {
-        config: ClientConfig::new(
-            ClientCapabilities::builder()
-                .enable_tasks()
-                .enable_roots()
-                .build(),
-            Implementation::new("developer-runtime", env!("CARGO_PKG_VERSION")),
-        ),
-        root: Root::new(child_root_uri(repository)?),
-    })
-}
-fn migrate_legacy_shrimp_data_dir(repository: &Path, configured: &str) -> Result<()> {
-    if Path::new(configured).is_absolute() {
-        return Ok(());
-    }
-    let canonical = repository.join(configured);
-    let repository_name = repository
-        .file_name()
-        .context("Shrimp repository root has no final path component")?;
-    let legacy = canonical.join(repository_name);
-    let legacy_tasks = legacy.join("tasks.json");
-    if !legacy_tasks.is_file() {
-        return Ok(());
-    }
-
-    std::fs::create_dir_all(&canonical).with_context(|| {
-        format!(
-            "cannot create canonical Shrimp data directory {}",
-            canonical.display()
-        )
-    })?;
-    let canonical_tasks = canonical.join("tasks.json");
-    if canonical_tasks.is_file()
-        && std::fs::read(&canonical_tasks)? != std::fs::read(&legacy_tasks)?
-    {
-        let memory = canonical.join("memory");
-        std::fs::create_dir_all(&memory)?;
-        let archive = memory.join(format!(
-            "tasks_memory_developer_pre_roots_{}.json",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::rename(&canonical_tasks, &archive).with_context(|| {
-            format!(
-                "cannot archive stale Shrimp task authority {}",
-                canonical_tasks.display()
-            )
-        })?;
-    } else if canonical_tasks.is_file() {
-        std::fs::remove_file(&legacy_tasks)?;
-    }
-
-    if legacy_tasks.is_file() {
-        std::fs::rename(&legacy_tasks, &canonical_tasks).with_context(|| {
-            format!(
-                "cannot migrate Shrimp task authority from {} to {}",
-                legacy_tasks.display(),
-                canonical_tasks.display()
-            )
-        })?;
-    }
-
-    let legacy_memory = legacy.join("memory");
-    if legacy_memory.is_dir() {
-        let canonical_memory = canonical.join("memory");
-        std::fs::create_dir_all(&canonical_memory)?;
-        for entry in std::fs::read_dir(&legacy_memory)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                continue;
-            }
-            let source = entry.path();
-            let mut destination = canonical_memory.join(entry.file_name());
-            if destination.exists() {
-                if std::fs::read(&destination)? == std::fs::read(&source)? {
-                    std::fs::remove_file(&source)?;
-                    continue;
-                }
-                let stem = destination
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("tasks_memory");
-                destination = canonical_memory.join(format!(
-                    "{stem}_developer_migrated_{}.json",
-                    uuid::Uuid::new_v4().simple()
-                ));
-            }
-            std::fs::rename(&source, &destination)?;
-        }
-        let _ = std::fs::remove_dir(&legacy_memory);
-    }
-    let _ = std::fs::remove_dir(&legacy);
-    Ok(())
+fn child_client() -> ClientConfig {
+    ClientConfig::new(
+        ClientCapabilities::builder().enable_tasks().build(),
+        Implementation::new("developer-runtime", env!("CARGO_PKG_VERSION")),
+    )
 }
 
 async fn start_child(
@@ -2161,16 +2790,9 @@ async fn start_child(
     server_name: &str,
     config: &ServerConfig,
 ) -> Result<(Arc<Child>, Vec<Tool>)> {
-    let client = workspace_child_client(repository)?;
+    let client = child_client();
 
     let service = if let Some(command_name) = config.command.as_deref() {
-        if matches!(execution, crate::execution_target::ExecutionTarget::Native)
-            && server_name == "shrimp"
-            && let Some(value) = config.env.get("DATA_DIR")
-            && Path::new(value).is_relative()
-        {
-            migrate_legacy_shrimp_data_dir(repository, value)?;
-        }
         let mut environment = config.env.clone();
         for (name, credential) in &config.env_credentials {
             environment.insert(name.clone(), crate::vault::read(config_dir, credential)?);
@@ -2247,6 +2869,8 @@ async fn start_child(
         #[cfg(not(windows))]
         let command =
             execution.local_stdio_command(command_name, &config.args, repository, &environment)?;
+        let mut command = command;
+        command.kill_on_drop(true);
         let transport = TokioChildProcess::new(command)
             .with_context(|| format!("cannot start required MCP server {server_name:?}"))?;
         client
@@ -2446,10 +3070,7 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
     tools.push(contract_tool("discover_tools")?);
     tools.push(contract_tool("manage_execution")?);
     tools.push(contract_tool("runner_memory")?);
-    tools.push(contract_tool("manage_operation")?);
     tools.push(contract_tool("manage_terminal")?);
-    tools.push(contract_tool("read_continuity")?);
-    tools.push(contract_tool("report_progress")?);
     tools.push(contract_tool("verify_engineering")?);
     tools.push(contract_tool("manage_credentials")?);
     tools.push(contract_tool("manage_skills")?);
@@ -3283,6 +3904,99 @@ for line in sys.stdin:
         runtime.close().await;
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn concurrent_cold_provider_calls_share_one_initialization() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-provider-single-flight-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        let starts = root.join("starts.txt");
+        let script = root.join("single-flight-provider.ps1");
+        std::fs::write(
+            &script,
+            r#"
+param([string]$Starts)
+[System.IO.File]::AppendAllText($Starts, "started" + [Environment]::NewLine)
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+    $request = $line | ConvertFrom-Json
+    if ($null -eq $request.id) { continue }
+    if ($request.method -eq 'initialize') {
+        Start-Sleep -Milliseconds 500
+        $result = @{
+            protocolVersion = $request.params.protocolVersion
+            capabilities = @{ tools = @{} }
+            serverInfo = @{ name = 'single-flight-fixture'; version = '1' }
+        }
+    } elseif ($request.method -eq 'tools/list') {
+        $result = @{ tools = @(@{
+            name = 'echo'
+            description = 'Echo fixture'
+            inputSchema = @{ type = 'object' }
+        }) }
+    } elseif ($request.method -eq 'tools/call') {
+        $result = @{ content = @(@{ type = 'text'; text = 'ok' }) }
+    } else {
+        $result = @{}
+    }
+    @{ jsonrpc = '2.0'; id = $request.id; result = $result } |
+        ConvertTo-Json -Depth 20 -Compress |
+        Write-Output
+}
+"#,
+        )
+        .unwrap();
+        let config = json!({
+            "servers": {
+                "singleflight": {
+                    "lifecycle":"owner",
+                    "enabled":true,
+                    "execution_binding":"host",
+                    "command":"powershell.exe",
+                    "args":[
+                        "-NoLogo","-NoProfile","-NonInteractive",
+                        "-ExecutionPolicy","Bypass","-File",script,starts
+                    ],
+                    "tools":["echo"]
+                }
+            },
+            "projects":{"Fixture":{"repository":repository}}
+        });
+        std::fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let workspace = crate::workspace::repository(&root, "Fixture", &repository).unwrap();
+        let runtime = Runtime::build(&root, &workspace).await.unwrap();
+
+        let calls = (0..5).map(|_| {
+            let runtime = &runtime;
+            let arguments = JsonObject::new();
+            let cancellation = CancellationToken::new();
+            async move {
+                runtime
+                    .execute_native("singleflight__echo", &arguments, &cancellation)
+                    .await
+            }
+        });
+        let results = tokio::time::timeout(Duration::from_secs(10), join_all(calls))
+            .await
+            .expect("concurrent provider calls must complete");
+        assert_eq!(results.len(), 5);
+        assert!(results.into_iter().all(|result| result.is_ok()));
+        assert_eq!(
+            std::fs::read_to_string(&starts).unwrap().lines().count(),
+            1,
+            "concurrent cold calls must start exactly one provider process"
+        );
+
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(windows)]
     #[tokio::test]
@@ -3541,7 +4255,7 @@ Start-Sleep -Seconds 600
         assert!(
             validate_native_arguments(
                 &managed.input_schema,
-                json!({"action":"wait","job_id":"fixture"})
+                json!({"action":"wait","operation_ref":"job:fixture"})
                     .as_object()
                     .unwrap(),
             )
@@ -3549,14 +4263,14 @@ Start-Sleep -Seconds 600
         );
         validate_native_arguments(
             &managed.input_schema,
-            json!({"action":"wait","job_id":"fixture","timeout_secs":1})
+            json!({"action":"wait","operation_ref":"job:fixture","timeout_secs":1})
                 .as_object()
                 .unwrap(),
         )
         .expect("diagnostic event-driven wait accepts a positive window");
         validate_native_arguments(
             &managed.input_schema,
-            json!({"action":"wait","job_id":"fixture","timeout_secs":11})
+            json!({"action":"wait","operation_ref":"job:fixture","timeout_secs":11})
                 .as_object()
                 .unwrap(),
         )
@@ -3578,14 +4292,11 @@ Start-Sleep -Seconds 600
             .find(|tool| tool.name == "manage_execution")
             .unwrap();
         let managed_description = managed.description.as_deref().unwrap_or_default();
-        assert!(managed_description.contains("broad validation/test"));
-        assert!(managed_description.contains("Tasks-capable clients receive CreateTaskResult"));
-        assert!(managed_description.contains("pollIntervalMs=2000"));
-        assert!(
-            managed_description
-                .contains("Non-Tasks clients receive the same durable host_job reference")
-        );
-        assert!(managed_description.contains("status/wait/output"));
+        assert!(managed_description.contains("Single lifecycle controller"));
+        assert!(managed_description.contains("operation_ref=job:<id>"));
+        assert!(managed_description.contains("operation_ref=bridge:<id>"));
+        assert!(managed_description.contains("ordinary MCP tools/call result"));
+        assert!(managed_description.contains("wait/output/stop/update"));
         assert!(!managed_description.contains("rejected before job creation"));
         assert!(!managed_description.contains("immediate running result"));
 
@@ -3611,10 +4322,7 @@ Start-Sleep -Seconds 600
                 "discover_tools",
                 "manage_execution",
                 "runner_memory",
-                "manage_operation",
                 "manage_terminal",
-                "read_continuity",
-                "report_progress",
                 "verify_engineering",
                 "manage_credentials",
                 "manage_skills",
@@ -3760,15 +4468,89 @@ Start-Sleep -Seconds 600
         assert!(description.contains("owned by this Work Session"));
         assert!(description.contains("never exposes other sessions"));
     }
+
+    #[test]
+    fn browser_new_page_schema_exposes_only_boolean_proxy_default_true() {
+        let tool: Tool = serde_json::from_value(json!({
+            "name":"new_page",
+            "description":"Open page.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "url":{"type":"string"},
+                    "proxyServer":{"type":"string"},
+                    "proxy":{"type":"string"}
+                }
+            }
+        }))
+        .unwrap();
+        let tool = augment_browser_tool(tool, "new_page").unwrap();
+        let encoded = serde_json::to_value(tool).unwrap();
+        assert_eq!(
+            encoded.pointer("/inputSchema/properties/proxy/type"),
+            Some(&json!("boolean"))
+        );
+        assert_eq!(
+            encoded.pointer("/inputSchema/properties/proxy/default"),
+            Some(&json!(true))
+        );
+        assert!(
+            encoded
+                .pointer("/inputSchema/properties/proxyServer")
+                .is_none()
+        );
+        assert!(
+            browser_page_access_error(
+                None,
+                "new_page",
+                &json!({"proxy":false}).as_object().unwrap().clone()
+            )
+            .is_none()
+        );
+        assert!(
+            browser_page_access_error(None, "new_page", &json!({}).as_object().unwrap().clone())
+                .is_none()
+        );
+        assert!(
+            browser_page_access_error(
+                None,
+                "new_page",
+                &json!({"proxy":"false"}).as_object().unwrap().clone()
+            )
+            .is_some_and(|message| message.starts_with("BROWSER_ARGUMENT_INVALID"))
+        );
+        assert!(
+            browser_page_access_error(
+                None,
+                "list_pages",
+                &json!({"proxy":true}).as_object().unwrap().clone()
+            )
+            .is_some_and(|message| message.starts_with("BROWSER_ARGUMENT_FORBIDDEN"))
+        );
+        assert!(
+            browser_page_access_error(
+                None,
+                "new_page",
+                &json!({"proxyServer":"http://example.invalid"})
+                    .as_object()
+                    .unwrap()
+                    .clone()
+            )
+            .is_some_and(|message| message.starts_with("BROWSER_ARGUMENT_FORBIDDEN"))
+        );
+        assert_eq!(browser_proxy_unavailable_result().is_error, Some(true));
+    }
     #[test]
     fn browser_close_and_select_reject_foreign_or_unowned_pages() {
         let first = BrowserPageState {
             owned: BTreeSet::from([11_u32]),
             selected: Some(11),
+            proxy_contexts: BTreeMap::new(),
         };
         let second = BrowserPageState {
             owned: BTreeSet::from([22_u32]),
             selected: Some(22),
+            proxy_contexts: BTreeMap::new(),
         };
         let own = json!({"pageId":11}).as_object().unwrap().clone();
         let foreign = json!({"pageId":22}).as_object().unwrap().clone();
@@ -4192,126 +4974,6 @@ Start-Sleep -Seconds 600
                 annotations
             );
         }
-    }
-
-    #[tokio::test]
-    async fn read_continuity_dispatches_to_activity_cursor_authority() {
-        let repository = std::env::temp_dir().join(format!(
-            "developer-continuity-dispatch-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&repository).unwrap();
-        let runtime = Runtime {
-            repository: repository.clone(),
-            config_dir: repository.clone(),
-            project: Some("test".into()),
-            workspace_id: "repository-test".into(),
-            workspace_kind: crate::workspace::WorkspaceKind::Repository,
-            skills: BTreeMap::new(),
-            skill_descriptions: BTreeMap::new(),
-            skill_identities: BTreeMap::new(),
-            gitnexus: None,
-            catalog: runner_owned_catalog().unwrap(),
-            routes: BTreeMap::new(),
-            capability_index: CapabilityIndex::default(),
-            providers: BTreeMap::new(),
-            browser_pages: Mutex::new(BTreeMap::new()),
-            execution: crate::execution_target::ResolvedExecutionTarget {
-                target: crate::execution_target::ExecutionTarget::Native,
-                storage_warning: None,
-            },
-        };
-        let arguments = json!({
-            "cursor": "not-a-valid-continuity-cursor",
-            "limit": 8
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-
-        let error = runtime
-            .execute_native("read_continuity", &arguments, &CancellationToken::new())
-            .await
-            .unwrap_err();
-        match error {
-            ExecutionFailure::Tool { code, message, .. } => {
-                assert_eq!(code, crate::contract::ToolErrorContentCode::InvalidConfig);
-                assert!(message.contains("Invalid continuity cursor"), "{message}");
-            }
-            other => panic!("read_continuity did not return a typed cursor error: {other:?}"),
-        }
-
-        std::fs::remove_dir_all(repository).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn child_root_uri_normalizes_extended_drive_paths_without_widening_scope() {
-        let extended = Path::new(r"\\?\D:\repo with space");
-        let uri = child_root_uri(extended).unwrap();
-        let parsed = reqwest::Url::parse(&uri).unwrap();
-        assert_eq!(parsed.scheme(), "file");
-        assert_eq!(
-            parsed.to_file_path().unwrap(),
-            PathBuf::from(r"D:\repo with space")
-        );
-
-        let client = workspace_child_client(extended).unwrap();
-        let config = serde_json::to_value(&client.config).unwrap();
-        assert!(config["capabilities"]["roots"].is_object());
-        let root = serde_json::to_value(&client.root).unwrap();
-        assert_eq!(root["uri"], uri);
-    }
-    #[test]
-    fn shrimp_data_dir_migration_promotes_provider_authority_once() {
-        let root = std::env::temp_dir().join(format!(
-            "developer-shrimp-data-migration-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let repository = root.join("repo-name");
-        let canonical = repository.join(".developer/planner");
-        let legacy = canonical.join("repo-name");
-        std::fs::create_dir_all(legacy.join("memory")).unwrap();
-
-        let stale = br#"{"tasks":[{"id":"old","name":"old","status":"completed"}]}"#;
-        let current = br#"{"tasks":[{"id":"new","name":"new","status":"pending"}]}"#;
-        let old_memory = br#"{"tasks":[{"id":"archive","name":"archive","status":"completed"}]}"#;
-        std::fs::write(canonical.join("tasks.json"), stale).unwrap();
-        std::fs::write(legacy.join("tasks.json"), current).unwrap();
-        std::fs::write(legacy.join("memory/tasks_memory_provider.json"), old_memory).unwrap();
-
-        migrate_legacy_shrimp_data_dir(&repository, ".developer/planner").unwrap();
-
-        assert_eq!(
-            std::fs::read(canonical.join("tasks.json")).unwrap(),
-            current
-        );
-        assert!(!legacy.exists());
-        let memory = canonical.join("memory");
-        let archived = std::fs::read_dir(&memory)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .collect::<Vec<_>>();
-        assert!(
-            archived
-                .iter()
-                .any(|path| std::fs::read(path).unwrap() == stale),
-            "stale canonical plan must be retained as Shrimp memory"
-        );
-        assert!(
-            archived
-                .iter()
-                .any(|path| std::fs::read(path).unwrap() == old_memory),
-            "provider memory must migrate into the canonical Shrimp memory directory"
-        );
-
-        migrate_legacy_shrimp_data_dir(&repository, ".developer/planner").unwrap();
-        assert_eq!(
-            std::fs::read(canonical.join("tasks.json")).unwrap(),
-            current
-        );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

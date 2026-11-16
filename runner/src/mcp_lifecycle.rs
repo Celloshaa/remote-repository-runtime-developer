@@ -565,6 +565,7 @@ pub async fn repair_or_reinstall(
                     id: Some(component_id),
                 },
                 active_providers,
+                None,
             )
             .await?;
             #[cfg(windows)]

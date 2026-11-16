@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 970c802baa4c8e3195a406282a82c827c47b9c0b2eaef8837d18640d23b6d23d
+// sha256: 2e0bed3366566210614101d54fe6c9a1f1e060c79c68c40a1fbf468f4cd65f0b
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "970c802baa4c8e3195a406282a82c827c47b9c0b2eaef8837d18640d23b6d23d";
-export const RELEASE_VERSION = "8.0.15";
+export const CONTRACT_SHA256 = "2e0bed3366566210614101d54fe6c9a1f1e060c79c68c40a1fbf468f4cd65f0b";
+export const RELEASE_VERSION = "8.1.0";
 export const MCP_REVISION = "2026-07-28";
 export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"8.0.15"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"8.1.0"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -28,9 +28,9 @@ export const HEADER_MCP_NAME = "Mcp-Name";
 export const HEADER_MCP_PARAM_LEASE = "Mcp-Param-Lease";
 export const HEADER_MCP_PARAM_RUNNER = "Mcp-Param-Runner";
 
-export const PUBLIC_TOOL_ORDER = ["capabilities","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","open_ephemeral_workspace","invoke","close_repository"] as const;
+export const PUBLIC_TOOL_ORDER = ["capabilities","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","open_ephemeral_workspace","invoke","close_repository"] as const;
 export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
-export const EDGE_PUBLIC_TOOL_ORDER = ["capabilities","manage_runners","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
+export const EDGE_PUBLIC_TOOL_ORDER = ["capabilities","manage_runners","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
 export type EdgePublicToolName = (typeof EDGE_PUBLIC_TOOL_ORDER)[number];
 export const TRANSPORT_ERRORS = {
   "HeaderMismatch": {
@@ -52,7 +52,7 @@ export const TRANSPORT_ERRORS = {
   }
 } as const;
 export type TransportErrorName = keyof typeof TRANSPORT_ERRORS;
-export const TOOL_ERROR_CODES = ["AmbiguousWorkingDir","ExecutionInProgress","InstallFailed","InternalError","InvalidConfig","LeaseInvalid","ObservabilityUnavailable","ProjectInUse","ProjectNotFound","RepositoryInUse","RepositoryNotFound","RunnerNotRegistered","RunnerUnreachable","SecretRequired","SessionMismatch","ToolNotFound"] as const;
+export const TOOL_ERROR_CODES = ["AmbiguousWorkingDir","ExecutionInProgress","InstallFailed","InternalError","InvalidConfig","LeaseInvalid","ObservabilityUnavailable","ProjectInUse","ProjectNotFound","RepositoryInUse","RepositoryNotFound","RepositoryWorkBusy","RepositoryWorkSuperseded","RunnerNotRegistered","RunnerUnreachable","SecretRequired","SessionMismatch","ToolNotFound"] as const;
 export type ToolErrorCode = (typeof TOOL_ERROR_CODES)[number];
 
 export const DEVELOPER_CAPABILITY_TAXONOMY = [
@@ -63,16 +63,16 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
     "title": "Runner Memory"
   },
   {
-    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. Browser executable/profile/CDP paths are private Runner state and must never be constructed or supplied by the model.",
-    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
+    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection: omitted/true uses the Runner-configured canonical proxy policy and protected credentials; false opens that requested page direct. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
+    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. new_page proxy defaults to true; proxy failure is typed and fail-closed with no direct fallback, while direct and proxied pages coexist in isolated contexts without restarting/reconfiguring shared Chrome. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
   },
   {
     "access": "Open a repository/workspace, then invoke manage_execution.",
-    "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Tasks-capable clients receive native MCP Tasks; non-Tasks clients receive the same durable managed job reference and can observe it with manage_execution.",
-    "id": "execution-tasks",
-    "title": "Execution & MCP Tasks"
+    "description": "One durable asynchronous lifecycle for builds, tests, installs, downloads, compilers and internally adapted child MCP Tasks.",
+    "id": "execution",
+    "title": "Execution"
   },
   {
     "access": "Use manage_terminal for existing Windows consoles; discover terminal tools for Developer PTYs.",
@@ -127,18 +127,15 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.15"
+      "version": "8.1.0"
     }
   },
   "cacheScope": "private",
   "capabilities": {
     "events": {},
-    "extensions": {
-      "io.modelcontextprotocol/tasks": {}
-    },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution. Tasks-capable clients receive MCP Tasks: follow pollIntervalMs=2000 or subscriptions/listen. Non-Tasks clients receive the durable job result and use status/wait/output. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
+  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -235,7 +232,7 @@ export const MCP_EVENT_DEFINITIONS = [
     "delivery": [
       "webhook"
     ],
-    "description": "A deferred Developer operation completed successfully. Data is a compact Activity reference; read the operation result through manage_operation instead of embedding it in the event.",
+    "description": "A Developer asynchronous operation completed successfully. Data is a compact Activity reference; read the operation result through manage_execution instead of embedding it in the event.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -276,7 +273,7 @@ export const MCP_EVENT_DEFINITIONS = [
           "type": "boolean"
         },
         "result_via": {
-          "const": "manage_operation output"
+          "const": "manage_execution output"
         },
         "runner": {
           "type": "string"
@@ -350,7 +347,7 @@ export const MCP_EVENT_DEFINITIONS = [
           "type": "boolean"
         },
         "result_via": {
-          "const": "manage_operation output"
+          "const": "manage_execution output"
         },
         "runner": {
           "type": "string"
@@ -486,7 +483,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution & MCP Tasks, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
+    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -551,6 +548,8 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -932,6 +931,8 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -963,7 +964,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates the local folder under configured repository_root, initializes/publishes it safely, then registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
+    "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates one new local folder named by project under the configured repository_root, initializes/publishes it safely, and registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. For a read-only committed-source research snapshot use create_zip; it delegates to Git archive HEAD so untracked/ignored/generated files and uncommitted WIP are excluded without recursive copying. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
     "inputSchema": {
       "oneOf": [
         {
@@ -1317,6 +1318,28 @@ export const PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
+              "const": "create_zip"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
               "const": "delete"
             },
             "project": {
@@ -1601,6 +1624,30 @@ export const PUBLIC_TOOLS = [
             {
               "additionalProperties": false,
               "properties": {
+                "format": {
+                  "const": "zip"
+                },
+                "kind": {
+                  "const": "repository_archive"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "scope": {
+                  "const": "committed HEAD source snapshot"
+                }
+              },
+              "required": [
+                "kind",
+                "format",
+                "path",
+                "scope"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "backup": {
                   "type": "string"
                 },
@@ -1851,6 +1898,8 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -1986,6 +2035,8 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3177,6 +3228,8 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3355,6 +3408,8 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3386,7 +3441,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable conversation-owned lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. One hashed host chat/conversation owns one live repository lease and one semantic Work Session; repeated opens from that same conversation reuse both, while optional work_title/work_objective append child Turn metadata. A different host conversation cannot attach to the live repository and receives RepositoryInUse. Raw host session identifiers are never stored. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and return a conversation-scoped access/runtime lease plus bounded continuity. This tool never creates, clones, initializes or registers a repository. Repository access is non-exclusive: multiple conversations may open/inspect the same registered repository, and open_repository itself does not create semantic Activity/Handoff or claim repository work. A Developer-issued opaque session_id is prepared in memory; turn_id remains absent until the first work-producing invoke. Exactly one repository-scoped work claim may perform work at a time. Real foreground calls and durable managed jobs block competing work; an idle or abandoned prior lease is reclaimable immediately, and a superseded older claimant fails closed. Repeated opens from the same identifiable host conversation reuse that conversation's live lease. Raw host session identifiers are never stored or exposed. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3421,6 +3476,10 @@ export const PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "context": {
+              "description": "Compact repository history context for the current Work Session: current session/turn, predecessor session/last-turn references, latest HandoffSummary, latest ConsoleEvent and latest active FindingReport.",
+              "type": "object"
+            },
             "continuity": {
               "type": "object"
             },
@@ -3434,6 +3493,10 @@ export const PUBLIC_TOOLS = [
               "type": "string"
             },
             "repository": {
+              "type": "string"
+            },
+            "session_id": {
+              "description": "Developer-issued opaque semantic session identity for this host conversation. It is independent of the raw host conversation identifier.",
               "type": "string"
             },
             "skills": {
@@ -3496,6 +3559,10 @@ export const PUBLIC_TOOLS = [
               },
               "type": "array"
             },
+            "turn_id": {
+              "description": "Developer-issued opaque identity of the current Turn when one exists.",
+              "type": "string"
+            },
             "work_objective": {
               "type": "string"
             },
@@ -3521,8 +3588,10 @@ export const PUBLIC_TOOLS = [
             "instructions",
             "skills",
             "tools",
+            "session_id",
             "work_session",
-            "continuity"
+            "continuity",
+            "context"
           ],
           "type": "object"
         },
@@ -3542,6 +3611,501 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read bounded repository history from the existing append-only repository journal authority using Console, Handoff and Reports vocabulary. Actions: list_sessions, list_turns, read_console, read_handoffs, read_reports and get_context. The tool is lease-bound: it can read only the repository owned by the supplied live lease; optional repository is an exact assertion, never a selector. turn_id without session_id is rejected. Reports default to active findings; include_history=true includes superseded/resolved history. No task, execution, Runner Memory or command-output authority is duplicated.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list_sessions"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list_turns"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_console"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_handoffs"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_reports"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "include_history": {
+              "default": false,
+              "type": "boolean"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "get_context"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "query_history",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "sessions"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "sessions": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "sessions",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "turns"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turns": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turns",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "events": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "console"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "events",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "handoffs": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "handoffs"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "summary": {
+                  "anyOf": [
+                    {
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "handoffs",
+                "summary",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "include_history": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "reports"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "reports": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "include_history",
+                "reports",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "context": {
+                  "type": "object"
+                },
+                "kind": {
+                  "const": "context"
+                }
+              },
+              "required": [
+                "kind",
+                "context"
+              ],
+              "type": "object"
+            }
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3651,6 +4215,8 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3682,11 +4248,53 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries a required Task-level work_state decision: continue_current writes no Journal entry; record_update is only for a meaningful finding, decision, milestone, verification, blocker, or handoff. Optional work_session selects the Work Session returned by open_repository. Tool results receive one centralized Runner Memory review asking whether a stable machine-specific fact/procedure should be searched and recorded/updated.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries exactly one required handoff:{kind,text,...}; use continuation when no new semantic finding exists, otherwise use finding, decision, milestone, verification, blocker, or handoff. Finding corrections/resolutions optionally identify a prior finding HandoffRecord and remain append-only. The Runner persists exactly one HandoffRecord linked to this tool event. Optional work_session selects the Work Session returned by open_repository. Every result receives centralized developer/postToolReview after execution, correlated to the exact repository/session/turn/tool event when applicable, plus the separate Runner Memory review branch for stable machine-specific learning.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
+          "type": "object"
+        },
+        "handoff": {
+          "additionalProperties": false,
+          "properties": {
+            "finding_state": {
+              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+              "enum": [
+                "active",
+                "superseded",
+                "resolved"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "continuation",
+                "finding",
+                "decision",
+                "milestone",
+                "verification",
+                "blocker",
+                "handoff"
+              ],
+              "type": "string"
+            },
+            "supersedes_handoff_id": {
+              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 480,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
           "type": "object"
         },
         "lease": {
@@ -3699,59 +4307,13 @@ export const PUBLIC_TOOLS = [
         "work_session": {
           "minLength": 1,
           "type": "string"
-        },
-        "work_state": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "mode": {
-                  "const": "continue_current"
-                }
-              },
-              "required": [
-                "mode"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "finding",
-                    "decision",
-                    "milestone",
-                    "verification",
-                    "blocker",
-                    "handoff"
-                  ],
-                  "type": "string"
-                },
-                "mode": {
-                  "const": "record_update"
-                },
-                "text": {
-                  "maxLength": 480,
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "mode",
-                "kind",
-                "text"
-              ],
-              "type": "object"
-            }
-          ]
         }
       },
       "required": [
         "lease",
         "tool",
         "arguments",
-        "work_state"
+        "handoff"
       ],
       "type": "object"
     },
@@ -3764,10 +4326,52 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
+    "description": "Close only the referenced repository lease ownership. Every close carries exactly one required final handoff envelope. kind=continuation records that the prior semantic state remains current; other kinds record one concise final finding, decision, milestone, verification, blocker, or handoff before the session/lease ending is recorded. Closing still does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "handoff": {
+          "additionalProperties": false,
+          "properties": {
+            "finding_state": {
+              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+              "enum": [
+                "active",
+                "superseded",
+                "resolved"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "continuation",
+                "finding",
+                "decision",
+                "milestone",
+                "verification",
+                "blocker",
+                "handoff"
+              ],
+              "type": "string"
+            },
+            "supersedes_handoff_id": {
+              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 480,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
@@ -3786,57 +4390,11 @@ export const PUBLIC_TOOLS = [
         "work_session": {
           "minLength": 1,
           "type": "string"
-        },
-        "work_state": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "mode": {
-                  "const": "continue_current"
-                }
-              },
-              "required": [
-                "mode"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "finding",
-                    "decision",
-                    "milestone",
-                    "verification",
-                    "blocker",
-                    "handoff"
-                  ],
-                  "type": "string"
-                },
-                "mode": {
-                  "const": "record_update"
-                },
-                "text": {
-                  "maxLength": 480,
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "mode",
-                "kind",
-                "text"
-              ],
-              "type": "object"
-            }
-          ]
         }
       },
       "required": [
         "lease",
-        "work_state"
+        "handoff"
       ],
       "type": "object"
     },
@@ -3871,6 +4429,8 @@ export const PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3904,7 +4464,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution & MCP Tasks, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
+    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -3969,6 +4529,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -4000,7 +4562,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List setup-owned registered Runners or diagnose one Runner from the stateless Edge. This tool never selects a global active Runner and never mutates routing state.",
+    "description": "List setup-owned registered Runners, diagnose one Runner from the stateless Edge, or request one safe graceful restart through that Runner's existing Desktop lifecycle authority. This tool never selects a global active Runner.",
     "inputSchema": {
       "oneOf": [
         {
@@ -4020,6 +4582,24 @@ export const EDGE_PUBLIC_TOOLS = [
           "properties": {
             "action": {
               "const": "diagnose_runner"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "restart_runner"
             },
             "runner": {
               "minLength": 1,
@@ -4174,6 +4754,33 @@ export const EDGE_PUBLIC_TOOLS = [
                 "failure_layer"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "accepted": {
+                  "const": true
+                },
+                "kind": {
+                  "const": "runner_restart_requested"
+                },
+                "message": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runner": {
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "runner",
+                "accepted",
+                "message"
+              ],
+              "type": "object"
             }
           ],
           "type": "object"
@@ -4194,6 +4801,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -4586,6 +5195,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -4617,7 +5228,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates the local folder under configured repository_root, initializes/publishes it safely, then registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
+    "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates one new local folder named by project under the configured repository_root, initializes/publishes it safely, and registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. For a read-only committed-source research snapshot use create_zip; it delegates to Git archive HEAD so untracked/ignored/generated files and uncommitted WIP are excluded without recursive copying. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
     "inputSchema": {
       "oneOf": [
         {
@@ -4985,6 +5596,29 @@ export const EDGE_PUBLIC_TOOLS = [
           "additionalProperties": false,
           "properties": {
             "action": {
+              "const": "create_zip"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "project",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
               "const": "delete"
             },
             "project": {
@@ -5283,6 +5917,30 @@ export const EDGE_PUBLIC_TOOLS = [
             {
               "additionalProperties": false,
               "properties": {
+                "format": {
+                  "const": "zip"
+                },
+                "kind": {
+                  "const": "repository_archive"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "scope": {
+                  "const": "committed HEAD source snapshot"
+                }
+              },
+              "required": [
+                "kind",
+                "format",
+                "path",
+                "scope"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "backup": {
                   "type": "string"
                 },
@@ -5533,6 +6191,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -5670,6 +6330,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -6882,6 +7544,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -7075,6 +7739,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -7106,7 +7772,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable conversation-owned lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. One hashed host chat/conversation owns one live repository lease and one semantic Work Session; repeated opens from that same conversation reuse both, while optional work_title/work_objective append child Turn metadata. A different host conversation cannot attach to the live repository and receives RepositoryInUse. Raw host session identifiers are never stored. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and return a conversation-scoped access/runtime lease plus bounded continuity. This tool never creates, clones, initializes or registers a repository. Repository access is non-exclusive: multiple conversations may open/inspect the same registered repository, and open_repository itself does not create semantic Activity/Handoff or claim repository work. A Developer-issued opaque session_id is prepared in memory; turn_id remains absent until the first work-producing invoke. Exactly one repository-scoped work claim may perform work at a time. Real foreground calls and durable managed jobs block competing work; an idle or abandoned prior lease is reclaimable immediately, and a superseded older claimant fails closed. Repeated opens from the same identifiable host conversation reuse that conversation's live lease. Raw host session identifiers are never stored or exposed. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7143,6 +7809,10 @@ export const EDGE_PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "context": {
+              "description": "Compact repository history context for the current Work Session: current session/turn, predecessor session/last-turn references, latest HandoffSummary, latest ConsoleEvent and latest active FindingReport.",
+              "type": "object"
+            },
             "continuity": {
               "type": "object"
             },
@@ -7156,6 +7826,10 @@ export const EDGE_PUBLIC_TOOLS = [
               "type": "string"
             },
             "repository": {
+              "type": "string"
+            },
+            "session_id": {
+              "description": "Developer-issued opaque semantic session identity for this host conversation. It is independent of the raw host conversation identifier.",
               "type": "string"
             },
             "skills": {
@@ -7218,6 +7892,10 @@ export const EDGE_PUBLIC_TOOLS = [
               },
               "type": "array"
             },
+            "turn_id": {
+              "description": "Developer-issued opaque identity of the current Turn when one exists.",
+              "type": "string"
+            },
             "work_objective": {
               "type": "string"
             },
@@ -7243,8 +7921,10 @@ export const EDGE_PUBLIC_TOOLS = [
             "instructions",
             "skills",
             "tools",
+            "session_id",
             "work_session",
-            "continuity"
+            "continuity",
+            "context"
           ],
           "type": "object"
         },
@@ -7264,6 +7944,501 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read bounded repository history from the existing append-only repository journal authority using Console, Handoff and Reports vocabulary. Actions: list_sessions, list_turns, read_console, read_handoffs, read_reports and get_context. The tool is lease-bound: it can read only the repository owned by the supplied live lease; optional repository is an exact assertion, never a selector. turn_id without session_id is rejected. Reports default to active findings; include_history=true includes superseded/resolved history. No task, execution, Runner Memory or command-output authority is duplicated.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list_sessions"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list_turns"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_console"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_handoffs"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_reports"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "include_history": {
+              "default": false,
+              "type": "boolean"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "get_context"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "query_history",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "sessions"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "sessions": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "sessions",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "turns"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turns": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turns",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "events": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "console"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "events",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "handoffs": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "handoffs"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "summary": {
+                  "anyOf": [
+                    {
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "handoffs",
+                "summary",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "include_history": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "reports"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "reports": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "include_history",
+                "reports",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "context": {
+                  "type": "object"
+                },
+                "kind": {
+                  "const": "context"
+                }
+              },
+              "required": [
+                "kind",
+                "context"
+              ],
+              "type": "object"
+            }
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -7377,6 +8552,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -7482,6 +8659,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -7513,11 +8692,53 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries a required Task-level work_state decision: continue_current writes no Journal entry; record_update is only for a meaningful finding, decision, milestone, verification, blocker, or handoff. Optional work_session selects the Work Session returned by open_repository. Tool results receive one centralized Runner Memory review asking whether a stable machine-specific fact/procedure should be searched and recorded/updated.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries exactly one required handoff:{kind,text,...}; use continuation when no new semantic finding exists, otherwise use finding, decision, milestone, verification, blocker, or handoff. Finding corrections/resolutions optionally identify a prior finding HandoffRecord and remain append-only. The Runner persists exactly one HandoffRecord linked to this tool event. Optional work_session selects the Work Session returned by open_repository. Every result receives centralized developer/postToolReview after execution, correlated to the exact repository/session/turn/tool event when applicable, plus the separate Runner Memory review branch for stable machine-specific learning.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
+          "type": "object"
+        },
+        "handoff": {
+          "additionalProperties": false,
+          "properties": {
+            "finding_state": {
+              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+              "enum": [
+                "active",
+                "superseded",
+                "resolved"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "continuation",
+                "finding",
+                "decision",
+                "milestone",
+                "verification",
+                "blocker",
+                "handoff"
+              ],
+              "type": "string"
+            },
+            "supersedes_handoff_id": {
+              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 480,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
           "type": "object"
         },
         "lease": {
@@ -7530,59 +8751,13 @@ export const EDGE_PUBLIC_TOOLS = [
         "work_session": {
           "minLength": 1,
           "type": "string"
-        },
-        "work_state": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "mode": {
-                  "const": "continue_current"
-                }
-              },
-              "required": [
-                "mode"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "finding",
-                    "decision",
-                    "milestone",
-                    "verification",
-                    "blocker",
-                    "handoff"
-                  ],
-                  "type": "string"
-                },
-                "mode": {
-                  "const": "record_update"
-                },
-                "text": {
-                  "maxLength": 480,
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "mode",
-                "kind",
-                "text"
-              ],
-              "type": "object"
-            }
-          ]
         }
       },
       "required": [
         "lease",
         "tool",
         "arguments",
-        "work_state"
+        "handoff"
       ],
       "type": "object"
     },
@@ -7595,10 +8770,52 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
+    "description": "Close only the referenced repository lease ownership. Every close carries exactly one required final handoff envelope. kind=continuation records that the prior semantic state remains current; other kinds record one concise final finding, decision, milestone, verification, blocker, or handoff before the session/lease ending is recorded. Closing still does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "handoff": {
+          "additionalProperties": false,
+          "properties": {
+            "finding_state": {
+              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+              "enum": [
+                "active",
+                "superseded",
+                "resolved"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "continuation",
+                "finding",
+                "decision",
+                "milestone",
+                "verification",
+                "blocker",
+                "handoff"
+              ],
+              "type": "string"
+            },
+            "supersedes_handoff_id": {
+              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 480,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
@@ -7617,57 +8834,11 @@ export const EDGE_PUBLIC_TOOLS = [
         "work_session": {
           "minLength": 1,
           "type": "string"
-        },
-        "work_state": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "mode": {
-                  "const": "continue_current"
-                }
-              },
-              "required": [
-                "mode"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "finding",
-                    "decision",
-                    "milestone",
-                    "verification",
-                    "blocker",
-                    "handoff"
-                  ],
-                  "type": "string"
-                },
-                "mode": {
-                  "const": "record_update"
-                },
-                "text": {
-                  "maxLength": 480,
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "mode",
-                "kind",
-                "text"
-              ],
-              "type": "object"
-            }
-          ]
         }
       },
       "required": [
         "lease",
-        "work_state"
+        "handoff"
       ],
       "type": "object"
     },
@@ -7702,6 +8873,8 @@ export const EDGE_PUBLIC_TOOLS = [
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -7744,33 +8917,24 @@ export interface CapabilitiesOutput {
   "kind": CapabilitiesOutputKind;
 }
 
-export type CloseRepositoryInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
+export type CloseRepositoryInputHandoffFindingState = "active" | "superseded" | "resolved";
 
-export type CloseRepositoryInputWorkStateContinueCurrentMode = "continue_current";
+export type CloseRepositoryInputHandoffKind = "continuation" | "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
 
-export interface CloseRepositoryInputWorkStateContinueCurrent {
-  "mode": CloseRepositoryInputWorkStateContinueCurrentMode;
-}
-
-export type CloseRepositoryInputWorkStateRecordUpdateKind = "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
-
-export type CloseRepositoryInputWorkStateRecordUpdateMode = "record_update";
-
-export interface CloseRepositoryInputWorkStateRecordUpdate {
-  "kind": CloseRepositoryInputWorkStateRecordUpdateKind;
-  "mode": CloseRepositoryInputWorkStateRecordUpdateMode;
+export interface CloseRepositoryInputHandoff {
+  "finding_state"?: CloseRepositoryInputHandoffFindingState;
+  "kind": CloseRepositoryInputHandoffKind;
+  "supersedes_handoff_id"?: string;
   "text": string;
 }
 
-export type CloseRepositoryInputWorkState =
-  | CloseRepositoryInputWorkStateContinueCurrent
-  | CloseRepositoryInputWorkStateRecordUpdate;
+export type CloseRepositoryInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
 
 export interface CloseRepositoryInput {
+  "handoff": CloseRepositoryInputHandoff;
   "lease": string;
   "outcome"?: CloseRepositoryInputOutcome;
   "work_session"?: string;
-  "work_state": CloseRepositoryInputWorkState;
 }
 
 export interface CloseRepositoryOutput {
@@ -7789,32 +8953,23 @@ export interface GetLogsOutput {
   "worker_events": Array<JsonObject>;
 }
 
-export type InvokeInputWorkStateContinueCurrentMode = "continue_current";
+export type InvokeInputHandoffFindingState = "active" | "superseded" | "resolved";
 
-export interface InvokeInputWorkStateContinueCurrent {
-  "mode": InvokeInputWorkStateContinueCurrentMode;
-}
+export type InvokeInputHandoffKind = "continuation" | "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
 
-export type InvokeInputWorkStateRecordUpdateKind = "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
-
-export type InvokeInputWorkStateRecordUpdateMode = "record_update";
-
-export interface InvokeInputWorkStateRecordUpdate {
-  "kind": InvokeInputWorkStateRecordUpdateKind;
-  "mode": InvokeInputWorkStateRecordUpdateMode;
+export interface InvokeInputHandoff {
+  "finding_state"?: InvokeInputHandoffFindingState;
+  "kind": InvokeInputHandoffKind;
+  "supersedes_handoff_id"?: string;
   "text": string;
 }
 
-export type InvokeInputWorkState =
-  | InvokeInputWorkStateContinueCurrent
-  | InvokeInputWorkStateRecordUpdate;
-
 export interface InvokeInput {
   "arguments": JsonObject;
+  "handoff": InvokeInputHandoff;
   "lease": string;
   "tool": string;
   "work_session"?: string;
-  "work_state": InvokeInputWorkState;
 }
 
 export type ManageArtifactsInputAction = "list" | "search" | "register" | "remove" | "index-root" | "consolidate-export" | "rebase" | "rebase-relocate";
@@ -8298,6 +9453,14 @@ export interface ManageProjectsInputPushRepository {
   "runner"?: string;
 }
 
+export type ManageProjectsInputCreateZipAction = "create_zip";
+
+export interface ManageProjectsInputCreateZip {
+  "action": ManageProjectsInputCreateZipAction;
+  "project": string;
+  "runner"?: string;
+}
+
 export type ManageProjectsInputDeleteAction = "delete";
 
 export interface ManageProjectsInputDelete {
@@ -8340,6 +9503,7 @@ export type ManageProjectsInput =
   | ManageProjectsInputFetchRepository
   | ManageProjectsInputPullRepository
   | ManageProjectsInputPushRepository
+  | ManageProjectsInputCreateZip
   | ManageProjectsInputDelete
   | ManageProjectsInputPlan
   | ManageProjectsInputRepositorySyncStatus;
@@ -8409,6 +9573,19 @@ export interface ManageProjectsOutputRepositoryOperation {
   "reused": boolean;
 }
 
+export type ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotFormat = "zip";
+
+export type ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotKind = "repository_archive";
+
+export type ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotScope = "committed HEAD source snapshot";
+
+export interface ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshot {
+  "format": ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotFormat;
+  "kind": ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotKind;
+  "path": string;
+  "scope": ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotScope;
+}
+
 export type ManageProjectsOutputRecoveryReportKind = "recovery_report";
 
 export interface ManageProjectsOutputRecoveryReport {
@@ -8472,6 +9649,7 @@ export type ManageProjectsOutput =
   | ManageProjectsOutputRemoteRepositoryList
   | ManageProjectsOutputRepositoryInspection
   | ManageProjectsOutputRepositoryOperation
+  | ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshot
   | ManageProjectsOutputRecoveryReport
   | ManageProjectsOutputMutation
   | ManageProjectsOutputPlanSnapshot
@@ -8490,9 +9668,17 @@ export interface ManageRunnersInputDiagnoseRunner {
   "runner": string;
 }
 
+export type ManageRunnersInputRestartRunnerAction = "restart_runner";
+
+export interface ManageRunnersInputRestartRunner {
+  "action": ManageRunnersInputRestartRunnerAction;
+  "runner": string;
+}
+
 export type ManageRunnersInput =
   | ManageRunnersInputList
-  | ManageRunnersInputDiagnoseRunner;
+  | ManageRunnersInputDiagnoseRunner
+  | ManageRunnersInputRestartRunner;
 
 export interface ManageRunnersOutputVariant1RunnersItem {
   "origin": string;
@@ -8529,9 +9715,19 @@ export interface ManageRunnersOutputRunnerDiagnosis {
   "tunnel": JsonObject;
 }
 
+export type ManageRunnersOutputRunnerRestartRequestedKind = "runner_restart_requested";
+
+export interface ManageRunnersOutputRunnerRestartRequested {
+  "accepted": true;
+  "kind": ManageRunnersOutputRunnerRestartRequestedKind;
+  "message": string;
+  "runner": string;
+}
+
 export type ManageRunnersOutput =
   | ManageRunnersOutputVariant1
-  | ManageRunnersOutputRunnerDiagnosis;
+  | ManageRunnersOutputRunnerDiagnosis
+  | ManageRunnersOutputRunnerRestartRequested;
 
 export type ManageWorkspacesInputListAction = "list";
 
@@ -8626,19 +9822,167 @@ export interface OpenRepositoryOutputToolsItem {
 export type OpenRepositoryOutputWorkspaceKind = "repository";
 
 export interface OpenRepositoryOutput {
+  "context": JsonObject;
   "continuity": JsonObject;
   "instructions": string;
   "lease": string;
   "project": string;
   "repository": string;
+  "session_id": string;
   "skills": Array<OpenRepositoryOutputSkillsItem>;
   "tools": Array<OpenRepositoryOutputToolsItem>;
+  "turn_id"?: string;
   "work_objective"?: string;
   "work_session": string;
   "work_title"?: string;
   "workspace": string;
   "workspace_kind": OpenRepositoryOutputWorkspaceKind;
 }
+
+export type QueryHistoryInputListSessionsAction = "list_sessions";
+
+export interface QueryHistoryInputListSessions {
+  "action": QueryHistoryInputListSessionsAction;
+  "cursor"?: string;
+  "lease": string;
+  "limit"?: number;
+  "repository"?: string;
+}
+
+export type QueryHistoryInputListTurnsAction = "list_turns";
+
+export interface QueryHistoryInputListTurns {
+  "action": QueryHistoryInputListTurnsAction;
+  "cursor"?: string;
+  "lease": string;
+  "limit"?: number;
+  "repository"?: string;
+  "session_id": string;
+}
+
+export type QueryHistoryInputReadConsoleAction = "read_console";
+
+export interface QueryHistoryInputReadConsole {
+  "action": QueryHistoryInputReadConsoleAction;
+  "cursor"?: string;
+  "lease": string;
+  "limit"?: number;
+  "repository"?: string;
+  "session_id": string;
+  "turn_id"?: string;
+}
+
+export type QueryHistoryInputReadHandoffsAction = "read_handoffs";
+
+export interface QueryHistoryInputReadHandoffs {
+  "action": QueryHistoryInputReadHandoffsAction;
+  "cursor"?: string;
+  "lease": string;
+  "limit"?: number;
+  "repository"?: string;
+  "session_id": string;
+  "turn_id"?: string;
+}
+
+export type QueryHistoryInputReadReportsAction = "read_reports";
+
+export interface QueryHistoryInputReadReports {
+  "action": QueryHistoryInputReadReportsAction;
+  "cursor"?: string;
+  "include_history"?: boolean;
+  "lease": string;
+  "limit"?: number;
+  "repository"?: string;
+  "session_id": string;
+  "turn_id"?: string;
+}
+
+export type QueryHistoryInputGetContextAction = "get_context";
+
+export interface QueryHistoryInputGetContext {
+  "action": QueryHistoryInputGetContextAction;
+  "lease": string;
+  "repository"?: string;
+  "session_id"?: string;
+  "turn_id"?: string;
+}
+
+export type QueryHistoryInput =
+  | QueryHistoryInputListSessions
+  | QueryHistoryInputListTurns
+  | QueryHistoryInputReadConsole
+  | QueryHistoryInputReadHandoffs
+  | QueryHistoryInputReadReports
+  | QueryHistoryInputGetContext;
+
+export type QueryHistoryOutputSessionsKind = "sessions";
+
+export interface QueryHistoryOutputSessions {
+  "has_more": boolean;
+  "kind": QueryHistoryOutputSessionsKind;
+  "next_cursor"?: string;
+  "sessions": Array<JsonObject>;
+}
+
+export type QueryHistoryOutputTurnsKind = "turns";
+
+export interface QueryHistoryOutputTurns {
+  "has_more": boolean;
+  "kind": QueryHistoryOutputTurnsKind;
+  "next_cursor"?: string;
+  "session_id": string;
+  "turns": Array<JsonObject>;
+}
+
+export type QueryHistoryOutputConsoleKind = "console";
+
+export interface QueryHistoryOutputConsole {
+  "events": Array<JsonObject>;
+  "has_more": boolean;
+  "kind": QueryHistoryOutputConsoleKind;
+  "next_cursor"?: string;
+  "session_id": string;
+  "turn_id": string | null;
+}
+
+export type QueryHistoryOutputHandoffsKind = "handoffs";
+
+export interface QueryHistoryOutputHandoffs {
+  "handoffs": Array<JsonObject>;
+  "has_more": boolean;
+  "kind": QueryHistoryOutputHandoffsKind;
+  "next_cursor"?: string;
+  "session_id": string;
+  "summary": JsonObject | null;
+  "turn_id": string | null;
+}
+
+export type QueryHistoryOutputReportsKind = "reports";
+
+export interface QueryHistoryOutputReports {
+  "has_more": boolean;
+  "include_history": boolean;
+  "kind": QueryHistoryOutputReportsKind;
+  "next_cursor"?: string;
+  "reports": Array<JsonObject>;
+  "session_id": string;
+  "turn_id": string | null;
+}
+
+export type QueryHistoryOutputContextKind = "context";
+
+export interface QueryHistoryOutputContext {
+  "context": JsonObject;
+  "kind": QueryHistoryOutputContextKind;
+}
+
+export type QueryHistoryOutput =
+  | QueryHistoryOutputSessions
+  | QueryHistoryOutputTurns
+  | QueryHistoryOutputConsole
+  | QueryHistoryOutputHandoffs
+  | QueryHistoryOutputReports
+  | QueryHistoryOutputContext;
 
 export type RunnerMemoryInputListAction = "list";
 
@@ -8752,6 +10096,72 @@ export type RunnerMemoryOutput =
   | RunnerMemoryOutputVariant3
   | RunnerMemoryOutputVariant4;
 
+export interface ConsoleEvent {
+  "event_id": string;
+  "references": JsonObject;
+  "session_id": string;
+  "source": string;
+  "status"?: string;
+  "task_id"?: string;
+  "text": string;
+  "timestamp": number;
+  "tool": string;
+  "turn_id": string | null;
+  "verb": string;
+}
+
+export type HandoffRecordKind = "continuation" | "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
+
+export interface HandoffRecord {
+  "created_at": number;
+  "handoff_id": string;
+  "kind": HandoffRecordKind;
+  "linked_event_id": string;
+  "references": JsonObject;
+  "session_id": string;
+  "text": string;
+  "tool": string;
+  "turn_id": string | null;
+}
+
+export interface HandoffSummary {
+  "blockers": string | null;
+  "changed_areas": string | null;
+  "decisions": string | null;
+  "findings": Array<JsonObject>;
+  "next_safe_action": string | null;
+  "references": Array<JsonObject>;
+  "session_id": string;
+  "turn_id": string | null;
+  "updated_at": number;
+  "verified_state": string | null;
+}
+
+export type FindingReportState = "active" | "superseded" | "resolved";
+
+export interface FindingReport {
+  "created_at": number;
+  "linked_event_id": string;
+  "references": JsonObject;
+  "report_id": string;
+  "session_id": string;
+  "state": FindingReportState;
+  "supersedes_report_id": string | null;
+  "text": string;
+  "title": string;
+  "turn_id": string | null;
+}
+
+export interface RepositoryContextSnapshot {
+  "latest_active_finding": JsonObject | null;
+  "latest_console_event": JsonObject | null;
+  "latest_handoff": JsonObject | null;
+  "predecessor_session_id": string | null;
+  "predecessor_turn_id": string | null;
+  "session_id": string;
+  "turn_id": string | null;
+}
+
 export type ManageExecutionInputRunAction = "run";
 
 export interface ManageExecutionInputRun {
@@ -8773,7 +10183,7 @@ export type ManageExecutionInputWaitAction = "wait";
 
 export interface ManageExecutionInputWait {
   "action": ManageExecutionInputWaitAction;
-  "job_id": string;
+  "operation_ref": string;
   "timeout_secs": number;
 }
 
@@ -8781,16 +10191,24 @@ export type ManageExecutionInputOutputAction = "output";
 
 export interface ManageExecutionInputOutput {
   "action": ManageExecutionInputOutputAction;
-  "job_id": string;
   "max_bytes"?: number;
   "offset"?: number;
+  "operation_ref": string;
 }
 
 export type ManageExecutionInputStopAction = "stop";
 
 export interface ManageExecutionInputStop {
   "action": ManageExecutionInputStopAction;
-  "job_id": string;
+  "operation_ref": string;
+}
+
+export type ManageExecutionInputUpdateAction = "update";
+
+export interface ManageExecutionInputUpdate {
+  "action": ManageExecutionInputUpdateAction;
+  "input_responses": JsonObject;
+  "operation_ref": string;
 }
 
 export type ManageExecutionInput =
@@ -8798,123 +10216,12 @@ export type ManageExecutionInput =
   | ManageExecutionInputStatus
   | ManageExecutionInputWait
   | ManageExecutionInputOutput
-  | ManageExecutionInputStop;
+  | ManageExecutionInputStop
+  | ManageExecutionInputUpdate;
 
-export type ManageExecutionOutputJobsJobsItemState = "running" | "completed" | "failed" | "cancelled" | "timed_out" | "interrupted" | "unknown";
-
-export interface ManageExecutionOutputJobsJobsItem {
-  "command": string;
-  "completed_at"?: number;
-  "exit_code"?: number;
-  "job_id": string;
-  "pid": number;
-  "started_at": number;
-  "state": ManageExecutionOutputJobsJobsItemState;
-  "stderr_tail": string;
-  "stdout_tail": string;
-}
-
-export type ManageExecutionOutputJobsState = "jobs";
-
-export interface ManageExecutionOutputJobs {
-  "jobs": Array<ManageExecutionOutputJobsJobsItem>;
-  "state": ManageExecutionOutputJobsState;
-}
-
-export type ManageExecutionOutputRunningJobState = "running" | "completed" | "failed" | "cancelled" | "timed_out" | "interrupted" | "unknown";
-
-export interface ManageExecutionOutputRunningJob {
-  "command": string;
-  "completed_at"?: number;
-  "exit_code"?: number;
-  "job_id": string;
-  "pid": number;
-  "started_at": number;
-  "state": ManageExecutionOutputRunningJobState;
-  "stderr_tail": string;
-  "stdout_tail": string;
-}
-
-export type ManageExecutionOutputRunningState = "running";
-
-export interface ManageExecutionOutputRunning {
-  "job": ManageExecutionOutputRunningJob;
-  "operation_ref": string;
-  "state": ManageExecutionOutputRunningState;
-}
-
-export type ManageExecutionOutputCompleteClassification = "managed_execution_success" | "source_build_failure" | "managed_execution_cancelled" | "managed_execution_timed_out" | "managed_execution_interrupted" | "managed_execution_unknown";
-
-export type ManageExecutionOutputCompleteJobState = "running" | "completed" | "failed" | "cancelled" | "timed_out" | "interrupted" | "unknown";
-
-export interface ManageExecutionOutputCompleteJob {
-  "command": string;
-  "completed_at"?: number;
-  "exit_code"?: number;
-  "job_id": string;
-  "pid": number;
-  "started_at": number;
-  "state": ManageExecutionOutputCompleteJobState;
-  "stderr_tail": string;
-  "stdout_tail": string;
-}
-
-export type ManageExecutionOutputCompleteState = "complete";
-
-export interface ManageExecutionOutputComplete {
-  "classification": ManageExecutionOutputCompleteClassification;
-  "job": ManageExecutionOutputCompleteJob;
-  "result": JsonObject;
-  "state": ManageExecutionOutputCompleteState;
-}
-
-export type ManageExecutionOutputOutputState = "output";
-
-export interface ManageExecutionOutputOutput {
-  "done": boolean;
-  "job_id": string;
-  "next_offset": number;
-  "offset": number;
-  "output": string;
-  "state": ManageExecutionOutputOutputState;
-}
-
-export type ManageExecutionOutput =
-  | ManageExecutionOutputJobs
-  | ManageExecutionOutputRunning
-  | ManageExecutionOutputComplete
-  | ManageExecutionOutputOutput;
-
-export type ManageOperationInputAction = "status" | "output" | "cancel";
-
-export interface ManageOperationInput {
-  "action": ManageOperationInputAction;
-  "max_bytes"?: number;
-  "offset"?: number;
-  "operation_ref": string;
-}
-
-export interface ReadContinuityInput {
-  "cursor": string;
-  "limit"?: number;
-}
-
-export interface ReadContinuityOutputItemsItem {
-  "checkpoint_id": string;
-  "covers_through"?: number;
-  "created_at": number;
-  "sequence": number;
-  "session_id": string;
-  "source_revisions"?: JsonObject;
-  "task_id"?: string;
-  "text": string;
-}
-
-export interface ReadContinuityOutput {
-  "bootstrap_revision": string;
-  "complete": boolean;
-  "items": Array<ReadContinuityOutputItemsItem>;
-  "next_cursor"?: string;
+export interface ManageExecutionOutput {
+  "operation_ref"?: string;
+  "state"?: string;
 }
 
 export type ManageSkillsInputListAction = "list";
@@ -9435,7 +10742,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "8.0.15";
+export type VersionResponseReleaseVersion = "8.1.0";
 
 export interface VersionResponse {
   "contract_sha256": string;
@@ -9443,7 +10750,7 @@ export interface VersionResponse {
   "release_version": VersionResponseReleaseVersion;
 }
 
-export type ToolErrorContentCode = "AmbiguousWorkingDir" | "ExecutionInProgress" | "InstallFailed" | "InternalError" | "InvalidConfig" | "LeaseInvalid" | "ObservabilityUnavailable" | "ProjectInUse" | "ProjectNotFound" | "RepositoryInUse" | "RepositoryNotFound" | "RunnerNotRegistered" | "RunnerUnreachable" | "SecretRequired" | "SessionMismatch" | "ToolNotFound";
+export type ToolErrorContentCode = "AmbiguousWorkingDir" | "ExecutionInProgress" | "InstallFailed" | "InternalError" | "InvalidConfig" | "LeaseInvalid" | "ObservabilityUnavailable" | "ProjectInUse" | "ProjectNotFound" | "RepositoryInUse" | "RepositoryNotFound" | "RepositoryWorkBusy" | "RepositoryWorkSuperseded" | "RunnerNotRegistered" | "RunnerUnreachable" | "SecretRequired" | "SessionMismatch" | "ToolNotFound";
 
 export interface ToolErrorContent {
   "code": ToolErrorContentCode;

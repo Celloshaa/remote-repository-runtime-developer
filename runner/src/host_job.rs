@@ -101,6 +101,14 @@ pub enum Start {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ToolCorrelation {
+    pub(crate) session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) turn_id: Option<String>,
+    pub(crate) linked_event_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct State {
     version: u32,
     repository: String,
@@ -715,6 +723,52 @@ fn status_unlocked(directory: &Path, repository: &Path) -> Result<Status> {
     })
 }
 
+pub(crate) fn reconcile_stale(config_dir: &Path) -> Result<usize> {
+    let root = host_root(config_dir)?;
+    if !root.exists() {
+        return Ok(0);
+    }
+    ensure_private_directory(&root)?;
+
+    let mut reconciled = 0usize;
+    for workspace_entry in fs::read_dir(&root)? {
+        let workspace_entry = workspace_entry?;
+        if !workspace_entry.file_type()?.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(workspace_entry.path())? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(job_id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !valid_job_id(&job_id) {
+                continue;
+            }
+
+            let directory = entry.path();
+            let _lock = lock(&directory)?;
+            let Some(state) = read_state(&directory)? else {
+                continue;
+            };
+            if state.state != "running" {
+                continue;
+            }
+
+            let repository = PathBuf::from(&state.repository);
+            if matches!(
+                status_unlocked(&directory, &repository)?,
+                Status::Complete { .. }
+            ) {
+                reconciled = reconciled.saturating_add(1);
+            }
+        }
+    }
+    Ok(reconciled)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LogChunk {
     pub job_id: String,
@@ -797,6 +851,31 @@ pub fn status(config_dir: &Path, repository: &Path, job_id: &str) -> Result<Opti
     }
     let _lock = lock(&directory)?;
     Ok(Some(status_unlocked(&directory, repository)?))
+}
+
+pub(crate) fn correlation(
+    config_dir: &Path,
+    repository: &Path,
+    job_id: &str,
+) -> Result<Option<ToolCorrelation>> {
+    let directory = state_dir(config_dir, repository, job_id)?;
+    if !directory.is_dir() {
+        return Ok(None);
+    }
+    let _lock = lock(&directory)?;
+    let Some(state) = read_state(&directory)? else {
+        return Ok(None);
+    };
+    validate_state(&state, repository)?;
+    let path = directory.join("tool-correlation.json");
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Some(
+        serde_json::from_slice(&bytes).context("managed execution correlation is invalid")?,
+    ))
 }
 fn job_summary_unlocked(directory: &Path, repository: &Path) -> Result<Option<Job>> {
     let Some(state) = read_state(directory)? else {
@@ -1052,6 +1131,15 @@ fn request_job_id(config_dir: &Path, repository: &Path, key: Option<&str>) -> Re
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()))
 }
 
+pub(crate) fn request_exists(
+    config_dir: &Path,
+    repository: &Path,
+    idempotency_key: &str,
+) -> Result<bool> {
+    let job_id = request_job_id(config_dir, repository, Some(idempotency_key))?;
+    Ok(state_dir(config_dir, repository, &job_id)?.is_dir())
+}
+
 pub fn start(
     config_dir: &Path,
     repository: &Path,
@@ -1060,6 +1148,30 @@ pub fn start(
     timeout_secs: u64,
     colab_offload_enabled: bool,
     idempotency_key: Option<&str>,
+) -> Result<Start> {
+    start_with_correlation(
+        config_dir,
+        repository,
+        execution,
+        command,
+        timeout_secs,
+        colab_offload_enabled,
+        idempotency_key,
+        None,
+    )
+}
+
+// Keep execution parameters explicit here so idempotency and correlation stay auditable.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_with_correlation(
+    config_dir: &Path,
+    repository: &Path,
+    execution: &crate::execution_target::ExecutionTarget,
+    command: &str,
+    timeout_secs: u64,
+    colab_offload_enabled: bool,
+    idempotency_key: Option<&str>,
+    correlation: Option<ToolCorrelation>,
 ) -> Result<Start> {
     if command.is_empty() {
         bail!("managed execution command must be non-empty");
@@ -1144,6 +1256,12 @@ pub fn start(
         request_fingerprint,
     };
     write_state(&directory, &state)?;
+    if let Some(correlation) = correlation {
+        atomic_write(
+            &directory.join("tool-correlation.json"),
+            &serde_json::to_vec(&correlation)?,
+        )?;
+    }
     let job = job_from_state(&directory, &state, None);
     let mut stdin = child
         .stdin
@@ -2238,6 +2356,86 @@ mod tests {
             }
             _ => panic!("stale running state must become a terminal error"),
         }
+        fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[test]
+    fn runner_load_reconciles_stale_durable_jobs_once_without_replay() {
+        let repository = std::env::temp_dir().join(format!(
+            "repository-runtime-host-job-reconcile-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&repository).unwrap();
+        let repository = fs::canonicalize(repository).unwrap();
+        ensure_test_workspace_registration(&repository, &repository).unwrap();
+        fs::write(
+            repository.join("install.json"),
+            br#"{"slug":"fixture","lease_owner":"fixture-user","listen":"127.0.0.1:57123"}"#,
+        )
+        .unwrap();
+
+        let live = test_running_job(&repository, &repository).unwrap();
+        let mut completed = test_running_job(&repository, &repository).unwrap();
+        completed.complete_success().unwrap();
+        let mut stale = test_running_job(&repository, &repository).unwrap();
+        let stale_id = stale.job_id().to_string();
+        let stale_pid = stale.child.id();
+        let stale_directory = stale.directory.clone();
+        fs::write(
+            stale_directory.join(LOG_FILE),
+            b"stale durable log must survive reconciliation\n",
+        )
+        .unwrap();
+        stale.child.kill().unwrap();
+        stale.child.wait().unwrap();
+        assert!(!owned_process(stale_pid, &stale_id));
+
+        let _runner = crate::server::Runner::load(repository.clone()).unwrap();
+
+        let first_state = read_state(&stale_directory).unwrap().unwrap();
+        assert_eq!(first_state.state, "complete");
+        assert_eq!(first_state.terminal_state.as_deref(), Some("interrupted"));
+        assert_eq!(first_state.pid, stale_pid);
+        assert!(!owned_process(first_state.pid, &first_state.nonce));
+        assert_eq!(
+            fs::read(stale_directory.join(LOG_FILE)).unwrap(),
+            b"stale durable log must survive reconciliation\n"
+        );
+        let first_result = fs::read(stale_directory.join(RESULT_FILE)).unwrap();
+        let first_completed_at = first_state.completed_at;
+        let first_result_sha256 = first_state.result_sha256.clone();
+        assert!(
+            pending_terminal_jobs(&repository, &repository)
+                .unwrap()
+                .iter()
+                .any(|job| job.job_id == stale_id)
+        );
+
+        assert_eq!(reconcile_stale(&repository).unwrap(), 0);
+        let second_state = read_state(&stale_directory).unwrap().unwrap();
+        assert_eq!(second_state.completed_at, first_completed_at);
+        assert_eq!(second_state.result_sha256, first_result_sha256);
+        assert_eq!(
+            fs::read(stale_directory.join(RESULT_FILE)).unwrap(),
+            first_result
+        );
+
+        assert!(matches!(
+            status(&repository, &repository, live.job_id()).unwrap(),
+            Some(Status::Running { .. })
+        ));
+        match status(&repository, &repository, completed.job_id())
+            .unwrap()
+            .unwrap()
+        {
+            Status::Complete { job, .. } => assert_eq!(job.state, "completed"),
+            _ => panic!("completed job must remain terminal and unchanged"),
+        }
+
+        drop(_runner);
+        drop(live);
+        drop(completed);
+        drop(stale);
         fs::remove_dir_all(repository).unwrap();
     }
 }

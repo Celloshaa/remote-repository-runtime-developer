@@ -607,6 +607,26 @@ mod windows {
             .context("cannot flush local control response")
     }
 
+    pub(super) fn real_runner_work(runner: &Runner) -> (usize, usize) {
+        let mut active_repositories = 0usize;
+        let mut running_jobs = 0usize;
+        let config =
+            crate::core::runtime_config::RuntimeConfig::load_or_default(&runner.config_dir)
+                .unwrap_or_default();
+        for project in config.projects.values() {
+            let Ok(repository) = std::fs::canonicalize(&project.repository) else {
+                continue;
+            };
+            if runner.leases.repository_has_active_work(&repository) {
+                active_repositories += 1;
+            }
+            running_jobs += crate::host_job::running_jobs(&runner.config_dir, &repository)
+                .map(|jobs| jobs.len())
+                .unwrap_or(0);
+        }
+        (active_repositories, running_jobs)
+    }
+
     fn snapshot(
         runner: &Runner,
         tunnel: &Arc<Mutex<TunnelManager>>,
@@ -616,21 +636,7 @@ mod windows {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .snapshot();
-        let running_jobs =
-            crate::core::runtime_config::RuntimeConfig::load_or_default(&runner.config_dir)
-                .ok()
-                .map(|config| {
-                    config
-                        .projects
-                        .values()
-                        .filter_map(|project| std::fs::canonicalize(&project.repository).ok())
-                        .filter_map(|repository| {
-                            crate::host_job::running_jobs(&runner.config_dir, &repository).ok()
-                        })
-                        .flatten()
-                        .count()
-                })
-                .unwrap_or(0);
+        let (_, running_jobs) = real_runner_work(runner);
         AgentSnapshot {
             state: "ready".into(),
             pid: std::process::id(),
@@ -1001,13 +1007,26 @@ mod windows {
                     ..Default::default()
                 },
                 ControlAction::RestartAgent => {
-                    shutdown_after_response = true;
-                    ControlResponse {
-                        ok: true,
-                        action: request.action.name().into(),
-                        message: "Agent stop acknowledged. Developer Desktop will relaunch the verified core.runner resource; durable managed jobs keep running on their captured targets.".into(),
-                        status: Some(snapshot(&runner, &tunnel, service_mode)),
-                        ..Default::default()
+                    let (active_repositories, running_jobs) = real_runner_work(&runner);
+                    if active_repositories != 0 || running_jobs != 0 {
+                        ControlResponse {
+                            ok: false,
+                            action: request.action.name().into(),
+                            message: format!(
+                                "Runner restart refused because real work is active ({active_repositories} repositories with foreground work, {running_jobs} durable managed jobs). Idle repository access leases do not block restart."
+                            ),
+                            status: Some(snapshot(&runner, &tunnel, service_mode)),
+                            ..Default::default()
+                        }
+                    } else {
+                        shutdown_after_response = true;
+                        ControlResponse {
+                            ok: true,
+                            action: request.action.name().into(),
+                            message: "Agent stop acknowledged after real-work preflight. Developer Desktop will relaunch the verified core.runner resource; idle repository access leases are intentionally discarded by restart.".into(),
+                            status: Some(snapshot(&runner, &tunnel, service_mode)),
+                            ..Default::default()
+                        }
                     }
                 },
                 ControlAction::NetworkStatus => match crate::network::snapshot(&runner.config_dir) {
@@ -1060,12 +1079,21 @@ mod windows {
                     )
                     .await
                     {
-                        Ok(connection_health) => ControlResponse {
-                            ok: true,
-                            action: request.action.name().into(),
-                            message: "Connection health loaded from the shared Developer Edge projection.".into(),
-                            connection_health: Some(connection_health),
-                            ..Default::default()
+                        Ok(mut connection_health) => {
+                            let readiness = crate::core::runtime_recovery::doctor(&runner.config_dir)
+                                .unwrap_or_else(|error| serde_json::json!({
+                                    "model_work_ready": false,
+                                    "issues": [format!("runtime readiness could not be evaluated: {error:#}")]
+                                }));
+                            connection_health["model_work_ready"] = readiness["model_work_ready"].clone();
+                            connection_health["runtime_readiness"] = readiness;
+                            ControlResponse {
+                                ok: true,
+                                action: request.action.name().into(),
+                                message: "Connection health loaded with local model-work readiness.".into(),
+                                connection_health: Some(connection_health),
+                                ..Default::default()
+                            }
                         },
                         Err(error) => ControlResponse {
                             ok: false,
@@ -1404,6 +1432,28 @@ mod windows {
         }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn restart_blockers(runner: &crate::server::Runner) -> (usize, usize) {
+    windows::real_runner_work(runner)
+}
+
+#[cfg(windows)]
+pub(crate) fn request_desktop_restart(config_dir: &Path) -> Result<()> {
+    let desktop = crate::resource_resolver::Resolver::new(config_dir).startup("core.desktop")?;
+    std::process::Command::new(&desktop.path)
+        .arg("--config-dir")
+        .arg(config_dir)
+        .arg("--restart-runner")
+        .spawn()
+        .with_context(|| {
+            format!(
+                "cannot activate verified Developer Desktop {}",
+                desktop.path.display()
+            )
+        })?;
+    Ok(())
 }
 
 #[cfg(windows)]

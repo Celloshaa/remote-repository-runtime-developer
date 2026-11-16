@@ -119,6 +119,71 @@ fn managed_ephemeral_root(config_dir: &Path, id: &str) -> Result<PathBuf> {
         .join("root"))
 }
 
+const EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn bounded_tree_size(root: &Path, max_bytes: u64) -> Result<Option<u64>> {
+    let mut total = 0u64;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                pending.push(entry.path());
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            total = total.saturating_add(entry.metadata()?.len());
+            if total > max_bytes {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(total))
+}
+
+fn preflight_ephemeral_storage_with_available(root: &Path, available_bytes: u64) -> Result<()> {
+    if available_bytes < EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES {
+        bail!(
+            "Ephemeral Workspace storage preflight requires at least {} bytes free; only {available_bytes} bytes are available",
+            EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES
+        );
+    }
+    let current_budget =
+        available_bytes.saturating_sub(EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES);
+    if bounded_tree_size(root, current_budget)?.is_none() {
+        bail!(
+            "Ephemeral Workspace storage preflight requires free space for the current workspace plus a {} byte safety reserve",
+            EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn preflight_ephemeral_mutation(workspace: &Workspace) -> Result<()> {
+    if workspace.kind != WorkspaceKind::Ephemeral {
+        return Ok(());
+    }
+    let available = crate::platform::available_space(&workspace.root)?;
+    preflight_ephemeral_storage_with_available(&workspace.root, available)
+}
+
+fn preflight_new_ephemeral_root(base: &Path) -> Result<()> {
+    let available = crate::platform::available_space(base)?;
+    if available < EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES {
+        bail!(
+            "Ephemeral Workspace storage preflight requires at least {} bytes free; only {available} bytes are available",
+            EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES
+        );
+    }
+    Ok(())
+}
+
 fn resolve_ephemeral_root(
     config_dir: &Path,
     id: &str,
@@ -197,6 +262,7 @@ pub(crate) fn create_ephemeral(config_dir: &Path, title: Option<&str>) -> Result
         .workspaces_state()?
         .path;
     fs::create_dir_all(&base)?;
+    preflight_new_ephemeral_root(&base)?;
     let root = base.join(&id).join("root");
     fs::create_dir_all(&root)?;
     let canonical = fs::canonicalize(&root)?;
@@ -448,6 +514,44 @@ mod tests {
     }
 
     #[test]
+    fn ephemeral_storage_preflight_requires_current_size_plus_reserve() {
+        let root = fixture();
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("payload.bin"), vec![0u8; 4096]).unwrap();
+
+        assert!(
+            preflight_ephemeral_storage_with_available(
+                &workspace,
+                EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES + 4095,
+            )
+            .is_err()
+        );
+        preflight_ephemeral_storage_with_available(
+            &workspace,
+            EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES + 4096,
+        )
+        .unwrap();
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ephemeral_storage_preflight_rejects_low_free_space_before_workspace_growth() {
+        let root = fixture();
+        fs::create_dir_all(&root).unwrap();
+
+        let failure = preflight_ephemeral_storage_with_available(
+            &root,
+            EPHEMERAL_WORKSPACE_FREE_SPACE_RESERVE_BYTES - 1,
+        )
+        .unwrap_err();
+        assert!(failure.to_string().contains("requires at least"));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn ephemeral_workspace_resumes_after_managed_root_relocation() {
         let root = fixture();
         let config_dir = root.join("config");
@@ -485,6 +589,7 @@ mod tests {
         .unwrap();
 
         let resumed = ephemeral(&config_dir, &original.id).unwrap();
+        preflight_ephemeral_mutation(&resumed).unwrap();
         assert_eq!(
             fs::read(resumed.root.join("resume-marker.txt")).unwrap(),
             b"survives-move"

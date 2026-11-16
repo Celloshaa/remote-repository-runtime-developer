@@ -151,10 +151,14 @@ test('the approved 8.0.4 HTML contract remains preserved while 8.0.5 carries the
 
 test('contract refactor preserves unrelated primary product capabilities', () => {
   assert.match(manage, /\{ id: 'plan', label: 'Plan' \}/);
-  assert.match(manage, /\{ id: 'activity', label: 'Activity' \}/);
+  assert.match(manage, /\{ id: 'console', label: 'Console' \}/);
+  assert.match(manage, /\{ id: 'handoff', label: 'Handoff' \}/);
+  assert.match(manage, /\{ id: 'reports', label: 'Reports' \}/);
   assert.match(manage, /\{ id: 'executions', label: 'Runs' \}/);
   assert.match(manage, /<PlanPanel store={props\.store} \/>/);
-  assert.match(manage, /<ActivityPanel store={props\.store} \/>/);
+  assert.match(manage, /<ConsolePanel store={props\.store} \/>/);
+  assert.match(manage, /<HandoffPanel store={props\.store} \/>/);
+  assert.match(manage, /<ReportsPanel store={props\.store} \/>/);
   assert.match(manage, /<ExecutionsPanel store={props\.store} \/>/);
   assert.match(manage, /title="Tools"/);
   assert.match(manage, /<CapabilitiesPanel store={props\.store} \/>/);

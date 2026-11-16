@@ -38,6 +38,67 @@ const OWNER_CAPABILITY_BODY_LIMIT: usize = 16 * 1024;
 // CONTRACT.json.heavyCompute.internalHeader. Missing/unknown is deliberately LOCAL.
 const HEAVY_COMPUTE_HEADER: &str = "X-Repository-Heavy-Compute";
 
+const OWNER_ALL_DOMAINS: &[&str] = &[
+    "projects",
+    "active_work",
+    "runs",
+    "connection",
+    "execution",
+    "capabilities",
+    "components",
+    "network",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct OwnerChangeRevisions {
+    projects: u64,
+    active_work: u64,
+    runs: u64,
+    connection: u64,
+    execution: u64,
+    capabilities: u64,
+    components: u64,
+    network: u64,
+}
+
+impl OwnerChangeRevisions {
+    fn changed_domains(self, previous: Self) -> Vec<&'static str> {
+        let mut domains = Vec::new();
+        if self.projects != previous.projects {
+            domains.push("projects");
+        }
+        if self.active_work != previous.active_work {
+            domains.push("active_work");
+        }
+        if self.runs != previous.runs {
+            domains.push("runs");
+        }
+        if self.connection != previous.connection {
+            domains.push("connection");
+        }
+        if self.execution != previous.execution {
+            domains.push("execution");
+        }
+        if self.capabilities != previous.capabilities {
+            domains.push("capabilities");
+        }
+        if self.components != previous.components {
+            domains.push("components");
+        }
+        if self.network != previous.network {
+            domains.push("network");
+        }
+        domains
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnerChangeKind {
+    Configuration,
+    Activity,
+    Job,
+}
+
 /// The immutable process state of LIFECYCLE.md §18 step 4: the exact Origin values this
 /// Runner accepts. Nothing else is loaded at startup and no Cloudflare API call is made.
 pub(crate) struct Runner {
@@ -50,7 +111,7 @@ pub(crate) struct Runner {
     pub(crate) project_transition: Arc<tokio::sync::RwLock<()>>,
     pub(crate) event_state_lock: tokio::sync::Mutex<()>,
     pub(crate) event_changed: tokio::sync::Notify,
-    owner_change_revision: tokio::sync::watch::Sender<u64>,
+    owner_change_revision: tokio::sync::watch::Sender<OwnerChangeRevisions>,
     activity_enabled: AtomicBool,
 }
 
@@ -79,16 +140,6 @@ impl Runner {
     /// Load and validate the exact installation state of one explicit local instance.
     pub(crate) fn load(config_dir: PathBuf) -> Result<Self> {
         let install = observability::install(&config_dir)?;
-        // Reconcile legacy credential locations before accepting concurrent requests.
-        // This migration retains values and identities; subsequent reads never rewrite config.
-        if config_dir.join("runtime.json").exists()
-            && let Err(error) = crate::vault::reconcile_runtime(&config_dir)
-        {
-            // Credential migration is a convenience, not a bootstrap dependency. A broken
-            // runtime or conflicting legacy credential must leave the authenticated pre-lease
-            // Recovery/Doctor surface reachable.
-            eprintln!("Developer Vault reconciliation deferred until runtime recovery: {error:#}");
-        }
         if !crate::lease::is_slug(&install.slug) {
             anyhow::bail!("install.json contains an invalid Runner slug");
         }
@@ -105,7 +156,10 @@ impl Runner {
         }
         let origins = validate_public_origin(install.public_origin)?;
         let activity_enabled = crate::activity::load_settings(&config_dir)?.enabled;
-        let (owner_change_revision, _) = tokio::sync::watch::channel(0_u64);
+        crate::host_job::reconcile_stale(&config_dir)
+            .context("cannot reconcile stale durable managed execution state")?;
+        let (owner_change_revision, _) =
+            tokio::sync::watch::channel(OwnerChangeRevisions::default());
         Ok(Self {
             origins: std::sync::RwLock::new(origins),
             slug: install.slug,
@@ -192,7 +246,6 @@ pub(crate) async fn serve_with_shutdown(
     {
         let baseline_runner = Arc::clone(&runner);
         tokio::spawn(async move {
-            let _transition = baseline_runner.project_transition.write().await;
             let providers = active_provider_names(&baseline_runner);
             match crate::components::mutate(
                 &baseline_runner.config_dir,
@@ -201,10 +254,12 @@ pub(crate) async fn serve_with_shutdown(
                     id: None,
                 },
                 &providers,
+                Some(baseline_runner.project_transition.as_ref()),
             )
             .await
             {
                 Ok(_) => {
+                    let _transition = baseline_runner.project_transition.write().await;
                     if let Err(error) =
                         crate::windows_release::reconcile(&baseline_runner.config_dir)
                     {
@@ -245,15 +300,25 @@ async fn accept(
     runner: Arc<Runner>,
     shutdown: CancellationToken,
 ) -> Result<()> {
+    let mut connections = tokio::task::JoinSet::new();
     loop {
-        let (stream, _) = tokio::select! {
-            _ = shutdown.cancelled() => return Ok(()),
-            accepted = listener.accept() => accepted.context("the loopback listener failed")?,
+        let accepted = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            accepted = listener.accept() => Some(accepted.context("the loopback listener failed")?),
+            completed = connections.join_next(), if !connections.is_empty() => {
+                if let Some(Err(error)) = completed {
+                    eprintln!("loopback connection task failed: {error}");
+                }
+                None
+            }
+        };
+        let Some((stream, _)) = accepted else {
+            continue;
         };
         let (transport, observer) =
             duplicate_stream(stream).context("cannot create the connection-disconnect observer")?;
         let runner = Arc::clone(&runner);
-        tokio::task::spawn(async move {
+        connections.spawn(async move {
             let cancellation = CancellationToken::new();
             let observer_cancellation = cancellation.clone();
             let monitor = tokio::spawn(crate::platform::observe_disconnect(
@@ -277,6 +342,12 @@ async fn accept(
             monitor.abort();
         });
     }
+    while let Some(completed) = connections.join_next().await {
+        if let Err(error) = completed {
+            eprintln!("loopback connection task failed during shutdown: {error}");
+        }
+    }
+    Ok(())
 }
 
 fn duplicate_stream(stream: TcpStream) -> std::io::Result<(TcpStream, TcpStream)> {
@@ -340,6 +411,21 @@ async fn route(
                 })
             }),
         );
+    }
+
+    if path == format!("{mcp_path}/connection") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_connection_route(&runner).await;
     }
 
     if path == format!("{mcp_path}/onboarding") {
@@ -727,6 +813,18 @@ fn colab_offload_enabled(header: Option<&str>) -> bool {
     header == Some("colab")
 }
 
+#[cfg(windows)]
+fn restart_requested_by_response(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|value| value.get("result").cloned())
+        .and_then(|result| result.get("structuredContent").cloned())
+        .and_then(|structured| structured.get("kind").cloned())
+        .and_then(|kind| kind.as_str().map(str::to_owned))
+        .as_deref()
+        == Some("runner_restart_requested")
+}
+
 fn version() -> Response<HttpBody> {
     json_response(
         StatusCode::OK,
@@ -818,16 +916,6 @@ async fn mcp_post(
             );
         }
     };
-    let subscription_listen = serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("method")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .as_deref()
-        == Some("subscriptions/listen");
     let capture = Arc::new(crate::activity::transport::Capture::new(
         bytes.clone(),
         &parts.headers,
@@ -866,12 +954,6 @@ async fn mcp_post(
         }
         Ok(response) => {
             let (mut parts, body) = response.into_parts();
-            if subscription_listen {
-                parts
-                    .headers
-                    .remove(crate::activity::transport::CONTEXT_HEADER);
-                return Response::from_parts(parts, body.boxed_unsync());
-            }
             let response_bytes = match body.collect().await {
                 Ok(body) => body.to_bytes(),
                 Err(error) => {
@@ -887,6 +969,19 @@ async fn mcp_post(
                 parts
                     .headers
                     .insert(crate::activity::transport::CONTEXT_HEADER, value);
+            }
+            #[cfg(windows)]
+            if restart_requested_by_response(&response_bytes) {
+                let config_dir = runner.config_dir.clone();
+                tokio::spawn(async move {
+                    // Let the MCP response return to Hyper before activating the existing Desktop
+                    // lifecycle owner. No timer, polling loop, or self-restarting Runner is added.
+                    tokio::task::yield_now().await;
+                    if let Err(error) = crate::agent_lifecycle::request_desktop_restart(&config_dir)
+                    {
+                        eprintln!("Developer Desktop restart activation failed: {error:#}");
+                    }
+                });
             }
             Response::from_parts(parts, Full::new(response_bytes).boxed_unsync())
         }
@@ -1202,6 +1297,27 @@ async fn global_capability_snapshot(
     Ok(serde_json::to_value(typed)?)
 }
 
+async fn owner_connection_route(runner: &Runner) -> Response<HttpBody> {
+    #[cfg(windows)]
+    {
+        match crate::observability::owner_connection_health(&runner.config_dir, &runner.slug).await
+        {
+            Ok(health) => json_response(StatusCode::OK, &health),
+            Err(error) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error": error.to_string()}),
+            ),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = runner;
+        json_response(
+            StatusCode::NOT_IMPLEMENTED,
+            &json!({"error":"Connection health is not supported on this platform."}),
+        )
+    }
+}
 fn owner_network_route(runner: &Runner) -> Response<HttpBody> {
     match crate::network::snapshot(&runner.config_dir) {
         Ok(snapshot) => json_response(
@@ -1921,14 +2037,36 @@ async fn components_route(runner: Arc<Runner>, request: Request<Incoming>) -> Re
         }
     };
 
+    let staged_install = matches!(
+        payload.action.as_str(),
+        "install" | "install-selected" | "install-baseline" | "update-all"
+    );
     let result = async {
-        let _transition = runner.project_transition.write().await;
         let providers = active_provider_names(&runner);
-        let result = crate::components::mutate(&runner.config_dir, payload, &providers).await?;
-        #[cfg(windows)]
-        crate::windows_release::reconcile(&runner.config_dir)
-            .context("cannot reconcile components after mutation")?;
-        Ok::<_, anyhow::Error>(result)
+        if staged_install {
+            let result = crate::components::mutate(
+                &runner.config_dir,
+                payload,
+                &providers,
+                Some(runner.project_transition.as_ref()),
+            )
+            .await?;
+            #[cfg(windows)]
+            {
+                let _transition = runner.project_transition.write().await;
+                crate::windows_release::reconcile(&runner.config_dir)
+                    .context("cannot reconcile components after mutation")?;
+            }
+            Ok::<_, anyhow::Error>(result)
+        } else {
+            let _transition = runner.project_transition.write().await;
+            let result =
+                crate::components::mutate(&runner.config_dir, payload, &providers, None).await?;
+            #[cfg(windows)]
+            crate::windows_release::reconcile(&runner.config_dir)
+                .context("cannot reconcile components after mutation")?;
+            Ok::<_, anyhow::Error>(result)
+        }
     }
     .await;
 
@@ -2382,48 +2520,60 @@ async fn any_owner_job_changed(config: &std::path::Path, leases: &LeaseMap) -> R
     result
 }
 
-async fn wait_for_owner_change(runner: &Runner, cancellation: &CancellationToken) -> Result<()> {
+async fn wait_for_owner_change(
+    runner: &Runner,
+    cancellation: &CancellationToken,
+) -> Result<OwnerChangeKind> {
     let configuration = crate::host_job::DirectoryEvents::new(&runner.config_dir)?;
     tokio::select! {
-        result = configuration.changed() => result,
-        _ = any_owner_activity_changed(&runner.leases) => Ok(()),
-        result = any_owner_job_changed(&runner.config_dir, &runner.leases) => result,
+        result = configuration.changed() => result.map(|_| OwnerChangeKind::Configuration),
+        _ = any_owner_activity_changed(&runner.leases) => Ok(OwnerChangeKind::Activity),
+        result = any_owner_job_changed(&runner.config_dir, &runner.leases) => {
+            result.map(|_| OwnerChangeKind::Job)
+        },
         _ = cancellation.cancelled() => anyhow::bail!("Owner observation cancelled"),
     }
 }
 
-fn publish_owner_change(runner: &Runner) {
-    let current = *runner.owner_change_revision.borrow();
+fn publish_owner_change(runner: &Runner, kind: OwnerChangeKind) {
     runner
         .owner_change_revision
-        .send_replace(current.saturating_add(1));
+        .send_modify(|current| match kind {
+            OwnerChangeKind::Activity => {
+                current.active_work = current.active_work.saturating_add(1);
+            }
+            OwnerChangeKind::Job => {
+                current.active_work = current.active_work.saturating_add(1);
+                current.runs = current.runs.saturating_add(1);
+            }
+            OwnerChangeKind::Configuration => {
+                current.projects = current.projects.saturating_add(1);
+                current.connection = current.connection.saturating_add(1);
+                current.execution = current.execution.saturating_add(1);
+                current.capabilities = current.capabilities.saturating_add(1);
+                current.components = current.components.saturating_add(1);
+                current.network = current.network.saturating_add(1);
+            }
+        });
 }
 
 fn start_owner_observer(runner: Arc<Runner>, cancellation: CancellationToken) {
     tokio::spawn(async move {
         loop {
-            if wait_for_owner_change(&runner, &cancellation).await.is_err() {
-                return;
-            }
-            publish_owner_change(&runner);
+            let kind = match wait_for_owner_change(&runner, &cancellation).await {
+                Ok(kind) => kind,
+                Err(_) => return,
+            };
+            publish_owner_change(&runner, kind);
         }
     });
 }
 
-fn owner_change_sse() -> Bytes {
+fn owner_change_sse(domains: &[&str]) -> Bytes {
     let revision = uuid::Uuid::new_v4().to_string();
     let data = json!({
         "revision": revision,
-        "domains": [
-            "projects",
-            "active_work",
-            "runs",
-            "connection",
-            "execution",
-            "capabilities",
-            "components",
-            "network"
-        ],
+        "domains": domains,
         "release_version": RELEASE_VERSION
     });
     Bytes::from(format!(
@@ -2434,10 +2584,13 @@ fn owner_change_sse() -> Bytes {
 
 fn owner_stream_route(runner: Arc<Runner>, cancellation: CancellationToken) -> Response<HttpBody> {
     let changes = runner.owner_change_revision.subscribe();
+    let previous = *changes.borrow();
     let stream = stream::unfold(
-        (changes, true, cancellation),
-        |(mut changes, initial, cancellation)| async move {
-            if !initial {
+        (changes, true, previous, cancellation),
+        |(mut changes, initial, previous, cancellation)| async move {
+            let (domains, current) = if initial {
+                (OWNER_ALL_DOMAINS.to_vec(), previous)
+            } else {
                 let changed = tokio::select! {
                     result = changes.changed() => result.is_ok(),
                     _ = cancellation.cancelled() => false,
@@ -2445,10 +2598,12 @@ fn owner_stream_route(runner: Arc<Runner>, cancellation: CancellationToken) -> R
                 if !changed {
                     return None;
                 }
-            }
+                let current = *changes.borrow_and_update();
+                (current.changed_domains(previous), current)
+            };
             Some((
-                Ok::<Frame<Bytes>, Infallible>(Frame::data(owner_change_sse())),
-                (changes, false, cancellation),
+                Ok::<Frame<Bytes>, Infallible>(Frame::data(owner_change_sse(&domains))),
+                (changes, false, current, cancellation),
             ))
         },
     );
@@ -2467,6 +2622,7 @@ fn owner_stream_route(runner: Arc<Runner>, cancellation: CancellationToken) -> R
 struct ActivityRequest {
     project: String,
     session: Option<String>,
+    turn: Option<String>,
     after: Option<String>,
     sessions_cursor: Option<String>,
     history_cursor: Option<String>,
@@ -2481,6 +2637,7 @@ fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
     let url = reqwest::Url::parse(&format!("http://localhost{}", request.uri()))?;
     let mut project = None;
     let mut session = None;
+    let mut turn = None;
     let mut after = None;
     let mut sessions_cursor = None;
     let mut history_cursor = None;
@@ -2502,6 +2659,12 @@ fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
                     anyhow::bail!("Duplicate Activity parameter");
                 }
                 session = Some(value.into_owned());
+            }
+            "turn" => {
+                if turn.is_some() {
+                    anyhow::bail!("Duplicate Activity parameter");
+                }
+                turn = Some(value.into_owned());
             }
             "after" => {
                 if after.is_some() {
@@ -2577,6 +2740,7 @@ fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
     Ok(ActivityRequest {
         project: project.context("Activity project is required")?,
         session,
+        turn,
         after,
         sessions_cursor,
         history_cursor,
@@ -2610,6 +2774,7 @@ fn owner_activity_snapshot(
     project: &str,
     repository: &std::path::Path,
     selected: Option<&str>,
+    requested_turn: Option<&str>,
     sessions_cursor: Option<&str>,
     history_cursor: Option<&str>,
     session_limit: Option<usize>,
@@ -2620,6 +2785,7 @@ fn owner_activity_snapshot(
         repository,
         &runner.leases,
         selected,
+        requested_turn,
         sessions_cursor,
         history_cursor,
         session_limit.unwrap_or(crate::activity::SESSION_PAGE_DEFAULT),
@@ -2675,6 +2841,9 @@ fn activity_stream_route(
     cancellation: CancellationToken,
 ) -> Response<HttpBody> {
     let parsed = activity_request(request).and_then(|query| {
+        if query.turn.is_some() {
+            anyhow::bail!("Activity stream does not accept a turn filter");
+        }
         if query.sessions_cursor.is_some()
             || query.history_cursor.is_some()
             || query.session_limit.is_some()
@@ -2765,6 +2934,9 @@ async fn activity_route(runner: &Runner, request: &Request<Incoming>) -> Respons
         let resolved = core::resolve_repository(&runner.config_dir, &query.project)
             .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
         if request.method() == Method::DELETE {
+            if query.turn.is_some() {
+                anyhow::bail!("Delete does not accept an Activity turn filter");
+            }
             if query.after.is_some()
                 || query.sessions_cursor.is_some()
                 || query.history_cursor.is_some()
@@ -2810,6 +2982,7 @@ async fn activity_route(runner: &Runner, request: &Request<Incoming>) -> Respons
             &resolved.project_name,
             &resolved.canonical_repository,
             query.session.as_deref(),
+            query.turn.as_deref(),
             query.sessions_cursor.as_deref(),
             query.history_cursor.as_deref(),
             query.session_limit,
@@ -2837,7 +3010,8 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     fn protocol_test_runner() -> Arc<Runner> {
-        let (owner_change_revision, _) = tokio::sync::watch::channel(0_u64);
+        let (owner_change_revision, _) =
+            tokio::sync::watch::channel(OwnerChangeRevisions::default());
         Arc::new(Runner {
             config_dir: std::env::temp_dir(),
             origins: std::sync::RwLock::new(vec!["https://example.test".into()]),
@@ -2854,12 +3028,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owner_change_revision_wakes_all_subscribers_once() {
+    async fn owner_change_revisions_are_domain_precise_and_wake_all_subscribers() {
         let runner = protocol_test_runner();
         let mut first = runner.owner_change_revision.subscribe();
         let mut second = runner.owner_change_revision.subscribe();
 
-        publish_owner_change(&runner);
+        publish_owner_change(&runner, OwnerChangeKind::Activity);
 
         tokio::time::timeout(std::time::Duration::from_secs(1), first.changed())
             .await
@@ -2869,8 +3043,35 @@ mod tests {
             .await
             .expect("second owner subscriber must wake")
             .expect("owner publisher must remain live");
-        assert_eq!(*first.borrow(), 1);
-        assert_eq!(*second.borrow(), 1);
+        let activity = *first.borrow_and_update();
+        assert_eq!(
+            activity.changed_domains(OwnerChangeRevisions::default()),
+            vec!["active_work"]
+        );
+        assert_eq!(*second.borrow(), activity);
+
+        publish_owner_change(&runner, OwnerChangeKind::Job);
+        first.changed().await.expect("job update must wake");
+        let job = *first.borrow_and_update();
+        assert_eq!(job.changed_domains(activity), vec!["active_work", "runs"]);
+
+        publish_owner_change(&runner, OwnerChangeKind::Configuration);
+        first
+            .changed()
+            .await
+            .expect("configuration update must wake");
+        let configuration = *first.borrow_and_update();
+        assert_eq!(
+            configuration.changed_domains(job),
+            vec![
+                "projects",
+                "connection",
+                "execution",
+                "capabilities",
+                "components",
+                "network"
+            ]
+        );
     }
 
     fn protocol_request(body: Bytes) -> Request<Full<Bytes>> {

@@ -6,6 +6,18 @@ namespace Developer.Desktop;
 
 public static class Program
 {
+    private const string RestartRunnerArgument = "--restart-runner";
+
+    private static bool RestartRunnerRequested(AppActivationArguments activation)
+    {
+        if (activation.Kind != ExtendedActivationKind.Launch
+            || activation.Data is not Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs launch)
+            return false;
+        return launch.Arguments
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Any(argument => string.Equals(argument, RestartRunnerArgument, StringComparison.Ordinal));
+    }
+
     [STAThread]
     public static void Main(string[] args)
     {
@@ -37,8 +49,26 @@ public static class Program
             DesktopDiagnostics.Mark("agent-process-start-deferred");
         }
 
-        instance.Activated += (_, _) =>
+        instance.Activated += (_, activationArgs) =>
         {
+            if (RestartRunnerRequested(activationArgs))
+            {
+                App.MainWindow?.DispatcherQueue.TryEnqueue(async () =>
+                {
+                    try
+                    {
+                        DesktopDiagnostics.Mark("agent-restart-activation");
+                        await new AgentControlClient(configuration).SendAsync("restart_agent");
+                        await AgentProcessHost.RestartOwnedAsync(configuration);
+                        DesktopDiagnostics.Mark("agent-restart-complete");
+                    }
+                    catch (Exception error)
+                    {
+                        DesktopDiagnostics.Recoverable("agent-restart-activation", error);
+                    }
+                });
+                return;
+            }
             App.MainWindow?.DispatcherQueue.TryEnqueue(App.ActivateExisting);
         };
 

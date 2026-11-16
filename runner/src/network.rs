@@ -256,6 +256,45 @@ fn effective_bypass(settings: &ManualProxySettings) -> String {
     entries.into_iter().collect::<Vec<_>>().join(",")
 }
 
+pub(crate) struct BrowserProxyPolicy {
+    pub(crate) server: String,
+    pub(crate) bypass: String,
+    pub(crate) username: Option<String>,
+    pub(crate) password: Option<String>,
+}
+
+pub(crate) fn browser_proxy_policy(config_dir: &Path) -> Result<BrowserProxyPolicy> {
+    let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
+    settings.validate()?;
+    if settings.mode != NetworkMode::Manual {
+        bail!("configured Browser proxy is unavailable");
+    }
+    let manual = settings
+        .manual
+        .as_ref()
+        .context("configured Browser proxy is unavailable")?;
+    let mut server = proxy_url(manual)?.to_string();
+    if server.ends_with('/') {
+        server.pop();
+    }
+    let username = manual.username.clone();
+    let password = match username.as_ref() {
+        Some(_) => {
+            if !crate::vault::contains(config_dir, PROXY_CREDENTIAL_ID)? {
+                bail!("configured Browser proxy authentication is unavailable");
+            }
+            Some(crate::vault::read(config_dir, PROXY_CREDENTIAL_ID)?)
+        }
+        None => None,
+    };
+    Ok(BrowserProxyPolicy {
+        server,
+        bypass: effective_bypass(manual),
+        username,
+        password,
+    })
+}
+
 pub fn client_builder(config_dir: &Path) -> Result<reqwest::ClientBuilder> {
     let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
     settings.validate()?;

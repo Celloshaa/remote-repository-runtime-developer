@@ -4,7 +4,7 @@
 //! repeated discovery and trial-and-error on the same Runner. The local Runner is the text
 //! authority; Cloudflare is used only as a semantic vector index.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,6 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 pub const TOOL_NAME: &str = "runner_memory";
 const STORE_FILE: &str = "developer-runner-memory.json";
-const LEGACY_STORE_FILE: &str = "developer-learning.json";
 const LOCK_FILE: &str = "developer-runner-memory.lock";
 const SEARCH_LIMIT_DEFAULT: usize = 5;
 const SEARCH_LIMIT_MAX: usize = 10;
@@ -47,41 +46,6 @@ pub struct RunnerMemory {
     pub tags: Vec<String>,
     pub content_hash: String,
     pub updated_at: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyFlatLearning {
-    id: String,
-    scope: String,
-    content: String,
-    tags: Vec<String>,
-    updated_at: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyStore {
-    version: u64,
-    learnings: Vec<LegacyLearning>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyLearning {
-    id: String,
-    applicability: String,
-    tags: Vec<String>,
-    problem_pattern: String,
-    preferred_action: String,
-    avoid: String,
-    evidence: String,
-    confidence: String,
-    created_at: u64,
-    last_verified_at: u64,
-    must_show: bool,
-    #[serde(default)]
-    origin_project: Option<String>,
 }
 
 type StoreLock = crate::platform::ExclusiveFileLock;
@@ -149,76 +113,12 @@ fn memory(
     }
 }
 
-fn migrate_legacy(config_dir: &Path, runner: &str) -> Result<Vec<RunnerMemory>> {
-    let legacy_path = config_dir.join(LEGACY_STORE_FILE);
-    let bytes = match fs::read(&legacy_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-
-    let mut out = Vec::new();
-    if let Ok(flat) = serde_json::from_slice::<Vec<LegacyFlatLearning>>(&bytes) {
-        for legacy in flat {
-            let _ = legacy.scope;
-            out.push(memory(
-                legacy.id,
-                runner,
-                legacy.content,
-                legacy.tags,
-                legacy.updated_at,
-            ));
-        }
-    } else {
-        let legacy: LegacyStore = serde_json::from_slice(&bytes)
-            .with_context(|| format!("{} is invalid", legacy_path.display()))?;
-        if legacy.version != 1 {
-            anyhow::bail!(
-                "unsupported Developer learning store version {}",
-                legacy.version
-            );
-        }
-        for legacy in legacy.learnings {
-            let _ = (legacy.applicability, legacy.origin_project);
-            let mut content = format!(
-                "Problem: {}\nPreferred action: {}\nAvoid: {}\nEvidence: {}\nConfidence: {}",
-                legacy.problem_pattern.trim(),
-                legacy.preferred_action.trim(),
-                legacy.avoid.trim(),
-                legacy.evidence.trim(),
-                legacy.confidence.trim()
-            );
-            if legacy.must_show {
-                content.push_str("\nLegacy priority: must-show");
-            }
-            out.push(memory(
-                legacy.id,
-                runner,
-                content,
-                legacy.tags,
-                if legacy.last_verified_at == 0 {
-                    legacy.created_at
-                } else {
-                    legacy.last_verified_at
-                },
-            ));
-        }
-    }
-
-    let mut ids = HashSet::new();
-    out.retain(|item| ids.insert(item.id.clone()));
-    save(config_dir, &out)?;
-    Ok(out)
-}
-
 fn load(config_dir: &Path, runner: &str) -> Result<Vec<RunnerMemory>> {
     let path = store_path(config_dir);
     let memories = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice::<Vec<RunnerMemory>>(&bytes)
             .with_context(|| format!("{} is invalid", path.display()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return migrate_legacy(config_dir, runner);
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
     if memories.iter().any(|memory| memory.runner != runner) {
@@ -665,42 +565,6 @@ mod tests {
         assert_eq!(list["memories"].as_array().unwrap().len(), 1);
         assert!(list["memories"][0].get("content").is_none());
         assert!(load(&root, "runner-b").is_err());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn legacy_learning_migrates_once_into_current_runner() {
-        let root = std::env::temp_dir().join(format!(
-            "developer-runner-memory-migration-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join(LEGACY_STORE_FILE),
-            serde_json::to_vec_pretty(&json!([
-                {
-                    "id":"browser",
-                    "scope":"global",
-                    "content":"Use the Developer Chrome profile",
-                    "tags":["browser"],
-                    "updated_at":12
-                },
-                {
-                    "id":"player",
-                    "scope":"project-a",
-                    "content":"PlayerX lives at C:\\Tools\\PlayerX.exe",
-                    "tags":["player"],
-                    "updated_at":13
-                }
-            ]))
-            .unwrap(),
-        )
-        .unwrap();
-        let memories = load(&root, "runner-a").unwrap();
-        assert_eq!(memories.len(), 2);
-        assert!(memories.iter().all(|memory| memory.runner == "runner-a"));
-        assert!(store_path(&root).exists());
-        assert!(root.join(LEGACY_STORE_FILE).exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

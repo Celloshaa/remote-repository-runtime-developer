@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 970c802baa4c8e3195a406282a82c827c47b9c0b2eaef8837d18640d23b6d23d
+// sha256: 2e0bed3366566210614101d54fe6c9a1f1e060c79c68c40a1fbf468f4cd65f0b
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "970c802baa4c8e3195a406282a82c827c47b9c0b2eaef8837d18640d23b6d23d";
-pub const RELEASE_VERSION: &str = "8.0.15";
+    "2e0bed3366566210614101d54fe6c9a1f1e060c79c68c40a1fbf468f4cd65f0b";
+pub const RELEASE_VERSION: &str = "8.1.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
 pub const NODE_BUILD_VERSION: &str = "24.18.1";
@@ -70,7 +70,7 @@ pub const HEADER_MCP_NAME: &str = "Mcp-Name";
 pub const HEADER_MCP_PARAM_LEASE: &str = "Mcp-Param-Lease";
 pub const HEADER_MCP_PARAM_RUNNER: &str = "Mcp-Param-Runner";
 
-pub const PUBLIC_TOOL_ORDER: [&str; 10] = [
+pub const PUBLIC_TOOL_ORDER: [&str; 11] = [
     "capabilities",
     "runner_memory",
     "manage_projects",
@@ -78,11 +78,12 @@ pub const PUBLIC_TOOL_ORDER: [&str; 10] = [
     "manage_mcp",
     "manage_workspaces",
     "open_repository",
+    "query_history",
     "open_ephemeral_workspace",
     "invoke",
     "close_repository",
 ];
-pub const TOOL_ERROR_CODES: [&str; 16] = [
+pub const TOOL_ERROR_CODES: [&str; 18] = [
     "AmbiguousWorkingDir",
     "ExecutionInProgress",
     "InstallFailed",
@@ -94,6 +95,8 @@ pub const TOOL_ERROR_CODES: [&str; 16] = [
     "ProjectNotFound",
     "RepositoryInUse",
     "RepositoryNotFound",
+    "RepositoryWorkBusy",
+    "RepositoryWorkSuperseded",
     "RunnerNotRegistered",
     "RunnerUnreachable",
     "SecretRequired",
@@ -139,16 +142,16 @@ pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
     "title": "Runner Memory"
   },
   {
-    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. Browser executable/profile/CDP paths are private Runner state and must never be constructed or supplied by the model.",
-    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
+    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection: omitted/true uses the Runner-configured canonical proxy policy and protected credentials; false opens that requested page direct. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
+    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. new_page proxy defaults to true; proxy failure is typed and fail-closed with no direct fallback, while direct and proxied pages coexist in isolated contexts without restarting/reconfiguring shared Chrome. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
   },
   {
     "access": "Open a repository/workspace, then invoke manage_execution.",
-    "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Tasks-capable clients receive native MCP Tasks; non-Tasks clients receive the same durable managed job reference and can observe it with manage_execution.",
-    "id": "execution-tasks",
-    "title": "Execution & MCP Tasks"
+    "description": "One durable asynchronous lifecycle for builds, tests, installs, downloads, compilers and internally adapted child MCP Tasks.",
+    "id": "execution",
+    "title": "Execution"
   },
   {
     "access": "Use manage_terminal for existing Windows consoles; discover terminal tools for Developer PTYs.",
@@ -203,18 +206,15 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.0.15"
+      "version": "8.1.0"
     }
   },
   "cacheScope": "private",
   "capabilities": {
     "events": {},
-    "extensions": {
-      "io.modelcontextprotocol/tasks": {}
-    },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution. Tasks-capable clients receive MCP Tasks: follow pollIntervalMs=2000 or subscriptions/listen. Non-Tasks clients receive the durable job result and use status/wait/output. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
+  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -311,7 +311,7 @@ pub const MCP_EVENT_DEFINITIONS_JSON: &str = r#"[
     "delivery": [
       "webhook"
     ],
-    "description": "A deferred Developer operation completed successfully. Data is a compact Activity reference; read the operation result through manage_operation instead of embedding it in the event.",
+    "description": "A Developer asynchronous operation completed successfully. Data is a compact Activity reference; read the operation result through manage_execution instead of embedding it in the event.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -352,7 +352,7 @@ pub const MCP_EVENT_DEFINITIONS_JSON: &str = r#"[
           "type": "boolean"
         },
         "result_via": {
-          "const": "manage_operation output"
+          "const": "manage_execution output"
         },
         "runner": {
           "type": "string"
@@ -426,7 +426,7 @@ pub const MCP_EVENT_DEFINITIONS_JSON: &str = r#"[
           "type": "boolean"
         },
         "result_via": {
-          "const": "manage_operation output"
+          "const": "manage_execution output"
         },
         "runner": {
           "type": "string"
@@ -562,7 +562,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution & MCP Tasks, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
+    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -627,6 +627,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -1008,6 +1010,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -1039,7 +1043,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates the local folder under configured repository_root, initializes/publishes it safely, then registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
+    "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates one new local folder named by project under the configured repository_root, initializes/publishes it safely, and registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. For a read-only committed-source research snapshot use create_zip; it delegates to Git archive HEAD so untracked/ignored/generated files and uncommitted WIP are excluded without recursive copying. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
     "inputSchema": {
       "oneOf": [
         {
@@ -1393,6 +1397,28 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "additionalProperties": false,
           "properties": {
             "action": {
+              "const": "create_zip"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
               "const": "delete"
             },
             "project": {
@@ -1677,6 +1703,30 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             {
               "additionalProperties": false,
               "properties": {
+                "format": {
+                  "const": "zip"
+                },
+                "kind": {
+                  "const": "repository_archive"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "scope": {
+                  "const": "committed HEAD source snapshot"
+                }
+              },
+              "required": [
+                "kind",
+                "format",
+                "path",
+                "scope"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
                 "backup": {
                   "type": "string"
                 },
@@ -1927,6 +1977,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -2062,6 +2114,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3253,6 +3307,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3431,6 +3487,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3462,7 +3520,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable conversation-owned lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. One hashed host chat/conversation owns one live repository lease and one semantic Work Session; repeated opens from that same conversation reuse both, while optional work_title/work_objective append child Turn metadata. A different host conversation cannot attach to the live repository and receives RepositoryInUse. Raw host session identifiers are never stored. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and return a conversation-scoped access/runtime lease plus bounded continuity. This tool never creates, clones, initializes or registers a repository. Repository access is non-exclusive: multiple conversations may open/inspect the same registered repository, and open_repository itself does not create semantic Activity/Handoff or claim repository work. A Developer-issued opaque session_id is prepared in memory; turn_id remains absent until the first work-producing invoke. Exactly one repository-scoped work claim may perform work at a time. Real foreground calls and durable managed jobs block competing work; an idle or abandoned prior lease is reclaimable immediately, and a superseded older claimant fails closed. Repeated opens from the same identifiable host conversation reuse that conversation's live lease. Raw host session identifiers are never stored or exposed. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3497,6 +3555,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         {
           "additionalProperties": false,
           "properties": {
+            "context": {
+              "description": "Compact repository history context for the current Work Session: current session/turn, predecessor session/last-turn references, latest HandoffSummary, latest ConsoleEvent and latest active FindingReport.",
+              "type": "object"
+            },
             "continuity": {
               "type": "object"
             },
@@ -3510,6 +3572,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "string"
             },
             "repository": {
+              "type": "string"
+            },
+            "session_id": {
+              "description": "Developer-issued opaque semantic session identity for this host conversation. It is independent of the raw host conversation identifier.",
               "type": "string"
             },
             "skills": {
@@ -3572,6 +3638,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               },
               "type": "array"
             },
+            "turn_id": {
+              "description": "Developer-issued opaque identity of the current Turn when one exists.",
+              "type": "string"
+            },
             "work_objective": {
               "type": "string"
             },
@@ -3597,8 +3667,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "instructions",
             "skills",
             "tools",
+            "session_id",
             "work_session",
-            "continuity"
+            "continuity",
+            "context"
           ],
           "type": "object"
         },
@@ -3618,6 +3690,501 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read bounded repository history from the existing append-only repository journal authority using Console, Handoff and Reports vocabulary. Actions: list_sessions, list_turns, read_console, read_handoffs, read_reports and get_context. The tool is lease-bound: it can read only the repository owned by the supplied live lease; optional repository is an exact assertion, never a selector. turn_id without session_id is rejected. Reports default to active findings; include_history=true includes superseded/resolved history. No task, execution, Runner Memory or command-output authority is duplicated.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list_sessions"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list_turns"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_console"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_handoffs"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "read_reports"
+            },
+            "cursor": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "include_history": {
+              "default": false,
+              "type": "boolean"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "get_context"
+            },
+            "lease": {
+              "type": "string",
+              "x-mcp-header": "Lease"
+            },
+            "repository": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "lease"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "query_history",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "sessions"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "sessions": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "sessions",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "turns"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turns": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turns",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "events": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "console"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "events",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "handoffs": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "has_more": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "handoffs"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "summary": {
+                  "anyOf": [
+                    {
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "handoffs",
+                "summary",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "include_history": {
+                  "type": "boolean"
+                },
+                "kind": {
+                  "const": "reports"
+                },
+                "next_cursor": {
+                  "type": "string"
+                },
+                "reports": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "session_id",
+                "turn_id",
+                "include_history",
+                "reports",
+                "has_more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "context": {
+                  "type": "object"
+                },
+                "kind": {
+                  "const": "context"
+                }
+              },
+              "required": [
+                "kind",
+                "context"
+              ],
+              "type": "object"
+            }
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3727,6 +4294,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -3758,11 +4327,53 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries a required Task-level work_state decision: continue_current writes no Journal entry; record_update is only for a meaningful finding, decision, milestone, verification, blocker, or handoff. Optional work_session selects the Work Session returned by open_repository. Tool results receive one centralized Runner Memory review asking whether a stable machine-specific fact/procedure should be searched and recorded/updated.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries exactly one required handoff:{kind,text,...}; use continuation when no new semantic finding exists, otherwise use finding, decision, milestone, verification, blocker, or handoff. Finding corrections/resolutions optionally identify a prior finding HandoffRecord and remain append-only. The Runner persists exactly one HandoffRecord linked to this tool event. Optional work_session selects the Work Session returned by open_repository. Every result receives centralized developer/postToolReview after execution, correlated to the exact repository/session/turn/tool event when applicable, plus the separate Runner Memory review branch for stable machine-specific learning.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
+          "type": "object"
+        },
+        "handoff": {
+          "additionalProperties": false,
+          "properties": {
+            "finding_state": {
+              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+              "enum": [
+                "active",
+                "superseded",
+                "resolved"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "continuation",
+                "finding",
+                "decision",
+                "milestone",
+                "verification",
+                "blocker",
+                "handoff"
+              ],
+              "type": "string"
+            },
+            "supersedes_handoff_id": {
+              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 480,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
           "type": "object"
         },
         "lease": {
@@ -3775,59 +4386,13 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         "work_session": {
           "minLength": 1,
           "type": "string"
-        },
-        "work_state": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "mode": {
-                  "const": "continue_current"
-                }
-              },
-              "required": [
-                "mode"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "finding",
-                    "decision",
-                    "milestone",
-                    "verification",
-                    "blocker",
-                    "handoff"
-                  ],
-                  "type": "string"
-                },
-                "mode": {
-                  "const": "record_update"
-                },
-                "text": {
-                  "maxLength": 480,
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "mode",
-                "kind",
-                "text"
-              ],
-              "type": "object"
-            }
-          ]
         }
       },
       "required": [
         "lease",
         "tool",
         "arguments",
-        "work_state"
+        "handoff"
       ],
       "type": "object"
     },
@@ -3840,10 +4405,52 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
+    "description": "Close only the referenced repository lease ownership. Every close carries exactly one required final handoff envelope. kind=continuation records that the prior semantic state remains current; other kinds record one concise final finding, decision, milestone, verification, blocker, or handoff before the session/lease ending is recorded. Closing still does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "handoff": {
+          "additionalProperties": false,
+          "properties": {
+            "finding_state": {
+              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+              "enum": [
+                "active",
+                "superseded",
+                "resolved"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "continuation",
+                "finding",
+                "decision",
+                "milestone",
+                "verification",
+                "blocker",
+                "handoff"
+              ],
+              "type": "string"
+            },
+            "supersedes_handoff_id": {
+              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+              "maxLength": 36,
+              "minLength": 36,
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 480,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
@@ -3862,57 +4469,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         "work_session": {
           "minLength": 1,
           "type": "string"
-        },
-        "work_state": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "mode": {
-                  "const": "continue_current"
-                }
-              },
-              "required": [
-                "mode"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "enum": [
-                    "finding",
-                    "decision",
-                    "milestone",
-                    "verification",
-                    "blocker",
-                    "handoff"
-                  ],
-                  "type": "string"
-                },
-                "mode": {
-                  "const": "record_update"
-                },
-                "text": {
-                  "maxLength": 480,
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "mode",
-                "kind",
-                "text"
-              ],
-              "type": "object"
-            }
-          ]
         }
       },
       "required": [
         "lease",
-        "work_state"
+        "handoff"
       ],
       "type": "object"
     },
@@ -3947,6 +4508,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "ProjectNotFound",
                 "RepositoryInUse",
                 "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
                 "RunnerNotRegistered",
                 "RunnerUnreachable",
                 "SecretRequired",
@@ -4001,36 +4564,21 @@ pub struct CapabilitiesOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum CloseRepositoryInputOutcome {
+pub enum CloseRepositoryInputHandoffFindingState {
     #[default]
-    #[serde(rename = "completed")]
-    Completed,
-    #[serde(rename = "completed_open")]
-    CompletedOpen,
-    #[serde(rename = "cancelled")]
-    Cancelled,
-    #[serde(rename = "interrupted")]
-    Interrupted,
-    #[serde(rename = "failed")]
-    Failed,
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "resolved")]
+    Resolved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum CloseRepositoryInputWorkStateContinueCurrentMode {
+pub enum CloseRepositoryInputHandoffKind {
     #[default]
-    #[serde(rename = "continue_current")]
-    ContinueCurrent,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CloseRepositoryInputWorkStateContinueCurrent {
-    pub mode: CloseRepositoryInputWorkStateContinueCurrentMode,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum CloseRepositoryInputWorkStateRecordUpdateKind {
-    #[default]
+    #[serde(rename = "continuation")]
+    Continuation,
     #[serde(rename = "finding")]
     Finding,
     #[serde(rename = "decision")]
@@ -4045,23 +4593,27 @@ pub enum CloseRepositoryInputWorkStateRecordUpdateKind {
     Handoff,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum CloseRepositoryInputWorkStateRecordUpdateMode {
-    #[default]
-    #[serde(rename = "record_update")]
-    RecordUpdate,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CloseRepositoryInputWorkStateRecordUpdate {
-    pub kind: CloseRepositoryInputWorkStateRecordUpdateKind,
-    pub mode: CloseRepositoryInputWorkStateRecordUpdateMode,
+pub struct CloseRepositoryInputHandoff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_state: Option<CloseRepositoryInputHandoffFindingState>,
+    pub kind: CloseRepositoryInputHandoffKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes_handoff_id: Option<String>,
     pub text: String,
 }
 
-impl CloseRepositoryInputWorkStateRecordUpdate {
+impl CloseRepositoryInputHandoff {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.supersedes_handoff_id.as_ref()
+            && value0.chars().count() < 36
+        {
+            return Err(format!(
+                "{} must have at least 36 character(s)",
+                "supersedes_handoff_id"
+            ));
+        }
         if self.text.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "text"));
         }
@@ -4069,35 +4621,35 @@ impl CloseRepositoryInputWorkStateRecordUpdate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum CloseRepositoryInputWorkState {
-    ContinueCurrent(CloseRepositoryInputWorkStateContinueCurrent),
-    RecordUpdate(CloseRepositoryInputWorkStateRecordUpdate),
-}
-
-impl CloseRepositoryInputWorkState {
-    pub fn validate(&self) -> Result<(), String> {
-        match self {
-            CloseRepositoryInputWorkState::ContinueCurrent(_) => Ok(()),
-            CloseRepositoryInputWorkState::RecordUpdate(inner) => inner.validate(),
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseRepositoryInputOutcome {
+    #[default]
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "completed_open")]
+    CompletedOpen,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "interrupted")]
+    Interrupted,
+    #[serde(rename = "failed")]
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseRepositoryInput {
+    pub handoff: CloseRepositoryInputHandoff,
     pub lease: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<CloseRepositoryInputOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
-    pub work_state: CloseRepositoryInputWorkState,
 }
 
 impl CloseRepositoryInput {
     pub fn validate(&self) -> Result<(), String> {
+        self.handoff.validate()?;
         if let Some(value0) = self.work_session.as_ref()
             && value0.chars().count() < 1
         {
@@ -4106,7 +4658,6 @@ impl CloseRepositoryInput {
                 "work_session"
             ));
         }
-        self.work_state.validate()?;
         Ok(())
     }
 }
@@ -4148,21 +4699,21 @@ pub struct GetLogsOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum InvokeInputWorkStateContinueCurrentMode {
+pub enum InvokeInputHandoffFindingState {
     #[default]
-    #[serde(rename = "continue_current")]
-    ContinueCurrent,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InvokeInputWorkStateContinueCurrent {
-    pub mode: InvokeInputWorkStateContinueCurrentMode,
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "resolved")]
+    Resolved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum InvokeInputWorkStateRecordUpdateKind {
+pub enum InvokeInputHandoffKind {
     #[default]
+    #[serde(rename = "continuation")]
+    Continuation,
     #[serde(rename = "finding")]
     Finding,
     #[serde(rename = "decision")]
@@ -4177,23 +4728,27 @@ pub enum InvokeInputWorkStateRecordUpdateKind {
     Handoff,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum InvokeInputWorkStateRecordUpdateMode {
-    #[default]
-    #[serde(rename = "record_update")]
-    RecordUpdate,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct InvokeInputWorkStateRecordUpdate {
-    pub kind: InvokeInputWorkStateRecordUpdateKind,
-    pub mode: InvokeInputWorkStateRecordUpdateMode,
+pub struct InvokeInputHandoff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_state: Option<InvokeInputHandoffFindingState>,
+    pub kind: InvokeInputHandoffKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes_handoff_id: Option<String>,
     pub text: String,
 }
 
-impl InvokeInputWorkStateRecordUpdate {
+impl InvokeInputHandoff {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.supersedes_handoff_id.as_ref()
+            && value0.chars().count() < 36
+        {
+            return Err(format!(
+                "{} must have at least 36 character(s)",
+                "supersedes_handoff_id"
+            ));
+        }
         if self.text.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "text"));
         }
@@ -4202,34 +4757,19 @@ impl InvokeInputWorkStateRecordUpdate {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum InvokeInputWorkState {
-    ContinueCurrent(InvokeInputWorkStateContinueCurrent),
-    RecordUpdate(InvokeInputWorkStateRecordUpdate),
-}
-
-impl InvokeInputWorkState {
-    pub fn validate(&self) -> Result<(), String> {
-        match self {
-            InvokeInputWorkState::ContinueCurrent(_) => Ok(()),
-            InvokeInputWorkState::RecordUpdate(inner) => inner.validate(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvokeInput {
     pub arguments: JsonObject,
+    pub handoff: InvokeInputHandoff,
     pub lease: String,
     pub tool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
-    pub work_state: InvokeInputWorkState,
 }
 
 impl InvokeInput {
     pub fn validate(&self) -> Result<(), String> {
+        self.handoff.validate()?;
         if let Some(value0) = self.work_session.as_ref()
             && value0.chars().count() < 1
         {
@@ -4238,7 +4778,6 @@ impl InvokeInput {
                 "work_session"
             ));
         }
-        self.work_state.validate()?;
         Ok(())
     }
 }
@@ -6075,6 +6614,36 @@ impl ManageProjectsInputPushRepository {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageProjectsInputCreateZipAction {
+    #[default]
+    #[serde(rename = "create_zip")]
+    CreateZip,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsInputCreateZip {
+    pub action: ManageProjectsInputCreateZipAction,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageProjectsInputCreateZip {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.project.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "project"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageProjectsInputDeleteAction {
     #[default]
     #[serde(rename = "delete")]
@@ -6208,6 +6777,7 @@ pub enum ManageProjectsInput {
     FetchRepository(ManageProjectsInputFetchRepository),
     PullRepository(ManageProjectsInputPullRepository),
     PushRepository(ManageProjectsInputPushRepository),
+    CreateZip(ManageProjectsInputCreateZip),
     Delete(ManageProjectsInputDelete),
     Plan(ManageProjectsInputPlan),
     RepositorySyncStatus(ManageProjectsInputRepositorySyncStatus),
@@ -6230,6 +6800,7 @@ impl ManageProjectsInput {
             ManageProjectsInput::FetchRepository(inner) => inner.validate(),
             ManageProjectsInput::PullRepository(inner) => inner.validate(),
             ManageProjectsInput::PushRepository(inner) => inner.validate(),
+            ManageProjectsInput::CreateZip(inner) => inner.validate(),
             ManageProjectsInput::Delete(inner) => inner.validate(),
             ManageProjectsInput::Plan(inner) => inner.validate(),
             ManageProjectsInput::RepositorySyncStatus(inner) => inner.validate(),
@@ -6354,6 +6925,36 @@ pub struct ManageProjectsOutputRepositoryOperation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotFormat {
+    #[default]
+    #[serde(rename = "zip")]
+    Zip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotKind {
+    #[default]
+    #[serde(rename = "repository_archive")]
+    RepositoryArchive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotScope {
+    #[default]
+    #[serde(rename = "committed HEAD source snapshot")]
+    CommittedHEADSourceSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshot {
+    pub format: ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotFormat,
+    pub kind: ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotKind,
+    pub path: String,
+    pub scope: ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshotScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageProjectsOutputRecoveryReportKind {
     #[default]
     #[serde(rename = "recovery_report")]
@@ -6460,6 +7061,9 @@ pub enum ManageProjectsOutput {
     RemoteRepositoryList(ManageProjectsOutputRemoteRepositoryList),
     RepositoryInspection(ManageProjectsOutputRepositoryInspection),
     RepositoryOperation(ManageProjectsOutputRepositoryOperation),
+    ZipRepositoryArchiveCommittedHEADSourceSnapshot(
+        ManageProjectsOutputZipRepositoryArchiveCommittedHEADSourceSnapshot,
+    ),
     RecoveryReport(ManageProjectsOutputRecoveryReport),
     Mutation(ManageProjectsOutputMutation),
     PlanSnapshot(ManageProjectsOutputPlanSnapshot),
@@ -6502,11 +7106,35 @@ impl ManageRunnersInputDiagnoseRunner {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageRunnersInputRestartRunnerAction {
+    #[default]
+    #[serde(rename = "restart_runner")]
+    RestartRunner,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageRunnersInputRestartRunner {
+    pub action: ManageRunnersInputRestartRunnerAction,
+    pub runner: String,
+}
+
+impl ManageRunnersInputRestartRunner {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.runner.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ManageRunnersInput {
     List(ManageRunnersInputList),
     DiagnoseRunner(ManageRunnersInputDiagnoseRunner),
+    RestartRunner(ManageRunnersInputRestartRunner),
 }
 
 impl ManageRunnersInput {
@@ -6514,6 +7142,7 @@ impl ManageRunnersInput {
         match self {
             ManageRunnersInput::List(_) => Ok(()),
             ManageRunnersInput::DiagnoseRunner(inner) => inner.validate(),
+            ManageRunnersInput::RestartRunner(inner) => inner.validate(),
         }
     }
 }
@@ -6620,12 +7249,41 @@ impl ManageRunnersOutputRunnerDiagnosis {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageRunnersOutputRunnerRestartRequestedKind {
+    #[default]
+    #[serde(rename = "runner_restart_requested")]
+    RunnerRestartRequested,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageRunnersOutputRunnerRestartRequested {
+    pub accepted: LiteralTrue,
+    pub kind: ManageRunnersOutputRunnerRestartRequestedKind,
+    pub message: String,
+    pub runner: String,
+}
+
+impl ManageRunnersOutputRunnerRestartRequested {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.message.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "message"));
+        }
+        if self.runner.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
 #[serde(untagged)]
 pub enum ManageRunnersOutput {
     Variant1(ManageRunnersOutputVariant1),
     RunnerDiagnosis(ManageRunnersOutputRunnerDiagnosis),
+    RunnerRestartRequested(ManageRunnersOutputRunnerRestartRequested),
 }
 
 impl ManageRunnersOutput {
@@ -6633,6 +7291,7 @@ impl ManageRunnersOutput {
         match self {
             ManageRunnersOutput::Variant1(inner) => inner.validate(),
             ManageRunnersOutput::RunnerDiagnosis(inner) => inner.validate(),
+            ManageRunnersOutput::RunnerRestartRequested(inner) => inner.validate(),
         }
     }
 }
@@ -6932,13 +7591,17 @@ pub enum OpenRepositoryOutputWorkspaceKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryOutput {
+    pub context: JsonObject,
     pub continuity: JsonObject,
     pub instructions: String,
     pub lease: String,
     pub project: String,
     pub repository: String,
+    pub session_id: String,
     pub skills: Vec<OpenRepositoryOutputSkillsItem>,
     pub tools: Vec<OpenRepositoryOutputToolsItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_objective: Option<String>,
     pub work_session: String,
@@ -6946,6 +7609,442 @@ pub struct OpenRepositoryOutput {
     pub work_title: Option<String>,
     pub workspace: String,
     pub workspace_kind: OpenRepositoryOutputWorkspaceKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryInputListSessionsAction {
+    #[default]
+    #[serde(rename = "list_sessions")]
+    ListSessions,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryInputListSessions {
+    pub action: QueryHistoryInputListSessionsAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    pub lease: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+}
+
+impl QueryHistoryInputListSessions {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "cursor"));
+        }
+        if let Some(value0) = self.repository.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "repository"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryInputListTurnsAction {
+    #[default]
+    #[serde(rename = "list_turns")]
+    ListTurns,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryInputListTurns {
+    pub action: QueryHistoryInputListTurnsAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    pub lease: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    pub session_id: String,
+}
+
+impl QueryHistoryInputListTurns {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "cursor"));
+        }
+        if let Some(value0) = self.repository.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "repository"
+            ));
+        }
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryInputReadConsoleAction {
+    #[default]
+    #[serde(rename = "read_console")]
+    ReadConsole,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryInputReadConsole {
+    pub action: QueryHistoryInputReadConsoleAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    pub lease: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+}
+
+impl QueryHistoryInputReadConsole {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "cursor"));
+        }
+        if let Some(value0) = self.repository.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "repository"
+            ));
+        }
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        if let Some(value0) = self.turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "turn_id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryInputReadHandoffsAction {
+    #[default]
+    #[serde(rename = "read_handoffs")]
+    ReadHandoffs,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryInputReadHandoffs {
+    pub action: QueryHistoryInputReadHandoffsAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    pub lease: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+}
+
+impl QueryHistoryInputReadHandoffs {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "cursor"));
+        }
+        if let Some(value0) = self.repository.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "repository"
+            ));
+        }
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        if let Some(value0) = self.turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "turn_id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryInputReadReportsAction {
+    #[default]
+    #[serde(rename = "read_reports")]
+    ReadReports,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryInputReadReports {
+    pub action: QueryHistoryInputReadReportsAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_history: Option<bool>,
+    pub lease: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+}
+
+impl QueryHistoryInputReadReports {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "cursor"));
+        }
+        if let Some(value0) = self.repository.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "repository"
+            ));
+        }
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        if let Some(value0) = self.turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "turn_id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryInputGetContextAction {
+    #[default]
+    #[serde(rename = "get_context")]
+    GetContext,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryInputGetContext {
+    pub action: QueryHistoryInputGetContextAction,
+    pub lease: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+}
+
+impl QueryHistoryInputGetContext {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.repository.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "repository"
+            ));
+        }
+        if let Some(value0) = self.session_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        if let Some(value0) = self.turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "turn_id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum QueryHistoryInput {
+    ListSessions(QueryHistoryInputListSessions),
+    ListTurns(QueryHistoryInputListTurns),
+    ReadConsole(QueryHistoryInputReadConsole),
+    ReadHandoffs(QueryHistoryInputReadHandoffs),
+    ReadReports(QueryHistoryInputReadReports),
+    GetContext(QueryHistoryInputGetContext),
+}
+
+impl QueryHistoryInput {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            QueryHistoryInput::ListSessions(inner) => inner.validate(),
+            QueryHistoryInput::ListTurns(inner) => inner.validate(),
+            QueryHistoryInput::ReadConsole(inner) => inner.validate(),
+            QueryHistoryInput::ReadHandoffs(inner) => inner.validate(),
+            QueryHistoryInput::ReadReports(inner) => inner.validate(),
+            QueryHistoryInput::GetContext(inner) => inner.validate(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryOutputSessionsKind {
+    #[default]
+    #[serde(rename = "sessions")]
+    Sessions,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryOutputSessions {
+    pub has_more: bool,
+    pub kind: QueryHistoryOutputSessionsKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub sessions: Vec<JsonObject>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryOutputTurnsKind {
+    #[default]
+    #[serde(rename = "turns")]
+    Turns,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryOutputTurns {
+    pub has_more: bool,
+    pub kind: QueryHistoryOutputTurnsKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub session_id: String,
+    pub turns: Vec<JsonObject>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryOutputConsoleKind {
+    #[default]
+    #[serde(rename = "console")]
+    Console,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryOutputConsole {
+    pub events: Vec<JsonObject>,
+    pub has_more: bool,
+    pub kind: QueryHistoryOutputConsoleKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub session_id: String,
+    pub turn_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryOutputHandoffsKind {
+    #[default]
+    #[serde(rename = "handoffs")]
+    Handoffs,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryOutputHandoffs {
+    pub handoffs: Vec<JsonObject>,
+    pub has_more: bool,
+    pub kind: QueryHistoryOutputHandoffsKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub session_id: String,
+    pub summary: Option<JsonObject>,
+    pub turn_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryOutputReportsKind {
+    #[default]
+    #[serde(rename = "reports")]
+    Reports,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryOutputReports {
+    pub has_more: bool,
+    pub include_history: bool,
+    pub kind: QueryHistoryOutputReportsKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    pub reports: Vec<JsonObject>,
+    pub session_id: String,
+    pub turn_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QueryHistoryOutputContextKind {
+    #[default]
+    #[serde(rename = "context")]
+    Context,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryOutputContext {
+    pub context: JsonObject,
+    pub kind: QueryHistoryOutputContextKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum QueryHistoryOutput {
+    Sessions(QueryHistoryOutputSessions),
+    Turns(QueryHistoryOutputTurns),
+    Console(QueryHistoryOutputConsole),
+    Handoffs(QueryHistoryOutputHandoffs),
+    Reports(QueryHistoryOutputReports),
+    Context(QueryHistoryOutputContext),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -7210,6 +8309,206 @@ pub enum RunnerMemoryOutput {
     Variant4(RunnerMemoryOutputVariant4),
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleEvent {
+    pub event_id: String,
+    pub references: JsonObject,
+    pub session_id: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub text: String,
+    pub timestamp: i64,
+    pub tool: String,
+    pub turn_id: Option<String>,
+    pub verb: String,
+}
+
+impl ConsoleEvent {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.event_id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "event_id"));
+        }
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        if self.source.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "source"));
+        }
+        if self.tool.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "tool"));
+        }
+        if self.verb.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "verb"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HandoffRecordKind {
+    #[default]
+    #[serde(rename = "continuation")]
+    Continuation,
+    #[serde(rename = "finding")]
+    Finding,
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(rename = "milestone")]
+    Milestone,
+    #[serde(rename = "verification")]
+    Verification,
+    #[serde(rename = "blocker")]
+    Blocker,
+    #[serde(rename = "handoff")]
+    Handoff,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffRecord {
+    pub created_at: i64,
+    pub handoff_id: String,
+    pub kind: HandoffRecordKind,
+    pub linked_event_id: String,
+    pub references: JsonObject,
+    pub session_id: String,
+    pub text: String,
+    pub tool: String,
+    pub turn_id: Option<String>,
+}
+
+impl HandoffRecord {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.handoff_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "handoff_id"
+            ));
+        }
+        if self.linked_event_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "linked_event_id"
+            ));
+        }
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        if self.tool.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "tool"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffSummary {
+    pub blockers: Option<String>,
+    pub changed_areas: Option<String>,
+    pub decisions: Option<String>,
+    pub findings: Vec<JsonObject>,
+    pub next_safe_action: Option<String>,
+    pub references: Vec<JsonObject>,
+    pub session_id: String,
+    pub turn_id: Option<String>,
+    pub updated_at: i64,
+    pub verified_state: Option<String>,
+}
+
+impl HandoffSummary {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FindingReportState {
+    #[default]
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "resolved")]
+    Resolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindingReport {
+    pub created_at: i64,
+    pub linked_event_id: String,
+    pub references: JsonObject,
+    pub report_id: String,
+    pub session_id: String,
+    pub state: FindingReportState,
+    pub supersedes_report_id: Option<String>,
+    pub text: String,
+    pub title: String,
+    pub turn_id: Option<String>,
+}
+
+impl FindingReport {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.linked_event_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "linked_event_id"
+            ));
+        }
+        if self.report_id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "report_id"));
+        }
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryContextSnapshot {
+    pub latest_active_finding: Option<JsonObject>,
+    pub latest_console_event: Option<JsonObject>,
+    pub latest_handoff: Option<JsonObject>,
+    pub predecessor_session_id: Option<String>,
+    pub predecessor_turn_id: Option<String>,
+    pub session_id: String,
+    pub turn_id: Option<String>,
+}
+
+impl RepositoryContextSnapshot {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.session_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "session_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageExecutionInputRunAction {
     #[default]
@@ -7273,14 +8572,17 @@ pub enum ManageExecutionInputWaitAction {
 #[serde(deny_unknown_fields)]
 pub struct ManageExecutionInputWait {
     pub action: ManageExecutionInputWaitAction,
-    pub job_id: String,
+    pub operation_ref: String,
     pub timeout_secs: i64,
 }
 
 impl ManageExecutionInputWait {
     pub fn validate(&self) -> Result<(), String> {
-        if self.job_id.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "job_id"));
+        if self.operation_ref.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "operation_ref"
+            ));
         }
         Ok(())
     }
@@ -7297,17 +8599,20 @@ pub enum ManageExecutionInputOutputAction {
 #[serde(deny_unknown_fields)]
 pub struct ManageExecutionInputOutput {
     pub action: ManageExecutionInputOutputAction,
-    pub job_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<i64>,
+    pub operation_ref: String,
 }
 
 impl ManageExecutionInputOutput {
     pub fn validate(&self) -> Result<(), String> {
-        if self.job_id.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "job_id"));
+        if self.operation_ref.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "operation_ref"
+            ));
         }
         Ok(())
     }
@@ -7324,13 +8629,43 @@ pub enum ManageExecutionInputStopAction {
 #[serde(deny_unknown_fields)]
 pub struct ManageExecutionInputStop {
     pub action: ManageExecutionInputStopAction,
-    pub job_id: String,
+    pub operation_ref: String,
 }
 
 impl ManageExecutionInputStop {
     pub fn validate(&self) -> Result<(), String> {
-        if self.job_id.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "job_id"));
+        if self.operation_ref.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "operation_ref"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageExecutionInputUpdateAction {
+    #[default]
+    #[serde(rename = "update")]
+    Update,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageExecutionInputUpdate {
+    pub action: ManageExecutionInputUpdateAction,
+    pub input_responses: JsonObject,
+    pub operation_ref: String,
+}
+
+impl ManageExecutionInputUpdate {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.operation_ref.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "operation_ref"
+            ));
         }
         Ok(())
     }
@@ -7344,6 +8679,7 @@ pub enum ManageExecutionInput {
     Wait(ManageExecutionInputWait),
     Output(ManageExecutionInputOutput),
     Stop(ManageExecutionInputStop),
+    Update(ManageExecutionInputUpdate),
 }
 
 impl ManageExecutionInput {
@@ -7354,388 +8690,17 @@ impl ManageExecutionInput {
             ManageExecutionInput::Wait(inner) => inner.validate(),
             ManageExecutionInput::Output(inner) => inner.validate(),
             ManageExecutionInput::Stop(inner) => inner.validate(),
+            ManageExecutionInput::Update(inner) => inner.validate(),
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageExecutionOutputJobsJobsItemState {
-    #[default]
-    #[serde(rename = "running")]
-    Running,
-    #[serde(rename = "completed")]
-    Completed,
-    #[serde(rename = "failed")]
-    Failed,
-    #[serde(rename = "cancelled")]
-    Cancelled,
-    #[serde(rename = "timed_out")]
-    TimedOut,
-    #[serde(rename = "interrupted")]
-    Interrupted,
-    #[serde(rename = "unknown")]
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageExecutionOutputJobsJobsItem {
-    pub command: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completed_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i64>,
-    pub job_id: String,
-    pub pid: i64,
-    pub started_at: i64,
-    pub state: ManageExecutionOutputJobsJobsItemState,
-    pub stderr_tail: String,
-    pub stdout_tail: String,
-}
-
-impl ManageExecutionOutputJobsJobsItem {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.job_id.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "job_id"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageExecutionOutputJobsState {
-    #[default]
-    #[serde(rename = "jobs")]
-    Jobs,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageExecutionOutputJobs {
-    pub jobs: Vec<ManageExecutionOutputJobsJobsItem>,
-    pub state: ManageExecutionOutputJobsState,
-}
-
-impl ManageExecutionOutputJobs {
-    pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.jobs.iter() {
-            item0.validate()?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageExecutionOutputRunningJobState {
-    #[default]
-    #[serde(rename = "running")]
-    Running,
-    #[serde(rename = "completed")]
-    Completed,
-    #[serde(rename = "failed")]
-    Failed,
-    #[serde(rename = "cancelled")]
-    Cancelled,
-    #[serde(rename = "timed_out")]
-    TimedOut,
-    #[serde(rename = "interrupted")]
-    Interrupted,
-    #[serde(rename = "unknown")]
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageExecutionOutputRunningJob {
-    pub command: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completed_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i64>,
-    pub job_id: String,
-    pub pid: i64,
-    pub started_at: i64,
-    pub state: ManageExecutionOutputRunningJobState,
-    pub stderr_tail: String,
-    pub stdout_tail: String,
-}
-
-impl ManageExecutionOutputRunningJob {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.job_id.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "job_id"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageExecutionOutputRunningState {
-    #[default]
-    #[serde(rename = "running")]
-    Running,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageExecutionOutputRunning {
-    pub job: ManageExecutionOutputRunningJob,
-    pub operation_ref: String,
-    pub state: ManageExecutionOutputRunningState,
-}
-
-impl ManageExecutionOutputRunning {
-    pub fn validate(&self) -> Result<(), String> {
-        self.job.validate()?;
-        if self.operation_ref.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "operation_ref"
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageExecutionOutputCompleteClassification {
-    #[default]
-    #[serde(rename = "managed_execution_success")]
-    ManagedExecutionSuccess,
-    #[serde(rename = "source_build_failure")]
-    SourceBuildFailure,
-    #[serde(rename = "managed_execution_cancelled")]
-    ManagedExecutionCancelled,
-    #[serde(rename = "managed_execution_timed_out")]
-    ManagedExecutionTimedOut,
-    #[serde(rename = "managed_execution_interrupted")]
-    ManagedExecutionInterrupted,
-    #[serde(rename = "managed_execution_unknown")]
-    ManagedExecutionUnknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageExecutionOutputCompleteJobState {
-    #[default]
-    #[serde(rename = "running")]
-    Running,
-    #[serde(rename = "completed")]
-    Completed,
-    #[serde(rename = "failed")]
-    Failed,
-    #[serde(rename = "cancelled")]
-    Cancelled,
-    #[serde(rename = "timed_out")]
-    TimedOut,
-    #[serde(rename = "interrupted")]
-    Interrupted,
-    #[serde(rename = "unknown")]
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageExecutionOutputCompleteJob {
-    pub command: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completed_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i64>,
-    pub job_id: String,
-    pub pid: i64,
-    pub started_at: i64,
-    pub state: ManageExecutionOutputCompleteJobState,
-    pub stderr_tail: String,
-    pub stdout_tail: String,
-}
-
-impl ManageExecutionOutputCompleteJob {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.job_id.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "job_id"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageExecutionOutputCompleteState {
-    #[default]
-    #[serde(rename = "complete")]
-    Complete,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageExecutionOutputComplete {
-    pub classification: ManageExecutionOutputCompleteClassification,
-    pub job: ManageExecutionOutputCompleteJob,
-    pub result: JsonObject,
-    pub state: ManageExecutionOutputCompleteState,
-}
-
-impl ManageExecutionOutputComplete {
-    pub fn validate(&self) -> Result<(), String> {
-        self.job.validate()?;
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageExecutionOutputOutputState {
-    #[default]
-    #[serde(rename = "output")]
-    Output,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageExecutionOutputOutput {
-    pub done: bool,
-    pub job_id: String,
-    pub next_offset: i64,
-    pub offset: i64,
-    pub output: String,
-    pub state: ManageExecutionOutputOutputState,
-}
-
-impl ManageExecutionOutputOutput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.job_id.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "job_id"));
-        }
-        Ok(())
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ManageExecutionOutput {
-    Jobs(ManageExecutionOutputJobs),
-    Running(ManageExecutionOutputRunning),
-    Complete(ManageExecutionOutputComplete),
-    Output(ManageExecutionOutputOutput),
-}
-
-impl ManageExecutionOutput {
-    pub fn validate(&self) -> Result<(), String> {
-        match self {
-            ManageExecutionOutput::Jobs(inner) => inner.validate(),
-            ManageExecutionOutput::Running(inner) => inner.validate(),
-            ManageExecutionOutput::Complete(inner) => inner.validate(),
-            ManageExecutionOutput::Output(inner) => inner.validate(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageOperationInputAction {
-    #[default]
-    #[serde(rename = "status")]
-    Status,
-    #[serde(rename = "output")]
-    Output,
-    #[serde(rename = "cancel")]
-    Cancel,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageOperationInput {
-    pub action: ManageOperationInputAction,
+pub struct ManageExecutionOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_bytes: Option<i64>,
+    pub operation_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<i64>,
-    pub operation_ref: String,
-}
-
-impl ManageOperationInput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.operation_ref.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "operation_ref"
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReadContinuityInput {
-    pub cursor: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<i64>,
-}
-
-impl ReadContinuityInput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.cursor.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "cursor"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReadContinuityOutputItemsItem {
-    pub checkpoint_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub covers_through: Option<i64>,
-    pub created_at: i64,
-    pub sequence: i64,
-    pub session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_revisions: Option<JsonObject>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
-    pub text: String,
-}
-
-impl ReadContinuityOutputItemsItem {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.checkpoint_id.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "checkpoint_id"
-            ));
-        }
-        if self.session_id.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "session_id"
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReadContinuityOutput {
-    pub bootstrap_revision: String,
-    pub complete: bool,
-    pub items: Vec<ReadContinuityOutputItemsItem>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_cursor: Option<String>,
-}
-
-impl ReadContinuityOutput {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.bootstrap_revision.chars().count() < 64 {
-            return Err(format!(
-                "{} must have at least 64 character(s)",
-                "bootstrap_revision"
-            ));
-        }
-        for item0 in self.items.iter() {
-            item0.validate()?;
-        }
-        Ok(())
-    }
+    pub state: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -9605,8 +10570,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "8.0.15")]
-    V8015,
+    #[serde(rename = "8.1.0")]
+    V810,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9642,6 +10607,10 @@ pub enum ToolErrorContentCode {
     RepositoryInUse,
     #[serde(rename = "RepositoryNotFound")]
     RepositoryNotFound,
+    #[serde(rename = "RepositoryWorkBusy")]
+    RepositoryWorkBusy,
+    #[serde(rename = "RepositoryWorkSuperseded")]
+    RepositoryWorkSuperseded,
     #[serde(rename = "RunnerNotRegistered")]
     RunnerNotRegistered,
     #[serde(rename = "RunnerUnreachable")]

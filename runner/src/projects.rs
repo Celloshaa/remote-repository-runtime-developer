@@ -3,6 +3,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::contract::{
     LiteralTrue, ManageProjectsInput, ManageProjectsInputCloneRepository,
@@ -21,7 +22,7 @@ use crate::contract::{
 };
 use crate::core::runtime_config::{ProjectConfig, RuntimeConfig};
 use crate::lease::LeaseMap;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 #[derive(Debug)]
 pub enum ProjectFailure {
@@ -566,14 +567,9 @@ pub fn repository_sync_status(
     } else {
         None
     };
-    let lease = leases.get_by_repository(&repository);
+    let live_leases = leases.leases_by_repository(&repository);
     let active = crate::host_job::has_running(config_dir, &repository)?
-        || lease.as_ref().is_some_and(|l| {
-            let sessions = l.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            l.execution.has_incompatible_operations()
-                || sessions.len() > 1
-                || sessions.values().any(|s| s.is_running())
-        });
+        || leases.repository_has_active_work(&repository);
     let (ahead, behind) = counts
         .map(|(a, b)| (Some(a), Some(b)))
         .unwrap_or((None, None));
@@ -588,7 +584,7 @@ pub fn repository_sync_status(
     );
     value = serde_json::json!({"kind":"repository_sync_status", "state":state,"reason":reason,
         "canonical_origin":origin,"project":project,"repository":repository.to_string_lossy(),"branch":branch,"upstream":upstream,
-        "dirty":dirty,"ahead":ahead,"behind":behind,"active_operations":active,"lease_held":lease.is_some()});
+        "dirty":dirty,"ahead":ahead,"behind":behind,"active_operations":active,"lease_held":!live_leases.is_empty()});
     Ok(serde_json::from_value(value).map_err(anyhow::Error::from)?)
 }
 
@@ -597,17 +593,8 @@ fn owner_repository_busy(
     repository: &Path,
     leases: &LeaseMap,
 ) -> Result<bool, ProjectFailure> {
-    let lease = leases.get_by_repository(repository);
     Ok(crate::host_job::has_running(config_dir, repository)?
-        || lease.as_ref().is_some_and(|lease| {
-            let sessions = lease
-                .sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            lease.execution.has_incompatible_operations()
-                || sessions.len() > 1
-                || sessions.values().any(|session| session.is_running())
-        }))
+        || leases.repository_has_active_work(repository))
 }
 
 fn owner_repository_status(
@@ -772,7 +759,7 @@ pub(crate) fn owner_repository_management(
             }
             if owner_repository_busy(config_dir, &repository, leases)? {
                 return Err(invalid(
-                    "branch switching requires managed executions and competing sessions to finish",
+                    "branch switching requires active repository work and managed executions to finish",
                 ));
             }
             product_git_run(
@@ -785,6 +772,9 @@ pub(crate) fn owner_repository_management(
         }
         "create_zip" => {
             let destination = owner_backup_path(&repository, "zip")?;
+            #[cfg(windows)]
+            let output = crate::platform::native_windows_directory(&destination);
+            #[cfg(not(windows))]
             let output = destination.to_string_lossy().into_owned();
             product_git_run(
                 config_dir,
@@ -801,6 +791,9 @@ pub(crate) fn owner_repository_management(
         }
         "create_backup" => {
             let destination = owner_backup_path(&repository, "bundle")?;
+            #[cfg(windows)]
+            let output = crate::platform::native_windows_directory(&destination);
+            #[cfg(not(windows))]
             let output = destination.to_string_lossy().into_owned();
             product_git_run(
                 config_dir,
@@ -1018,16 +1011,38 @@ pub fn manage(
             super::runtime_recovery::repair(config_dir)?,
         )
         .map_err(anyhow::Error::from)?),
-        ManageProjectsInput::ResetRuntimeResetMinimal(_) => Ok(serde_json::from_value(
-            super::runtime_recovery::reset_minimal(config_dir)?,
-        )
-        .map_err(anyhow::Error::from)?),
+        ManageProjectsInput::ResetRuntimeResetMinimal(_) => {
+            let reset = super::runtime_recovery::reset_minimal(config_dir)?;
+            #[cfg(windows)]
+            crate::windows_release::reconcile(config_dir).context(
+                "cannot restore required Developer baseline runtime after reset_runtime",
+            )?;
+            let mut report = super::runtime_recovery::doctor(config_dir)?;
+            report["changed"] = reset["changed"].clone();
+            if let Some(backup) = reset.get("backup") {
+                report["backup"] = backup.clone();
+            }
+            if let Some(reset_issues) = reset.get("issues").and_then(Value::as_array) {
+                let issues = report["issues"]
+                    .as_array_mut()
+                    .expect("recovery report issues array");
+                issues.extend(reset_issues.iter().cloned());
+                issues.sort_by_key(|value| value.as_str().unwrap_or_default().to_owned());
+                issues.dedup();
+            }
+            report["restart_required"] = Value::Bool(false);
+            Ok(serde_json::from_value(report).map_err(anyhow::Error::from)?)
+        }
         ManageProjectsInput::Plan(input) => {
             require_model_visible(config_dir, &input.project)?;
             let snapshot =
                 crate::plan::snapshot(config_dir, &input.project, input.plan.as_deref())?;
             Ok(serde_json::from_value(snapshot).map_err(anyhow::Error::from)?)
         }
+        ManageProjectsInput::CreateZip(input) => Ok(serde_json::from_value(
+            owner_repository_management(config_dir, &input.project, "create_zip", None, leases)?,
+        )
+        .map_err(anyhow::Error::from)?),
         ManageProjectsInput::Create(_) => Err(invalid(
             "create requires the asynchronous project dispatcher",
         )),
@@ -2336,20 +2351,11 @@ pub fn push_repository(
             "safe publication requires a clean worktree and never auto-commits local changes",
         ));
     }
-    let lease = leases.get_by_repository(&repository);
     let active = crate::host_job::has_running(config_dir, &repository)?
-        || lease.as_ref().is_some_and(|lease| {
-            let sessions = lease
-                .sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            lease.execution.has_incompatible_operations()
-                || sessions.len() > 1
-                || sessions.values().any(|session| session.is_running())
-        });
+        || leases.repository_has_active_work(&repository);
     if active {
         return Err(invalid(
-            "safe publication requires all managed executions, foreground operations, and competing sessions to finish",
+            "safe publication requires active repository work and managed executions to finish",
         ));
     }
 
@@ -2924,6 +2930,123 @@ mod tests {
             }
             other => panic!("unexpected failure: {other:?}"),
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn create_zip_uses_committed_head_and_excludes_worktree_only_files() {
+        let root = std::env::temp_dir().join(format!(
+            "repository-runtime-project-source-archive-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("config");
+        let repository = root.join("repo");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+        git_run(
+            &repository,
+            &["init", "--quiet", "--initial-branch=main"],
+            "test repository setup",
+        )
+        .unwrap();
+        git_run(
+            &repository,
+            &["config", "user.name", "Developer Test"],
+            "test git identity",
+        )
+        .unwrap();
+        git_run(
+            &repository,
+            &["config", "user.email", "developer-test@example.invalid"],
+            "test git identity",
+        )
+        .unwrap();
+
+        std::fs::write(
+            repository.join(".gitignore"),
+            "target/\nnode_modules/\ndist/\nbuild/\n.venv/\n",
+        )
+        .unwrap();
+        std::fs::write(repository.join("tracked.txt"), "committed").unwrap();
+        git_run(
+            &repository,
+            &["add", ".gitignore", "tracked.txt"],
+            "test staging",
+        )
+        .unwrap();
+        git_run(
+            &repository,
+            &["commit", "--quiet", "-m", "committed source"],
+            "test commit",
+        )
+        .unwrap();
+
+        let canonical = std::fs::canonicalize(&repository).unwrap();
+        ensure_materialized_project(&config_dir, "repo", &canonical, &LeaseMap::default()).unwrap();
+
+        std::fs::write(repository.join("tracked.txt"), "dirty worktree").unwrap();
+        std::fs::write(repository.join("untracked.txt"), "not committed").unwrap();
+        for (directory, file) in [
+            ("target", "generated.bin"),
+            ("node_modules", "package.js"),
+            ("dist", "bundle.js"),
+            ("build", "artifact.bin"),
+            (".venv", "python.exe"),
+        ] {
+            let path = repository.join(directory);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join(file), "generated").unwrap();
+        }
+
+        let input: ManageProjectsInput = serde_json::from_value(serde_json::json!({
+            "action": "create_zip",
+            "project": "repo"
+        }))
+        .unwrap();
+        let output = manage(&config_dir, input, &LeaseMap::default()).unwrap();
+        let output = serde_json::to_value(output).unwrap();
+        assert_eq!(output["kind"], "repository_archive");
+        assert_eq!(output["format"], "zip");
+        assert_eq!(output["scope"], "committed HEAD source snapshot");
+        let archive = PathBuf::from(output["path"].as_str().unwrap());
+        assert!(archive.exists());
+
+        let listed = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip=[System.IO.Compression.ZipFile]::OpenRead($env:DEVELOPER_ARCHIVE_PATH); try { $zip.Entries | ForEach-Object { $_.FullName } } finally { $zip.Dispose() }",
+            ])
+            .env("DEVELOPER_ARCHIVE_PATH", &archive)
+            .output()
+            .unwrap();
+        assert!(
+            listed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let entries = String::from_utf8(listed.stdout).unwrap();
+        let entries = entries.lines().map(str::trim).collect::<Vec<_>>();
+        assert!(entries.contains(&".gitignore"));
+        assert!(entries.contains(&"tracked.txt"));
+        for absent in [
+            "untracked.txt",
+            "target/generated.bin",
+            "node_modules/package.js",
+            "dist/bundle.js",
+            "build/artifact.bin",
+            ".venv/python.exe",
+        ] {
+            assert!(!entries.contains(&absent), "{absent} must not be archived");
+        }
+        assert_eq!(
+            std::fs::read_to_string(repository.join("tracked.txt")).unwrap(),
+            "dirty worktree"
+        );
+
         std::fs::remove_dir_all(root).unwrap();
     }
     fn publication_safety_recognizes_sensitive_paths_and_https_github_only() {

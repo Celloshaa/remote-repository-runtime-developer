@@ -978,6 +978,18 @@ fn browser_devtools_url() -> BrowserDevtoolsProbe {
     probe_browser_devtools(SocketAddr::from(([127, 0, 0, 1], BROWSER_DEVTOOLS_PORT)))
 }
 
+pub(crate) fn browser_devtools_endpoint() -> Result<String> {
+    match browser_devtools_url() {
+        BrowserDevtoolsProbe::Healthy(url) => Ok(url),
+        BrowserDevtoolsProbe::Unavailable => {
+            anyhow::bail!("BROWSER_CDP_UNHEALTHY: Developer Browser endpoint is unavailable")
+        }
+        BrowserDevtoolsProbe::Invalid(_) => {
+            anyhow::bail!("BROWSER_CDP_UNHEALTHY: Developer Browser endpoint is invalid")
+        }
+    }
+}
+
 fn browser_startup_timeout_message(
     launcher_exited: bool,
     deadline_reached: bool,
@@ -1051,10 +1063,16 @@ fn launch_browser(config_dir: &Path, profile: &Path) -> Result<String> {
     }
 }
 
-fn browser_mcp_arguments(entry: &Path, browser_url: &str, configured: &[String]) -> Vec<String> {
+fn browser_mcp_arguments(
+    entry: &Path,
+    browser_url: &str,
+    repository: &Path,
+    configured: &[String],
+) -> Vec<String> {
     let mut resolved = vec![
         entry.to_string_lossy().into_owned(),
         format!("--browser-url={browser_url}"),
+        format!("--workspace={}", repository.display()),
         "--no-usage-statistics".into(),
     ];
     resolved.extend_from_slice(configured);
@@ -1097,7 +1115,7 @@ pub(crate) fn native_stdio(
         let browser_url = launch_browser(config_dir, &profile)?;
         return Ok((
             node.to_string_lossy().into_owned(),
-            browser_mcp_arguments(&entry, &browser_url, args),
+            browser_mcp_arguments(&entry, &browser_url, repository, args),
         ));
     }
     let mut resolved = vec![entry.to_string_lossy().into_owned()];
@@ -1513,6 +1531,7 @@ mod tests {
         let args = browser_mcp_arguments(
             Path::new(r"C:\component\chrome-devtools-mcp.js"),
             "http://127.0.0.1:54321",
+            Path::new(r"D:\Developer\Repositories\fixture"),
             &[],
         );
         assert!(
@@ -1520,6 +1539,10 @@ mod tests {
                 .any(|arg| arg == "--browser-url=http://127.0.0.1:54321")
         );
         assert!(args.iter().any(|arg| arg == "--no-usage-statistics"));
+        assert!(
+            args.iter()
+                .any(|arg| arg == r"--workspace=D:\Developer\Repositories\fixture")
+        );
         for forbidden in ["--autoConnect", "--userDataDir", "--executablePath"] {
             assert!(
                 args.iter().all(|arg| !arg.starts_with(forbidden)),

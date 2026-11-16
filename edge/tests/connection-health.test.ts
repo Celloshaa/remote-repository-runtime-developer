@@ -13,7 +13,6 @@ function base() {
     mcpOk: true,
     mcpHttpStatus: 200,
     mcpCause: null,
-    executionProjects: [],
   };
 }
 
@@ -27,25 +26,13 @@ test('connection health derives online only from healthy end-to-end evidence', (
   assert.equal(health.layers.network.state, 'ready');
 });
 
-test('connection health distinguishes auth, runtime, degraded, offline and local-only states', () => {
+test('connection health distinguishes auth, degraded, offline and local-only states', () => {
   assert.equal(deriveConnectionHealth({
     ...base(),
     mcpOk: false,
     mcpHttpStatus: 403,
     mcpCause: 'HTTP 403',
   }).state, 'needs_attention');
-
-  const runtimeFailure = deriveConnectionHealth({
-    ...base(),
-    executionProjects: [{
-      project: 'repo',
-      effective_target: { kind: 'wsl', distribution: 'Ubuntu' },
-      readiness: 'dependency_failure',
-      readiness_message: 'Git unavailable',
-    }],
-  });
-  assert.equal(runtimeFailure.state, 'needs_attention');
-  assert.equal(runtimeFailure.layers.runtime.state, 'needs_attention');
 
   assert.equal(deriveConnectionHealth({
     ...base(),

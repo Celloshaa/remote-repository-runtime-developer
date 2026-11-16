@@ -28,8 +28,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
     FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
     FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    LOCKFILE_EXCLUSIVE_LOCK, LockFileEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    MoveFileExW, OPEN_EXISTING, ReadDirectoryChangesW, UnlockFileEx,
+    GetDiskFreeSpaceExW, LOCKFILE_EXCLUSIVE_LOCK, LockFileEx, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING, ReadDirectoryChangesW, UnlockFileEx,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects::{
@@ -52,6 +52,22 @@ pub(crate) const WINDOWS_SHELL_HELPER: &str = "__windows-shell";
 
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
+}
+pub(crate) fn available_space(path: &Path) -> Result<u64> {
+    let path = wide(path.as_os_str());
+    let mut available = 0u64;
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error()).context("cannot inspect available disk space");
+    }
+    Ok(available)
 }
 
 fn raw_handle(handle: &OwnedHandle) -> windows_sys::Win32::Foundation::HANDLE {
@@ -751,7 +767,7 @@ fn shell_host_executable() -> Result<PathBuf> {
     Ok(current)
 }
 
-fn native_windows_directory(directory: &Path) -> String {
+pub(crate) fn native_windows_directory(directory: &Path) -> String {
     let text = directory.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\")
         && rest.as_bytes().get(1) == Some(&b':')

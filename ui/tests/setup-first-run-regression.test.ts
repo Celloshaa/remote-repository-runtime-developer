@@ -7,9 +7,9 @@ import type { ConnectionHealthSnapshot } from '../src/api/connection.ts';
 const publicHealth = (): ConnectionHealthSnapshot => ({
   kind: 'connection_health', runner: 'desktop', state: 'online', summary: 'Public MCP verified',
   remote_configured: true,
-  layers: Object.fromEntries(['agent', 'host', 'runner', 'edge', 'tunnel', 'auth', 'mcp', 'network', 'runtime']
+  layers: Object.fromEntries(['agent', 'host', 'runner', 'edge', 'tunnel', 'auth', 'mcp', 'network']
     .map(key => [key, { state: 'ready', message: `${key} verified` }])) as ConnectionHealthSnapshot['layers'],
-  runtime_targets: [], actions: [], evidence: { cloudflare_observability: 'ready' },
+  actions: [], evidence: { cloudflare_observability: 'ready' },
 });
 
 test('Desktop first run stays in setup when no Runner has been discovered', () => {

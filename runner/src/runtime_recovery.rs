@@ -110,6 +110,7 @@ fn report(
     let mut issues = extra_issues.into_iter().collect::<Vec<_>>();
     let mut json_valid = true;
     let mut config_valid = true;
+    let mut host_files_configured = false;
 
     match bytes.as_deref() {
         None => {}
@@ -130,6 +131,15 @@ fn report(
                             config_valid = false;
                             issues.push(format!("runtime configuration is invalid: {error:#}"));
                         }
+                        host_files_configured = config
+                            .servers
+                            .get("octofs")
+                            .is_some_and(|server| server.enabled && server.command.is_some());
+                        if !host_files_configured {
+                            issues.push(
+                                "required Host file tools (Octofs) are not configured".into(),
+                            );
+                        }
                         issues.extend(configured_skill_issues(config_dir, &config));
                     }
                     Err(error) => {
@@ -145,12 +155,23 @@ fn report(
     issues.sort();
     issues.dedup();
 
+    let components_ready = crate::components::required_ready(config_dir);
+    if !components_ready {
+        issues.push("required Developer baseline components are not ready".into());
+        issues.sort();
+        issues.dedup();
+    }
+    let model_work_ready =
+        runtime_exists && json_valid && config_valid && host_files_configured && components_ready;
     let mut value = json!({
         "kind": "recovery_report",
         "runtime_exists": runtime_exists,
         "bom": bom,
         "json_valid": json_valid,
         "config_valid": config_valid,
+        "host_files_configured": host_files_configured,
+        "components_ready": components_ready,
+        "model_work_ready": model_work_ready,
         "issues": issues,
         "changed": changed
     });

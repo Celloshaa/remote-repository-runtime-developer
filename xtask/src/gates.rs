@@ -9,17 +9,24 @@ use serde_json::Value;
 
 use crate::pins::{self, Pins};
 
-fn executable(program: &str) -> &str {
-    if cfg!(windows) && program == "pnpm" {
-        "pnpm.cmd"
+fn process(program: &str, args: &[&str]) -> Command {
+    let mut command = if program == "pnpm" {
+        let mut command = Command::new(if cfg!(windows) {
+            "corepack.cmd"
+        } else {
+            "corepack"
+        });
+        command.arg("pnpm");
+        command
     } else {
-        program
-    }
+        Command::new(program)
+    };
+    command.args(args);
+    command
 }
 
 fn capture(root: &Path, program: &str, args: &[&str]) -> Result<String> {
-    let output = Command::new(executable(program))
-        .args(args)
+    let output = process(program, args)
         .current_dir(root)
         .output()
         .with_context(|| format!("cannot execute {program}"))?;
@@ -34,8 +41,7 @@ fn capture(root: &Path, program: &str, args: &[&str]) -> Result<String> {
 }
 
 fn command(root: &Path, program: &str, args: &[&str]) -> Result<()> {
-    let status = Command::new(executable(program))
-        .args(args)
+    let status = process(program, args)
         .current_dir(root)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -1478,6 +1484,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "manage_mcp",
         "manage_workspaces",
         "open_repository",
+        "query_history",
         "open_ephemeral_workspace",
         "invoke",
         "close_repository",
@@ -1502,6 +1509,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "manage_mcp",
         "manage_workspaces",
         "open_repository",
+        "query_history",
         "open_ephemeral_workspace",
         "get_logs",
         "invoke",
@@ -1571,25 +1579,40 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .pointer("/publicTools/invoke")
         .context("publicTools.invoke missing")?;
     if contains_json_key(invoke, "work_update") {
-        failures.push("invoke must not carry authored progress; use report_progress".into());
+        failures.push("invoke must not carry obsolete work_update progress state".into());
     }
-    let progress = contract
-        .pointer("/innerTools/report_progress/inputSchema")
-        .context("innerTools.report_progress.inputSchema missing")?;
-    let progress_props = progress
+    if contract.pointer("/innerTools/report_progress").is_some() {
+        failures.push("report_progress compatibility tool must be removed; invoke.handoff is the sole semantic writer".into());
+    }
+    let invoke_input = invoke
+        .get("inputSchema")
+        .context("publicTools.invoke.inputSchema missing")?;
+    let invoke_props = invoke_input
         .get("properties")
         .and_then(Value::as_object)
-        .context("report_progress properties missing")?;
-    let progress_required = progress
+        .context("invoke input properties missing")?;
+    let invoke_required = invoke_input
         .get("required")
         .and_then(Value::as_array)
-        .context("report_progress required fields missing")?;
-    let kind_values = progress_props
+        .context("invoke required fields missing")?;
+    let handoff = invoke_props
+        .get("handoff")
+        .context("invoke.handoff schema missing")?;
+    let handoff_props = handoff
+        .get("properties")
+        .and_then(Value::as_object)
+        .context("invoke.handoff properties missing")?;
+    let handoff_required = handoff
+        .get("required")
+        .and_then(Value::as_array)
+        .context("invoke.handoff required fields missing")?;
+    let kind_values = handoff_props
         .get("kind")
         .and_then(|value| value.get("enum"))
         .and_then(Value::as_array)
-        .context("report_progress kind enum missing")?;
+        .context("invoke.handoff kind enum missing")?;
     let expected_kinds = [
+        "continuation",
         "finding",
         "decision",
         "milestone",
@@ -1597,19 +1620,16 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "blocker",
         "handoff",
     ];
-    if progress_props.len() != 2
-        || !progress_props.contains_key("kind")
-        || !progress_props.contains_key("text")
-        || progress_required.len() != 2
-        || !progress_required.iter().any(|value| value == "kind")
-        || !progress_required.iter().any(|value| value == "text")
+    if !invoke_required.iter().any(|value| value == "handoff")
+        || !handoff_required.iter().any(|value| value == "kind")
+        || !handoff_required.iter().any(|value| value == "text")
         || kind_values.len() != expected_kinds.len()
         || expected_kinds
             .iter()
             .any(|expected| !kind_values.iter().any(|value| value == expected))
     {
         failures.push(
-            "report_progress must expose exactly required typed kind + owner-safe text fields"
+            "invoke.handoff must remain required with the complete typed semantic kind vocabulary"
                 .into(),
         );
     }
@@ -1662,7 +1682,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     for required in [
         "runner-memory",
         "browser",
-        "execution-tasks",
+        "execution",
         "terminals",
         "files",
         "code-intelligence",
@@ -1765,14 +1785,14 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let manage_page = read(root, "ui/src/pages/ManagePage.tsx")?;
     let navigation = read(root, "ui/src/components/Navigation.tsx")?;
     let store = read(root, "ui/src/app/store.ts")?;
-    let activity_panel = read(root, "ui/src/features/activity/ActivityPanel.tsx")?;
-    let activity_view = read(root, "ui/src/features/activity/ActivityView.tsx")?;
-    if !activity_panel.contains("<ActivityView")
-        || !activity_view.contains("class=\"activity-timeline\"")
-        || !activity_view.contains("No activity recorded")
+    let console_panel = read(root, "ui/src/features/activity/ConsolePanel.tsx")?;
+    if !manage_page.contains("<ConsolePanel store={props.store} />")
+        || !console_panel.contains("class=\"console-stream\"")
+        || !console_panel.contains("Loading Console…")
+        || !console_panel.contains("No Console events match this Work Session and turn.")
     {
         failures.push(
-            "Activity must always render its timeline region, including loading/empty sessions"
+            "Console must stay routed from ManagePage and always render its stream region, including loading/empty sessions"
                 .into(),
         );
     }
@@ -1816,7 +1836,9 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     if !manage_page.contains("<WorkspacePanel")
         || !manage_page.contains("<ExecutionsPanel")
         || !manage_page.contains("<PlanPanel")
-        || !manage_page.contains("<ActivityPanel")
+        || !manage_page.contains("<ConsolePanel")
+        || !manage_page.contains("<HandoffPanel")
+        || !manage_page.contains("<ReportsPanel")
         || !manage_page.contains("<RunnerMemoryPanel")
         || !manage_page.contains("<DeploymentPanel")
     {
@@ -2061,10 +2083,12 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .unwrap_or_default();
     if !invoke_contract
         .contains("Preserve the called tool's structuredContent and isError semantics")
-        || !invoke_contract.contains("Runner Memory review")
-        || !invoke_contract.contains("never changes the tool payload or success meaning")
+        || !invoke_contract.contains("developer/postToolReview")
+        || !invoke_contract.contains("without changing payload or success meaning")
+        || !invoke_contract.contains("developer/runnerMemoryReview")
+        || !mcp_server.contains("developer/postToolReview")
         || !mcp_server.contains("developer/runnerMemoryReview")
-        || !mcp_server.contains("stamp_runner_memory_review")
+        || !mcp_server.contains("stamp_reviews(")
     {
         failures.push(
             "invoke must preserve structured payload/error semantics while centrally appending exactly one Runner Memory review"
@@ -2074,6 +2098,10 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
 
     let managed_execution_semantics = contract
         .pointer("/innerTools/manage_execution/executionSemantics")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let async_lifecycle = contract
+        .pointer("/mcpTransport/asyncLifecycle")
         .and_then(Value::as_str)
         .unwrap_or_default();
     if !host_job.contains("fn state_dir(config_dir: &Path, repository: &Path, job_id: &str)")
@@ -2087,42 +2115,24 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || native.contains("VecDeque")
         || native.contains("MANAGED_EXECUTION_WAIT_MAX_SECS")
         || !native.contains("ManageExecutionInput::Wait")
+        || !native.contains("ManageExecutionInput::Output")
+        || !native.contains("ManageExecutionInput::Stop")
+        || !native.contains("ManageExecutionInput::Update")
         || !native.contains("managed_execution_wait(")
-        || !native.contains("managed_execution_wait_terminal(")
         || !native.contains("JobEvents::new(")
-        || !mcp_server.contains("client_capabilities()")
-        || !mcp_server.contains("capabilities.supports_tasks()")
-        || !mcp_server.contains("Self::project_call_result(result, tasks_supported")
-        || mcp_server.contains("await_non_tasks_result")
-        || !mcp_server.contains("mark_task_delivered")
-        || !mcp_server.contains("bridged_task(")
-        || !task_bridge.contains("pub awareness_pending: bool")
-        || !task_bridge.contains("pub(crate) fn mark_delivered")
-        || !task_bridge.contains("pub(crate) fn reconcile_stale")
-        || !native.contains("bridged_task_awareness")
-        || !mcp_server.contains("task has no outstanding input requests")
-        || !mcp_server.contains(
-            "tasks/update responses must match the outstanding input request keys exactly",
-        )
-        || !contract
-            .pointer("/mcpTransport/taskUpdateSemantics")
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.contains("fail closed"))
-        || !managed_execution_semantics.contains("awareness.pending")
-        || !managed_execution_semantics
-            .contains("Non-Tasks callers receive the durable managed job result")
-        || !managed_execution_semantics.contains("pollIntervalMs=2000")
-        || !managed_execution_semantics.contains("status/wait/output")
-        || !mcp_server.contains("missing_required_client_capability")
-        || !mcp_server.contains("ClientCapabilities::builder().enable_tasks().build()")
-        || !mcp_server.contains(".with_poll_interval_ms(TASK_POLL_INTERVAL_MS)")
-        || !mcp_server.contains("const TASK_POLL_INTERVAL_MS: u64 = 2_000")
-        || mcp_server.contains("sleep(std::time::Duration::from_secs(liveness_secs))")
-        || managed_execution_semantics.contains("1-10 second")
-        || contract.pointer("/innerTools/manage_operation").is_none()
+        || contract.pointer("/innerTools/manage_operation").is_some()
+        || mcp_server.contains("capabilities.supports_tasks()")
+        || mcp_server.contains("TASK_POLL_INTERVAL_MS")
+        || mcp_server.contains("SubscriptionContext")
+        || mcp_server.contains("async fn get_task(")
+        || mcp_server.contains("async fn update_task(")
+        || mcp_server.contains("async fn cancel_task(")
+        || !managed_execution_semantics.contains("sole public asynchronous lifecycle")
+        || !async_lifecycle.contains("only public asynchronous lifecycle")
+        || !task_bridge.contains("format!(\"bridge:{}\", record.bridge_id)")
     {
         failures.push(
-            "managed execution must preserve one durable host_job truth: Tasks-capable clients receive native MCP Tasks with pollIntervalMs=2000 and event-driven subscriptions, while non-Tasks clients receive the same durable job result and observe it through status/wait/output; deferred child operations remain Tasks-only".into(),
+            "managed execution must expose one OpenAI-compatible asynchronous lifecycle: ordinary tools/call returns operation_ref, manage_execution owns job:/bridge: status/wait/output/stop/update, public MCP Tasks/subscriptions/manage_operation are absent, and child Tasks remain an internal adapter".into(),
         );
     }
 
@@ -2513,12 +2523,12 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
     }
     if contract
         .pointer("/serverDiscover/result/capabilities/extensions/io.modelcontextprotocol~1tasks")
-        .is_none()
+        .is_some()
     {
         fail(
             &mut failures,
             "model-comprehension",
-            "public server/discover must advertise io.modelcontextprotocol/tasks",
+            "public server/discover must not advertise the optional MCP Tasks extension",
         );
     }
     if !server_instructions.starts_with("Developer is ") {
@@ -2531,16 +2541,16 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
 
     let server_instructions_lower = server_instructions.to_ascii_lowercase();
     if !server_instructions_lower.contains("long work must use manage_execution")
-        || !server_instructions_lower.contains("tasks-capable clients receive mcp tasks")
-        || !server_instructions_lower.contains("pollintervalms")
-        || !server_instructions_lower.contains("subscriptions/listen")
-        || !server_instructions_lower.contains("non-tasks clients receive the durable job result")
-        || !server_instructions_lower.contains("status/wait/output")
+        || !server_instructions_lower.contains("only public asynchronous lifecycle")
+        || !server_instructions_lower.contains("operation_ref")
+        || server_instructions_lower.contains("subscriptions/listen")
+        || server_instructions_lower.contains("tasks-capable")
+        || server_instructions_lower.contains("non-tasks")
     {
         fail(
             &mut failures,
             "model-comprehension",
-            "server instructions must route all long work through manage_execution, expose native MCP Tasks and cadence for capable clients, and expose the durable job-result observation path for non-Tasks clients",
+            "server instructions must expose one OpenAI-compatible long-work lifecycle: manage_execution plus operation_ref, with no public Tasks/subscription compatibility branch",
         );
     }
     if !failures.is_empty() {

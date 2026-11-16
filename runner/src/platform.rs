@@ -41,6 +41,17 @@ mod imp {
         })
     }
 
+    pub(crate) fn available_space(path: &Path) -> Result<u64> {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .context("storage path contains an interior NUL")?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error()).context("cannot inspect available disk space");
+        }
+        let stats = unsafe { stats.assume_init() };
+        Ok((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn notify_ready(socket: Option<&OsStr>) -> io::Result<()> {
         use std::os::linux::net::SocketAddrExt;

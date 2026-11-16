@@ -209,6 +209,13 @@ pub(crate) struct MutationResult {
     pub activated: Vec<String>,
 }
 
+#[derive(Default)]
+struct InstallProgress {
+    downloaded: usize,
+    reused: usize,
+    activated: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Activation {
     pub schema: u32,
@@ -877,17 +884,12 @@ async fn download_artifact(
     }
 
     validate_relative_resource(&asset.file)?;
-    let offline = components_root(config_dir)
-        .join("bundles")
-        .join(&asset.file);
     let parent = cache.parent().context("component cache has no parent")?;
     fs::create_dir_all(parent)?;
     let partial = parent.join(format!(".{}.partial", uuid::Uuid::new_v4().simple()));
     let package_type = format!("component/{}", asset.archive);
 
-    let reusable = crate::artifacts::find_named_exact(config_dir, &asset.file, &expected)
-        .or_else(|| offline.is_file().then_some(offline.clone()));
-    if let Some(source) = reusable {
+    if let Some(source) = crate::artifacts::find_named_exact(config_dir, &asset.file, &expected) {
         fs::copy(&source, &partial).with_context(|| {
             format!("cannot reuse local component artifact {}", source.display())
         })?;
@@ -909,48 +911,22 @@ async fn download_artifact(
         return Ok((cache, false));
     }
 
-    let mut downloaded = false;
-    let mut network_error = None;
-    if let Some(url) = asset.url.as_deref() {
-        let url = validate_https_url(url, "component artifact")?;
-        let attempt = async {
-            let client = crate::network::client_builder(config_dir)?.build()?;
-            let mut response = marketplace_response(config_dir, &client, url).await?;
-            let mut file = fs::File::create(&partial)
-                .with_context(|| format!("cannot create {}", partial.display()))?;
-            while let Some(chunk) = response.chunk().await.map_err(|error| {
-                anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
-            })? {
-                file.write_all(&chunk)?;
-            }
-            file.sync_all()?;
-            Ok::<_, anyhow::Error>(())
-        }
-        .await;
-        match attempt {
-            Ok(()) => downloaded = true,
-            Err(error) => {
-                let _ = fs::remove_file(&partial);
-                network_error = Some(error);
-            }
-        }
+    let url = asset
+        .url
+        .as_deref()
+        .context("component artifact URL is required when verified cache is absent")?;
+    let url = validate_https_url(url, "component artifact")?;
+    let provenance = url.as_str().to_owned();
+    let client = crate::network::client_builder(config_dir)?.build()?;
+    let mut response = marketplace_response(config_dir, &client, url).await?;
+    let mut file = fs::File::create(&partial)
+        .with_context(|| format!("cannot create {}", partial.display()))?;
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        anyhow::Error::new(crate::network::classify_http_error(config_dir, &error))
+    })? {
+        file.write_all(&chunk)?;
     }
-
-    if !downloaded {
-        if !offline.is_file() {
-            if let Some(error) = network_error {
-                return Err(error).context(
-                    "component download failed and no verified offline fallback is available",
-                );
-            }
-            bail!(
-                "Component artifact is unavailable online and no offline fallback exists. Place {} in {} and retry installation.",
-                asset.file,
-                components_root(config_dir).join("bundles").display()
-            );
-        }
-        fs::copy(&offline, &partial).context("cannot read offline component bundle")?;
-    }
+    file.sync_all()?;
 
     let actual = sha256_file(&partial)?;
     if actual != expected {
@@ -958,21 +934,16 @@ async fn download_artifact(
         bail!("component asset SHA-256 mismatch: expected {expected}, received {actual}");
     }
     crate::platform::replace_file(&partial, &cache)?;
-    let provenance = if downloaded {
-        asset.url.as_deref().unwrap_or("network")
-    } else {
-        "offline-bundle"
-    };
     crate::artifacts::register_download(
         config_dir,
         &component.id,
         Some(&component.version),
         &cache,
         &expected,
-        provenance,
+        &provenance,
         &package_type,
     )?;
-    Ok((cache, downloaded))
+    Ok((cache, true))
 }
 
 fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<()> {
@@ -1041,6 +1012,15 @@ fn persist_receipt(config_dir: &Path, receipt: &Receipt) -> Result<()> {
         receipt,
     )?;
     write_json(&active_receipt_path(config_dir, &receipt.id), receipt)
+}
+
+async fn component_commit_guard<'a>(
+    transition: Option<&'a tokio::sync::RwLock<()>>,
+) -> Option<tokio::sync::RwLockWriteGuard<'a, ()>> {
+    match transition {
+        Some(transition) => Some(transition.write().await),
+        None => None,
+    }
 }
 
 fn install_remote_mcp(
@@ -1116,9 +1096,8 @@ async fn install_component(
     catalog: &Catalog,
     id: &str,
     visited: &mut BTreeSet<String>,
-    downloaded: &mut usize,
-    reused: &mut usize,
-    activated: &mut Vec<String>,
+    progress: &mut InstallProgress,
+    transition: Option<&tokio::sync::RwLock<()>>,
 ) -> Result<()> {
     if !visited.insert(id.to_owned()) {
         return Ok(());
@@ -1134,19 +1113,20 @@ async fn install_component(
     }
     for dependency in &item.dependencies {
         Box::pin(install_component(
-            config_dir, catalog, dependency, visited, downloaded, reused, activated,
+            config_dir, catalog, dependency, visited, progress, transition,
         ))
         .await?;
     }
 
     if let Some(remote) = item.remote_mcp.as_ref() {
+        let _commit = component_commit_guard(transition).await;
         let already_current =
             active_receipt(config_dir, id).is_some_and(|receipt| receipt.version == item.version);
         install_remote_mcp(config_dir, catalog, item, remote)?;
         if already_current {
-            *reused += 1;
+            progress.reused += 1;
         } else {
-            activated.push(id.to_owned());
+            progress.activated.push(id.to_owned());
         }
         return Ok(());
     }
@@ -1155,14 +1135,15 @@ async fn install_component(
         && receipt.version == item.version
         && resource_exists(&receipt)
     {
-        *reused += 1;
+        progress.reused += 1;
         return Ok(());
     }
 
     if let Some(receipt) = system_receipt(&catalog.catalog_version, item)? {
+        let _commit = component_commit_guard(transition).await;
         persist_receipt(config_dir, &receipt)?;
-        activated.push(id.to_owned());
-        *reused += 1;
+        progress.activated.push(id.to_owned());
+        progress.reused += 1;
         return Ok(());
     }
 
@@ -1175,9 +1156,9 @@ async fn install_component(
     })?;
     let (archive, was_downloaded) = download_artifact(config_dir, item, asset).await?;
     if was_downloaded {
-        *downloaded += 1;
+        progress.downloaded += 1;
     } else {
-        *reused += 1;
+        progress.reused += 1;
     }
 
     let installed = components_root(config_dir)
@@ -1187,19 +1168,23 @@ async fn install_component(
     if installed.exists() {
         let resources = resolve_resources(&installed, asset)?;
         health_check(asset, &resources)?;
-        let receipt = Receipt {
-            id: item.id.clone(),
-            version: item.version.clone(),
-            management: "developer".into(),
-            catalog_version: catalog.catalog_version.clone(),
-            artifact_sha256: Some(asset.sha256.to_ascii_lowercase()),
-            installed_at: now_millis(),
-            resources,
-            path_resources: item.path_resources.clone(),
-        };
-        persist_receipt(config_dir, &receipt)?;
-        activated.push(id.to_owned());
-        return Ok(());
+        let _commit = component_commit_guard(transition).await;
+        if installed.exists() {
+            let resources = resolve_resources(&installed, asset)?;
+            let receipt = Receipt {
+                id: item.id.clone(),
+                version: item.version.clone(),
+                management: "developer".into(),
+                catalog_version: catalog.catalog_version.clone(),
+                artifact_sha256: Some(asset.sha256.to_ascii_lowercase()),
+                installed_at: now_millis(),
+                resources,
+                path_resources: item.path_resources.clone(),
+            };
+            persist_receipt(config_dir, &receipt)?;
+            progress.activated.push(id.to_owned());
+            return Ok(());
+        }
     }
 
     let staging = components_root(config_dir).join("staging").join(format!(
@@ -1215,12 +1200,17 @@ async fn install_component(
     let staging_resources = resolve_resources(&staging, asset)?;
     health_check(asset, &staging_resources)?;
 
+    let _commit = component_commit_guard(transition).await;
     let parent = installed
         .parent()
         .context("component install target has no parent")?;
     fs::create_dir_all(parent)?;
-    fs::rename(&staging, &installed)
-        .with_context(|| format!("cannot activate component {} {}", item.id, item.version))?;
+    if installed.exists() {
+        fs::remove_dir_all(&staging)?;
+    } else {
+        fs::rename(&staging, &installed)
+            .with_context(|| format!("cannot activate component {} {}", item.id, item.version))?;
+    }
     let resources = resolve_resources(&installed, asset)?;
     let receipt = Receipt {
         id: item.id.clone(),
@@ -1233,7 +1223,7 @@ async fn install_component(
         path_resources: item.path_resources.clone(),
     };
     persist_receipt(config_dir, &receipt)?;
-    activated.push(id.to_owned());
+    progress.activated.push(id.to_owned());
     Ok(())
 }
 
@@ -1371,11 +1361,10 @@ pub(crate) async fn mutate(
     config_dir: &Path,
     request: MutationRequest,
     active_providers: &BTreeSet<String>,
+    transition: Option<&tokio::sync::RwLock<()>>,
 ) -> Result<MutationResult> {
     let mut changed: bool;
-    let mut downloaded = 0;
-    let mut reused = 0;
-    let mut activated = Vec::new();
+    let mut progress = InstallProgress::default();
 
     if request.action == "refresh" {
         let changed = refresh_catalog(config_dir).await?;
@@ -1383,9 +1372,9 @@ pub(crate) async fn mutate(
             kind: "component_mutation".into(),
             action: request.action,
             changed,
-            downloaded,
-            reused,
-            activated,
+            downloaded: progress.downloaded,
+            reused: progress.reused,
+            activated: progress.activated,
         });
     }
 
@@ -1413,13 +1402,12 @@ pub(crate) async fn mutate(
                 &catalog,
                 id,
                 &mut BTreeSet::new(),
-                &mut downloaded,
-                &mut reused,
-                &mut activated,
+                &mut progress,
+                transition,
             )
             .await?;
             let after = active_receipt(config_dir, id).map(|receipt| receipt.version);
-            changed = before != after || !activated.is_empty();
+            changed = before != after || !progress.activated.is_empty();
         }
         "install-selected" => {
             for item in &catalog.components {
@@ -1429,14 +1417,13 @@ pub(crate) async fn mutate(
                         &catalog,
                         &item.id,
                         &mut BTreeSet::new(),
-                        &mut downloaded,
-                        &mut reused,
-                        &mut activated,
+                        &mut progress,
+                        transition,
                     )
                     .await?;
                 }
             }
-            changed = !activated.is_empty();
+            changed = !progress.activated.is_empty();
         }
         "install-baseline" => {
             for item in &catalog.components {
@@ -1446,14 +1433,13 @@ pub(crate) async fn mutate(
                         &catalog,
                         &item.id,
                         &mut BTreeSet::new(),
-                        &mut downloaded,
-                        &mut reused,
-                        &mut activated,
+                        &mut progress,
+                        transition,
                     )
                     .await?;
                 }
             }
-            changed = !activated.is_empty();
+            changed = !progress.activated.is_empty();
         }
         "update-all" => {
             for item in &catalog.components {
@@ -1466,14 +1452,13 @@ pub(crate) async fn mutate(
                         &catalog,
                         &item.id,
                         &mut BTreeSet::new(),
-                        &mut downloaded,
-                        &mut reused,
-                        &mut activated,
+                        &mut progress,
+                        transition,
                     )
                     .await?;
                 }
             }
-            changed = !activated.is_empty();
+            changed = !progress.activated.is_empty();
         }
         "repair" => {
             let id = request.id.as_deref().context("component id is required")?;
@@ -1501,9 +1486,8 @@ pub(crate) async fn mutate(
                 &catalog,
                 id,
                 &mut BTreeSet::new(),
-                &mut downloaded,
-                &mut reused,
-                &mut activated,
+                &mut progress,
+                transition,
             )
             .await?;
             changed = true;
@@ -1551,9 +1535,9 @@ pub(crate) async fn mutate(
         kind: "component_mutation".into(),
         action: request.action,
         changed,
-        downloaded,
-        reused,
-        activated,
+        downloaded: progress.downloaded,
+        reused: progress.reused,
+        activated: progress.activated,
     })
 }
 
@@ -1954,54 +1938,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_fallback_is_verified_and_exact_cache_is_reused() {
-        let root = std::env::temp_dir().join(format!(
-            "developer-offline-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let bundles = components_root(&root).join("bundles");
-        fs::create_dir_all(&bundles).unwrap();
-        let bytes = b"verified offline component";
-        let catalog = fixture_catalog("1.0.0");
-        let component = &catalog.components[0];
-        let asset = ComponentAsset {
-            os: "windows".into(),
-            arch: architecture().into(),
-            file: "tool.tar.gz".into(),
-            url: None,
-            sha256: digest_hex(Sha256::digest(bytes)),
-            signature: Some("catalog:ecdsa-p256-sha256-p1363".into()),
-            archive: "tar.gz".into(),
-            resources: BTreeMap::new(),
-            health: None,
-        };
-        assert!(
-            download_artifact(&root, component, &asset)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("no offline fallback exists")
-        );
-        fs::write(bundles.join(&asset.file), b"tampered").unwrap();
-        assert!(
-            download_artifact(&root, component, &asset)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("SHA-256 mismatch")
-        );
-        fs::write(bundles.join(&asset.file), bytes).unwrap();
-        let (first, network) = download_artifact(&root, component, &asset).await.unwrap();
-        assert!(!network);
-        fs::remove_file(bundles.join(&asset.file)).unwrap();
-        let (second, network) = download_artifact(&root, component, &asset).await.unwrap();
-        assert!(!network);
-        assert_eq!(first, second);
-        assert_eq!(sha256_file(&second).unwrap(), asset.sha256);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[tokio::test]
     async fn selected_artifact_root_is_reused_before_network() {
         let root = std::env::temp_dir().join(format!(
             "developer-artifact-first-{}",
@@ -2094,6 +2030,63 @@ mod tests {
             }],
         }
     }
+    #[tokio::test]
+    async fn component_preparation_does_not_hold_project_transition_writer() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-component-transition-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let staging_root = components_root(&root).join("staging");
+        fs::create_dir_all(&staging_root).unwrap();
+        let events = crate::host_job::DirectoryEvents::new(&staging_root).unwrap();
+        let catalog = cached_tool_component(&root, "1.0.0", b"prepared-outside-transition");
+        let transition = tokio::sync::RwLock::new(());
+        let read_guard = transition.read().await;
+        let mut progress = InstallProgress::default();
+
+        let mut visited = BTreeSet::new();
+        let mut install = Box::pin(install_component(
+            &root,
+            &catalog,
+            "fixture-tool",
+            &mut visited,
+            &mut progress,
+            Some(&transition),
+        ));
+        let mut prepared = Box::pin(async {
+            loop {
+                if fs::read_dir(&staging_root)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .any(|entry| entry.path().is_dir())
+                {
+                    break;
+                }
+                events.changed().await.unwrap();
+            }
+        });
+
+        tokio::select! {
+            _ = &mut prepared => {}
+            result = &mut install => {
+                panic!("component install committed while transition writer was blocked: {result:?}");
+            }
+        }
+        assert!(
+            active_receipt(&root, "fixture-tool").is_none(),
+            "prepared component must not publish an active receipt before commit"
+        );
+
+        drop(read_guard);
+        tokio::time::timeout(std::time::Duration::from_secs(5), install)
+            .await
+            .expect("component commit must complete once the transition writer is available")
+            .unwrap();
+        assert!(active_receipt(&root, "fixture-tool").is_some());
+
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn update_stages_side_by_side_and_old_activation_keeps_old_bytes() {
@@ -2104,17 +2097,14 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
 
         let first_catalog = cached_tool_component(&root, "1.0.0", b"version-one");
-        let mut downloaded = 0;
-        let mut reused = 0;
-        let mut activated = Vec::new();
+        let mut progress = InstallProgress::default();
         install_component(
             &root,
             &first_catalog,
             "fixture-tool",
             &mut BTreeSet::new(),
-            &mut downloaded,
-            &mut reused,
-            &mut activated,
+            &mut progress,
+            None,
         )
         .await
         .unwrap();
@@ -2132,9 +2122,8 @@ mod tests {
             &second_catalog,
             "fixture-tool",
             &mut BTreeSet::new(),
-            &mut downloaded,
-            &mut reused,
-            &mut activated,
+            &mut progress,
+            None,
         )
         .await
         .unwrap();

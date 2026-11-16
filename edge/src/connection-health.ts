@@ -27,13 +27,6 @@ export interface HealthLayer {
   message: string;
 }
 
-export interface RuntimeTargetDiagnostic {
-  project: string;
-  effective_target: unknown;
-  readiness: string;
-  readiness_message?: string;
-}
-
 export interface ConnectionHealthSnapshot {
   kind: 'connection_health';
   runner: string;
@@ -49,9 +42,7 @@ export interface ConnectionHealthSnapshot {
     mcp: HealthLayer;
     auth: HealthLayer;
     network: HealthLayer;
-    runtime: HealthLayer;
   };
-  runtime_targets: RuntimeTargetDiagnostic[];
   actions: Array<'retry' | 'reconnect_tunnel' | 'diagnose'>;
   evidence: {
     tunnel_status?: string;
@@ -74,48 +65,13 @@ export interface ConnectionProjectionInput {
   mcpOk: boolean;
   mcpHttpStatus: number | null;
   mcpCause: string | null;
-  executionProjects?: Array<{
-    project?: unknown;
-    effective_target?: unknown;
-    readiness?: unknown;
-    readiness_message?: unknown;
-  }>;
 }
 
 function layer(state: LayerState, message: string): HealthLayer {
   return { state, message };
 }
 
-function runtimeTargets(input: ConnectionProjectionInput): RuntimeTargetDiagnostic[] {
-  return (input.executionProjects ?? []).flatMap((project) => {
-    if (typeof project.project !== 'string' || typeof project.readiness !== 'string') return [];
-    return [{
-      project: project.project,
-      effective_target: project.effective_target ?? null,
-      readiness: project.readiness,
-      ...(typeof project.readiness_message === 'string'
-        ? { readiness_message: project.readiness_message }
-        : {}),
-    }];
-  });
-}
-
-function runtimeLayer(targets: RuntimeTargetDiagnostic[]): HealthLayer {
-  const failures = targets.filter((target) => !['ready', 'stopped'].includes(target.readiness));
-  if (failures.length === 0) {
-    return layer('ready', targets.length === 0
-      ? 'No repository runtime target requires attention.'
-      : 'Configured repository execution targets are ready.');
-  }
-  return layer(
-    'needs_attention',
-    `${failures.length} repository execution target${failures.length === 1 ? '' : 's'} require attention.`,
-  );
-}
-
 export function deriveConnectionHealth(input: ConnectionProjectionInput): ConnectionHealthSnapshot {
-  const targets = runtimeTargets(input);
-  const runtime = runtimeLayer(targets);
   const status = input.tunnelStatus?.toLowerCase();
 
   const tunnel = !input.remoteConfigured
@@ -191,7 +147,7 @@ export function deriveConnectionHealth(input: ConnectionProjectionInput): Connec
   let state: ConnectionState;
   if (!input.remoteConfigured) {
     state = input.localAgentReady ? 'needs_attention' : 'not_configured';
-  } else if (auth.state === 'needs_attention' || runtime.state === 'needs_attention') {
+  } else if (auth.state === 'needs_attention') {
     state = 'needs_attention';
   } else if (tunnel.state === 'reconnecting' || network.state === 'reconnecting') {
     state = 'reconnecting';
@@ -244,8 +200,7 @@ export function deriveConnectionHealth(input: ConnectionProjectionInput): Connec
     state,
     summary: summary[state],
     remote_configured: input.remoteConfigured,
-    layers: { agent, host: layer(input.localAgentReady === true ? 'ready' : input.localAgentReady === false ? 'offline' : 'unknown', 'Local Agent/host control is separate from public model connectivity.'), runner: layer(agent.state, input.mcpOk ? 'Runner answered the public protocol probe.' : 'Runner process health cannot be established from the public path.'), tunnel, edge, mcp, auth, network, runtime },
-    runtime_targets: targets,
+    layers: { agent, host: layer(input.localAgentReady === true ? 'ready' : input.localAgentReady === false ? 'offline' : 'unknown', 'Local Agent/host control is separate from public model connectivity.'), runner: layer(agent.state, input.mcpOk ? 'Runner answered the public protocol probe.' : 'Runner process health cannot be established from the public path.'), tunnel, edge, mcp, auth, network },
     actions: [...new Set(actions)],
     evidence: {
       ...(input.tunnelStatus ? { tunnel_status: input.tunnelStatus } : {}),

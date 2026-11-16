@@ -72,7 +72,7 @@ fn default_non_tasks_wait_timeout_secs() -> u64 {
 }
 
 fn default_child_call_timeout_secs() -> u64 {
-    1_800
+    30
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

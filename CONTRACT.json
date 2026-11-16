@@ -1,13 +1,484 @@
 {
   "activity": {
     "authority": "DEVELOPER_UNIFIED_HARNESS_CAPABILITIES_EXECUTION_SPEC.md ACT-001..031 and ADR-U07..U09",
-    "boundary": "mechanical invoke observation and model-authored task progress are separate authorities: execution spans record calls, while report_progress records sparse standalone user-facing checkpoints",
-    "correlation": "exact successful shrimp__execute_task activation verified against current authoritative Shrimp status; captured at call start, never inferred from existing in-progress tasks",
+    "boundary": "repository access and read-only inspection do not create semantic Activity/Handoff state. Once a work-producing invoke acquires the single repository work claim, mechanical tool observation and the model-authored handoff share one correlation boundary; each work-producing invoke/semantic close carries one required handoff envelope persisted as one append-only HandoffRecord linked to that tool event. Every Developer result is centrally stamped after execution with a post-tool review directive correlated to the exact repository/session/turn/tool event when those identities exist; no separate progress writer exists",
+    "correlation": "exact successful shrimp__execute_task activation verified against current authoritative Shrimp status; captured at call start, never inferred from existing in-progress tasks. Post-tool review correlation is carried from the actual call/result boundary and never reconstructed by selecting a latest event.",
     "delivery": "existing DirectoryEvents revision observer, registered before read; no polling/SSE/WebSocket/queue/database",
     "failure": "journal/owner UI failure is fail-open relative to tool execution, exposed as degraded metadata or connection failure",
     "identifiers": "UUID session/trace/event/span, monotonic per-session event sequence and stable span-start sequence; parent null unless actual caller context exists; the existing MCP JSON-RPC request ID is captured on spans for Edge/Runner/Activity correlation; semantic session refs route internally to the existing runtime and titled Activity session",
-    "lifecycle": "Lease ownership is not model thinking. Active calls and existing independent host jobs are observed mechanically. Explicit close outcome is agent-reported; missing outcome/restart/disconnect remains completion unknown.",
-    "narrative": "Model-authored progress is typed semantic state, separate from mechanical invocation telemetry. Every invoke/close carries an explicit work_state decision: continue_current writes nothing and reuses the latest meaningful state; record_update persists exactly one typed checkpoint (finding, decision, milestone, verification, blocker, handoff). Routine reads, searches, retries, polling, unchanged waiting and tool-call mechanics use continue_current and never create Journal spam.",
+    "lifecycle": "A lease is an access/runtime handle, not repository work ownership. At most one repository-scoped work claim owns active work at a time; real foreground calls and durable host jobs block competing work, while an idle or abandoned prior lease is reclaimable without restart. Explicit close is turn hygiene, not a correctness prerequisite.",
+    "narrative": "Every invoke/close still carries exactly one handoff:{kind,text,...} envelope so the model has one uniform call shape. Access-only/read-only calls do not persist semantic HandoffRecords. After the first work-producing invoke activates the Work Session, each work-producing invoke/semantic close persists one HandoffRecord. After each Developer result, developer/postToolReview requires the model to review what the result actually revealed, decide whether the current turn/interaction is finished, and close_repository before the final response when no further call or durable-job observation is needed in this turn. Project/repository work may remain unfinished for later turns. Stable machine-specific learning belongs only in Runner Memory.",
+    "postToolReview": {
+      "correlation": "runner and tool are always exact; repository, session_id, turn_id and linked_event_id are exact when the call has those scopes, otherwise null rather than guessed",
+      "delivery": "centrally stamped on successful results, tool-level failures, protocol/error results, and terminal managed-task results",
+      "metaKey": "developer/postToolReview",
+      "persistence": "the directive itself stores nothing; access/read-only results do not create semantic history, and repository semantic updates are persisted only after work activation through normal work-producing invoke/semantic-close HandoffRecord boundaries. The directive also asks whether the current turn/interaction is finished and recommends close_repository before the model final response when no further call or durable-job observation is needed in this turn; this is hygiene, never a correctness dependency.",
+      "runnerMemory": "stable machine-specific facts/procedures remain a separate Runner Memory branch and are never copied into repository semantic state",
+      "semanticKinds": [
+        "continuation",
+        "finding",
+        "decision",
+        "milestone",
+        "verification",
+        "blocker",
+        "handoff"
+      ]
+    },
+    "productProjections": {
+      "ConsoleEvent": {
+        "fields": [
+          "event_id",
+          "session_id",
+          "turn_id",
+          "timestamp",
+          "source",
+          "tool",
+          "verb",
+          "text",
+          "status",
+          "task_id",
+          "references"
+        ],
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "event_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "references": {
+              "type": "object"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "timestamp": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tool": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "verb": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_id",
+            "session_id",
+            "turn_id",
+            "timestamp",
+            "source",
+            "tool",
+            "verb",
+            "text",
+            "references"
+          ],
+          "type": "object"
+        },
+        "source": "mechanical chronological journal projection; no semantic category hierarchy"
+      },
+      "FindingReport": {
+        "fields": [
+          "report_id",
+          "session_id",
+          "turn_id",
+          "linked_event_id",
+          "created_at",
+          "title",
+          "text",
+          "state",
+          "supersedes_report_id",
+          "references"
+        ],
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "created_at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "linked_event_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "references": {
+              "type": "object"
+            },
+            "report_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "active",
+                "superseded",
+                "resolved"
+              ],
+              "type": "string"
+            },
+            "supersedes_report_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "turn_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "report_id",
+            "session_id",
+            "turn_id",
+            "linked_event_id",
+            "created_at",
+            "title",
+            "text",
+            "state",
+            "supersedes_report_id",
+            "references"
+          ],
+          "type": "object"
+        },
+        "source": "finding-kind HandoffRecords; correction/resolution is append-only and never deletes the earlier report",
+        "states": [
+          "active",
+          "superseded",
+          "resolved"
+        ]
+      },
+      "HandoffRecord": {
+        "fields": [
+          "handoff_id",
+          "session_id",
+          "turn_id",
+          "linked_event_id",
+          "tool",
+          "kind",
+          "text",
+          "created_at",
+          "references"
+        ],
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "created_at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "handoff_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "continuation",
+                "finding",
+                "decision",
+                "milestone",
+                "verification",
+                "blocker",
+                "handoff"
+              ],
+              "type": "string"
+            },
+            "linked_event_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "references": {
+              "type": "object"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "tool": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "handoff_id",
+            "session_id",
+            "turn_id",
+            "linked_event_id",
+            "tool",
+            "kind",
+            "text",
+            "created_at",
+            "references"
+          ],
+          "type": "object"
+        },
+        "source": "append-only HandoffRecord semantic authority; HandoffRecord is the only semantic journal record read or authored by Developer"
+      },
+      "HandoffSummary": {
+        "fields": [
+          "session_id",
+          "turn_id",
+          "updated_at",
+          "findings",
+          "decisions",
+          "verified_state",
+          "blockers",
+          "changed_areas",
+          "next_safe_action",
+          "references"
+        ],
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "blockers": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "changed_areas": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "decisions": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "findings": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "next_safe_action": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "references": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "updated_at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "verified_state": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "session_id",
+            "turn_id",
+            "updated_at",
+            "findings",
+            "decisions",
+            "verified_state",
+            "blockers",
+            "changed_areas",
+            "next_safe_action",
+            "references"
+          ],
+          "type": "object"
+        },
+        "source": "bounded current-state projection over append-only HandoffRecord authority; continuation does not advance updated_at"
+      },
+      "RepositoryContextSnapshot": {
+        "fields": [
+          "session_id",
+          "turn_id",
+          "predecessor_session_id",
+          "predecessor_turn_id",
+          "latest_handoff",
+          "latest_console_event",
+          "latest_active_finding"
+        ],
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "latest_active_finding": {
+              "anyOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "latest_console_event": {
+              "anyOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "latest_handoff": {
+              "anyOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "predecessor_session_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "predecessor_turn_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "session_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "session_id",
+            "turn_id",
+            "predecessor_session_id",
+            "predecessor_turn_id",
+            "latest_handoff",
+            "latest_console_event",
+            "latest_active_finding"
+          ],
+          "type": "object"
+        },
+        "source": "compact current-session context over existing session, Console, Handoff and Reports projections; predecessor identity comes from the same hashed host-conversation continuity authority"
+      }
+    },
     "progress": "Compact current Shrimp completed/total counts and exact active task position captured at call start; current UI plan progress is labeled last-observed if its observer disconnects. No elapsed-time percentage.",
     "recovery": "previous session unfinished span shows unknown with no invented completion timestamp; UI disconnect does not affect execution",
     "redaction": "allowlist before persistence: no arguments/results/commands/URLs/headers/provider error strings/credentials; lease is a SHA-256 non-secret identity, never bearer token",
@@ -29,16 +500,16 @@
       "title": "Runner Memory"
     },
     {
-      "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. Browser executable/profile/CDP paths are private Runner state and must never be constructed or supplied by the model.",
-      "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
+      "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection: omitted/true uses the Runner-configured canonical proxy policy and protected credentials; false opens that requested page direct. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
+      "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. new_page proxy defaults to true; proxy failure is typed and fail-closed with no direct fallback, while direct and proxied pages coexist in isolated contexts without restarting/reconfiguring shared Chrome. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
       "id": "browser",
       "title": "Browser"
     },
     {
       "access": "Open a repository/workspace, then invoke manage_execution.",
-      "description": "Durable long-running execution for builds, tests, installs, downloads and compilers. Tasks-capable clients receive native MCP Tasks; non-Tasks clients receive the same durable managed job reference and can observe it with manage_execution.",
-      "id": "execution-tasks",
-      "title": "Execution & MCP Tasks"
+      "description": "One durable asynchronous lifecycle for builds, tests, installs, downloads, compilers and internally adapted child MCP Tasks.",
+      "id": "execution",
+      "title": "Execution"
     },
     {
       "access": "Use manage_terminal for existing Windows consoles; discover terminal tools for Developer PTYs.",
@@ -128,14 +599,14 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.0.15",
+    "serverVersion": "8.1.0",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
   "deploymentAddressing": {
     "authority": "Cloudflare account/zone selection is owner-confirmed installation state. The Developer product owns one stable Worker/public endpoint identity; release versions and build numbers never participate in provider resource names. Each machine owns only its exact-username Runner origin/Tunnel/listener identity.",
     "edgeForwardUpdate": "An owner-directed Edge-only forward update may update the stateless Worker/UI when the Runner-facing MCP contract is unchanged. RUNNERS, Access, Tunnel/DNS and local Runner identity are preserved.",
-    "instance": "exact host OS username; the same canonical value is persisted as instance, Runner routing name/legacy slug and lease_owner. No alias, channel slug, hash or generated suffix is a Machine/Runner identity.",
+    "instance": "exact host OS username; the same canonical value is persisted as instance, Runner routing name and lease_owner. No alias, channel slug, hash or generated suffix is a Machine/Runner identity.",
     "leaseOwner": "exact host OS username captured by desktop-bootstrap; identical to the Runner routing name. Lease/session tokens may add opaque per-session uniqueness, but that uniqueness is never Machine/Runner identity.",
     "legacyMigration": "The retired Phase 4 version-derived d8 Worker/public origin and d8 per-machine Runner/Tunnel identities are migration input only, never current identity. Setup may seed the stable Developer Worker from the legacy Worker only when exact PUBLIC_ORIGIN ownership is proven; the exact locally-owned d8 Tunnel is normalized in place to the username-derived name/origin after tunnel_id, name, configuration and DNS ownership checks. Migration creates/reconciles stable Developer provider resources, updates stable Worker RUNNERS routing, atomically activates local state, reconnects and verifies the stable public path, then retires only exact ownership-verified d8 Worker/custom-domain, Runner DNS and Access application remnants. Activation failure leaves local state uncommitted; cleanup is idempotent. V7 resources are never retirement targets.",
     "listen": "exact owner-confirmed 127.0.0.1:<port> loopback socket; instance-local and never a build constant",
@@ -1604,8 +2075,10 @@
       "ObservabilityUnavailable": "the Edge Cloudflare observability credential/API is unavailable or an official Workers Observability/Tunnel API query fails; no Developer-owned history, fallback or retry exists",
       "ProjectInUse": "requested Project mutation would remove/delete a path pinned by a live lease",
       "ProjectNotFound": "native Project not found",
-      "RepositoryInUse": "repository is already owned by another live host conversation, or ownership changed during fresh lease materialization; a different conversation must close the owner or use a distinct repository/workspace",
+      "RepositoryInUse": "exclusive workspace materialization changed concurrently; ordinary registered-repository access is non-exclusive and must not use this error",
       "RepositoryNotFound": "path is not an exact registered workingDir or does not exist",
+      "RepositoryWorkBusy": "another session currently owns real repository work through an active foreground call or durable managed job; retry after that real work finishes",
+      "RepositoryWorkSuperseded": "this lease previously owned an older repository work generation that has been taken over by a newer session; close and reopen before starting more work",
       "RunnerNotRegistered": "requested Runner slug is not present in the current RUNNERS binding",
       "RunnerUnreachable": "selected/leased Runner cannot be reached",
       "SecretRequired": "operation requires a secret the model cannot provide",
@@ -1857,8 +2330,8 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Controller for independent durable long-running executions. Use run for builds, broad validation/test, packages, installs/downloads, compiler/linker work, or uncertain-duration commands. Tasks-capable clients receive CreateTaskResult with pollIntervalMs=2000 and may use subscriptions/listen for event-driven Task updates. Non-Tasks clients receive the same durable host_job reference as a complete tool result and may observe it with status/wait/output. Durable host_job state remains execution truth. Use stop/tasks/cancel only for explicit cancellation.",
-      "executionSemantics": "Runner-owned leased inner tool. run allocates exactly one durable job directory and job_id after normal lease validation. A caller-supplied idempotency_key binds identical command, captured target, deadline and compute parameters to that durable job under its per-job lock; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, queue, semaphore or duplicate execution path. state.json, result.json, cancel and host.log remain the sole execution/result truth; awareness.pending is recovery delivery state only and never permits replay. timeout_secs creates a deadline only when explicitly supplied. Tasks-capable tools/call returns CreateTaskResult; tasks/get reads the same durable job with pollIntervalMs=2000 and subscriptions/listen emits Task changes. Non-Tasks callers receive the durable managed job result from the same host_job and use status/wait/output to observe completion; no work is replayed or duplicated. stop or tasks/cancel are explicit cancellation. Runner restart rediscovers durable state and never replays work.",
+      "description": "Single lifecycle controller for asynchronous Developer work. run starts durable host work and returns operation_ref=job:<id>. A child MCP Task is adapted internally and returns operation_ref=bridge:<id>. Use wait/output/stop/update with that exact operation_ref. Every public call is an ordinary MCP tools/call result; Developer does not expose a second public Task lifecycle.",
+      "executionSemantics": "Runner-owned leased inner tool and the sole public asynchronous lifecycle. run allocates exactly one durable host job and returns operation_ref=job:<id>. If a child MCP returns a standards-native Task, Developer adapts it internally to operation_ref=bridge:<id> and observes it with canonical tasks/get polling; the public client still receives an ordinary tools/call result. wait/output/stop/update operate on the exact operation_ref. A caller-supplied idempotency_key binds identical host command parameters to one durable job; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, duplicate public Task API, fallback operation tool, or replay after restart.",
       "inputSchema": {
         "oneOf": [
           {
@@ -1918,7 +2391,7 @@
               "action": {
                 "const": "wait"
               },
-              "job_id": {
+              "operation_ref": {
                 "minLength": 1,
                 "type": "string"
               },
@@ -1930,7 +2403,7 @@
             },
             "required": [
               "action",
-              "job_id",
+              "operation_ref",
               "timeout_secs"
             ],
             "type": "object"
@@ -1940,10 +2413,6 @@
             "properties": {
               "action": {
                 "const": "output"
-              },
-              "job_id": {
-                "minLength": 1,
-                "type": "string"
               },
               "max_bytes": {
                 "description": "Optional caller-selected response window. Omit for a 16384-byte response window; use next_offset for continuation. Maximum 65536 bytes per response; stored output is never truncated by Developer.",
@@ -1955,11 +2424,15 @@
                 "default": 0,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "operation_ref": {
+                "minLength": 1,
+                "type": "string"
               }
             },
             "required": [
               "action",
-              "job_id"
+              "operation_ref"
             ],
             "type": "object"
           },
@@ -1969,162 +2442,13 @@
               "action": {
                 "const": "stop"
               },
-              "job_id": {
+              "operation_ref": {
                 "minLength": 1,
                 "type": "string"
               }
             },
             "required": [
               "action",
-              "job_id"
-            ],
-            "type": "object"
-          }
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "jobs": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "command": {
-                      "type": "string"
-                    },
-                    "completed_at": {
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "exit_code": {
-                      "type": "integer"
-                    },
-                    "job_id": {
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "pid": {
-                      "minimum": 1,
-                      "type": "integer"
-                    },
-                    "started_at": {
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "state": {
-                      "enum": [
-                        "running",
-                        "completed",
-                        "failed",
-                        "cancelled",
-                        "timed_out",
-                        "interrupted",
-                        "unknown"
-                      ],
-                      "type": "string"
-                    },
-                    "stderr_tail": {
-                      "type": "string"
-                    },
-                    "stdout_tail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "job_id",
-                    "command",
-                    "state",
-                    "pid",
-                    "started_at",
-                    "stdout_tail",
-                    "stderr_tail"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              "state": {
-                "const": "jobs"
-              }
-            },
-            "required": [
-              "state",
-              "jobs"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "job": {
-                "additionalProperties": false,
-                "properties": {
-                  "command": {
-                    "type": "string"
-                  },
-                  "completed_at": {
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "exit_code": {
-                    "type": "integer"
-                  },
-                  "job_id": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "pid": {
-                    "minimum": 1,
-                    "type": "integer"
-                  },
-                  "started_at": {
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "state": {
-                    "enum": [
-                      "running",
-                      "completed",
-                      "failed",
-                      "cancelled",
-                      "timed_out",
-                      "interrupted",
-                      "unknown"
-                    ],
-                    "type": "string"
-                  },
-                  "stderr_tail": {
-                    "type": "string"
-                  },
-                  "stdout_tail": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "job_id",
-                  "command",
-                  "state",
-                  "pid",
-                  "started_at",
-                  "stdout_tail",
-                  "stderr_tail"
-                ],
-                "type": "object"
-              },
-              "operation_ref": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "state": {
-                "const": "running"
-              }
-            },
-            "required": [
-              "state",
-              "job",
               "operation_ref"
             ],
             "type": "object"
@@ -2132,168 +2456,37 @@
           {
             "additionalProperties": false,
             "properties": {
-              "classification": {
-                "enum": [
-                  "managed_execution_success",
-                  "source_build_failure",
-                  "managed_execution_cancelled",
-                  "managed_execution_timed_out",
-                  "managed_execution_interrupted",
-                  "managed_execution_unknown"
-                ],
-                "type": "string"
+              "action": {
+                "const": "update"
               },
-              "job": {
-                "additionalProperties": false,
-                "properties": {
-                  "command": {
-                    "type": "string"
-                  },
-                  "completed_at": {
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "exit_code": {
-                    "type": "integer"
-                  },
-                  "job_id": {
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "pid": {
-                    "minimum": 1,
-                    "type": "integer"
-                  },
-                  "started_at": {
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "state": {
-                    "enum": [
-                      "running",
-                      "completed",
-                      "failed",
-                      "cancelled",
-                      "timed_out",
-                      "interrupted",
-                      "unknown"
-                    ],
-                    "type": "string"
-                  },
-                  "stderr_tail": {
-                    "type": "string"
-                  },
-                  "stdout_tail": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "job_id",
-                  "command",
-                  "state",
-                  "pid",
-                  "started_at",
-                  "stdout_tail",
-                  "stderr_tail"
-                ],
+              "input_responses": {
                 "type": "object"
               },
-              "result": {
-                "type": "object"
-              },
-              "state": {
-                "const": "complete"
-              }
-            },
-            "required": [
-              "state",
-              "classification",
-              "job",
-              "result"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "done": {
-                "type": "boolean"
-              },
-              "job_id": {
+              "operation_ref": {
                 "minLength": 1,
                 "type": "string"
-              },
-              "next_offset": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "offset": {
-                "minimum": 0,
-                "type": "integer"
-              },
-              "output": {
-                "type": "string"
-              },
-              "state": {
-                "const": "output"
               }
             },
             "required": [
-              "state",
-              "job_id",
-              "offset",
-              "next_offset",
-              "done",
-              "output"
+              "action",
+              "operation_ref",
+              "input_responses"
             ],
             "type": "object"
           }
-        ]
-      }
-    },
-    "manage_operation": {
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "description": "Nonblocking fallback for a deferred operation_ref when MCP Tasks are unavailable. status returns current lifecycle state, output returns the terminal child result when available (native job output remains owned by manage_execution), and cancel requests cancellation without waiting.",
-      "executionSemantics": "operation_ref is authoritative identity only, never authorization. job:<job_id> delegates lifecycle to durable host_job. call:<session_id>:<operation_id> uses only the active in-memory child future while running and Activity for persisted lifecycle/result evidence. Runner restart never replays a child call: a persisted running child operation without an active future is marked unknown/interrupted. No polling loop, scheduler, retry or second result store is introduced.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "status",
-              "output",
-              "cancel"
-            ],
-            "type": "string"
-          },
-          "max_bytes": {
-            "default": 16384,
-            "maximum": 65536,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "offset": {
-            "default": 0,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "operation_ref": {
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "action",
-          "operation_ref"
         ],
         "type": "object"
       },
       "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "operation_ref": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
         "type": "object"
       }
     },
@@ -2768,149 +2961,6 @@
         "type": "object"
       }
     },
-    "read_continuity": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "description": "Read the next revision-pinned Activity continuity page returned by open_repository. The opaque cursor is repository-bound and pages only checkpoint evidence that existed when the bootstrap was created; newly appended Activity does not shift the page window.",
-      "executionSemantics": "Read-only derived projection over existing Activity journals. No continuity database or cache exists. Cursor pages are pinned by per-session checkpoint sequence bounds and fail closed if pinned history is deleted or corrupted. Checkpoints are compression hints only; Shrimp/runtime/job authorities remain current-truth sources.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "cursor": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "limit": {
-            "default": 8,
-            "maximum": 20,
-            "minimum": 1,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "cursor"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "bootstrap_revision": {
-            "minLength": 64,
-            "type": "string"
-          },
-          "complete": {
-            "type": "boolean"
-          },
-          "items": {
-            "items": {
-              "additionalProperties": false,
-              "properties": {
-                "checkpoint_id": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "covers_through": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "created_at": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "sequence": {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "session_id": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "source_revisions": {
-                  "type": "object"
-                },
-                "task_id": {
-                  "type": "string"
-                },
-                "text": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "checkpoint_id",
-                "session_id",
-                "sequence",
-                "text",
-                "created_at"
-              ],
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "next_cursor": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "bootstrap_revision",
-          "items",
-          "complete"
-        ],
-        "type": "object"
-      }
-    },
-    "report_progress": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Record one typed standalone user-facing task-progress checkpoint for the current Work Session. Use this only when previous evidence materially changed what is true about the user's original request or exact active task. kind must classify that change as finding, decision, milestone, verification, blocker, or handoff. Routine reads, searches, retries, polling, unchanged waiting and tool-call mechanics do not create authored Journal entries.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "enum": [
-              "finding",
-              "decision",
-              "milestone",
-              "verification",
-              "blocker",
-              "handoff"
-            ],
-            "type": "string"
-          },
-          "text": {
-            "description": "The complete owner-safe task-progress checkpoint in 1-3 concise sentences.",
-            "maxLength": 480,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "text"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "recorded": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "recorded"
-        ],
-        "type": "object"
-      }
-    },
     "verify_engineering": {
       "annotations": {
         "destructiveHint": false,
@@ -3357,7 +3407,7 @@
         "delivery": [
           "webhook"
         ],
-        "description": "A deferred Developer operation completed successfully. Data is a compact Activity reference; read the operation result through manage_operation instead of embedding it in the event.",
+        "description": "A Developer asynchronous operation completed successfully. Data is a compact Activity reference; read the operation result through manage_execution instead of embedding it in the event.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -3398,7 +3448,7 @@
               "type": "boolean"
             },
             "result_via": {
-              "const": "manage_operation output"
+              "const": "manage_execution output"
             },
             "runner": {
               "type": "string"
@@ -3472,7 +3522,7 @@
               "type": "boolean"
             },
             "result_via": {
-              "const": "manage_operation output"
+              "const": "manage_execution output"
             },
             "runner": {
               "type": "string"
@@ -3608,12 +3658,13 @@
   },
   "mcpRevision": "2026-07-28",
   "mcpTransport": {
+    "asyncLifecycle": "manage_execution is the only public asynchronous lifecycle. job:<id> identifies durable host work; bridge:<id> identifies an internally adapted child MCP Task. Public clients never need tasks/get, tasks/update, tasks/cancel or subscriptions/listen.",
     "bodyProcessorValidation": "Runner and SDK-backed Control MCP validate request bodies they own against standard MCP semantics. The Thin Edge Router does not parse Runner-bound JSON-RPC bodies; it routes only from authenticated standard MCP headers. HeaderMismatch remains a protocol-authority error, not a routing fallback signal.",
     "edgeBodyParsing": "Only SDK-backed Control MCP handlers may parse Edge-owned MCP methods. Thin Router never parses or rewrites Runner-bound JSON-RPC bodies.",
     "edgeFailureBodyParsing": "Thin Router routing/transport failures are determined exclusively from authenticated route inventory and standard MCP headers; no Runner-bound body parsing, request-id recovery, alternate Runner lookup, or retry is permitted.",
     "getEventStream": false,
     "mcpSessionId": false,
-    "notifications": "Control MCP does not advertise Runner Tasks. Runner Tasks are provider-native on the negotiated MCP 2026-07-28 path: tasks/get, tasks/update and tasks/cancel route by Mcp-Name task affinity; subscriptions/listen carries homogeneous task Runner affinity in validated Mcp-Param-Runner transport metadata generated and checked by the MCP SDK. Thin Edge reads only these authenticated headers and streams the Runner-owned request/notification channel byte-for-byte; it never parses taskIds or any Runner-bound JSON-RPC body.",
+    "notifications": "Developer exposes no public MCP Task or subscription lifecycle. Long-running public work returns a normal tools/call result containing an operation_ref owned by manage_execution. Child MCP Tasks, when encountered, are adapted inside the Runner and are never routed as a second public protocol surface.",
     "originValidation": "Runner validates Origin when present; exact allowed values are installation public_origin and http://<installation listen>. No hostname/listener is reconstructed from zone/slug/build constants.",
     "postOnly": true,
     "requestMeta": {
@@ -3637,7 +3688,6 @@
     "responseMode": "MCP tool calls use the rmcp request/response transport. Developer adds no parallel WebSocket/session transport.",
     "resultMeta": "Every successful Edge- and Runner-produced response MUST stamp _meta[io.modelcontextprotocol/serverInfo] with name repository-runtime and version equal to constants.serverVersion. This product-level determinism requirement is display/debug metadata only.",
     "sessionless": true,
-    "taskUpdateSemantics": "tasks/update is valid only for a Task that currently exposes InputRequired/inputRequests and response keys must exactly match those outstanding request keys. Current Developer-managed and deferred Tasks do not create InputRequired state, so updates fail closed instead of acknowledging or discarding arbitrary inputResponses. Any future InputRequired producer must add one authoritative continuation channel before acknowledgements are enabled.",
     "unsupportedVersion": "HTTP 400, JSON-RPC -32022"
   },
   "nativeCatalog": {
@@ -3649,16 +3699,13 @@
       "load_skill",
       "manage_execution",
       "runner_memory",
-      "manage_operation",
       "manage_terminal",
-      "read_continuity",
-      "report_progress",
       "verify_engineering",
       "manage_credentials",
       "manage_skills",
       "gitnexus_readiness"
     ],
-    "shellOrchestrationGuidance": "Use shell only for short bounded commands. Every indeterminate build/test/package/install/download/compiler operation MUST use manage_execution. Tasks-capable clients use native MCP Tasks with pollIntervalMs=2000 and may subscribe to state changes. Non-Tasks clients receive the same durable job result and use status/wait/output; shell is never a long-work fallback. Required host-native Octofs owns repository file access. Developer PTYs use terminal__terminal_operate/list/get_info/close. Already-open Windows console/ConPTY sessions use manage_terminal list/read/send with stale-reference and process guards; never guess a terminal id or use SendKeys. Browser lifecycle/resources belong to Developer: models use only page-level chrome-devtools MCP tools, never shell/process discovery, browser/profile paths, executable paths, CDP URLs/ports or global tab enumeration. Browser page visibility/control/close is Work-Session scoped.",
+    "shellOrchestrationGuidance": "Use shell only for short bounded commands. Every indeterminate build/test/package/install/download/compiler operation MUST use manage_execution. manage_execution is the only public asynchronous lifecycle: retain the returned operation_ref and use wait/output/stop/update as needed. Required host-native Octofs owns repository file access. Developer PTYs use terminal__terminal_operate/list/get_info/close. Already-open Windows console/ConPTY sessions use manage_terminal list/read/send with stale-reference and process guards; never guess a terminal id or use SendKeys. Browser lifecycle/resources belong to Developer: models use only page-level chrome-devtools MCP tools, never shell/process discovery, browser/profile paths, executable paths, CDP URLs/ports or global tab enumeration. Browser page visibility/control/close is Work-Session scoped.",
     "skillTool": "load_skill reads packaged/project-consumed Developer skill resources from the instance skills directory",
     "sourceOfTruth": "Runner-owned tools plus each configured child MCP server's native tools/list at lease materialization"
   },
@@ -3718,6 +3765,10 @@
   "openRepositoryResult": {
     "additionalProperties": false,
     "properties": {
+      "context": {
+        "description": "Compact repository history context for the current Work Session: current session/turn, predecessor session/last-turn references, latest HandoffSummary, latest ConsoleEvent and latest active FindingReport.",
+        "type": "object"
+      },
       "continuity": {
         "type": "object"
       },
@@ -3731,6 +3782,10 @@
         "type": "string"
       },
       "repository": {
+        "type": "string"
+      },
+      "session_id": {
+        "description": "Developer-issued opaque semantic session identity for this host conversation. It is independent of the raw host conversation identifier.",
         "type": "string"
       },
       "skills": {
@@ -3793,6 +3848,10 @@
         },
         "type": "array"
       },
+      "turn_id": {
+        "description": "Developer-issued opaque identity of the current Turn when one exists.",
+        "type": "string"
+      },
       "work_objective": {
         "type": "string"
       },
@@ -3818,8 +3877,10 @@
       "instructions",
       "skills",
       "tools",
+      "session_id",
       "work_session",
-      "continuity"
+      "continuity",
+      "context"
     ],
     "type": "object"
   },
@@ -3831,7 +3892,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution & MCP Tasks, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
+      "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -3885,10 +3946,52 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
+      "description": "Close only the referenced repository lease ownership. Every close carries exactly one required final handoff envelope. kind=continuation records that the prior semantic state remains current; other kinds record one concise final finding, decision, milestone, verification, blocker, or handoff before the session/lease ending is recorded. Closing still does not imply workflow success unless outcome says so.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "handoff": {
+            "additionalProperties": false,
+            "properties": {
+              "finding_state": {
+                "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+                "enum": [
+                  "active",
+                  "superseded",
+                  "resolved"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "continuation",
+                  "finding",
+                  "decision",
+                  "milestone",
+                  "verification",
+                  "blocker",
+                  "handoff"
+                ],
+                "type": "string"
+              },
+              "supersedes_handoff_id": {
+                "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+                "maxLength": 36,
+                "minLength": 36,
+                "type": "string"
+              },
+              "text": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
           "lease": {
             "type": "string",
             "x-mcp-header": "Lease"
@@ -3907,57 +4010,11 @@
           "work_session": {
             "minLength": 1,
             "type": "string"
-          },
-          "work_state": {
-            "oneOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "mode": {
-                    "const": "continue_current"
-                  }
-                },
-                "required": [
-                  "mode"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "finding",
-                      "decision",
-                      "milestone",
-                      "verification",
-                      "blocker",
-                      "handoff"
-                    ],
-                    "type": "string"
-                  },
-                  "mode": {
-                    "const": "record_update"
-                  },
-                  "text": {
-                    "maxLength": 480,
-                    "minLength": 1,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "mode",
-                  "kind",
-                  "text"
-                ],
-                "type": "object"
-              }
-            ]
           }
         },
         "required": [
           "lease",
-          "work_state"
+          "handoff"
         ],
         "type": "object"
       },
@@ -4045,11 +4102,53 @@
         "readOnlyHint": false
       },
       "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
-      "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries a required Task-level work_state decision: continue_current writes no Journal entry; record_update is only for a meaningful finding, decision, milestone, verification, blocker, or handoff. Optional work_session selects the Work Session returned by open_repository. Tool results receive one centralized Runner Memory review asking whether a stable machine-specific fact/procedure should be searched and recorded/updated.",
+      "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries exactly one required handoff:{kind,text,...}; use continuation when no new semantic finding exists, otherwise use finding, decision, milestone, verification, blocker, or handoff. Finding corrections/resolutions optionally identify a prior finding HandoffRecord and remain append-only. The Runner persists exactly one HandoffRecord linked to this tool event. Optional work_session selects the Work Session returned by open_repository. Every result receives centralized developer/postToolReview after execution, correlated to the exact repository/session/turn/tool event when applicable, plus the separate Runner Memory review branch for stable machine-specific learning.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "arguments": {
+            "type": "object"
+          },
+          "handoff": {
+            "additionalProperties": false,
+            "properties": {
+              "finding_state": {
+                "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+                "enum": [
+                  "active",
+                  "superseded",
+                  "resolved"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "continuation",
+                  "finding",
+                  "decision",
+                  "milestone",
+                  "verification",
+                  "blocker",
+                  "handoff"
+                ],
+                "type": "string"
+              },
+              "supersedes_handoff_id": {
+                "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+                "maxLength": 36,
+                "minLength": 36,
+                "type": "string"
+              },
+              "text": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
             "type": "object"
           },
           "lease": {
@@ -4062,63 +4161,17 @@
           "work_session": {
             "minLength": 1,
             "type": "string"
-          },
-          "work_state": {
-            "oneOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "mode": {
-                    "const": "continue_current"
-                  }
-                },
-                "required": [
-                  "mode"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "finding",
-                      "decision",
-                      "milestone",
-                      "verification",
-                      "blocker",
-                      "handoff"
-                    ],
-                    "type": "string"
-                  },
-                  "mode": {
-                    "const": "record_update"
-                  },
-                  "text": {
-                    "maxLength": 480,
-                    "minLength": 1,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "mode",
-                  "kind",
-                  "text"
-                ],
-                "type": "object"
-              }
-            ]
           }
         },
         "required": [
           "lease",
           "tool",
           "arguments",
-          "work_state"
+          "handoff"
         ],
         "type": "object"
       },
-      "resultContract": "Preserve the called tool's structuredContent and isError semantics. Runner responses may append exactly one short Runner Memory review content block and _meta developer/runnerMemoryReview; this asks only whether a verified stable machine-specific fact/procedure should be searched and recorded/updated and never changes the tool payload or success meaning. When MCP Tasks is enabled and the selected leased tool is manage_execution run, Developer projects the durable host job as the standards-native Task."
+      "resultContract": "Preserve the called tool's structuredContent and isError semantics. Developer centrally appends post-tool review metadata under _meta developer/postToolReview without changing payload or success meaning; exact repository/session/turn/linked-event identities are carried when the call has those scopes and remain null rather than guessed otherwise. The separate _meta developer/runnerMemoryReview branch remains limited to verified stable machine-specific facts/procedures. Asynchronous work always returns a normal tools/call result containing an operation_ref managed by manage_execution."
     },
     "manage_artifacts": {
       "annotations": {
@@ -5370,6 +5423,7 @@
       "actionRules": {
         "clone_repository": "Explicitly clone one canonical owner/repository into the owner-selected Windows repository root with packaged/native Windows Git and the non-model-visible credential helper. Reuse a matching-origin existing clone, choose a collision-safe destination otherwise, and register the resulting canonical path.",
         "create": "Normal safe repository creation/onboarding authority. project is required. If working_dirs is omitted, Developer creates one new local folder named by project under the configured repository_root, initializes/publishes it safely, and registers it; this is the normal path for a brand-new repository and requires project to be a safe single folder/GitHub name. If working_dirs is supplied it must contain exactly one existing folder and Developer onboards that folder instead. Existing Git with canonical GitHub HTTPS origin is authenticated-fetch reconciled, upstream is established, clean-behind state is ff-only pulled, and committed-ahead state is pushed without force. Git without origin is published to a collision-checked private GitHub repository using the local Vault credential without rewriting history or auto-committing arbitrary existing WIP. A non-Git folder may be initialized here, with .gitignore respected, detected sensitive publication blocked, one minimal initial commit created, private GitHub origin/upstream established, then registration persisted. Long Git/GitHub work never owns the Runner-wide configuration transition; only the final registration commit does. Dirty/diverged/ambiguous/credential/collision/unsafe states fail closed.",
+        "create_zip": "Standard read-only committed-source snapshot for a registered visible Project. Delegate to the existing Git-native `git archive --format=zip HEAD` authority and return the generated repository_archive path. The archive contains only committed HEAD tree content by Git semantics; untracked, ignored and generated files are excluded and existing worktree WIP is never copied or mutated.",
         "delete": "project required; reject while any workingDir in Project has live lease; delete registration source file only, never working directories/files",
         "doctor": "Read-only pre-lease runtime doctor. It must work without constructing a repository lease or starting child MCPs and reports BOM/JSON/config validity plus dangling server and unavailable Skill references.",
         "fetch_repository": "Explicit recovery/diagnostic fetch for one registered visible repository. Normal onboarding/synchronization is owned by create; this action remains available for blocked-state recovery and never changes worktree files.",
@@ -5392,7 +5446,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates the local folder under configured repository_root, initializes/publishes it safely, then registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
+      "description": "List, inspect, create, clone and safely onboard repositories on an explicitly selected username Runner. Public Edge requires runner routing metadata; a managed Runner path may omit it. For a brand-new repository use create with project only; Developer creates one new local folder named by project under the configured repository_root, initializes/publishes it safely, and registers it. To onboard one existing local folder use create with project plus working_dirs containing exactly that folder. To import an existing GitHub repository use clone_repository with owner/repository. For a read-only committed-source research snapshot use create_zip; it delegates to Git archive HEAD so untracked/ignored/generated files and uncommitted WIP are excluded without recursive copying. open_repository is only for repositories already registered by manage_projects; an ExecutionInProgress response means retry the same repository action after the short configuration transition, not switch to an Ephemeral Workspace. inspect_repository and list/list_remote_repositories remain read-only. initialize_repository/fetch_repository/pull_repository are recovery primitives; push_repository is an internal safe lifecycle/handoff publication primitive, not normal UI ceremony. delete removes registration only. repository_sync_status remains read-only handoff evidence. No lifecycle path force-pushes, rewrites history, discards local changes, or auto-commits arbitrary existing WIP.",
       "inputSchema": {
         "oneOf": [
           {
@@ -5746,6 +5800,28 @@
             "additionalProperties": false,
             "properties": {
               "action": {
+                "const": "create_zip"
+              },
+              "project": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "project"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
                 "const": "delete"
               },
               "project": {
@@ -6027,6 +6103,30 @@
           {
             "additionalProperties": false,
             "properties": {
+              "format": {
+                "const": "zip"
+              },
+              "kind": {
+                "const": "repository_archive"
+              },
+              "path": {
+                "type": "string"
+              },
+              "scope": {
+                "const": "committed HEAD source snapshot"
+              }
+            },
+            "required": [
+              "kind",
+              "format",
+              "path",
+              "scope"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "backup": {
                 "type": "string"
               },
@@ -6267,16 +6367,17 @@
     "manage_runners": {
       "actionRules": {
         "diagnose_runner": "runner is required and must be a registered slug. Edge reads official Cloudflare Tunnel state, performs exactly one authenticated MCP server/discover probe, and returns transport/protocol health with an explicit generic failure layer. No retry, repair, health registry or Runner state is created.",
-        "list": "Return registered RUNNERS entries as slug+origin; no Runner hop, Control state, database, or Cloudflare REST call."
+        "list": "Return registered RUNNERS entries as slug+origin; no Runner hop, Control state, database, or Cloudflare REST call.",
+        "restart_runner": "runner is required and must be a registered slug. Edge forwards exactly one authenticated manage_runners restart_runner call to that Runner. Runner refuses while real foreground repository work or durable managed jobs are active; idle access leases do not block. On acceptance the response is completed before the verified core.desktop activation asks the existing Desktop lifecycle owner to gracefully restart the Agent."
       },
       "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
+        "destructiveHint": true,
+        "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": false
       },
-      "description": "List setup-owned registered Runners or diagnose one Runner from the stateless Edge. This tool never selects a global active Runner and never mutates routing state.",
-      "edgeOnly": true,
+      "description": "List setup-owned registered Runners, diagnose one Runner from the stateless Edge, or request one safe graceful restart through that Runner's existing Desktop lifecycle authority. This tool never selects a global active Runner.",
+      "edgeOnly": false,
       "inputSchema": {
         "oneOf": [
           {
@@ -6296,6 +6397,24 @@
             "properties": {
               "action": {
                 "const": "diagnose_runner"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "runner"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "restart_runner"
               },
               "runner": {
                 "minLength": 1,
@@ -6447,11 +6566,38 @@
               "failure_layer"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "accepted": {
+                "const": true
+              },
+              "kind": {
+                "const": "runner_restart_requested"
+              },
+              "message": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "runner",
+              "accepted",
+              "message"
+            ],
+            "type": "object"
           }
         ],
         "type": "object"
       },
-      "routingRule": "Edge only. list reads RUNNERS only. diagnose_runner uses Cloudflare diagnostics plus one read-only MCP server/discover Runner probe. There is no set_active action or shared active Runner."
+      "routingRule": "list and diagnose_runner are Edge-owned reads. restart_runner is Edge-selected but Runner-executed through one authenticated MCP hop so the selected Runner can apply real-work preflight and its verified Desktop lifecycle authority. There is no set_active action or shared active Runner."
     },
     "manage_workspaces": {
       "annotations": {
@@ -6667,7 +6813,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open one already-registered repository on an explicitly selected Runner and return its immutable conversation-owned lease plus current Work Session bootstrap/continuity. This tool never creates, clones, initializes or registers a repository: use manage_projects create for a new/local folder or clone_repository for an existing GitHub repository first. If a short configuration transition is active, open_repository fails fast with typed ExecutionInProgress; retry the same open_repository call and do not substitute an Ephemeral Workspace. One hashed host chat/conversation owns one live repository lease and one semantic Work Session; repeated opens from that same conversation reuse both, while optional work_title/work_objective append child Turn metadata. A different host conversation cannot attach to the live repository and receives RepositoryInUse. Raw host session identifiers are never stored. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+      "description": "Open one already-registered repository on an explicitly selected Runner and return a conversation-scoped access/runtime lease plus bounded continuity. This tool never creates, clones, initializes or registers a repository. Repository access is non-exclusive: multiple conversations may open/inspect the same registered repository, and open_repository itself does not create semantic Activity/Handoff or claim repository work. A Developer-issued opaque session_id is prepared in memory; turn_id remains absent until the first work-producing invoke. Exactly one repository-scoped work claim may perform work at a time. Real foreground calls and durable managed jobs block competing work; an idle or abandoned prior lease is reclaimable immediately, and a superseded older claimant fails closed. Repeated opens from the same identifiable host conversation reuse that conversation's live lease. Raw host session identifiers are never stored or exposed. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6699,6 +6845,10 @@
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
+          "context": {
+            "description": "Compact repository history context for the current Work Session: current session/turn, predecessor session/last-turn references, latest HandoffSummary, latest ConsoleEvent and latest active FindingReport.",
+            "type": "object"
+          },
           "continuity": {
             "type": "object"
           },
@@ -6712,6 +6862,10 @@
             "type": "string"
           },
           "repository": {
+            "type": "string"
+          },
+          "session_id": {
+            "description": "Developer-issued opaque semantic session identity for this host conversation. It is independent of the raw host conversation identifier.",
             "type": "string"
           },
           "skills": {
@@ -6774,6 +6928,10 @@
             },
             "type": "array"
           },
+          "turn_id": {
+            "description": "Developer-issued opaque identity of the current Turn when one exists.",
+            "type": "string"
+          },
           "work_objective": {
             "type": "string"
           },
@@ -6799,8 +6957,10 @@
           "instructions",
           "skills",
           "tools",
+          "session_id",
           "work_session",
-          "continuity"
+          "continuity",
+          "context"
         ],
         "type": "object"
       },
@@ -6812,6 +6972,455 @@
         "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
       },
       "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the unchanged body to that Runner. Internal /r/<slug> calls may omit runner; when present Runner validates it equals self slug."
+    },
+    "query_history": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read bounded repository history from the existing append-only repository journal authority using Console, Handoff and Reports vocabulary. Actions: list_sessions, list_turns, read_console, read_handoffs, read_reports and get_context. The tool is lease-bound: it can read only the repository owned by the supplied live lease; optional repository is an exact assertion, never a selector. turn_id without session_id is rejected. Reports default to active findings; include_history=true includes superseded/resolved history. No task, execution, Runner Memory or command-output authority is duplicated.",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list_sessions"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 20,
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list_turns"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease",
+              "session_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "read_console"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease",
+              "session_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "read_handoffs"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease",
+              "session_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "read_reports"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "include_history": {
+                "default": false,
+                "type": "boolean"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease",
+              "session_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "get_context"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "has_more": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "sessions"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "sessions": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "sessions",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "has_more": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "turns"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "turns": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "session_id",
+              "turns",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "events": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "console"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "turn_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "session_id",
+              "turn_id",
+              "events",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "handoffs": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "handoffs"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "summary": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "turn_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "session_id",
+              "turn_id",
+              "handoffs",
+              "summary",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "has_more": {
+                "type": "boolean"
+              },
+              "include_history": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "reports"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "reports": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "turn_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "session_id",
+              "turn_id",
+              "include_history",
+              "reports",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "context": {
+                "type": "object"
+              },
+              "kind": {
+                "const": "context"
+              }
+            },
+            "required": [
+              "kind",
+              "context"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      }
     },
     "runner_memory": {
       "annotations": {
@@ -7194,10 +7803,52 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Close only the referenced repository lease ownership. Every close carries a required final work_state decision. record_update writes one final typed semantic checkpoint before the session/lease ending is recorded; continue_current is valid only when an existing checkpoint already describes the current final state. Closing still does not imply workflow success unless outcome says so.",
+      "description": "Close only the referenced repository lease ownership. Every close carries exactly one required final handoff envelope. kind=continuation records that the prior semantic state remains current; other kinds record one concise final finding, decision, milestone, verification, blocker, or handoff before the session/lease ending is recorded. Closing still does not imply workflow success unless outcome says so.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "handoff": {
+            "additionalProperties": false,
+            "properties": {
+              "finding_state": {
+                "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+                "enum": [
+                  "active",
+                  "superseded",
+                  "resolved"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "continuation",
+                  "finding",
+                  "decision",
+                  "milestone",
+                  "verification",
+                  "blocker",
+                  "handoff"
+                ],
+                "type": "string"
+              },
+              "supersedes_handoff_id": {
+                "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+                "maxLength": 36,
+                "minLength": 36,
+                "type": "string"
+              },
+              "text": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
           "lease": {
             "type": "string",
             "x-mcp-header": "Lease"
@@ -7216,57 +7867,11 @@
           "work_session": {
             "minLength": 1,
             "type": "string"
-          },
-          "work_state": {
-            "oneOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "mode": {
-                    "const": "continue_current"
-                  }
-                },
-                "required": [
-                  "mode"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "finding",
-                      "decision",
-                      "milestone",
-                      "verification",
-                      "blocker",
-                      "handoff"
-                    ],
-                    "type": "string"
-                  },
-                  "mode": {
-                    "const": "record_update"
-                  },
-                  "text": {
-                    "maxLength": 480,
-                    "minLength": 1,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "mode",
-                  "kind",
-                  "text"
-                ],
-                "type": "object"
-              }
-            ]
           }
         },
         "required": [
           "lease",
-          "work_state"
+          "handoff"
         ],
         "type": "object"
       },
@@ -7291,11 +7896,53 @@
         "readOnlyHint": false
       },
       "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
-      "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries a required Task-level work_state decision: continue_current writes no Journal entry; record_update is only for a meaningful finding, decision, milestone, verification, blocker, or handoff. Optional work_session selects the Work Session returned by open_repository. Tool results receive one centralized Runner Memory review asking whether a stable machine-specific fact/procedure should be searched and recorded/updated.",
+      "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries exactly one required handoff:{kind,text,...}; use continuation when no new semantic finding exists, otherwise use finding, decision, milestone, verification, blocker, or handoff. Finding corrections/resolutions optionally identify a prior finding HandoffRecord and remain append-only. The Runner persists exactly one HandoffRecord linked to this tool event. Optional work_session selects the Work Session returned by open_repository. Every result receives centralized developer/postToolReview after execution, correlated to the exact repository/session/turn/tool event when applicable, plus the separate Runner Memory review branch for stable machine-specific learning.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "arguments": {
+            "type": "object"
+          },
+          "handoff": {
+            "additionalProperties": false,
+            "properties": {
+              "finding_state": {
+                "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
+                "enum": [
+                  "active",
+                  "superseded",
+                  "resolved"
+                ],
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "continuation",
+                  "finding",
+                  "decision",
+                  "milestone",
+                  "verification",
+                  "blocker",
+                  "handoff"
+                ],
+                "type": "string"
+              },
+              "supersedes_handoff_id": {
+                "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
+                "maxLength": 36,
+                "minLength": 36,
+                "type": "string"
+              },
+              "text": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
             "type": "object"
           },
           "lease": {
@@ -7308,63 +7955,17 @@
           "work_session": {
             "minLength": 1,
             "type": "string"
-          },
-          "work_state": {
-            "oneOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "mode": {
-                    "const": "continue_current"
-                  }
-                },
-                "required": [
-                  "mode"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "finding",
-                      "decision",
-                      "milestone",
-                      "verification",
-                      "blocker",
-                      "handoff"
-                    ],
-                    "type": "string"
-                  },
-                  "mode": {
-                    "const": "record_update"
-                  },
-                  "text": {
-                    "maxLength": 480,
-                    "minLength": 1,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "mode",
-                  "kind",
-                  "text"
-                ],
-                "type": "object"
-              }
-            ]
           }
         },
         "required": [
           "lease",
           "tool",
           "arguments",
-          "work_state"
+          "handoff"
         ],
         "type": "object"
       },
-      "resultContract": "Preserve the called tool's structuredContent and isError semantics. Runner responses may append exactly one short Runner Memory review content block and _meta developer/runnerMemoryReview; this asks only whether a verified stable machine-specific fact/procedure should be searched and recorded/updated and never changes the tool payload or success meaning. When MCP Tasks is enabled and the selected leased tool is manage_execution run, Developer projects the durable host job as the standards-native Task."
+      "resultContract": "Preserve the called tool's structuredContent and isError semantics. Developer centrally appends post-tool review metadata under _meta developer/postToolReview without changing payload or success meaning; exact repository/session/turn/linked-event identities are carried when the call has those scopes and remain null rather than guessed otherwise. The separate _meta developer/runnerMemoryReview branch remains limited to verified stable machine-specific facts/procedures. Asynchronous work always returns a normal tools/call result containing an operation_ref managed by manage_execution."
     },
     "manage_workspaces": {
       "annotations": {
@@ -7576,7 +8177,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open one repository on an explicitly selected Runner and return its immutable conversation-owned lease plus the current Work Session bootstrap/continuity. One hashed host chat/conversation owns one live repository lease and one semantic Work Session; repeated opens from that conversation reuse both and optional work_title/work_objective append child Turn metadata. A different host conversation cannot attach to the live repository and receives RepositoryInUse. Raw host session identifiers are never stored. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+      "description": "Open one repository on an explicitly selected Runner and return a conversation-scoped access/runtime lease plus bounded continuity. Repository access is non-exclusive and open_repository itself does not create semantic Activity/Handoff or claim repository work. A Developer-issued opaque session_id is prepared in memory; turn_id remains absent until the first work-producing invoke. Exactly one repository-scoped work claim may perform work at a time. Real foreground calls and durable managed jobs block competing work; an idle or abandoned prior lease is reclaimable immediately, and a superseded older claimant fails closed. Repeated opens from the same identifiable host conversation reuse that conversation's live lease. Raw host session identifiers are never stored or exposed. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7607,6 +8208,10 @@
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
+          "context": {
+            "description": "Compact repository history context for the current Work Session: current session/turn, predecessor session/last-turn references, latest HandoffSummary, latest ConsoleEvent and latest active FindingReport.",
+            "type": "object"
+          },
           "continuity": {
             "type": "object"
           },
@@ -7620,6 +8225,10 @@
             "type": "string"
           },
           "repository": {
+            "type": "string"
+          },
+          "session_id": {
+            "description": "Developer-issued opaque semantic session identity for this host conversation. It is independent of the raw host conversation identifier.",
             "type": "string"
           },
           "skills": {
@@ -7682,6 +8291,10 @@
             },
             "type": "array"
           },
+          "turn_id": {
+            "description": "Developer-issued opaque identity of the current Turn when one exists.",
+            "type": "string"
+          },
           "work_objective": {
             "type": "string"
           },
@@ -7707,8 +8320,10 @@
           "instructions",
           "skills",
           "tools",
+          "session_id",
           "work_session",
-          "continuity"
+          "continuity",
+          "context"
         ],
         "type": "object"
       },
@@ -7719,6 +8334,455 @@
         "tools": "Expose only the compact eager discover_tools entrypoint; full native/child descriptors remain exact-name on-demand."
       },
       "routingRule": "Public Edge requires runner only before open. Returned lease begins with the persisted Windows user as <windows-user>:<uuid-v4>; later lease-bound tools map that lease owner through RUNNERS.lease_owner to the Runner slug. Internal /r/<slug> calls still derive the Runner from the path and verify any supplied lease maps back to that slug."
+    },
+    "query_history": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read bounded repository history from the existing append-only repository journal authority using Console, Handoff and Reports vocabulary. Actions: list_sessions, list_turns, read_console, read_handoffs, read_reports and get_context. The tool is lease-bound: it can read only the repository owned by the supplied live lease; optional repository is an exact assertion, never a selector. turn_id without session_id is rejected. Reports default to active findings; include_history=true includes superseded/resolved history. No task, execution, Runner Memory or command-output authority is duplicated.",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list_sessions"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 20,
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list_turns"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease",
+              "session_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "read_console"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease",
+              "session_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "read_handoffs"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease",
+              "session_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "read_reports"
+              },
+              "cursor": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "include_history": {
+                "default": false,
+                "type": "boolean"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "limit": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease",
+              "session_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "get_context"
+              },
+              "lease": {
+                "type": "string",
+                "x-mcp-header": "Lease"
+              },
+              "repository": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "session_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "lease"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "has_more": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "sessions"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "sessions": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "sessions",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "has_more": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "turns"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "turns": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "session_id",
+              "turns",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "events": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "console"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "turn_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "session_id",
+              "turn_id",
+              "events",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "handoffs": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "handoffs"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "summary": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "turn_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "session_id",
+              "turn_id",
+              "handoffs",
+              "summary",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "has_more": {
+                "type": "boolean"
+              },
+              "include_history": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "reports"
+              },
+              "next_cursor": {
+                "type": "string"
+              },
+              "reports": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "turn_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "session_id",
+              "turn_id",
+              "include_history",
+              "reports",
+              "has_more"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "context": {
+                "type": "object"
+              },
+              "kind": {
+                "const": "context"
+              }
+            },
+            "required": [
+              "kind",
+              "context"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      }
     }
   },
   "schemaDialect": "https://json-schema.org/draft/2020-12/schema",
@@ -7734,18 +8798,15 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.15"
+          "version": "8.1.0"
         }
       },
       "cacheScope": "private",
       "capabilities": {
         "events": {},
-        "extensions": {
-          "io.modelcontextprotocol/tasks": {}
-        },
         "tools": {}
       },
-      "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution. Tasks-capable clients receive MCP Tasks: follow pollIntervalMs=2000 or subscriptions/listen. Non-Tasks clients receive the durable job result and use status/wait/output. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
+      "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -7788,6 +8849,7 @@
       "manage_mcp",
       "manage_workspaces",
       "open_repository",
+      "query_history",
       "open_ephemeral_workspace",
       "get_logs",
       "invoke",
@@ -7808,6 +8870,7 @@
       "manage_mcp",
       "manage_workspaces",
       "open_repository",
+      "query_history",
       "open_ephemeral_workspace",
       "invoke",
       "close_repository"
@@ -7816,7 +8879,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.0.15"
+          "version": "8.1.0"
         }
       },
       "cacheScope": "private",
@@ -7831,7 +8894,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.0.15",
+  "version": "8.1.0",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -7848,7 +8911,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.0.15"
+          "const": "8.1.0"
         }
       },
       "required": [

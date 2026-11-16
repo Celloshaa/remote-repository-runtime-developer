@@ -14,7 +14,10 @@ import { NetworkProxyPanel } from '../features/machine/NetworkProxyPanel';
 import { DesktopHostPanel } from '../features/machine/DesktopHostPanel';
 import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
-import { ActivityPanel } from '../features/activity/ActivityPanel';
+import { ConsolePanel } from '../features/activity/ConsolePanel';
+import { HandoffPanel } from '../features/activity/HandoffPanel';
+import { ReportsPanel } from '../features/activity/ReportsPanel';
+import { HistoryDiagnosticsPanel } from '../features/activity/HistoryDiagnosticsPanel';
 import { PlanPanel } from '../features/plan/PlanPanel';
 import { RunnerMemoryPanel } from '../features/memory/RunnerMemoryPanel';
 import { CapabilitiesPanel } from '../features/capabilities/CapabilitiesPanel';
@@ -31,7 +34,9 @@ import type { AppStore } from '../app/store';
 const REPOSITORY_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'plan', label: 'Plan' },
-  { id: 'activity', label: 'Activity' },
+  { id: 'console', label: 'Console' },
+  { id: 'handoff', label: 'Handoff' },
+  { id: 'reports', label: 'Reports' },
   { id: 'executions', label: 'Runs' },
   { id: 'repository-settings', label: 'Environment' },
 ];
@@ -66,7 +71,7 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page">
       <PageHeader
         title="Repositories"
-        description={<>Choose a repository to inspect Activity, Plan, Runs and Environment. Opening it does not start execution.</>}
+        description={<>Choose a repository to inspect Overview, Console, Handoff, Reports, Plan, Runs and Environment. Opening it does not start execution.</>}
         actions={
           <Button variant="primary" data-add-workspace onClick={() => {
             setAdding(true);
@@ -79,13 +84,13 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
         <section class="rr-return-work" aria-label="Active work">
           <div class="rr-settings-group__intro">
             <h2>Active work</h2>
-            <p>Current unfinished work only. Developer shows at most one active context for each repository; older sessions remain in Activity history.</p>
+            <p>Current unfinished work only. Developer shows at most one active context for each repository; older sessions remain in repository history.</p>
           </div>
           <For each={state.activeSessions}>{session => {
             const path = () => state.projects?.find(project => project.name === session.project)?.working_dirs[0];
             return <article class="rr-work-row"><Icon name="repositories" /><div><strong>{session.title || session.project}</strong><p>{session.project} · {session.execution_label}</p><Show when={session.next_action}><span>Next: {session.next_action}</span></Show></div>
               <Badge tone={session.running ? 'warn' : 'neutral'}>{session.running ? 'Working' : session.deferred ? 'Background work' : 'Ready to continue'}</Badge>
-              <Button disabled={!path()} onClick={() => props.store.navigate('activity', path(), true, {session:session.session_id})}>View activity</Button>
+              <Button disabled={!path()} onClick={() => props.store.navigate('console', path(), true, {session:session.session_id})}>Open console</Button>
             </article>;
           }}</For>
         </section>
@@ -120,7 +125,7 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
 
                   </div>
                   <div class="rr-repository-row__actions">
-                    <Button variant="primary" disabled={state.busy} onClick={() => props.store.navigate('activity', path)}>
+                    <Button variant="primary" disabled={state.busy} onClick={() => props.store.navigate('overview', path)}>
                       Open repository
                     </Button>
                     <details class="rr-row-menu">
@@ -403,18 +408,83 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                       <div>
                         <span class="rr-home-row__label">Work session</span>
                         <strong>{currentLease() ? 'Ready for repository-scoped execution' : 'Inspection only · no session started'}</strong>
-                        <p>{currentLease() ? 'This tab has an execution session for this repository.' : 'Overview, Activity, Plan, Runs, and Environment remain available without starting execution.'}</p>
+                        <p>{currentLease() ? 'This tab has an execution session for this repository.' : 'Overview, Console, Handoff, Reports, Plan, Runs, and Environment remain available without starting execution.'}</p>
                       </div>
                       <div class="rr-repository-summary__actions">
                         <Button onClick={() => props.store.navigate('plan')}>Open plan</Button>
-                        <Button onClick={() => props.store.navigate('activity')}>View activity</Button>
+                        <Button onClick={() => props.store.navigate('console')}>Open console</Button>
                       </div>
                     </section>
+
+                    <section class="rr-current-context" aria-labelledby="current-context-heading">
+                      <div class="rr-settings-group__intro">
+                        <h2 id="current-context-heading">Current context</h2>
+                        <p>Latest repository continuity, execution and finding state for the selected Work Session.</p>
+                      </div>
+                      <div class="rr-current-context__grid">
+                        <article class="rr-current-context__card">
+                          <span>Handoff</span>
+                          <Show
+                            when={props.store.currentHandoffSummary()}
+                            fallback={<p>No meaningful Handoff state yet.</p>}
+                          >
+                            {handoff => (
+                              <>
+                                <strong>{handoff().next_safe_action ?? handoff().verified_state ?? 'Current semantic state recorded'}</strong>
+                                <p>{new Date(handoff().updated_at).toLocaleString()}</p>
+                                <Button onClick={() => props.store.navigate('handoff')}>Open Handoff</Button>
+                              </>
+                            )}
+                          </Show>
+                        </article>
+                        <article class="rr-current-context__card">
+                          <span>Console</span>
+                          <Show
+                            when={props.store.selectLatestConsoleEvent()}
+                            fallback={<p>No Console event yet.</p>}
+                          >
+                            {event => (
+                              <>
+                                <strong>{event().text}</strong>
+                                <p>{event().tool ?? event().verb} · {new Date(event().timestamp).toLocaleTimeString()}</p>
+                                <Button
+                                  onClick={() => props.store.navigate('console', state.workspacePath, true, {
+                                    session: event().session_id,
+                                    turn: event().turn_id ?? '',
+                                    event: event().event_id,
+                                  })}
+                                >
+                                  Open event
+                                </Button>
+                              </>
+                            )}
+                          </Show>
+                        </article>
+                        <article class="rr-current-context__card">
+                          <span>Active finding</span>
+                          <Show
+                            when={props.store.selectLatestActiveFinding()}
+                            fallback={<p>No active finding.</p>}
+                          >
+                            {finding => (
+                              <>
+                                <strong>{finding().title || 'Finding'}</strong>
+                                <p>{finding().text}</p>
+                                <Button onClick={() => props.store.navigate('reports')}>Open Reports</Button>
+                              </>
+                            )}
+                          </Show>
+                        </article>
+                      </div>
+                    </section>
+
                     <ExecutionEnvironmentSummary store={props.store} project={currentProject().name} />
                   </div>
                 </Match>
                 <Match when={state.view === 'plan'}><PlanPanel store={props.store} /></Match>
-                <Match when={state.view === 'activity'}><ActivityPanel store={props.store} /></Match>
+                <Match when={state.view === 'console'}><ConsolePanel store={props.store} /></Match>
+                <Match when={state.view === 'handoff'}><HandoffPanel store={props.store} /></Match>
+                <Match when={state.view === 'reports'}><ReportsPanel store={props.store} /></Match>
                 <Match when={state.view === 'executions'}>
                   <ExecutionsPanel store={props.store} />
                 </Match>
@@ -426,6 +496,12 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                     </div>
                     <ExecutionEnvironmentPanel store={props.store} project={currentProject().name} />
                     <RepositoryManagementPanel store={props.store} project={currentProject().name} />
+                    <details class="rr-disclosure rr-disclosure--technical">
+                      <summary>Repository history diagnostics</summary>
+                      <div class="rr-disclosure__body">
+                        <HistoryDiagnosticsPanel store={props.store} />
+                      </div>
+                    </details>
                   </div>
                 </Match>
               </Switch>

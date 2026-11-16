@@ -68,6 +68,18 @@ impl CoreRuntime {
         self.runtime.is_child_tool(tool)
     }
 
+    pub async fn invocation_is_read_only(
+        &self,
+        tool: &str,
+        arguments: &JsonObject,
+        cancellation: &CancellationToken,
+    ) -> Result<bool, CoreFailure> {
+        self.runtime
+            .invocation_is_read_only(tool, arguments, cancellation)
+            .await
+            .map_err(map_execution_failure)
+    }
+
     pub fn catalog_output(&self) -> Result<Vec<OpenRepositoryOutputToolsItem>, CoreFailure> {
         self.runtime.catalog_output().map_err(CoreFailure::Internal)
     }

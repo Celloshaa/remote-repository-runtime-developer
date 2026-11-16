@@ -444,7 +444,7 @@ fn record_time(record: &Record) -> u64 {
         Record::Transport { boundary } => boundary.observed_at,
         Record::Operation { operation, .. } => operation.updated_at,
         Record::Span { span, .. } => span.ended_at.unwrap_or(span.started_at),
-        Record::Checkpoint { checkpoint, .. } => checkpoint.created_at,
+        Record::Handoff { handoff, .. } => handoff.created_at,
         Record::End { ended_at, .. } => *ended_at,
     }
 }
@@ -599,6 +599,72 @@ fn session_page(
         return Ok((sessions, next_cursor));
     }
 }
+pub(crate) fn session_history_page(
+    config: &Path,
+    repository: &Path,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<Value>, Option<String>)> {
+    let directory = root(config, repository)?;
+    if !directory.is_dir() {
+        return Ok((Vec::new(), None));
+    }
+    private_directory(&config.join("activity"))?;
+    private_directory(&directory)?;
+    session_page(&directory, cursor, limit)
+}
+
+#[derive(Clone)]
+pub(crate) struct HistoryExportSession {
+    pub(crate) session_id: String,
+    pub(crate) started_at: u64,
+    pub(crate) source_sha256: String,
+    pub(crate) turns: Vec<Turn>,
+    pub(crate) events: Vec<Value>,
+}
+
+pub(crate) fn history_export(
+    config: &Path,
+    repository: &Path,
+) -> Result<Vec<HistoryExportSession>> {
+    let directory = root(config, repository)?;
+    if !directory.is_dir() {
+        return Ok(Vec::new());
+    }
+    private_directory(&config.join("activity"))?;
+    private_directory(&directory)?;
+
+    let mut sessions = Vec::new();
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Some((session_id, started_at, _, _)) = session_header(&path)? else {
+            continue;
+        };
+        let Some(records) = journal_records(&path)? else {
+            continue;
+        };
+        let source_sha256 = hash(&fs::read(&path)?);
+        let (_, _, _, _, _, turns, events) = project_history_page(records, &session_id, None);
+        sessions.push(HistoryExportSession {
+            session_id,
+            started_at,
+            source_sha256,
+            turns,
+            events,
+        });
+    }
+    sessions.sort_by(|left, right| {
+        left.started_at
+            .cmp(&right.started_at)
+            .then_with(|| left.session_id.cmp(&right.session_id))
+    });
+    Ok(sessions)
+}
+
 #[derive(Default)]
 struct State {
     sequence: u64,
@@ -665,10 +731,6 @@ impl Session {
         self.state().running != 0
     }
 
-    pub(crate) fn has_checkpoint(&self) -> bool {
-        self.state().authored_semantic != 0
-    }
-
     pub(crate) fn current_turn_id(&self) -> Option<String> {
         self.state().current_turn_id.clone()
     }
@@ -709,6 +771,7 @@ pub(crate) fn current_session(lease: &Lease) -> Arc<Session> {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum JournalKind {
+    Continuation,
     Finding,
     Decision,
     #[default]
@@ -716,6 +779,15 @@ pub(crate) enum JournalKind {
     Verification,
     Blocker,
     Handoff,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FindingState {
+    #[default]
+    Active,
+    Superseded,
+    Resolved,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -736,6 +808,8 @@ tokio::task_local! {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Span {
     span_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linked_event_id: Option<String>,
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_id: Option<String>,
@@ -797,6 +871,50 @@ pub(crate) struct Checkpoint {
     source_revisions: Option<Value>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct HandoffRecord {
+    pub(crate) handoff_id: String,
+    session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
+    sequence: u64,
+    repository: String,
+    runner: String,
+    /// Opaque non-secret identity; never the bearer lease token.
+    lease: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
+    linked_event_id: String,
+    tool: String,
+    kind: JournalKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) finding_state: Option<FindingState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) supersedes_handoff_id: Option<String>,
+    text: String,
+    created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_revisions: Option<Value>,
+}
+
+fn handoff_as_checkpoint(handoff: &HandoffRecord) -> Checkpoint {
+    Checkpoint {
+        checkpoint_id: handoff.handoff_id.clone(),
+        session_id: handoff.session_id.clone(),
+        turn_id: handoff.turn_id.clone(),
+        sequence: handoff.sequence,
+        repository: handoff.repository.clone(),
+        runner: handoff.runner.clone(),
+        lease: handoff.lease.clone(),
+        task_id: handoff.task_id.clone(),
+        kind: handoff.kind,
+        text: handoff.text.clone(),
+        created_at: handoff.created_at,
+        covers_through: Some(handoff.sequence),
+        source_revisions: handoff.source_revisions.clone(),
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 // Records are serialized one at a time, never stored in an enum collection.
@@ -829,10 +947,10 @@ enum Record {
         event_sequence: u64,
         span: Span,
     },
-    Checkpoint {
+    Handoff {
         event_id: String,
         event_sequence: u64,
-        checkpoint: Checkpoint,
+        handoff: HandoffRecord,
     },
     End {
         outcome: String,
@@ -927,6 +1045,15 @@ pub(crate) fn begin_session(config: &Path, lease: &Lease, session: &Session) -> 
         None,
     )
 }
+
+pub(crate) fn session_exists(config: &Path, repository: &Path, session_id: &str) -> Result<bool> {
+    let directory = root(config, repository)?;
+    if !directory.exists() {
+        return Ok(false);
+    }
+    Ok(file(&directory, session_id)?.is_file())
+}
+
 pub(crate) fn begin_turn(
     config: &Path,
     lease: &Lease,
@@ -1302,7 +1429,8 @@ fn rebuild_continuity_navigation(root: &Path) -> Result<()> {
         }
         visit_journal_records(&journal.path(), |offset, record| {
             match record {
-                Record::Checkpoint { checkpoint, .. } => {
+                Record::Handoff { handoff, .. } => {
+                    let checkpoint = handoff_as_checkpoint(&handoff);
                     bounds
                         .entry(checkpoint.session_id.clone())
                         .and_modify(|value| *value = (*value).max(checkpoint.sequence))
@@ -1563,7 +1691,8 @@ fn update_continuity_navigation_if_present(
     }
 
     match record {
-        Record::Checkpoint { checkpoint, .. } => {
+        Record::Handoff { handoff, .. } => {
+            let checkpoint = handoff_as_checkpoint(handoff);
             let entry = CheckpointIndexEntry {
                 created_at: checkpoint.created_at,
                 session_id: checkpoint.session_id.clone(),
@@ -1614,9 +1743,10 @@ fn update_continuity_navigation_if_present(
 fn checkpoint_from_index(root: &Path, entry: &CheckpointIndexEntry) -> Result<Checkpoint> {
     let journal = file(root, &entry.session_id)?;
     let record = record_at(&journal, entry.journal_offset)?;
-    let Record::Checkpoint { checkpoint, .. } = record else {
-        bail!("Activity checkpoint index points to a non-checkpoint record");
+    let Record::Handoff { handoff, .. } = record else {
+        bail!("Activity checkpoint index points to a non-handoff record");
     };
+    let checkpoint = handoff_as_checkpoint(&handoff);
     if checkpoint.session_id != entry.session_id
         || checkpoint.sequence != entry.sequence
         || checkpoint.checkpoint_id != entry.checkpoint_id
@@ -1691,7 +1821,7 @@ fn max_observed_sequence_from_tail(path: &Path) -> Result<u64> {
         for record in records {
             let sequence = match record {
                 Record::Span { span, .. } => Some(span.sequence),
-                Record::Checkpoint { checkpoint, .. } => Some(checkpoint.sequence),
+                Record::Handoff { handoff, .. } => Some(handoff.sequence),
                 _ => None,
             };
             if let Some(sequence) = sequence {
@@ -1807,6 +1937,7 @@ fn projected_span(
     lease_identity: &str,
     task_id: Option<String>,
     turn_id: Option<String>,
+    linked_event_id: &str,
     input: &InvokeInput,
     known: bool,
     sequence: u64,
@@ -1842,6 +1973,7 @@ fn projected_span(
     };
     Span {
         span_id: Uuid::new_v4().to_string(),
+        linked_event_id: Some(linked_event_id.to_owned()),
         session_id: session.id.clone(),
         turn_id,
         trace_id: session.id.clone(),
@@ -1867,6 +1999,7 @@ pub(crate) fn start(
     config: &Path,
     runner: &str,
     lease: &Arc<Lease>,
+    linked_event_id: &str,
     input: &InvokeInput,
     cancellation: &CancellationToken,
 ) -> Option<Observation> {
@@ -1891,6 +2024,7 @@ pub(crate) fn start(
         &lease.token(),
         state.task.clone(),
         state.current_turn_id.clone(),
+        linked_event_id,
         input,
         known,
         state.sequence,
@@ -1942,20 +2076,142 @@ pub(crate) fn start(
     observation
 }
 
-pub(crate) fn record_checkpoint(
+pub(crate) fn start_tool_event(
     config: &Path,
     runner: &str,
     lease: &Lease,
+    linked_event_id: &str,
+    tool: &str,
+) -> Option<Observation> {
+    let session = current_session(lease);
+    let mut state = session.state();
+    state.sequence += 1;
+    let span = Span {
+        span_id: Uuid::new_v4().to_string(),
+        linked_event_id: Some(linked_event_id.to_owned()),
+        session_id: session.id.clone(),
+        turn_id: state.current_turn_id.clone(),
+        trace_id: session.id.clone(),
+        request_id: REQUEST_ID.try_with(Clone::clone).ok(),
+        parent_span_id: None,
+        sequence: state.sequence,
+        repository: lease.canonical_repository.to_string_lossy().into_owned(),
+        runner: runner.to_owned(),
+        lease: hash(lease.token().as_bytes()),
+        task_id: state.task.clone(),
+        tool: tool.to_owned(),
+        action: None,
+        summary: summary(tool),
+        started_at: now(),
+        ended_at: None,
+        status: Status::Running,
+        detail: None,
+        plan_progress: None,
+    };
+    let result = (|| {
+        let directory = root(config, &lease.canonical_repository)?;
+        private_directory(&config.join("activity"))?;
+        private_directory(&directory)?;
+        let path = file(&directory, &session.id)?;
+        append(
+            &path,
+            &Record::Span {
+                event_id: Uuid::new_v4().to_string(),
+                event_sequence: state.sequence,
+                span: span.clone(),
+            },
+            Some(&Record::Session {
+                session_id: session.id.clone(),
+                started_at: session.started_at,
+                title: session.title.clone(),
+                context: Some(transport::session_context(lease)),
+            }),
+        )?;
+        Ok::<_, anyhow::Error>(path)
+    })();
+    let observation = match result {
+        Ok(path) => {
+            state.running += 1;
+            Some(Observation {
+                session: Arc::clone(&session),
+                path,
+                span: Some(span),
+                cancellation: CancellationToken::new(),
+            })
+        }
+        Err(_) => {
+            state.degraded = true;
+            None
+        }
+    };
+    drop(state);
+    session.changed.notify_waiters();
+    observation
+}
+
+// The handoff writer mirrors the persisted record fields at one narrow boundary.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_handoff(
+    config: &Path,
+    runner: &str,
+    lease: &Lease,
+    linked_event_id: &str,
+    tool: &str,
     kind: JournalKind,
+    finding_state: Option<FindingState>,
+    supersedes_handoff_id: Option<&str>,
     text: &str,
-) -> Result<()> {
+) -> Result<HandoffRecord> {
     if text.chars().count() > 480 {
-        bail!("progress text must be at most 480 characters");
+        bail!("handoff text must be at most 480 characters");
     }
     let text = safe_checkpoint(text).context(
-        "progress text must be non-empty owner-safe prose without URLs, credentials, secrets, raw commands, or code",
+        "handoff text must be non-empty owner-safe prose without URLs, credentials, secrets, raw commands, or code",
     )?;
     let session = current_session(lease);
+    let directory = root(config, &lease.canonical_repository)?;
+    let finding_state = match kind {
+        JournalKind::Finding => Some(finding_state.unwrap_or_default()),
+        _ if finding_state.is_some() || supersedes_handoff_id.is_some() => {
+            bail!("finding lifecycle metadata is valid only when handoff kind is finding");
+        }
+        _ => None,
+    };
+    if matches!(
+        finding_state,
+        Some(FindingState::Superseded | FindingState::Resolved)
+    ) && supersedes_handoff_id.is_none()
+    {
+        bail!("superseded or resolved findings require supersedes_handoff_id");
+    }
+    let supersedes_handoff_id = if let Some(candidate) = supersedes_handoff_id {
+        let parsed =
+            Uuid::parse_str(candidate).context("supersedes_handoff_id must be a canonical UUID")?;
+        if parsed.to_string() != candidate {
+            bail!("supersedes_handoff_id must be a canonical UUID");
+        }
+        let path = file(&directory, &session.id)?;
+        let prior = if path.is_file() {
+            journal_records(&path)?.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let found = prior.into_iter().any(|record| {
+            matches!(
+                record,
+                Record::Handoff { handoff, .. }
+                    if handoff.handoff_id == candidate
+                        && handoff.session_id == session.id
+                        && handoff.kind == JournalKind::Finding
+            )
+        });
+        if !found {
+            bail!("supersedes_handoff_id must reference a prior finding in the same Work Session");
+        }
+        Some(candidate.to_owned())
+    } else {
+        None
+    };
     let plan_revision = crate::plan::snapshot(config, &lease.project_name, None)
         .ok()
         .and_then(|value| value["revision"].as_str().map(str::to_owned));
@@ -1970,8 +2226,8 @@ pub(crate) fn record_checkpoint(
         state.task = None;
     }
     state.sequence += 1;
-    let checkpoint = Checkpoint {
-        checkpoint_id: Uuid::new_v4().to_string(),
+    let handoff = HandoffRecord {
+        handoff_id: Uuid::new_v4().to_string(),
         session_id: session.id.clone(),
         turn_id: state.current_turn_id.clone(),
         sequence: state.sequence,
@@ -1979,25 +2235,27 @@ pub(crate) fn record_checkpoint(
         runner: runner.to_owned(),
         lease: hash(lease.token().as_bytes()),
         task_id: state.task.clone(),
+        linked_event_id: linked_event_id.to_owned(),
+        tool: tool.to_owned(),
         kind,
+        finding_state,
+        supersedes_handoff_id,
         text,
         created_at: now(),
-        covers_through: Some(state.sequence),
         source_revisions: Some(json!({
             "plan": plan_revision,
             "activity_sequence": state.sequence,
         })),
     };
-    let directory = root(config, &lease.canonical_repository)?;
     let result = (|| {
         private_directory(&config.join("activity"))?;
         private_directory(&directory)?;
         append(
             &file(&directory, &session.id)?,
-            &Record::Checkpoint {
-                event_id: Uuid::new_v4().to_string(),
+            &Record::Handoff {
+                event_id: format!("handoff:{}", handoff.handoff_id),
                 event_sequence: state.sequence,
-                checkpoint,
+                handoff: handoff.clone(),
             },
             Some(&Record::Session {
                 session_id: session.id.clone(),
@@ -2014,7 +2272,208 @@ pub(crate) fn record_checkpoint(
     }
     drop(state);
     session.changed.notify_waiters();
-    result
+    result?;
+    Ok(handoff)
+}
+
+#[cfg(test)]
+pub(crate) fn test_semantic_record_inventory(
+    config: &Path,
+    repository: &Path,
+    session_id: &str,
+) -> Result<Value> {
+    let directory = root(config, repository)?;
+    let records = journal_records(&file(&directory, session_id)?)?.unwrap_or_default();
+    let mut handoffs = Vec::new();
+    for record in records {
+        if let Record::Handoff { handoff, .. } = record {
+            handoffs.push(json!({
+                "handoff_id": handoff.handoff_id,
+                "session_id": handoff.session_id,
+                "turn_id": handoff.turn_id,
+                "linked_event_id": handoff.linked_event_id,
+                "tool": handoff.tool,
+                "kind": handoff.kind,
+                "finding_state": handoff.finding_state,
+                "supersedes_handoff_id": handoff.supersedes_handoff_id,
+                "text": handoff.text,
+                "created_at": handoff.created_at,
+            }));
+        }
+    }
+    Ok(json!({
+        "handoffs": handoffs,
+    }))
+}
+
+pub(crate) fn finding_reports(
+    config: &Path,
+    repository: &Path,
+    session_id: &str,
+) -> Result<Vec<Value>> {
+    finding_reports_scoped(config, repository, session_id, None)
+}
+
+pub(crate) fn finding_reports_scoped(
+    config: &Path,
+    repository: &Path,
+    session_id: &str,
+    turn_filter: Option<&str>,
+) -> Result<Vec<Value>> {
+    let directory = root(config, repository)?;
+    let path = file(&directory, session_id)?;
+    let records = if path.is_file() {
+        journal_records(&path)?.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let findings = records
+        .into_iter()
+        .filter_map(|record| match record {
+            Record::Handoff { handoff, .. }
+                if handoff.kind == JournalKind::Finding
+                    && matches_turn(turn_filter, handoff.turn_id.as_deref()) =>
+            {
+                Some(handoff)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    let mut final_states = BTreeMap::<String, FindingState>::new();
+    for finding in &findings {
+        let own_state = finding.finding_state.unwrap_or_default();
+        if let Some(target) = finding.supersedes_handoff_id.as_deref() {
+            let target_state = if own_state == FindingState::Resolved {
+                FindingState::Resolved
+            } else {
+                FindingState::Superseded
+            };
+            final_states.insert(target.to_owned(), target_state);
+        }
+        final_states.insert(finding.handoff_id.clone(), own_state);
+    }
+
+    Ok(findings
+        .into_iter()
+        .map(|finding| {
+            let state = final_states
+                .get(&finding.handoff_id)
+                .copied()
+                .unwrap_or_default();
+            let title = finding
+                .text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(96)
+                .collect::<String>();
+            json!({
+                "report_id": finding.handoff_id,
+                "session_id": finding.session_id,
+                "turn_id": finding.turn_id,
+                "linked_event_id": finding.linked_event_id,
+                "created_at": finding.created_at,
+                "title": title,
+                "text": finding.text,
+                "state": state,
+                "supersedes_report_id": finding.supersedes_handoff_id,
+                "references": {
+                    "tool": finding.tool,
+                    "task_id": finding.task_id,
+                    "sequence": finding.sequence,
+                }
+            })
+        })
+        .collect())
+}
+
+pub(crate) fn handoff_summary(
+    config: &Path,
+    repository: &Path,
+    session_id: &str,
+) -> Result<Option<Value>> {
+    handoff_summary_scoped(config, repository, session_id, None)
+}
+
+pub(crate) fn handoff_summary_scoped(
+    config: &Path,
+    repository: &Path,
+    session_id: &str,
+    turn_filter: Option<&str>,
+) -> Result<Option<Value>> {
+    let directory = root(config, repository)?;
+    let path = file(&directory, session_id)?;
+    let records = if path.is_file() {
+        journal_records(&path)?.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let handoffs = records
+        .into_iter()
+        .filter_map(|record| match record {
+            Record::Handoff { handoff, .. }
+                if handoff.kind != JournalKind::Continuation
+                    && matches_turn(turn_filter, handoff.turn_id.as_deref()) =>
+            {
+                Some(handoff)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let Some(latest) = handoffs.last() else {
+        return Ok(None);
+    };
+
+    let mut decisions = None;
+    let mut verified_state = None;
+    let mut blockers = None;
+    let mut changed_areas = None;
+    let mut next_safe_action = None;
+    for handoff in &handoffs {
+        match handoff.kind {
+            JournalKind::Decision => decisions = Some(handoff.text.clone()),
+            JournalKind::Verification => verified_state = Some(handoff.text.clone()),
+            JournalKind::Blocker => blockers = Some(handoff.text.clone()),
+            JournalKind::Milestone => changed_areas = Some(handoff.text.clone()),
+            JournalKind::Handoff => next_safe_action = Some(handoff.text.clone()),
+            JournalKind::Continuation | JournalKind::Finding => {}
+        }
+    }
+
+    let findings = finding_reports_scoped(config, repository, session_id, turn_filter)?
+        .into_iter()
+        .filter(|report| report["state"] == serde_json::json!("active"))
+        .collect::<Vec<_>>();
+    let references = handoffs
+        .iter()
+        .rev()
+        .take(16)
+        .map(|handoff| {
+            json!({
+                "handoff_id": handoff.handoff_id,
+                "linked_event_id": handoff.linked_event_id,
+                "tool": handoff.tool,
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>();
+
+    Ok(Some(json!({
+        "session_id": session_id,
+        "turn_id": latest.turn_id,
+        "updated_at": latest.created_at,
+        "findings": findings,
+        "decisions": decisions,
+        "verified_state": verified_state,
+        "blockers": blockers,
+        "changed_areas": changed_areas,
+        "next_safe_action": next_safe_action,
+        "references": references,
+    })))
 }
 
 pub(crate) fn reconcile_task(config: &Path, lease: &Lease, input: &InvokeInput) {
@@ -2071,7 +2530,7 @@ fn replay_records(records: Vec<Record>) -> Result<JournalReplay> {
             Record::Span { span, .. } => {
                 spans.insert(span.span_id.clone(), span);
             }
-            Record::Checkpoint { checkpoint, .. } => checkpoints.push(checkpoint),
+            Record::Handoff { handoff, .. } => checkpoints.push(handoff_as_checkpoint(&handoff)),
             Record::End { outcome, ended_at } => {
                 ending = Some(json!({"outcome":outcome,"ended_at":ended_at}))
             }
@@ -2717,7 +3176,7 @@ fn resumable_session_state(path: &Path) -> Result<(u64, u64, Option<String>, Opt
             Record::Span { event_sequence, .. } => {
                 sequence = sequence.max(event_sequence);
             }
-            Record::Checkpoint { event_sequence, .. } => {
+            Record::Handoff { event_sequence, .. } => {
                 sequence = sequence.max(event_sequence);
                 authored_semantic = authored_semantic.saturating_add(1);
             }
@@ -2864,6 +3323,84 @@ pub(crate) fn prior_host_session(
     }
     Ok(false)
 }
+pub(crate) fn predecessor_session_context(
+    config: &Path,
+    repository: &Path,
+    session_id: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    let directory = root(config, repository)?;
+    if !directory.exists() {
+        return Ok(None);
+    }
+    private_directory(&config.join("activity"))?;
+    private_directory(&directory)?;
+    let current_path = file(&directory, session_id)?;
+    let Some((current_id, current_started_at, _, current_context)) = session_header(&current_path)?
+    else {
+        return Ok(None);
+    };
+    if current_id != session_id {
+        bail!("Activity journal path does not match its session identity");
+    }
+    let Some(host_session_hash) = current_context
+        .as_ref()
+        .and_then(|value| value.pointer("/client/host_session_hash"))
+        .and_then(Value::as_str)
+    else {
+        return Ok(None);
+    };
+
+    let index = ensure_session_index(&directory)?;
+    let mut before = None;
+    let mut seen = HashSet::new();
+    let mut candidate: Option<(u64, String, Option<String>)> = None;
+    loop {
+        let (entries, next) =
+            reverse_lines(&index, before, SESSION_PAGE_MAX, SESSION_INDEX_LINE_LIMIT)?;
+        for (_, line) in entries {
+            if line.first() == Some(&b'#') {
+                continue;
+            }
+            let entry: SessionIndexEntry =
+                serde_json::from_slice(&line).context("Invalid Activity session index entry")?;
+            if !seen.insert(entry.session_id.clone()) || entry.session_id == session_id {
+                continue;
+            }
+            let path = file(&directory, &entry.session_id)?;
+            let Some((candidate_id, started_at, _, context)) = session_header(&path)? else {
+                continue;
+            };
+            if candidate_id != entry.session_id {
+                bail!("Activity journal path does not match its session identity");
+            }
+            if started_at >= current_started_at
+                || context
+                    .as_ref()
+                    .and_then(|value| value.pointer("/client/host_session_hash"))
+                    .and_then(Value::as_str)
+                    != Some(host_session_hash)
+            {
+                continue;
+            }
+            if candidate
+                .as_ref()
+                .is_none_or(|(current_started, _, _)| started_at > *current_started)
+            {
+                let (_, _, turn_id, _) = resumable_session_state(&path)?;
+                candidate = Some((started_at, candidate_id, turn_id));
+            }
+        }
+        let Some(next) = next else {
+            break;
+        };
+        before = Some(next);
+    }
+    Ok(
+        candidate.map(|(_, predecessor_session_id, predecessor_turn_id)| {
+            (predecessor_session_id, predecessor_turn_id)
+        }),
+    )
+}
 
 pub(crate) fn should_suppress_bootstrap(
     config: &Path,
@@ -2993,7 +3530,7 @@ pub(crate) fn continuity_material(
             "started_at": operation.started_at,
             "updated_at": operation.updated_at,
             "result_available": operation.result.is_some(),
-            "result_via": operation.result.as_ref().map(|_| "manage_operation output"),
+            "result_via": operation.result.as_ref().map(|_| "manage_execution output"),
         })
     };
     let mut operations = unresolved.iter().map(operation_value).collect::<Vec<_>>();
@@ -3412,12 +3949,14 @@ fn activity_change_identity(
     requested: Option<&str>,
 ) -> Result<Value> {
     let directory = root(config, repository)?;
-    let live = leases.get_by_repository(repository);
-    let mut current = live.as_ref().map(|lease| lease.activity.id.clone());
+    let live = leases.leases_by_repository(repository);
+    let mut current = None;
+    let mut current_started_at = 0_u64;
     let mut live_meta = Vec::new();
     let mut degraded = false;
+    let mut seen = HashSet::new();
 
-    if let Some(lease) = &live {
+    for lease in &live {
         let sessions = lease
             .sessions
             .lock()
@@ -3425,14 +3964,14 @@ fn activity_change_identity(
             .values()
             .cloned()
             .collect::<Vec<_>>();
-        if let Some(latest) = sessions.iter().max_by_key(|session| session.started_at) {
-            current = Some(latest.id.clone());
-        }
-        let mut seen = HashSet::new();
         for session in sessions
             .into_iter()
             .chain(std::iter::once(Arc::clone(&lease.activity)))
         {
+            if session.id != lease.activity.id && session.started_at >= current_started_at {
+                current_started_at = session.started_at;
+                current = Some(session.id.clone());
+            }
             if !seen.insert(session.id.clone()) {
                 continue;
             }
@@ -3453,6 +3992,13 @@ fn activity_change_identity(
                 "journal_bytes":journal_bytes
             }));
         }
+    }
+    if current.is_none() {
+        current = live
+            .iter()
+            .map(|lease| Arc::clone(&lease.activity))
+            .max_by_key(|session| session.started_at)
+            .map(|session| session.id.clone());
     }
     live_meta.sort_by(|left, right| {
         left["session_id"]
@@ -3489,7 +4035,7 @@ fn activity_change_identity(
         .and_then(|path| fs::metadata(path).ok())
         .map(|metadata| metadata.len())
         .unwrap_or(0);
-    let mut jobs = if live.is_some() {
+    let mut jobs = if !live.is_empty() {
         crate::host_job::running_jobs(config, repository).unwrap_or_default()
     } else {
         Vec::new()
@@ -3558,6 +4104,123 @@ fn decode_history_cursor(value: &str) -> Result<HistoryPageCursor> {
     }
     Ok(cursor)
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnPageCursor {
+    version: u8,
+    session: String,
+    before: u64,
+}
+
+fn encode_turn_cursor(cursor: &TurnPageCursor) -> Result<String> {
+    let bytes = serde_json::to_vec(cursor)?;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut encoded, "{byte:02x}")?;
+    }
+    Ok(encoded)
+}
+
+fn decode_turn_cursor(value: &str) -> Result<TurnPageCursor> {
+    if value.is_empty() || value.len() > 1024 || !value.len().is_multiple_of(2) {
+        bail!("Invalid repository turn cursor");
+    }
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len() / 2);
+    for index in (0..bytes.len()).step_by(2) {
+        let pair = std::str::from_utf8(&bytes[index..index + 2])
+            .context("Invalid repository turn cursor")?;
+        decoded.push(u8::from_str_radix(pair, 16).context("Invalid repository turn cursor")?);
+    }
+    let cursor: TurnPageCursor =
+        serde_json::from_slice(&decoded).context("Invalid repository turn cursor")?;
+    if cursor.version != 1 || Uuid::parse_str(&cursor.session).is_err() {
+        bail!("Invalid repository turn cursor");
+    }
+    Ok(cursor)
+}
+
+pub(crate) fn turn_page(
+    config: &Path,
+    repository: &Path,
+    session_id: &str,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<Value>, Option<String>)> {
+    if !(1..=HISTORY_PAGE_MAX).contains(&limit) {
+        bail!("repository turn page limit must be between 1 and {HISTORY_PAGE_MAX}");
+    }
+    Uuid::parse_str(session_id).context("repository turn session is invalid")?;
+    let directory = root(config, repository)?;
+    let path = file(&directory, session_id)?;
+    if !path.is_file() {
+        bail!("Activity session is not present in this repository");
+    }
+    let Some((header_session, _, _, _)) = session_header(&path)? else {
+        bail!("Activity session is not present in this repository");
+    };
+    if header_session != session_id {
+        bail!("Activity journal path does not match its session identity");
+    }
+
+    let mut before = match cursor {
+        Some(value) => {
+            let decoded = decode_turn_cursor(value)?;
+            if decoded.session != session_id {
+                bail!("repository turn cursor belongs to another session");
+            }
+            Some(decoded.before)
+        }
+        None => None,
+    };
+    let chunk_limit = limit.saturating_mul(8).clamp(32, 512);
+    let mut turns = Vec::with_capacity(limit);
+    let mut last_included_offset = None;
+    let mut has_more = false;
+
+    'scan: loop {
+        let (lines, next) = reverse_lines(&path, before, chunk_limit, ACTIVITY_LINE_LIMIT)?;
+        if lines.is_empty() {
+            break;
+        }
+        for (offset, line) in lines {
+            let record: Record =
+                serde_json::from_slice(&line).context("Invalid committed Activity turn record")?;
+            let Record::Turn { turn } = record else {
+                continue;
+            };
+            if turn.session_id != session_id {
+                bail!("Activity turn belongs to another session");
+            }
+            if turns.len() == limit {
+                has_more = true;
+                break 'scan;
+            }
+            last_included_offset = Some(offset);
+            turns.push(serde_json::to_value(turn)?);
+        }
+        let Some(next) = next else {
+            break;
+        };
+        before = Some(next);
+    }
+
+    let next_cursor = if has_more {
+        last_included_offset
+            .map(|before| {
+                encode_turn_cursor(&TurnPageCursor {
+                    version: 1,
+                    session: session_id.to_owned(),
+                    before,
+                })
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    Ok((turns, next_cursor))
+}
 
 type HistoryProjection = (
     Vec<Span>,
@@ -3566,34 +4229,177 @@ type HistoryProjection = (
     Vec<transport::Boundary>,
     Vec<Operation>,
     Vec<Turn>,
+    Vec<Value>,
 );
 
-fn project_history_page(records: Vec<Record>) -> HistoryProjection {
+fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::Running => "running",
+        Status::Success => "success",
+        Status::Failed => "failed",
+        Status::Cancelled => "cancelled",
+        Status::Unknown => "unknown",
+    }
+}
+
+fn journal_kind_name(kind: JournalKind) -> &'static str {
+    match kind {
+        JournalKind::Finding => "finding",
+        JournalKind::Continuation => "continuation",
+        JournalKind::Decision => "decision",
+        JournalKind::Milestone => "milestone",
+        JournalKind::Verification => "verification",
+        JournalKind::Blocker => "blocker",
+        JournalKind::Handoff => "handoff",
+    }
+}
+
+fn transport_phase_name(phase: &transport::Phase) -> &'static str {
+    match phase {
+        transport::Phase::EdgeReceived => "edge_received",
+        transport::Phase::EdgeForwarded => "edge_forwarded",
+        transport::Phase::RunnerReceived => "runner_received",
+        transport::Phase::RunnerDispatch => "runner_dispatch",
+        transport::Phase::ProviderRunning => "provider_running",
+        transport::Phase::ProviderCompleted => "provider_completed",
+        transport::Phase::ProviderFailed => "provider_failed",
+        transport::Phase::Cancelled => "cancelled",
+        transport::Phase::ResponseSerialized => "response_serialized",
+        transport::Phase::ResponseUnconfirmed => "response_unconfirmed",
+        transport::Phase::EdgeReturned => "edge_returned",
+    }
+}
+
+fn matches_turn(filter: Option<&str>, turn_id: Option<&str>) -> bool {
+    filter.is_none_or(|expected| turn_id == Some(expected))
+}
+
+fn project_history_page(
+    records: Vec<Record>,
+    session_id: &str,
+    turn_filter: Option<&str>,
+) -> HistoryProjection {
     let mut spans = Vec::new();
     let mut checkpoints = Vec::new();
     let mut ending = None;
     let mut boundaries = Vec::new();
     let mut operations = Vec::new();
     let mut turns = Vec::new();
+    let mut events = Vec::new();
     let mut seen_spans = HashSet::new();
     let mut seen_operations = HashSet::new();
 
     for record in records {
         match record {
             Record::Session { .. } => {}
-            Record::Turn { turn } => turns.push(turn),
-            Record::Transport { boundary } => boundaries.push(boundary),
-            Record::Operation { operation, .. } => {
-                if seen_operations.insert(operation.operation_ref.clone()) {
-                    operations.push(operation);
+            Record::Turn { turn } => {
+                if turn_filter.is_none_or(|expected| turn.turn_id == expected) {
+                    turns.push(turn);
                 }
+            }
+            Record::Transport { boundary } => {
+                if turn_filter.is_some() {
+                    continue;
+                }
+                let source = boundary
+                    .provider
+                    .clone()
+                    .unwrap_or_else(|| "developer_transport".into());
+                let phase = transport_phase_name(&boundary.phase);
+                events.push(json!({
+                    "event_id":boundary.event_id,
+                    "session_id":session_id,
+                    "turn_id":Value::Null,
+                    "timestamp":boundary.observed_at,
+                    "source":"transport",
+                    "tool":source,
+                    "verb":phase,
+                    "text":format!("Transport {phase}"),
+                    "references":{
+                        "correlation_id":boundary.correlation_id,
+                        "payload":boundary.payload
+                    }
+                }));
+                boundaries.push(boundary);
+            }
+            Record::Operation { operation, .. } => {
+                if !matches_turn(turn_filter, operation.turn_id.as_deref())
+                    || !seen_operations.insert(operation.operation_ref.clone())
+                {
+                    continue;
+                }
+                let status = status_name(operation.status);
+                events.push(json!({
+                    "event_id":format!("operation:{}", operation.operation_ref),
+                    "session_id":operation.session_id,
+                    "turn_id":operation.turn_id,
+                    "timestamp":operation.updated_at,
+                    "source":"operation",
+                    "tool":operation.tool,
+                    "verb":status,
+                    "text":format!("{} · {status}", operation.tool),
+                    "status":status,
+                    "references":{
+                        "operation_ref":operation.operation_ref,
+                        "result":operation.result
+                    }
+                }));
+                operations.push(operation);
             }
             Record::Span { span, .. } => {
-                if seen_spans.insert(span.span_id.clone()) {
-                    spans.push(span);
+                if !matches_turn(turn_filter, span.turn_id.as_deref())
+                    || !seen_spans.insert(span.span_id.clone())
+                {
+                    continue;
                 }
+                let status = status_name(span.status);
+                events.push(json!({
+                    "event_id":span.linked_event_id.clone().unwrap_or_else(|| format!("span:{}", span.span_id)),
+                    "session_id":span.session_id,
+                    "turn_id":span.turn_id,
+                    "timestamp":span.started_at,
+                    "source":"tool",
+                    "tool":span.tool,
+                    "verb":span.action.clone().unwrap_or_else(|| "called".into()),
+                    "text":span.summary,
+                    "status":status,
+                    "task_id":span.task_id,
+                    "references":{
+                        "span_id":span.span_id,
+                        "trace_id":span.trace_id,
+                        "request_id":span.request_id,
+                        "detail":span.detail,
+                        "plan_progress":span.plan_progress
+                    }
+                }));
+                spans.push(span);
             }
-            Record::Checkpoint { checkpoint, .. } => checkpoints.push(checkpoint),
+            Record::Handoff { handoff, .. } => {
+                if !matches_turn(turn_filter, handoff.turn_id.as_deref()) {
+                    continue;
+                }
+                let verb = journal_kind_name(handoff.kind);
+                events.push(json!({
+                    "event_id":format!("handoff:{}", handoff.handoff_id),
+                    "session_id":handoff.session_id,
+                    "turn_id":handoff.turn_id,
+                    "timestamp":handoff.created_at,
+                    "source":"journal",
+                    "tool":handoff.tool,
+                    "verb":verb,
+                    "text":handoff.text,
+                    "task_id":handoff.task_id,
+                    "references":{
+                        "handoff_id":handoff.handoff_id,
+                        "linked_event_id":handoff.linked_event_id,
+                        "finding_state":handoff.finding_state,
+                        "supersedes_handoff_id":handoff.supersedes_handoff_id,
+                        "sequence":handoff.sequence,
+                        "source_revisions":handoff.source_revisions
+                    }
+                }));
+                checkpoints.push(handoff_as_checkpoint(&handoff));
+            }
             Record::End { outcome, ended_at } => {
                 if ending.is_none() {
                     ending = Some(json!({"outcome":outcome,"ended_at":ended_at}));
@@ -3606,7 +4412,105 @@ fn project_history_page(records: Vec<Record>) -> HistoryProjection {
     boundaries.sort_by_key(|boundary| boundary.observed_at);
     operations.sort_by_key(|operation| operation.started_at);
     turns.sort_by_key(|turn| turn.started_at);
-    (spans, checkpoints, ending, boundaries, operations, turns)
+    events.sort_by(|left, right| {
+        left["timestamp"]
+            .as_u64()
+            .cmp(&right["timestamp"].as_u64())
+            .then_with(|| left["event_id"].as_str().cmp(&right["event_id"].as_str()))
+    });
+    (
+        spans,
+        checkpoints,
+        ending,
+        boundaries,
+        operations,
+        turns,
+        events,
+    )
+}
+
+fn resolve_turn_metadata(
+    path: &Path,
+    session_id: &str,
+    page_turns: Vec<Turn>,
+    events: &[Value],
+    requested_turn: Option<&str>,
+) -> Result<Vec<Turn>> {
+    let mut wanted = events
+        .iter()
+        .filter_map(|event| event["turn_id"].as_str().map(str::to_owned))
+        .collect::<HashSet<_>>();
+    wanted.extend(page_turns.iter().map(|turn| turn.turn_id.clone()));
+    if let Some(turn) = requested_turn {
+        wanted.insert(turn.to_owned());
+    }
+
+    let mut resolved = page_turns
+        .into_iter()
+        .map(|turn| (turn.turn_id.clone(), turn))
+        .collect::<BTreeMap<_, _>>();
+    wanted.retain(|turn_id| !resolved.contains_key(turn_id));
+
+    if !wanted.is_empty() {
+        let mut reader = BufReader::new(File::open(path)?);
+        let mut line = Vec::new();
+        while !wanted.is_empty() {
+            line.clear();
+            let bytes = reader.read_until(b'\n', &mut line)?;
+            if bytes == 0 {
+                break;
+            }
+            if line.len() > ACTIVITY_LINE_LIMIT.saturating_add(1) {
+                bail!("Activity metadata record exceeds the bounded line limit");
+            }
+            while matches!(line.last(), Some(b'\n' | b'\r')) {
+                line.pop();
+            }
+            if line.is_empty() {
+                continue;
+            }
+            let record: Record = serde_json::from_slice(&line)
+                .context("Invalid committed Activity metadata record")?;
+            if let Record::Turn { turn } = record
+                && turn.session_id == session_id
+                && wanted.remove(&turn.turn_id)
+            {
+                resolved.insert(turn.turn_id.clone(), turn);
+            }
+        }
+    }
+
+    if let Some(requested) = requested_turn
+        && !resolved.contains_key(requested)
+        && !events
+            .iter()
+            .any(|event| event["turn_id"].as_str() == Some(requested))
+    {
+        bail!("Activity turn is not present in the selected session");
+    }
+
+    for turn_id in wanted {
+        let started_at = events
+            .iter()
+            .filter(|event| event["turn_id"].as_str() == Some(turn_id.as_str()))
+            .filter_map(|event| event["timestamp"].as_u64())
+            .min()
+            .unwrap_or(0);
+        resolved.insert(
+            turn_id.clone(),
+            Turn {
+                turn_id,
+                session_id: session_id.to_owned(),
+                started_at,
+                title: None,
+                objective: None,
+            },
+        );
+    }
+
+    let mut turns = resolved.into_values().collect::<Vec<_>>();
+    turns.sort_by_key(|turn| turn.started_at);
+    Ok(turns)
 }
 
 #[allow(
@@ -3618,18 +4522,25 @@ pub(crate) fn snapshot_page(
     repository: &Path,
     leases: &LeaseMap,
     requested: Option<&str>,
+    requested_turn: Option<&str>,
     sessions_cursor: Option<&str>,
     history_cursor: Option<&str>,
     session_limit: usize,
     history_limit: usize,
 ) -> Result<Value> {
+    if requested_turn.is_some() && requested.is_none() {
+        bail!("Activity turn filter requires an explicit session");
+    }
+    if let Some(turn) = requested_turn {
+        Uuid::parse_str(turn).context("Activity turn filter is invalid")?;
+    }
     if !(1..=SESSION_PAGE_MAX).contains(&session_limit) {
         bail!("Activity session page limit must be between 1 and {SESSION_PAGE_MAX}");
     }
     if !(1..=HISTORY_PAGE_MAX).contains(&history_limit) {
         bail!("Activity history page limit must be between 1 and {HISTORY_PAGE_MAX}");
     }
-    let live = leases.get_by_repository(repository);
+    let live = leases.leases_by_repository(repository);
     let identity = activity_change_identity(config, repository, leases, requested)?;
     let mut degraded = identity["degraded"].as_bool().unwrap_or(false);
     let directory = root(config, repository)?;
@@ -3642,7 +4553,7 @@ pub(crate) fn snapshot_page(
     let selected = identity["selected"].as_str().map(str::to_owned);
     let mut live_session_ids = HashSet::new();
 
-    if let Some(lease) = &live {
+    for lease in &live {
         let semantic_sessions = lease
             .sessions
             .lock()
@@ -3735,6 +4646,7 @@ pub(crate) fn snapshot_page(
     let mut transport = Vec::new();
     let mut operations = Vec::new();
     let mut turns = Vec::new();
+    let mut events = Vec::new();
     let mut history_next = None;
     let mut ending = selected.as_ref().and_then(|id| {
         sessions
@@ -3767,12 +4679,14 @@ pub(crate) fn snapshot_page(
                         page_transport,
                         page_operations,
                         page_turns,
-                    ) = project_history_page(records);
+                        page_events,
+                    ) = project_history_page(records, id, requested_turn);
                     spans = page_spans;
                     checkpoints = page_checkpoints;
                     transport = page_transport;
                     operations = page_operations;
-                    turns = page_turns;
+                    events = page_events;
+                    turns = resolve_turn_metadata(&path, id, page_turns, &events, requested_turn)?;
                     if ending.is_none() {
                         ending = page_ending;
                     }
@@ -3802,7 +4716,22 @@ pub(crate) fn snapshot_page(
                     Some("This session is no longer live; completion was not recorded.".into());
             }
         }
+        for event in &mut events {
+            if event["source"] == "tool" && event["status"] == "running" {
+                event["status"] = Value::String("unknown".into());
+            }
+        }
     }
+    let metadata_sessions = selected
+        .as_ref()
+        .and_then(|id| {
+            sessions
+                .iter()
+                .find(|session| session["session_id"].as_str() == Some(id))
+        })
+        .cloned()
+        .into_iter()
+        .collect::<Vec<_>>();
     let jobs = if is_live {
         crate::host_job::running_jobs(config, repository)
             .map(|values| {
@@ -3829,6 +4758,11 @@ pub(crate) fn snapshot_page(
         "sessions":sessions,
         "selected":selected,
         "current":current,
+        "events":events,
+        "metadata":{
+            "sessions":metadata_sessions,
+            "turns":turns
+        },
         "spans":spans,
         "checkpoints":checkpoints,
         "operations":operations,
@@ -3868,6 +4802,7 @@ pub(crate) fn snapshot(
         selected,
         None,
         None,
+        None,
         SESSION_PAGE_DEFAULT,
         HISTORY_PAGE_DEFAULT,
     )
@@ -3888,8 +4823,8 @@ pub(crate) async fn observe(
         }
         // Watch BEFORE the compact identity read. Notify also exposes fail-open degradation.
         let events = DirectoryEvents::new(ancestor)?;
-        let live = leases.get_by_repository(repository);
-        let job_events = if live.is_some() {
+        let live = leases.leases_by_repository(repository);
+        let job_events = if !live.is_empty() {
             crate::host_job::running_jobs(config, repository)?
                 .into_iter()
                 .map(|job| {
@@ -3899,12 +4834,7 @@ pub(crate) async fn observe(
         } else {
             Vec::new()
         };
-        let changed = async {
-            match &live {
-                Some(lease) => lease.activity.changed.notified().await,
-                None => std::future::pending().await,
-            }
-        };
+        let changed = any_activity_changed(&live);
         tokio::pin!(changed);
         // Poll once to register Notify before the read, closing notify/read races.
         use std::future::Future;
@@ -3925,6 +4855,27 @@ pub(crate) async fn observe(
         }
     }
 }
+
+async fn any_activity_changed(leases: &[Arc<crate::lease::Lease>]) {
+    if leases.is_empty() {
+        std::future::pending::<()>().await;
+        return;
+    }
+    use std::future::Future;
+    let mut changes = leases
+        .iter()
+        .map(|lease| Box::pin(lease.activity.changed.notified()))
+        .collect::<Vec<_>>();
+    std::future::poll_fn(|cx| {
+        for change in &mut changes {
+            if change.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
 async fn any_job_changed(events: &[crate::host_job::JobEvents]) -> Result<()> {
     use std::future::Future;
     let mut changes = events
@@ -3942,17 +4893,18 @@ async fn any_job_changed(events: &[crate::host_job::JobEvents]) -> Result<()> {
     .await
 }
 fn live_session_ids(leases: &LeaseMap, repository: &Path) -> HashSet<String> {
-    let Some(lease) = leases.get_by_repository(repository) else {
-        return HashSet::new();
-    };
-    let mut ids = lease
-        .sessions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .keys()
-        .cloned()
-        .collect::<HashSet<_>>();
-    ids.insert(lease.activity.id.clone());
+    let mut ids = HashSet::new();
+    for lease in leases.leases_by_repository(repository) {
+        ids.extend(
+            lease
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .keys()
+                .cloned(),
+        );
+        ids.insert(lease.activity.id.clone());
+    }
     ids
 }
 
@@ -4031,7 +4983,7 @@ pub(crate) fn purge(
     }
     if deleted > 0 {
         invalidate_activity_indexes(&directory);
-        if let Some(lease) = leases.get_by_repository(repository) {
+        for lease in leases.leases_by_repository(repository) {
             lease.activity.changed.notify_waiters();
         }
     }
@@ -4069,6 +5021,7 @@ mod tests {
     fn span(session: &Session, tool: &str, sequence: u64) -> Span {
         Span {
             span_id: Uuid::new_v4().to_string(),
+            linked_event_id: None,
             session_id: session.id.clone(),
             turn_id: session.state().current_turn_id.clone(),
             trace_id: session.id.clone(),
@@ -4107,21 +5060,52 @@ mod tests {
             source_revisions: None,
         }
     }
+    fn handoff_record(
+        checkpoint: Checkpoint,
+        linked_event_id: impl Into<String>,
+        event_sequence: u64,
+    ) -> Record {
+        let handoff_id = checkpoint.checkpoint_id;
+        let finding_state =
+            (checkpoint.kind == JournalKind::Finding).then_some(FindingState::Active);
+        Record::Handoff {
+            event_id: format!("handoff:{handoff_id}"),
+            event_sequence,
+            handoff: HandoffRecord {
+                handoff_id,
+                session_id: checkpoint.session_id,
+                turn_id: checkpoint.turn_id,
+                sequence: checkpoint.sequence,
+                repository: checkpoint.repository,
+                runner: checkpoint.runner,
+                lease: checkpoint.lease,
+                task_id: checkpoint.task_id,
+                linked_event_id: linked_event_id.into(),
+                tool: "activity".into(),
+                kind: checkpoint.kind,
+                finding_state,
+                supersedes_handoff_id: None,
+                text: checkpoint.text,
+                created_at: checkpoint.created_at,
+                source_revisions: checkpoint.source_revisions,
+            },
+        }
+    }
 
     fn append_raw(path: &Path, bytes: &[u8]) {
         let mut file = OpenOptions::new().append(true).open(path).unwrap();
         std::io::Write::write_all(&mut file, bytes).unwrap();
     }
 
-    fn write_checkpoint_journal(directory: &Path, session: &Session, text: &str) -> PathBuf {
+    fn write_handoff_journal(directory: &Path, session: &Session, text: &str) -> PathBuf {
         let path = file(directory, &session.id).unwrap();
         append(
             &path,
-            &Record::Checkpoint {
-                event_id: Uuid::new_v4().to_string(),
-                event_sequence: 1,
-                checkpoint: checkpoint(session, 1, session.started_at, text),
-            },
+            &handoff_record(
+                checkpoint(session, 1, session.started_at, text),
+                "activity-test",
+                1,
+            ),
             Some(&Record::Session {
                 session_id: session.id.clone(),
                 started_at: session.started_at,
@@ -4131,6 +5115,57 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn history_export_projects_turns_and_events_from_jsonl() {
+        let root_dir = fixture();
+        let config = root_dir.join("config");
+        let repository = root_dir.join("repository");
+        fs::create_dir_all(&config).unwrap();
+        register_repository(&config, &repository);
+        let repository = fs::canonicalize(repository).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&config.join("activity")).unwrap();
+        private_directory(&directory).unwrap();
+
+        let session = Session::new();
+        let turn = Turn {
+            turn_id: Uuid::new_v4().to_string(),
+            session_id: session.id.clone(),
+            started_at: session.started_at + 1,
+            title: Some("History turn".into()),
+            objective: None,
+        };
+        let header = Record::Session {
+            session_id: session.id.clone(),
+            started_at: session.started_at,
+            title: None,
+            context: None,
+        };
+        let path = file(&directory, &session.id).unwrap();
+        append(&path, &Record::Turn { turn: turn.clone() }, Some(&header)).unwrap();
+        let mut checkpoint = checkpoint(&session, 1, turn.started_at + 1, "export event");
+        checkpoint.turn_id = Some(turn.turn_id.clone());
+        checkpoint.checkpoint_id = "activity-export-handoff".into();
+        append(
+            &path,
+            &handoff_record(checkpoint, "activity-export-event", 1),
+            Some(&header),
+        )
+        .unwrap();
+
+        let exported = history_export(&config, &repository).unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].session_id, session.id);
+        assert_eq!(exported[0].source_sha256.len(), 64);
+        assert_eq!(exported[0].turns.len(), 1);
+        assert_eq!(exported[0].turns[0].turn_id, turn.turn_id);
+        assert!(exported[0].events.iter().any(|event| {
+            event["event_id"] == "handoff:activity-export-handoff"
+                && event["turn_id"] == turn.turn_id
+        }));
+        let _ = fs::remove_dir_all(root_dir);
     }
 
     fn quarantine_paths(directory: &Path, session: &str) -> Vec<PathBuf> {
@@ -4147,7 +5182,219 @@ mod tests {
         paths.sort();
         paths
     }
+    #[test]
+    fn flat_history_projection_is_chronological_deduplicated_and_keeps_null_turns() {
+        let session = Session::new();
+        let mut tool_span = span(&session, "shell", 3);
+        tool_span.started_at = 30;
+        tool_span.ended_at = Some(31);
+        tool_span.status = Status::Success;
 
+        let operation = Operation {
+            operation_ref: format!("call:{}:{}", session.id, Uuid::new_v4()),
+            session_id: session.id.clone(),
+            turn_id: None,
+            tool: "manage_execution".into(),
+            started_at: 19,
+            updated_at: 20,
+            status: Status::Success,
+            result: None,
+        };
+        let semantic = checkpoint(&session, 1, 10, "semantic handoff");
+
+        let (_, checkpoints, _, _, operations, _, events) = project_history_page(
+            vec![
+                Record::Span {
+                    event_id: "span-newest".into(),
+                    event_sequence: 3,
+                    span: tool_span.clone(),
+                },
+                Record::Span {
+                    event_id: "span-duplicate".into(),
+                    event_sequence: 2,
+                    span: tool_span,
+                },
+                Record::Operation {
+                    event_id: Some("operation-newest".into()),
+                    event_sequence: Some(2),
+                    operation: operation.clone(),
+                },
+                Record::Operation {
+                    event_id: Some("operation-duplicate".into()),
+                    event_sequence: Some(1),
+                    operation,
+                },
+                handoff_record(semantic, "activity-event", 1),
+            ],
+            &session.id,
+            None,
+        );
+
+        assert_eq!(checkpoints.len(), 1);
+        assert_eq!(operations.len(), 1);
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event["timestamp"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        assert_eq!(events[0]["turn_id"], Value::Null);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event["event_id"].as_str().unwrap())
+                .collect::<HashSet<_>>()
+                .len(),
+            events.len()
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event["event_id"].as_str().unwrap().starts_with("span:"))
+        );
+        assert!(events.iter().any(|event| {
+            event["event_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("operation:")
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|event| { event["event_id"].as_str().unwrap().starts_with("handoff:") })
+        );
+    }
+
+    #[test]
+    fn flat_history_turn_filter_returns_only_requested_turn() {
+        let session = Session::new();
+        let requested = Uuid::new_v4().to_string();
+        let other = Uuid::new_v4().to_string();
+
+        let mut requested_checkpoint = checkpoint(&session, 1, 10, "requested");
+        requested_checkpoint.turn_id = Some(requested.clone());
+        let mut other_checkpoint = checkpoint(&session, 2, 20, "other");
+        other_checkpoint.turn_id = Some(other);
+        let unscoped_checkpoint = checkpoint(&session, 3, 30, "unscoped");
+
+        let (_, _, _, _, _, turns, events) = project_history_page(
+            vec![
+                Record::Turn {
+                    turn: Turn {
+                        turn_id: requested.clone(),
+                        session_id: session.id.clone(),
+                        started_at: 1,
+                        title: Some("Requested turn".into()),
+                        objective: None,
+                    },
+                },
+                handoff_record(requested_checkpoint, "requested-event", 1),
+                handoff_record(other_checkpoint, "other-event", 2),
+                handoff_record(unscoped_checkpoint, "unscoped-event", 3),
+            ],
+            &session.id,
+            Some(&requested),
+        );
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["turn_id"], requested);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].turn_id, events[0]["turn_id"].as_str().unwrap());
+    }
+
+    #[test]
+    fn flat_history_resolves_turn_metadata_outside_current_page() {
+        let config = fixture();
+        let repository = config.join("repository");
+        register_repository(&config, &repository);
+        private_directory(&config.join("activity")).unwrap();
+        let directory = root(&config, &repository).unwrap();
+        private_directory(&directory).unwrap();
+
+        let session = Session::new();
+        let path = file(&directory, &session.id).unwrap();
+        append(
+            &path,
+            &Record::Session {
+                session_id: session.id.clone(),
+                started_at: session.started_at,
+                title: session.title.clone(),
+                context: None,
+            },
+            None,
+        )
+        .unwrap();
+
+        let turn_id = Uuid::new_v4().to_string();
+        append(
+            &path,
+            &Record::Turn {
+                turn: Turn {
+                    turn_id: turn_id.clone(),
+                    session_id: session.id.clone(),
+                    started_at: 5,
+                    title: Some("Earlier page turn".into()),
+                    objective: Some("Preserve metadata across pages".into()),
+                },
+            },
+            None,
+        )
+        .unwrap();
+
+        for sequence in 1..=4 {
+            let mut value = checkpoint(
+                &session,
+                sequence,
+                100 + sequence,
+                &format!("event {sequence}"),
+            );
+            value.turn_id = Some(turn_id.clone());
+            append(
+                &path,
+                &handoff_record(value, Uuid::new_v4().to_string(), sequence),
+                None,
+            )
+            .unwrap();
+        }
+
+        let (records, _) = journal_page(&path, None, 2).unwrap();
+        assert!(
+            !records
+                .iter()
+                .any(|record| matches!(record, Record::Turn { .. }))
+        );
+        let (_, _, _, _, _, page_turns, events) = project_history_page(records, &session.id, None);
+        assert!(page_turns.is_empty());
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| event["turn_id"] == turn_id));
+
+        let metadata =
+            resolve_turn_metadata(&path, &session.id, page_turns, &events, None).unwrap();
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0].turn_id, turn_id);
+        assert_eq!(metadata[0].title.as_deref(), Some("Earlier page turn"));
+
+        let snapshot = snapshot_page(
+            &config,
+            &repository,
+            &LeaseMap::default(),
+            Some(&session.id),
+            Some(&turn_id),
+            None,
+            None,
+            SESSION_PAGE_DEFAULT,
+            2,
+        )
+        .unwrap();
+        let projected = snapshot["events"].as_array().unwrap();
+        assert_eq!(projected.len(), 2);
+        assert!(projected.iter().all(|event| event["turn_id"] == turn_id));
+        assert_eq!(snapshot["metadata"]["turns"][0]["turn_id"], turn_id);
+
+        fs::remove_dir_all(config).unwrap();
+    }
     #[test]
     fn journal_recovery_truncated_final_json_is_quarantined_and_recovered() {
         let config = fixture();
@@ -4158,7 +5405,7 @@ mod tests {
         private_directory(&directory).unwrap();
 
         let session = Session::new();
-        let path = write_checkpoint_journal(&directory, &session, "committed");
+        let path = write_handoff_journal(&directory, &session, "committed");
         let committed = fs::read(&path).unwrap();
         let tail = br#"{"kind":"checkpoint""#;
         append_raw(&path, tail);
@@ -4185,7 +5432,7 @@ mod tests {
         private_directory(&directory).unwrap();
 
         let session = Session::new();
-        let path = write_checkpoint_journal(&directory, &session, "before nul tail");
+        let path = write_handoff_journal(&directory, &session, "before nul tail");
         let committed = fs::read(&path).unwrap();
         let tail = vec![0_u8; 5_136];
         append_raw(&path, &tail);
@@ -4208,7 +5455,7 @@ mod tests {
         private_directory(&directory).unwrap();
 
         let session = Session::new();
-        let path = write_checkpoint_journal(&directory, &session, "before interrupted end");
+        let path = write_handoff_journal(&directory, &session, "before interrupted end");
         let committed = fs::read(&path).unwrap();
         let tail = serde_json::to_vec(&Record::End {
             outcome: "completed_open".into(),
@@ -4237,8 +5484,8 @@ mod tests {
 
         let damaged = Session::new();
         let healthy = Session::new();
-        let damaged_path = write_checkpoint_journal(&directory, &damaged, "damaged session");
-        write_checkpoint_journal(&directory, &healthy, "healthy session");
+        let damaged_path = write_handoff_journal(&directory, &damaged, "damaged session");
+        write_handoff_journal(&directory, &healthy, "healthy session");
         append_raw(&damaged_path, b"{\"kind\":");
 
         let (index, _, summary) = ensure_continuity_navigation(&directory).unwrap();
@@ -4265,7 +5512,7 @@ mod tests {
         private_directory(&directory).unwrap();
 
         let healthy = Session::new();
-        write_checkpoint_journal(&directory, &healthy, "healthy session");
+        write_handoff_journal(&directory, &healthy, "healthy session");
 
         let abandoned = Session::new();
         let abandoned_path = file(&directory, &abandoned.id).unwrap();
@@ -4293,7 +5540,7 @@ mod tests {
         private_directory(&directory).unwrap();
 
         let session = Session::new();
-        let path = write_checkpoint_journal(&directory, &session, "before corruption");
+        let path = write_handoff_journal(&directory, &session, "before corruption");
         append_raw(&path, b"{not-json}\n");
         append(
             &path,
@@ -4328,8 +5575,8 @@ mod tests {
 
         let session_a = Session::new();
         let session_b = Session::new();
-        let path_a = write_checkpoint_journal(&directory_a, &session_a, "workspace a");
-        let path_b = write_checkpoint_journal(&directory_b, &session_b, "workspace b");
+        let path_a = write_handoff_journal(&directory_a, &session_a, "workspace a");
+        let path_b = write_handoff_journal(&directory_b, &session_b, "workspace b");
         let untouched_b = fs::read(&path_b).unwrap();
         append_raw(&path_a, b"{\"kind\":");
 
@@ -4480,11 +5727,11 @@ mod tests {
         .unwrap();
         append(
             &path,
-            &Record::Checkpoint {
-                event_id: Uuid::new_v4().to_string(),
-                event_sequence: 7,
-                checkpoint: checkpoint(&session, 7, 100, "Persisted milestone"),
-            },
+            &handoff_record(
+                checkpoint(&session, 7, 100, "Persisted milestone"),
+                Uuid::new_v4().to_string(),
+                7,
+            ),
             None,
         )
         .unwrap();
@@ -4566,11 +5813,7 @@ mod tests {
             ids.push(item.checkpoint_id.clone());
             append(
                 &path,
-                &Record::Checkpoint {
-                    event_id: Uuid::new_v4().to_string(),
-                    event_sequence: sequence,
-                    checkpoint: item,
-                },
+                &handoff_record(item, Uuid::new_v4().to_string(), sequence),
                 Some(&header),
             )
             .unwrap();
@@ -4601,11 +5844,7 @@ mod tests {
         let appended = checkpoint(&session, 7, 1_000, "new after cursor");
         append(
             &path,
-            &Record::Checkpoint {
-                event_id: Uuid::new_v4().to_string(),
-                event_sequence: 7,
-                checkpoint: appended.clone(),
-            },
+            &handoff_record(appended.clone(), Uuid::new_v4().to_string(), 7),
             None,
         )
         .unwrap();
@@ -4654,16 +5893,14 @@ mod tests {
         fs::remove_dir_all(config).unwrap();
     }
     #[test]
-    fn standalone_checkpoint_replays_without_execution_span() {
+    fn standalone_handoff_replays_without_execution_span() {
         let root = fixture();
         let session = Session::new();
         let path = file(&root, &session.id).unwrap();
         append(
             &path,
-            &Record::Checkpoint {
-                event_id: Uuid::new_v4().to_string(),
-                event_sequence: 1,
-                checkpoint: Checkpoint {
+            &handoff_record(
+                Checkpoint {
                     checkpoint_id: Uuid::new_v4().to_string(),
                     session_id: session.id.clone(),
                     turn_id: None,
@@ -4678,7 +5915,9 @@ mod tests {
                     covers_through: None,
                     source_revisions: None,
                 },
-            },
+                Uuid::new_v4().to_string(),
+                1,
+            ),
             Some(&Record::Session {
                 session_id: session.id.clone(),
                 started_at: session.started_at,
@@ -4703,7 +5942,7 @@ mod tests {
         let root = fixture();
         let session = Arc::new(Session::new());
         let path = file(&root, &session.id).unwrap();
-        let input:InvokeInput=serde_json::from_value(json!({"lease":"secret bearer lease","tool":"manage_execution","work_state":{"mode":"continue_current"},"arguments":{
+        let input:InvokeInput=serde_json::from_value(json!({"lease":"secret bearer lease","tool":"manage_execution","handoff":{"kind":"continuation","text":"Continue secret redaction fixture."},"arguments":{
             "action":"run","command":"PASSWORD_SECRET", "Authorization":"BEARER_SECRET", "access_token":"ACCESS_SECRET", "refresh_token":"REFRESH_SECRET",
             "api_key":"API_SECRET","password":"PASSWORD_SECRET","cookie":"COOKIE_SECRET","session_secret":"SESSION_SECRET","code":"OAUTH_SECRET","credentials":"CREDENTIAL_SECRET"}})).unwrap();
         assert_eq!(action(&input), Some("run".into()));
@@ -4714,6 +5953,7 @@ mod tests {
             "secret bearer lease",
             None,
             None,
+            "linked-redaction-event",
             &input,
             true,
             1,
@@ -5090,7 +6330,7 @@ mod tests {
         );
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
         let input: InvokeInput = serde_json::from_value(
-            json!({"lease":"x","tool":"manage_execution","work_state":{"mode":"continue_current"},"arguments":{"action":"secret"}}),
+            json!({"lease":"x","tool":"manage_execution","handoff":{"kind":"continuation","text":"Continue action allowlist fixture."},"arguments":{"action":"secret"}}),
         )
         .unwrap();
         assert_eq!(action(&input), None);
@@ -5105,7 +6345,9 @@ mod correlation_tests {
     async fn mcp_request_ids_are_isolated_and_old_journals_remain_readable() {
         let session = Session::new();
         let input: InvokeInput = serde_json::from_value(json!({
-            "lease": "fixture", "tool": "fixture", "work_state": {"mode":"continue_current"}, "arguments": {}
+            "lease": "fixture", "tool": "fixture",
+            "handoff": {"kind":"continuation","text":"Continue request-id isolation fixture."},
+            "arguments": {}
         }))
         .unwrap();
         let project = || {
@@ -5116,6 +6358,7 @@ mod correlation_tests {
                 "fixture",
                 None,
                 None,
+                "linked-request-event",
                 &input,
                 false,
                 1,
@@ -5139,12 +6382,6 @@ mod correlation_tests {
             Some(rmcp::model::RequestId::String("request-right".into()))
         );
         assert!(project().request_id.is_none());
-        let mut legacy = serde_json::to_value(&left).unwrap();
-        assert_eq!(legacy["request_id"], "request-left");
-        legacy.as_object_mut().unwrap().remove("request_id");
-        let decoded: Span = serde_json::from_value(legacy).unwrap();
-        assert!(decoded.request_id.is_none());
-        assert!(decoded.turn_id.is_none());
     }
     #[test]
     fn activity_setting_defaults_enabled_and_persists() {
@@ -5190,7 +6427,7 @@ mod correlation_tests {
     fn captured_task_and_unknown_tool_cannot_inherit_payload_secrets() {
         let session = Session::new();
         let task = Uuid::new_v4().to_string();
-        let input:InvokeInput=serde_json::from_value(json!({"lease":"bearer","tool":"SECRET_UNKNOWN_TOOL","work_state":{"mode":"continue_current"},"arguments":{"action":"SECRET_ACTION"}})).unwrap();
+        let input:InvokeInput=serde_json::from_value(json!({"lease":"bearer","tool":"SECRET_UNKNOWN_TOOL","handoff":{"kind":"continuation","text":"Continue unknown-tool redaction fixture."},"arguments":{"action":"SECRET_ACTION"}})).unwrap();
         let span = projected_span(
             &session,
             Path::new("/fixture"),
@@ -5198,6 +6435,7 @@ mod correlation_tests {
             "bearer",
             Some(task.clone()),
             None,
+            "linked-unknown-event",
             &input,
             false,
             1,

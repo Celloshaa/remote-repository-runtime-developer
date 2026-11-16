@@ -1,7 +1,28 @@
-// Owner-only observability presentation. Raw/redacted payload bytes remain in Activity
+// Owner-only observability presentation. Raw/redacted payload bytes remain in the underlying repository journal
 // and are fetched only on explicit diagnostic disclosure; managed job output remains host_job-owned.
 export type ActivityStatus = 'running' | 'success' | 'failed' | 'cancelled' | 'unknown';
+export type ActivityEventSource = 'tool' | 'operation' | 'journal' | 'transport';
+
+export interface ActivityEvent {
+  event_id: string;
+  session_id: string;
+  turn_id?: string | null;
+  timestamp: number;
+  source: ActivityEventSource;
+  tool?: string | null;
+  verb: string;
+  text: string;
+  status?: ActivityStatus | null;
+  task_id?: string | null;
+  references?: Record<string, unknown> | null;
+}
+
+export interface ActivityEventMetadata {
+  sessions: ActivitySession[];
+  turns: ActivityTurn[];
+}
 export type ActivityJournalKind =
+  | 'continuation'
   | 'finding'
   | 'decision'
   | 'milestone'
@@ -10,6 +31,7 @@ export type ActivityJournalKind =
   | 'handoff';
 
 export const journalKindLabel: Record<ActivityJournalKind, string> = {
+  continuation: 'Continuation',
   finding: 'Finding',
   decision: 'Decision',
   milestone: 'Milestone',
@@ -172,395 +194,200 @@ export interface ActivityTurn {
   objective?: string | null;
 }
 
-export interface ActivityTurnGroup {
+export function chronologicalEvents(events: ActivityEvent[]): ActivityEvent[] {
+  return [...events].sort(
+    (left, right) =>
+      left.timestamp - right.timestamp || left.event_id.localeCompare(right.event_id),
+  );
+}
+
+export type ConsoleEvent = ActivityEvent;
+export type FindingReportState = 'active' | 'superseded' | 'resolved';
+
+export interface FindingReport {
+  report_id: string;
+  session_id: string;
   turn_id: string | null;
-  turn: ActivityTurn | null;
-  label: string;
-  objective: string | null;
-  started_at: number;
-  unassigned: boolean;
-  activity: ActivitySpan[];
-  execution: ActivitySpan[];
-  learning: ActivitySpan[];
-  checkpoints: ActivityCheckpoint[];
-  operations: ActivityOperation[];
+  linked_event_id: string | null;
+  created_at: number;
+  title: string;
+  text: string;
+  state: FindingReportState;
+  supersedes_report_id: string | null;
+  references: Record<string, unknown>;
 }
 
-export interface ActivityTask {
-  id: string;
-  name: string;
-  status: string;
-  updatedAt?: string;
-  verificationCriteria?: string;
-  dependencies?: { taskId: string }[];
+export interface HandoffSummary {
+  session_id: string;
+  turn_id: string | null;
+  updated_at: number;
+  findings: FindingReport[];
+  decisions: string | null;
+  verified_state: string | null;
+  blockers: string | null;
+  changed_areas: string | null;
+  next_safe_action: string | null;
+  references: Array<{
+    handoff_id: string | null;
+    linked_event_id: string | null;
+    tool: string | null;
+  }>;
 }
 
-export interface ProviderInventory {
-  name: string;
-  configured_on_runner: boolean;
-  enabled: boolean;
-  readiness_state: string;
-  readiness_kind: string;
-  projects: string[];
-  active_projects: string[];
-  remediation?: string;
+function eventReferences(event: ActivityEvent): Record<string, unknown> {
+  return event.references && typeof event.references === 'object' ? event.references : {};
 }
 
-export interface ProviderDiagnostic {
-  name: string;
-  state: 'configured' | 'ready' | 'degraded' | 'unavailable';
-  label: string;
-  detail: string;
-  observed_at?: number;
+function referenceString(
+  references: Record<string, unknown>,
+  key: string,
+): string | null {
+  const value = references[key];
+  return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-export function planProgress(tasks: ActivityTask[]): PlanProgress {
-  const completed = tasks.filter(t => t.status === 'completed').length;
-  const byId = new Map(tasks.map(t => [t.id, t]));
-  const blocked = tasks.filter(
-    t => t.status === 'pending' && t.dependencies?.some(d => byId.get(d.taskId)?.status !== 'completed'),
-  ).length;
-  return {
-    document: 'current',
-    exists: tasks.length > 0,
-    total: tasks.length,
-    completed,
-    active: tasks.filter(t => t.status === 'in_progress').length,
-    remaining: tasks.length - completed,
-    blocked,
-    percent: tasks.length ? (completed / tasks.length) * 100 : null,
-  };
+function findingState(references: Record<string, unknown>): FindingReportState {
+  const value = referenceString(references, 'finding_state');
+  return value === 'superseded' || value === 'resolved' ? value : 'active';
 }
 
-export function newestFirst(spans: ActivitySpan[]): ActivitySpan[] {
-  return [...spans].sort((a, b) => b.started_at - a.started_at || b.sequence - a.sequence);
+function matchesHistoryScope(
+  event: ActivityEvent,
+  session: string | null,
+  turn: string | null,
+): boolean {
+  return session !== null
+    && event.session_id === session
+    && (turn === null || event.turn_id === turn);
 }
 
-function spanCategory(span: ActivitySpan): 'activity' | 'execution' | 'learning' {
-  if (span.tool === 'manage_execution') return 'execution';
-  if (span.tool === 'runner_memory' || span.tool === 'manage_learning' || span.tool === 'load_skill') {
-    return 'learning';
-  }
-  return 'activity';
+export function consoleEvents(
+  events: ActivityEvent[],
+  session: string | null,
+  turn: string | null = null,
+): ConsoleEvent[] {
+  return chronologicalEvents(events).filter(
+    event => matchesHistoryScope(event, session, turn) && event.source !== 'journal',
+  );
 }
 
-export function activityTurnGroups(
-  turns: ActivityTurn[],
-  spans: ActivitySpan[],
-  checkpoints: ActivityCheckpoint[],
-  operations: ActivityOperation[],
-): ActivityTurnGroup[] {
-  const groups = new Map<string, ActivityTurnGroup>();
-  const key = (turnId: string | null | undefined) => turnId ?? '__unassigned__';
-  const ensure = (turnId: string | null | undefined, turn: ActivityTurn | null = null) => {
-    const identity = key(turnId);
-    const existing = groups.get(identity);
-    if (existing) {
-      if (turn && !existing.turn) {
-        existing.turn = turn;
-        existing.label = turn.title?.trim() || 'Untitled turn';
-        existing.objective = turn.objective?.trim() || null;
-        existing.started_at = turn.started_at;
-      }
-      return existing;
-    }
-    const group: ActivityTurnGroup = {
-      turn_id: turnId ?? null,
-      turn,
-      label: turn
-        ? turn.title?.trim() || 'Untitled turn'
-        : turnId
-          ? 'Earlier turn · metadata not loaded'
-          : 'Earlier / unassigned',
-      objective: turn?.objective?.trim() || null,
-      started_at: turn?.started_at ?? 0,
-      unassigned: turnId == null,
-      activity: [],
-      execution: [],
-      learning: [],
-      checkpoints: [],
-      operations: [],
-    };
-    groups.set(identity, group);
-    return group;
-  };
-
-  for (const turn of turns) ensure(turn.turn_id, turn);
-  for (const span of spans) {
-    const group = ensure(span.turn_id);
-    group[spanCategory(span)].push(span);
-    if (!group.turn) group.started_at = Math.max(group.started_at, span.started_at);
-  }
-  for (const checkpoint of checkpoints) {
-    const group = ensure(checkpoint.turn_id);
-    group.checkpoints.push(checkpoint);
-    if (!group.turn) group.started_at = Math.max(group.started_at, checkpoint.created_at);
-  }
-  for (const operation of operations) {
-    const group = ensure(operation.turn_id);
-    group.operations.push(operation);
-    if (!group.turn) group.started_at = Math.max(group.started_at, operation.started_at);
-  }
-
-  for (const group of groups.values()) {
-    group.activity = newestFirst(group.activity);
-    group.execution = newestFirst(group.execution);
-    group.learning = newestFirst(group.learning);
-    group.checkpoints.sort((a, b) => b.created_at - a.created_at || b.sequence - a.sequence);
-    group.operations.sort((a, b) => b.started_at - a.started_at);
-  }
-
-  return [...groups.values()].sort((a, b) => {
-    if (a.unassigned !== b.unassigned) return a.unassigned ? 1 : -1;
-    return b.started_at - a.started_at;
-  });
+export function handoffHistory(
+  events: ActivityEvent[],
+  session: string | null,
+  turn: string | null = null,
+): ActivityEvent[] {
+  return chronologicalEvents(events).filter(
+    event =>
+      matchesHistoryScope(event, session, turn)
+      && event.source === 'journal'
+      && event.verb !== 'continuation',
+  );
 }
 
-export function callTitle(span: ActivitySpan): string {
-  const tool = span.tool;
-  const purpose =
-    tool.startsWith('lsp__') ? 'Checking source semantics'
-      : tool.startsWith('gitnexus__') ? 'Inspecting architecture evidence'
-      : tool.startsWith('shrimp__') ? 'Updating the authoritative plan'
-      : tool.startsWith('chrome-devtools__') ? 'Inspecting browser behavior'
-      : tool === 'manage_execution' ? 'Managing a persistent execution'
-      : tool === 'verify_engineering' ? 'Checking engineering proof obligations'
-      : tool === 'shell' ? 'Executing a repository command'
-      : ['write', 'edit'].includes(tool) ? 'Changing repository source'
-      : tool === 'load_skill' ? 'Loading workflow guidance'
-      : 'Calling a repository capability';
-  return `${purpose} · ${statusLabel[span.status]}`;
-}
-
-export function clientLabel(session: ActivitySession | undefined): string | null {
-  const client = session?.context?.client;
-  const name = client?.client?.name?.trim();
-  const version = client?.client?.version?.trim();
-  if (name && version) return `${name} ${version}`;
-  if (name) return name;
-  return client?.host_session_hash ? 'Known host conversation' : null;
-}
-
-export function sessionTitle(session: ActivitySession | undefined, fallback = 'Activity session'): string {
-  return session?.title?.trim() || session?.context?.project?.trim() || fallback;
-}
-
-export function sessionPresentation(
-  connection: ActivityConnection,
-  live: boolean,
-  spans: ActivitySpan[],
-  jobs: ActivityJob[],
-  ending?: ActivityEnding | null,
-): { label: string; detail: string; active: boolean } {
-  if (connection === 'loading') {
-    return { label: 'Loading Activity', detail: 'Reading the existing Work Session journal.', active: false };
-  }
-  if (connection === 'reconnecting') {
-    return {
-      label: 'Reconnecting',
-      detail: 'The live Activity stream is reconnecting. The last valid observation remains visible and does not prove the Runner or agent stopped.',
-      active: false,
-    };
-  }
-  if (connection === 'origin-unavailable') {
-    return {
-      label: 'Origin unavailable',
-      detail: 'The Runner Activity origin could not be reached. The last valid observation remains visible; Tunnel health alone does not establish Activity health.',
-      active: false,
-    };
-  }
-  if (connection === 'unauthorized') {
-    return {
-      label: 'Sign-in or authorization required',
-      detail: 'Owner Activity authorization is unavailable. The last valid observation remains visible.',
-      active: false,
-    };
-  }
-  if (connection === 'data-incompatible') {
-    return {
-      label: 'Activity data incompatible',
-      detail: 'The received Activity payload does not match this Developer build. The last valid observation remains visible.',
-      active: false,
-    };
-  }
-  if (!live) {
-    const labels: Record<string, string> = {
-      completed: 'Completed successfully · agent reported',
-      completed_open: 'Completed with open findings · agent reported',
-      cancelled: 'Cancelled · agent reported',
-      interrupted: 'Interrupted · agent reported',
-      failed: 'Failed · agent reported',
-      released_unknown: 'Lease released — work completion unknown',
-    };
-    return {
-      label: 'Recorded history',
-      detail: ending
-        ? `${labels[ending.outcome] ?? 'Session ended — completion unknown'}. Exact diagnostic evidence remains available below.`
-        : 'No final work outcome was recorded. Successful calls alone do not establish that the goal was completed.',
-      active: false,
-    };
-  }
-  const running = spans.filter(s => s.status === 'running');
-  const active = Math.max(running.length, jobs.length);
-  if (active) {
-    return {
-      label: 'Live',
-      detail: `${active} active operation${active === 1 ? '' : 's'}. Journal entries appear only when meaningful work state changes.`,
-      active: true,
-    };
-  }
-  return {
-    label: 'Live',
-    detail: 'No tool is currently running. Developer cannot infer whether the model is thinking or whether the requested work has ended.',
-    active: false,
-  };
-}
-
-export type CheckpointFreshness = 'fresh' | 'stale' | 'missing' | 'unavailable';
-
-export function checkpointFreshness(
-  checkpoints: ActivityCheckpoint[],
-  planRevision: string | null | undefined,
-): { state: CheckpointFreshness; label: string; detail: string } {
-  if (!checkpoints.length) {
-    return { state: 'missing', label: 'Journal entry missing', detail: 'No semantic Journal entry has been recorded for this Work Session yet.' };
-  }
-  const latest = [...checkpoints].sort((a, b) => b.sequence - a.sequence)[0];
-  const checkpointPlan = latest.source_revisions?.plan;
-  if (!planRevision || !checkpointPlan) {
-    return { state: 'unavailable', label: 'Journal freshness unavailable', detail: 'Activity remains available, but there is not enough revision evidence to compare the latest Journal entry with the current Plan.' };
-  }
-  if (checkpointPlan === planRevision) {
-    return { state: 'fresh', label: 'Journal fresh', detail: 'The latest semantic Journal entry was recorded against the current Plan revision.' };
-  }
-  return { state: 'stale', label: 'Journal stale', detail: 'The Plan has changed since the latest semantic Journal entry. Activity evidence is still valid; use current Plan state for Task truth.' };
-}
-
-const unavailableReadiness = /(unavailable|missing|failed|disabled|not[-_ ]enabled|not installed)/i;
-const readyReadiness = /(ready|healthy|verified|available)/i;
-
-export function providerDiagnostics(
-  providers: ProviderInventory[],
-  boundaries: ActivityTransportBoundary[],
-  project: string,
-): ProviderDiagnostic[] {
-  const observed = new Map<string, ActivityTransportBoundary>();
-  for (const boundary of boundaries) {
-    if (!boundary.provider) continue;
-    const prior = observed.get(boundary.provider);
-    if (!prior || boundary.observed_at >= prior.observed_at) observed.set(boundary.provider, boundary);
-  }
-  return providers
-    .filter(provider =>
-      provider.projects.length === 0 ||
-      provider.projects.includes(project) ||
-      provider.active_projects.includes(project),
+export function findingReports(
+  events: ActivityEvent[],
+  session: string | null,
+  turn: string | null = null,
+): FindingReport[] {
+  const findings = chronologicalEvents(events)
+    .filter(
+      event =>
+        matchesHistoryScope(event, session, turn)
+        && event.source === 'journal'
+        && event.verb === 'finding',
     )
-    .map(provider => {
-      const last = observed.get(provider.name);
-      if (!provider.configured_on_runner || !provider.enabled || unavailableReadiness.test(provider.readiness_state)) {
-        return {
-          name: provider.name,
-          state: 'unavailable' as const,
-          label: 'Unavailable',
-          detail: provider.remediation || provider.readiness_state || 'Provider is not available on this Runner.',
-          observed_at: last?.observed_at,
-        };
-      }
-      if (last?.phase === 'provider_failed') {
-        return {
-          name: provider.name,
-          state: 'degraded' as const,
-          label: 'Degraded',
-          detail: 'The most recent observed provider call failed. This does not imply that the entire Runner is disconnected.',
-          observed_at: last.observed_at,
-        };
-      }
-      if (last?.phase === 'provider_completed' || readyReadiness.test(provider.readiness_state)) {
-        return {
-          name: provider.name,
-          state: 'ready' as const,
-          label: 'Ready',
-          detail: last ? 'A provider call completed successfully in this Activity session.' : provider.readiness_state,
-          observed_at: last?.observed_at,
-        };
-      }
+    .map(event => {
+      const references = eventReferences(event);
+      const reportId =
+        referenceString(references, 'handoff_id')
+        ?? event.event_id.replace(/^handoff:/, '');
       return {
-        name: provider.name,
-        state: 'configured' as const,
-        label: 'Configured · not started',
-        detail: 'Configured for this work context, with no completed provider call observed in this Activity session.',
-        observed_at: last?.observed_at,
-      };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
+        report_id: reportId,
+        session_id: event.session_id,
+        turn_id: event.turn_id ?? null,
+        linked_event_id: referenceString(references, 'linked_event_id'),
+        created_at: event.timestamp,
+        title: event.text.split(/\r?\n/, 1)[0].slice(0, 96),
+        text: event.text,
+        state: findingState(references),
+        supersedes_report_id: referenceString(references, 'supersedes_handoff_id'),
+        references,
+      } satisfies FindingReport;
+    });
 
-export const statusLabel: Record<ActivityStatus, string> = {
-  running: 'Running',
-  success: 'Success',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
-  unknown: 'Completion unknown',
-};
-
-export function duration(span: ActivitySpan, now: number): string {
-  if (span.status === 'unknown' && span.ended_at === null) return 'Not recorded';
-  const ms = Math.max(0, (span.ended_at ?? now) - span.started_at);
-  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
-}
-
-export function relativeAge(timestamp: number, now: number): string {
-  const elapsed = Math.max(0, now - timestamp);
-  const seconds = Math.floor(elapsed / 1000);
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
-}
-
-const PERSIAN_SCRIPT = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/u;
-const LATIN_SCRIPT = /[A-Za-z]/u;
-
-export function activityTextDirection(text: string): 'rtl' | 'ltr' {
-  let persian = 0;
-  let latin = 0;
-  for (const character of text) {
-    if (PERSIAN_SCRIPT.test(character)) persian += 1;
-    else if (LATIN_SCRIPT.test(character)) latin += 1;
-  }
-  return persian > latin ? 'rtl' : 'ltr';
-}
-
-export function overlapCounts(spans: ActivitySpan[]): Map<string, number> {
-  const active = spans.filter(
-    span => span.status !== 'unknown' && (span.ended_at === null || span.ended_at > span.started_at),
-  );
-  const starts = active.map(span => span.started_at).sort((a, b) => a - b);
-  const ends = active.map(span => span.ended_at ?? Infinity).sort((a, b) => a - b);
-  const bound = (values: number[], target: number, inclusive: boolean): number => {
-    let lo = 0;
-    let hi = values.length;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (values[mid] < target || (inclusive && values[mid] === target)) lo = mid + 1;
-      else hi = mid;
+  const finalStates = new Map<string, FindingReportState>();
+  for (const finding of findings) {
+    if (finding.supersedes_report_id) {
+      finalStates.set(
+        finding.supersedes_report_id,
+        finding.state === 'resolved' ? 'resolved' : 'superseded',
+      );
     }
-    return lo;
+    finalStates.set(finding.report_id, finding.state);
+  }
+
+  return findings.map(finding => ({
+    ...finding,
+    state: finalStates.get(finding.report_id) ?? finding.state,
+  }));
+}
+
+export function handoffSummary(
+  events: ActivityEvent[],
+  session: string | null,
+  turn: string | null = null,
+): HandoffSummary | null {
+  if (!session) return null;
+  const history = handoffHistory(events, session, turn);
+  const latest = history.at(-1);
+  if (!latest) return null;
+
+  const latestText = (verb: ActivityJournalKind): string | null => {
+    for (let index = history.length - 1; index >= 0; index -= 1) {
+      if (history[index].verb === verb) return history[index].text;
+    }
+    return null;
   };
-  return new Map(
-    spans.map(span => [
-      span.span_id,
-      span.status === 'unknown' || (span.ended_at !== null && span.ended_at <= span.started_at)
-        ? 0
-        : Math.max(
-            0,
-            bound(starts, span.ended_at ?? Infinity, false) -
-              bound(ends, span.started_at, true) -
-              1,
-          ),
-    ]),
-  );
+
+  return {
+    session_id: session,
+    turn_id: latest.turn_id ?? null,
+    updated_at: latest.timestamp,
+    findings: findingReports(events, session, turn).filter(report => report.state === 'active'),
+    decisions: latestText('decision'),
+    verified_state: latestText('verification'),
+    blockers: latestText('blocker'),
+    changed_areas: latestText('milestone'),
+    next_safe_action: latestText('handoff'),
+    references: history.slice(-16).map(event => {
+      const references = eventReferences(event);
+      return {
+        handoff_id: referenceString(references, 'handoff_id'),
+        linked_event_id: referenceString(references, 'linked_event_id'),
+        tool: event.tool ?? null,
+      };
+    }),
+  };
+}
+
+export function latestConsoleEvent(
+  events: ActivityEvent[],
+  session: string | null,
+  turn: string | null = null,
+): ConsoleEvent | null {
+  return consoleEvents(events, session, turn).at(-1) ?? null;
+}
+
+export function latestActiveFinding(
+  events: ActivityEvent[],
+  session: string | null,
+  turn: string | null = null,
+): FindingReport | null {
+  const active = findingReports(events, session, turn).filter(report => report.state === 'active');
+  return active.at(-1) ?? null;
+}
+
+
+export function sessionTitle(session: ActivitySession | undefined, fallback = 'Work Session'): string {
+  return session?.title?.trim() || session?.context?.project?.trim() || fallback;
 }

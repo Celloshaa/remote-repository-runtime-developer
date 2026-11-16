@@ -26,16 +26,6 @@ function runnerNotRegistered(): Response {
   return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
 }
 
-// Compatibility export retained only for the legacy Durable Object migration history on the
-// existing production Worker. Developer v7 does not bind or route requests to this class.
-export class Control {
-  constructor(_state: unknown, _env: unknown) {}
-
-  fetch(): Response {
-    return new Response('Gone', { status: 410 });
-  }
-}
-
 export default {
   async fetch(request: Request, env: Environment, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);

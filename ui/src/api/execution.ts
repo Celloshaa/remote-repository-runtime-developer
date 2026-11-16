@@ -1,6 +1,4 @@
 import { managedPath } from '../app/environment';
-import type { ManageExecutionOutputJobsJobsItem } from '../types/contract';
-
 export type ExecutionTargetConfig =
   | { kind: 'native' }
   | { kind: 'wsl'; distribution: string };
@@ -99,9 +97,21 @@ export interface ProviderActionResponse {
   state?: TargetReadiness;
 }
 
+export interface ExecutionJob {
+  job_id: string;
+  command: string;
+  state: string;
+  pid: number;
+  started_at: number;
+  completed_at?: number | null;
+  exit_code?: number | null;
+  stdout_tail: string;
+  stderr_tail: string;
+}
+
 export interface RunsSnapshot {
   state: 'jobs';
-  jobs: ManageExecutionOutputJobsJobsItem[];
+  jobs: ExecutionJob[];
 }
 
 export interface RunOutputSnapshot {

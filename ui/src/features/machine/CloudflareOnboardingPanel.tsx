@@ -352,7 +352,7 @@ export function CloudflareOnboardingPanel(props: {
                     <span class="rr-item__detail">Worker: <bdi class="rr-machine-inline" dir="ltr">{review().plan.worker_script}</bdi> · Tunnel: <bdi class="rr-machine-inline" dir="ltr">{review().plan.tunnel_name}</bdi></span>
                   </div>
                 </div>
-                <p>Applying keeps the Agent, Activity history, open repository leases, repositories and runtime settings in place.</p>
+                <p>Applying keeps the Agent, repository history, open repository leases, repositories and runtime settings in place.</p>
                 <div class="rr-item__actions">
                   <Button disabled={busy()} onClick={() => setPreview(null)}>Back</Button>
                   <Button variant="primary" disabled={busy()} onClick={() => void apply()}>

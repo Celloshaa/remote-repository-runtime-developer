@@ -10,6 +10,8 @@ import type {
   ActivityTransportPayload,
   ActivityOperation,
   ActivityTurn,
+  ActivityEvent,
+  ActivityEventMetadata,
 } from '../features/activity/model';
 import type { OwnerActivityIdentity } from '../types/contract';
 
@@ -21,6 +23,8 @@ export interface ActivityPageState {
 
 export interface ActivitySnapshot extends OwnerActivityIdentity {
   sessions: ActivitySession[];
+  events: ActivityEvent[];
+  metadata: ActivityEventMetadata;
   spans: ActivitySpan[];
   checkpoints: ActivityCheckpoint[];
   transport: ActivityTransportBoundary[];
@@ -94,7 +98,8 @@ export interface ActivityObserverCallbacks {
 }
 
 const statuses = new Set(['running', 'success', 'failed', 'cancelled', 'unknown']);
-const journalKinds = new Set(['finding', 'decision', 'milestone', 'verification', 'blocker', 'handoff']);
+const journalKinds = new Set(['continuation', 'finding', 'decision', 'milestone', 'verification', 'blocker', 'handoff']);
+const eventSources = new Set(['tool', 'operation', 'journal', 'transport']);
 const phases = new Set([
   'edge_received',
   'edge_forwarded',
@@ -164,6 +169,40 @@ function validOperation(operation: ActivityOperation, selected: string | null): 
     validPayload(operation.result);
 }
 
+function validEvent(event: ActivityEvent, selected: string | null): boolean {
+  return !!event
+    && typeof event.event_id === 'string'
+    && event.event_id.length > 0
+    && event.session_id === selected
+    && (event.turn_id === undefined || event.turn_id === null || typeof event.turn_id === 'string')
+    && safeInteger(event.timestamp)
+    && eventSources.has(event.source)
+    && (event.tool === undefined || event.tool === null || typeof event.tool === 'string')
+    && typeof event.verb === 'string'
+    && event.verb.length > 0
+    && typeof event.text === 'string'
+    && (event.status === undefined || event.status === null || statuses.has(event.status))
+    && (event.task_id === undefined || event.task_id === null || typeof event.task_id === 'string')
+    && (event.references === undefined || event.references === null || record(event.references) !== null);
+}
+
+function validEventMetadata(metadata: ActivityEventMetadata | null | undefined, selected: string | null): boolean {
+  if (!metadata || !Array.isArray(metadata.sessions) || !Array.isArray(metadata.turns)) return false;
+  if (selected && !metadata.sessions.some(session => session?.session_id === selected)) return false;
+  return metadata.sessions.every(session =>
+    !!session
+    && typeof session.session_id === 'string'
+    && safeInteger(session.started_at)
+  ) && metadata.turns.every(turn =>
+    !!turn
+    && typeof turn.turn_id === 'string'
+    && turn.session_id === selected
+    && safeInteger(turn.started_at)
+    && (turn.title === undefined || turn.title === null || typeof turn.title === 'string')
+    && (turn.objective === undefined || turn.objective === null || typeof turn.objective === 'string')
+  );
+}
+
 function safeExtensions(span: ActivitySpan): boolean {
   const progress = span.plan_progress;
   return (
@@ -190,7 +229,7 @@ function safeExtensions(span: ActivitySpan): boolean {
 function incompatible(): never {
   throw new ActivityRequestError(
     'data-incompatible',
-    'Activity data is incompatible with this Developer build. The last valid observation is retained.',
+    'Repository history is incompatible with this Developer build. The last valid observation is retained.',
   );
 }
 
@@ -227,6 +266,8 @@ export function parseActivitySnapshot(
       (typeof data.ending.outcome !== 'string' ||
         !safeInteger(data.ending.ended_at))) ||
     !Array.isArray(data.sessions) ||
+    !Array.isArray(data.events) ||
+    !validEventMetadata(data.metadata, data.selected) ||
     !Array.isArray(data.spans) ||
     !Array.isArray(data.checkpoints) ||
     !Array.isArray(data.transport) ||
@@ -248,6 +289,16 @@ export function parseActivitySnapshot(
       return session.ending != null &&
         (typeof session.ending.outcome !== 'string' || !safeInteger(session.ending.ended_at));
     }) ||
+    (() => {
+      const seen = new Set<string>();
+      const turnIds = new Set(data.metadata.turns.map(turn => turn.turn_id));
+      return data.events.some(event =>
+        !validEvent(event, data.selected)
+        || seen.has(event.event_id)
+        || (seen.add(event.event_id), false)
+        || (event.turn_id != null && !turnIds.has(event.turn_id))
+      );
+    })() ||
     data.checkpoints.some(
       (checkpoint) =>
         !checkpoint ||
@@ -341,6 +392,7 @@ export function parseActivityEvent(
 export interface ActivityPageRequest {
   sessionsCursor?: string | null;
   historyCursor?: string | null;
+  turn?: string | null;
   sessionLimit?: number;
   historyLimit?: number;
 }
@@ -356,6 +408,7 @@ function path(
   if (session) params.set('session', session);
   if (after) params.set('after', after);
   if (page?.sessionsCursor) params.set('sessions_cursor', page.sessionsCursor);
+  if (page?.turn) params.set('turn', page.turn);
   if (page?.historyCursor) params.set('history_cursor', page.historyCursor);
   if (page?.sessionLimit !== undefined) params.set('session_limit', String(page.sessionLimit));
   if (page?.historyLimit !== undefined) params.set('history_limit', String(page.historyLimit));
@@ -385,12 +438,12 @@ function classifyResponse(status: number): ActivityRequestError {
   if (status === 401 || status === 403) {
     return new ActivityRequestError(
       'unauthorized',
-      'Activity authorization is unavailable. The last valid observation is retained.',
+      'Repository history authorization is unavailable. The last valid observation is retained.',
     );
   }
   return new ActivityRequestError(
     'origin-unavailable',
-    `Activity origin is unavailable (HTTP ${status}). The last valid observation is retained.`,
+    `Repository history origin is unavailable (HTTP ${status}). The last valid observation is retained.`,
   );
 }
 
@@ -421,7 +474,7 @@ export async function readActivity(
     if (signal.aborted) throw cause;
     throw new ActivityRequestError(
       'origin-unavailable',
-      'Activity origin is unavailable. The last valid observation is retained.',
+      'Repository history origin is unavailable. The last valid observation is retained.',
     );
   }
   if (!response.ok) throw classifyResponse(response.status);
@@ -566,7 +619,7 @@ export function observeActivity(
               ? cause
               : new ActivityRequestError(
                   'data-incompatible',
-                  'Activity data is incompatible with this Developer build. The last valid observation is retained.',
+                  'Repository history is incompatible with this Developer build. The last valid observation is retained.',
                 ),
           );
         }
@@ -575,7 +628,7 @@ export function observeActivity(
         closedForData = true;
         callbacks.onDataIncompatible(new ActivityRequestError(
           'data-incompatible',
-          `Desktop Activity bridge is incompatible with this Developer build: ${error.message}`,
+          `Desktop repository-history bridge is incompatible with this Developer build: ${error.message}`,
         ));
       },
     });
@@ -609,7 +662,7 @@ export function observeActivity(
           ? cause
           : new ActivityRequestError(
               'data-incompatible',
-              'Activity data is incompatible with this Developer build. The last valid observation is retained.',
+              'Repository history is incompatible with this Developer build. The last valid observation is retained.',
             ),
       );
     }
@@ -635,7 +688,7 @@ export async function writeActivityEnabled(
     body: JSON.stringify({ enabled }),
   });
   if (!response.ok) {
-    throw new Error(`Activity setting could not be saved (HTTP ${response.status}).`);
+    throw new Error(`Repository history recording setting could not be saved (HTTP ${response.status}).`);
   }
 }
 
@@ -650,7 +703,7 @@ export async function deleteActivity(
     cache: 'no-store',
   });
   if (!response.ok) {
-    throw new Error(`Activity session could not be deleted (HTTP ${response.status}).`);
+    throw new Error(`Repository history session could not be deleted (HTTP ${response.status}).`);
   }
 }
 export interface ActivityPurgeRequest {
@@ -674,7 +727,7 @@ export async function purgeActivityHistory(
     cache: 'no-store',
   });
   if (!response.ok) {
-    throw new Error(`Activity history could not be purged (HTTP ${response.status}).`);
+    throw new Error(`Repository history could not be purged (HTTP ${response.status}).`);
   }
   const value = await response.json() as { deleted?: unknown };
   if (!Number.isSafeInteger(value.deleted) || Number(value.deleted) < 0) incompatible();

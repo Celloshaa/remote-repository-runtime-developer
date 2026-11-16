@@ -260,7 +260,7 @@ export function observeDesktopActivity(
   callbacks: DesktopActivityCallbacks,
 ): { close(): void } {
   const bridge = webView();
-  if (!bridge) throw new Error('Desktop Activity streaming requires Developer Desktop.');
+  if (!bridge) throw new Error('Desktop repository-history streaming requires Developer Desktop.');
   ensureListener();
   const subscriptionId = crypto.randomUUID();
   let closed = false;
@@ -275,7 +275,7 @@ export function observeDesktopActivity(
     if (closed) return;
     closed = true;
     activitySubscriptions.delete(subscriptionId);
-    callbacks.onError(cause instanceof Error ? cause : new Error('Desktop Activity subscription failed.'));
+    callbacks.onError(cause instanceof Error ? cause : new Error('Desktop repository-history subscription failed.'));
   });
   return {
     close() {

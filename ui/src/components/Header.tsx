@@ -17,9 +17,8 @@ const LABELS: Record<string, string> = {
   help: 'Help',
   usage: 'Usage & limits',
   deployment: 'Help & diagnostics',
-  overview: 'Activity',
+  overview: 'Overview',
   plan: 'Plan',
-  activity: 'Activity',
   executions: 'Runs',
   'repository-settings': 'Environment',
 };
@@ -34,6 +33,10 @@ export function Header(props: { store: AppStore; onMenu: () => void }): JSX.Elem
         repository,
       })),
     );
+  const repositoryValue = () => {
+    const path = state.workspacePath ?? '';
+    return repositories().some(item => item.repository === path) ? path : '';
+  };
 
   return (
     <header class="rr-header">
@@ -48,7 +51,7 @@ export function Header(props: { store: AppStore; onMenu: () => void }): JSX.Elem
             <select
               id="rr-repository-context"
               aria-label="Current repository"
-              value={state.workspacePath ?? ''}
+              value={repositoryValue()}
               disabled={state.busy}
               onChange={event => {
                 const repository = event.currentTarget.value;

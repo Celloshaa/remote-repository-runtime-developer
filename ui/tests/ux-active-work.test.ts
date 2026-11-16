@@ -7,6 +7,7 @@ const header = readFileSync('ui/src/components/Header.tsx', 'utf8');
 const navigation = readFileSync('ui/src/components/Navigation.tsx', 'utf8');
 const store = readFileSync('ui/src/app/store.ts', 'utf8');
 const css = readFileSync('ui/src/design/commercial.css', 'utf8');
+const server = readFileSync('runner/src/server.rs', 'utf8');
 
 function section(source: string, start: string, end: string): string {
   const from = source.indexOf(start);
@@ -16,7 +17,7 @@ function section(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-test('Repositories keeps Active work first-class and links directly to observed Activity', () => {
+test('Repositories keeps Active work first-class and links directly to Console history', () => {
   const repositories = section(manage, 'function RepositoriesView', 'function ConnectionView');
   for (const token of [
     'state.activeSessions',
@@ -26,7 +27,7 @@ test('Repositories keeps Active work first-class and links directly to observed 
     'session.next_action',
     'session.session_id',
   ]) assert.ok(repositories.includes(token), 'missing Active work field: ' + token);
-  assert.match(repositories, /View activity/);
+  assert.match(repositories, /Open console/);
   assert.doesNotMatch(navigation, /label: 'Home'/);
 });
 
@@ -40,8 +41,20 @@ test('repository selection is persistent UI context and never starts a work sess
 
   const repositories = section(manage, 'function RepositoriesView', 'function ConnectionView');
   assert.match(repositories, />\s*Open repository\s*</);
-  assert.match(repositories, /navigate\('activity', path\)/);
+  assert.match(repositories, /navigate\('overview', path\)/);
   assert.doesNotMatch(repositories, /openRepository|start_session/);
+});
+
+test('repository header selection re-applies after async project options load', () => {
+  assert.match(header, /const repositoryValue = \(\) =>/);
+  assert.match(header, /repositories\(\)\.some\(item => item\.repository === path\)/);
+  assert.match(header, /value=\{repositoryValue\(\)\}/);
+});
+
+test('web connection health route reuses the Runner health authority', () => {
+  assert.match(server, /path == format!\("\{mcp_path\}\/connection"\)/);
+  assert.match(server, /owner_connection_route\(&runner\)\.await/);
+  assert.match(server, /owner_connection_health\(&runner\.config_dir, &runner\.slug\)\.await/);
 });
 
 test('privacy and destructive repository commands live behind a secondary menu', () => {
@@ -59,12 +72,14 @@ test('privacy and destructive repository commands live behind a secondary menu',
 test('inspection pages remain available without runtime-open ceremony', () => {
   const repositoryWorkspace = section(manage, 'function RepositoryView', 'export function ManagePage');
   assert.match(repositoryWorkspace, /Overview/);
-  assert.match(repositoryWorkspace, /ActivityPanel/);
+  assert.match(repositoryWorkspace, /ConsolePanel/);
+  assert.match(repositoryWorkspace, /HandoffPanel/);
+  assert.match(repositoryWorkspace, /ReportsPanel/);
   assert.match(repositoryWorkspace, /PlanPanel/);
   assert.match(repositoryWorkspace, /Runs/);
   assert.match(repositoryWorkspace, /Environment/);
   assert.match(repositoryWorkspace, /Inspection only · no session started/);
-  assert.match(repositoryWorkspace, /Overview, Activity, Plan, Runs, and Environment remain available without starting execution/);
+  assert.match(repositoryWorkspace, /Overview, Console, Handoff, Reports, Plan, Runs, and Environment remain available without starting execution/);
   assert.doesNotMatch(repositoryWorkspace, />Open runtime|>Start work session/);
 });
 

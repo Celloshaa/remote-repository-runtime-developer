@@ -1,8 +1,8 @@
 //! Bounded repository-local semantic handoff projection.
 //!
-//! Shrimp remains task authority, Activity remains event/evidence history, Runner Memory remains
-//! stable Runner knowledge, and managed execution remains execution authority. Handoff rewrites one
-//! small current-state Markdown projection per Work Session and never captures raw tool payloads or logs.
+//! Activity HandoffRecord is the append-only semantic authority. Shrimp remains task authority,
+//! Runner Memory remains stable Runner knowledge, and managed execution remains execution authority.
+//! This module only renders one bounded current-state Markdown projection per Work Session.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ struct Document {
     objective: Option<String>,
     current_decisions: Option<String>,
     current_findings: Option<String>,
+    current_finding_id: Option<String>,
     verified_state: Option<String>,
     blockers: Option<String>,
     changed_areas: Option<String>,
@@ -47,6 +48,7 @@ impl Document {
                 .or_else(|| session.title.as_deref().and_then(safe_text)),
             current_decisions: None,
             current_findings: None,
+            current_finding_id: None,
             verified_state: None,
             blockers: None,
             changed_areas: None,
@@ -64,9 +66,29 @@ impl Document {
         self.references = references(session);
     }
 
-    fn apply(&mut self, kind: JournalKind, text: String) {
+    fn apply(
+        &mut self,
+        handoff_id: &str,
+        kind: JournalKind,
+        finding_state: Option<crate::activity::FindingState>,
+        supersedes_handoff_id: Option<&str>,
+        text: String,
+    ) {
         match kind {
-            JournalKind::Finding => self.current_findings = Some(text),
+            JournalKind::Continuation => {}
+            JournalKind::Finding => match finding_state.unwrap_or_default() {
+                crate::activity::FindingState::Active => {
+                    self.current_findings = Some(text);
+                    self.current_finding_id = Some(handoff_id.to_owned());
+                }
+                crate::activity::FindingState::Superseded
+                | crate::activity::FindingState::Resolved => {
+                    if self.current_finding_id.as_deref() == supersedes_handoff_id {
+                        self.current_findings = None;
+                        self.current_finding_id = None;
+                    }
+                }
+            },
             JournalKind::Decision => self.current_decisions = Some(text),
             JournalKind::Milestone => self.changed_areas = Some(text),
             JournalKind::Verification => self.verified_state = Some(text),
@@ -81,6 +103,9 @@ impl Document {
         output.push('\n');
         output.push_str(&format!("Session-ID: {}\n", self.session_id));
         output.push_str(&format!("Updated-At: {}\n", self.updated_at));
+        if let Some(finding_id) = self.current_finding_id.as_deref() {
+            output.push_str(&format!("Current-Finding-ID: {finding_id}\n"));
+        }
         output.push('\n');
         section(&mut output, "Objective", self.objective.as_deref());
         section(
@@ -160,6 +185,9 @@ impl Document {
             objective: parsed_section(value, "Objective"),
             current_decisions: parsed_section(value, "Current Decisions"),
             current_findings: parsed_section(value, "Current Findings"),
+            current_finding_id: metadata(value, "Current-Finding-ID:")
+                .map(str::to_owned)
+                .filter(|id| validate_id(id).is_ok()),
             verified_state: parsed_section(value, "Verified State"),
             blockers: parsed_section(value, "Blockers"),
             changed_areas: parsed_section(value, "Changed Areas"),
@@ -390,9 +418,13 @@ fn read_document(path: &Path) -> Result<Option<Document>> {
 pub(crate) fn record(
     repository: &Path,
     session: &Session,
+    handoff_id: &str,
     kind: JournalKind,
+    finding_state: Option<crate::activity::FindingState>,
+    supersedes_handoff_id: Option<&str>,
     text: &str,
 ) -> Result<bool> {
+    validate_id(handoff_id)?;
     validate_id(&session.id)?;
     let text = safe_text(text).context("handoff text is not owner-safe semantic prose")?;
     let lock = WRITE_LOCK.get_or_init(|| Mutex::new(()));
@@ -406,7 +438,7 @@ pub(crate) fn record(
     }
     let before = document.clone();
     document.refresh_session_context(session);
-    document.apply(kind, text);
+    document.apply(handoff_id, kind, finding_state, supersedes_handoff_id, text);
     if document == before {
         return Ok(false);
     }
@@ -436,12 +468,22 @@ pub(crate) fn read(repository: &Path, session_id: &str) -> Result<Option<Value>>
     })))
 }
 
-pub(crate) fn bootstrap(repository: &Path, current_session_id: &str) -> Result<Option<Value>> {
+pub(crate) fn bootstrap(
+    repository: &Path,
+    current_session_id: &str,
+    excluded_live_session_ids: &[String],
+) -> Result<Option<Value>> {
     validate_id(current_session_id)?;
+    let is_eligible_predecessor = |candidate: &Document| {
+        candidate.session_id != current_session_id
+            && !excluded_live_session_ids
+                .iter()
+                .any(|session_id| session_id == &candidate.session_id)
+    };
     if let Some((document, content)) = read_session(repository, current_session_id)? {
         let older_available = valid_documents(repository)?
             .into_iter()
-            .filter(|candidate| candidate.session_id != current_session_id)
+            .filter(is_eligible_predecessor)
             .count();
         return Ok(Some(json!({
             "source":"current",
@@ -453,7 +495,7 @@ pub(crate) fn bootstrap(repository: &Path, current_session_id: &str) -> Result<O
     }
 
     let mut documents = valid_documents(repository)?;
-    documents.retain(|candidate| candidate.session_id != current_session_id);
+    documents.retain(is_eligible_predecessor);
     documents.sort_by(|left, right| {
         left.updated_at
             .cmp(&right.updated_at)
@@ -515,6 +557,23 @@ mod tests {
         path
     }
 
+    fn record_simple(
+        repository: &Path,
+        session: &Session,
+        kind: JournalKind,
+        text: &str,
+    ) -> Result<bool> {
+        record(
+            repository,
+            session,
+            &Uuid::new_v4().to_string(),
+            kind,
+            None,
+            None,
+            text,
+        )
+    }
+
     #[test]
     fn semantic_updates_rewrite_one_bounded_file_and_git_exclude() {
         let repository = fixture("rewrite");
@@ -522,7 +581,7 @@ mod tests {
         let session = Session::titled("P4 continuity".into());
 
         assert!(
-            record(
+            record_simple(
                 &repository,
                 &session,
                 JournalKind::Finding,
@@ -531,7 +590,7 @@ mod tests {
             .unwrap()
         );
         assert!(
-            record(
+            record_simple(
                 &repository,
                 &session,
                 JournalKind::Decision,
@@ -540,7 +599,7 @@ mod tests {
             .unwrap()
         );
         assert!(
-            !record(
+            !record_simple(
                 &repository,
                 &session,
                 JournalKind::Decision,
@@ -549,7 +608,7 @@ mod tests {
             .unwrap()
         );
         assert!(
-            record(
+            record_simple(
                 &repository,
                 &session,
                 JournalKind::Verification,
@@ -558,7 +617,7 @@ mod tests {
             .unwrap()
         );
         assert!(
-            record(
+            record_simple(
                 &repository,
                 &session,
                 JournalKind::Handoff,
@@ -612,16 +671,16 @@ mod tests {
             .unwrap();
         }
 
-        let value = bootstrap(&repository, &current.id).unwrap().unwrap();
+        let value = bootstrap(&repository, &current.id, &[]).unwrap().unwrap();
         assert_eq!(value["source"], "current");
         assert_eq!(value["session_id"], current.id);
 
         fs::remove_file(file(&repository, &current.id).unwrap()).unwrap();
-        let value = bootstrap(&repository, &current.id).unwrap().unwrap();
+        let value = bootstrap(&repository, &current.id, &[]).unwrap().unwrap();
         assert_eq!(value["source"], "predecessor");
         assert_eq!(value["session_id"], latest.id);
         assert_eq!(value["older_available"], 1);
-        assert!(bootstrap(&other, &current.id).unwrap().is_none());
+        assert!(bootstrap(&other, &current.id, &[]).unwrap().is_none());
 
         let older_value = read(&repository, &older.id)
             .unwrap()
@@ -631,6 +690,44 @@ mod tests {
 
         fs::remove_dir_all(repository).unwrap();
         fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn bootstrap_excludes_other_live_session_handoffs_from_predecessor_selection() {
+        let repository = fixture("concurrent-bootstrap");
+        let current = Session::new();
+        let historical = Session::new();
+        let concurrent = Session::new();
+
+        ensure_directory(&repository).unwrap();
+        for (session, updated_at, finding) in [
+            (&historical, 10, "historical-safe"),
+            (&concurrent, 20, "concurrent-private"),
+        ] {
+            let mut document = Document::new(session);
+            document.updated_at = updated_at;
+            document.current_findings = Some(finding.into());
+            fs::write(
+                file(&repository, &session.id).unwrap(),
+                document.bounded_markdown().unwrap(),
+            )
+            .unwrap();
+        }
+
+        let value = bootstrap(
+            &repository,
+            &current.id,
+            std::slice::from_ref(&concurrent.id),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(value["source"], "predecessor");
+        assert_eq!(value["session_id"], historical.id);
+        let content = value["content"].as_str().unwrap();
+        assert!(content.contains("historical-safe"));
+        assert!(!content.contains("concurrent-private"));
+
+        fs::remove_dir_all(repository).unwrap();
     }
 
     #[test]
@@ -667,7 +764,7 @@ mod tests {
         let repository = fixture("unsafe");
         let session = Session::new();
         assert!(
-            record(
+            record_simple(
                 &repository,
                 &session,
                 JournalKind::Finding,
