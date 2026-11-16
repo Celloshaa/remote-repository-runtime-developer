@@ -4830,7 +4830,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         .await;
         assert_eq!(structured_content(&tested)["test"]["state"], "ready");
         assert_eq!(structured_content(&tested)["test"]["tool_count"], 1);
-
+        let timing = &structured_content(&tested)["test"]["startup_timing_ms"];
+        for phase in ["prepare", "transport", "initialize", "tools_list", "total"] {
+            assert!(timing[phase].as_u64().is_some(), "missing {phase} timing");
+        }
+        assert!(timing["total"].as_u64() >= timing["initialize"].as_u64());
         let disabled = dispatch_fixture(
             &runner,
             MANAGE_MCP,

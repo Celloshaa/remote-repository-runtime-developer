@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: c1042479f694bfeefe7f9ef6142099fa91dcbfc8f33169270af803990fd526e6
+// sha256: 0394857488b3c39a3f7bae7af8a38a276318c5d830e57dde092798164d7b6b81
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "c1042479f694bfeefe7f9ef6142099fa91dcbfc8f33169270af803990fd526e6";
+    "0394857488b3c39a3f7bae7af8a38a276318c5d830e57dde092798164d7b6b81";
 pub const RELEASE_VERSION: &str = "8.2.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -10508,6 +10508,16 @@ pub enum OwnerCapabilityMutationResponseTestExecutionBinding {
     Remote,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCapabilityMutationResponseTestStartupTimingMs {
+    pub initialize: i64,
+    pub prepare: i64,
+    pub tools_list: i64,
+    pub total: i64,
+    pub transport: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OwnerCapabilityMutationResponseTestState {
     #[default]
@@ -10520,6 +10530,7 @@ pub enum OwnerCapabilityMutationResponseTestState {
 pub struct OwnerCapabilityMutationResponseTest {
     pub execution_binding: OwnerCapabilityMutationResponseTestExecutionBinding,
     pub repository_execution_target: String,
+    pub startup_timing_ms: OwnerCapabilityMutationResponseTestStartupTimingMs,
     pub state: OwnerCapabilityMutationResponseTestState,
     pub tool_count: i64,
     pub tools: Vec<String>,

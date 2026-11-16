@@ -1867,6 +1867,39 @@
               "state": {
                 "const": "ready"
               },
+              "startup_timing_ms": {
+                "additionalProperties": false,
+                "properties": {
+                  "initialize": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "prepare": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tools_list": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "total": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "transport": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "prepare",
+                  "transport",
+                  "initialize",
+                  "tools_list",
+                  "total"
+                ],
+                "type": "object"
+              },
               "tool_count": {
                 "minimum": 0,
                 "type": "integer"
@@ -1881,6 +1914,7 @@
             },
             "required": [
               "state",
+              "startup_timing_ms",
               "tool_count",
               "tools",
               "execution_binding",

@@ -55,7 +55,7 @@ pub(crate) async fn test_mcp_server(
     execution: &crate::execution_target::ExecutionTarget,
     name: &str,
     config: &runtime_config::ServerConfig,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<runtime::ProviderTestResult> {
     runtime::test_server(config_dir, repository, execution, name, config).await
 }
 

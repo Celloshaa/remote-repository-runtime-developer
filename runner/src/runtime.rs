@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt, future::join_all};
@@ -89,9 +90,29 @@ impl Child {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProviderStartupTiming {
+    pub prepare_ms: u64,
+    pub transport_ms: u64,
+    pub initialize_ms: u64,
+    pub tools_list_ms: u64,
+    pub total_ms: u64,
+}
+
+#[derive(Debug)]
+pub(crate) struct ProviderTestResult {
+    pub tools: Vec<String>,
+    pub startup_timing: ProviderStartupTiming,
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis() as u64
+}
+
 struct ProviderReady {
     child: Arc<Child>,
     tools: Vec<Tool>,
+    first_call_observed: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -1526,6 +1547,8 @@ impl Runtime {
         let policy = RuntimeConfig::load(&self.config_dir)
             .map_err(ExecutionFailure::Internal)?
             .task_policy;
+        let started = Instant::now();
+        let first_call = !provider.first_call_observed.swap(true, Ordering::Relaxed);
         let call = provider.child.peer.call_tool_once(request);
         let response = tokio::select! {
             _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
@@ -1536,6 +1559,10 @@ impl Runtime {
                 match result {
                     Ok(result) => result,
                     Err(_) => {
+                        eprintln!(
+                            "PROVIDER_TIMING provider={server_name} operation=tools/call outcome=timeout first_call={first_call} elapsed_ms={}",
+                            elapsed_ms(started)
+                        );
                         self.invalidate_provider_if_current(server_name, provider).await;
                         provider.child.close().await;
                         return Ok(CallToolResult::structured(json!({
@@ -1551,7 +1578,12 @@ impl Runtime {
                 }
             }
         };
-
+        if first_call {
+            eprintln!(
+                "PROVIDER_TIMING provider={server_name} operation=tools/call outcome=response first_call=true elapsed_ms={}",
+                elapsed_ms(started)
+            );
+        }
         let response = match response {
             Ok(response) => response,
             Err(error) => {
@@ -1654,7 +1686,8 @@ impl Runtime {
             .map_err(ExecutionFailure::Internal)?
             .task_policy;
         let request = UpdateTaskParams::new(downstream_task_id.to_string(), input_responses);
-        tokio::select! {
+        let started = Instant::now();
+        let result = tokio::select! {
             _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
             result = tokio::time::timeout(
                 Duration::from_secs(policy.child_call_timeout_secs),
@@ -1669,7 +1702,13 @@ impl Runtime {
                     "{provider_name} tasks/update exceeded the configured child call timeout"
                 ))),
             }
-        }
+        };
+        eprintln!(
+            "PROVIDER_TIMING provider={provider_name} operation=tasks/update success={} elapsed_ms={}",
+            result.is_ok(),
+            elapsed_ms(started)
+        );
+        result
     }
 
     pub(crate) async fn cancel_child_task(
@@ -1683,7 +1722,8 @@ impl Runtime {
             .map_err(ExecutionFailure::Internal)?
             .task_policy;
         let request = CancelTaskParams::new(downstream_task_id.to_string());
-        tokio::select! {
+        let started = Instant::now();
+        let result = tokio::select! {
             _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
             result = tokio::time::timeout(
                 Duration::from_secs(policy.child_call_timeout_secs),
@@ -1698,7 +1738,13 @@ impl Runtime {
                     "{provider_name} tasks/cancel exceeded the configured child call timeout"
                 ))),
             }
-        }
+        };
+        eprintln!(
+            "PROVIDER_TIMING provider={provider_name} operation=tasks/cancel success={} elapsed_ms={}",
+            result.is_ok(),
+            elapsed_ms(started)
+        );
+        result
     }
 
     async fn ensure_provider(
@@ -1816,7 +1862,7 @@ impl Runtime {
             },
         };
 
-        let (child, tools) = match started {
+        let (child, tools, startup_timing) = match started {
             Ok(started) => started,
             Err(error) => {
                 let message = format!(
@@ -1837,7 +1883,15 @@ impl Runtime {
                 return Err(anyhow!(message).into());
             }
         };
-
+        eprintln!(
+            "PROVIDER_TIMING provider={name} operation=startup prepare_ms={} transport_ms={} initialize_ms={} tools_list_ms={} total_ms={} tool_count={}",
+            startup_timing.prepare_ms,
+            startup_timing.transport_ms,
+            startup_timing.initialize_ms,
+            startup_timing.tools_list_ms,
+            startup_timing.total_ms,
+            tools.len()
+        );
         let required = match name {
             "octofs" => Some(crate::core::runtime_config::HOST_FILE_TOOLS),
             "terminal" => Some(crate::core::runtime_config::PTY_TOOLS),
@@ -1925,7 +1979,11 @@ impl Runtime {
             }
         };
 
-        let ready = Arc::new(ProviderReady { child, tools });
+        let ready = Arc::new(ProviderReady {
+            child,
+            tools,
+            first_call_observed: AtomicBool::new(false),
+        });
         let committed = finish_provider_start(
             &state,
             &start,
@@ -2700,8 +2758,8 @@ pub(crate) async fn test_server(
     execution: &crate::execution_target::ExecutionTarget,
     server_name: &str,
     config: &ServerConfig,
-) -> Result<Vec<String>> {
-    let (child, tools) =
+) -> Result<ProviderTestResult> {
+    let (child, tools, startup_timing) =
         start_child(config_dir, repository, execution, server_name, config).await?;
     let mut names = tools
         .into_iter()
@@ -2709,7 +2767,10 @@ pub(crate) async fn test_server(
         .collect::<Vec<_>>();
     names.sort();
     child.close().await;
-    Ok(names)
+    Ok(ProviderTestResult {
+        tools: names,
+        startup_timing,
+    })
 }
 
 async fn observe_child_task(
@@ -2719,11 +2780,16 @@ async fn observe_child_task(
     downstream_task_id: &str,
     peer: Peer<RoleClient>,
 ) -> Result<()> {
+    let started = Instant::now();
     let initial = peer
         .get_task(GetTaskParams::new(downstream_task_id.to_string()))
         .await
         .map_err(anyhow::Error::new)
         .context("downstream tasks/get failed immediately after task creation")?;
+    eprintln!(
+        "PROVIDER_TIMING operation=tasks/get phase=initial elapsed_ms={}",
+        elapsed_ms(started)
+    );
     let terminal = initial.task.status().is_terminal();
     let mut poll_interval_ms = initial
         .task
@@ -2738,11 +2804,16 @@ async fn observe_child_task(
 
     loop {
         tokio::time::sleep(Duration::from_millis(poll_interval_ms)).await;
+        let started = Instant::now();
         let snapshot = peer
             .get_task(GetTaskParams::new(downstream_task_id.to_string()))
             .await
             .map_err(anyhow::Error::new)
             .context("downstream tasks/get failed")?;
+        eprintln!(
+            "PROVIDER_TIMING operation=tasks/get phase=poll elapsed_ms={}",
+            elapsed_ms(started)
+        );
         let terminal = snapshot.task.status().is_terminal();
         poll_interval_ms = snapshot
             .task
@@ -2770,10 +2841,13 @@ async fn start_child(
     execution: &crate::execution_target::ExecutionTarget,
     server_name: &str,
     config: &ServerConfig,
-) -> Result<(Arc<Child>, Vec<Tool>)> {
+) -> Result<(Arc<Child>, Vec<Tool>, ProviderStartupTiming)> {
+    let total_started = Instant::now();
     let client = child_client();
 
-    let service = if let Some(command_name) = config.command.as_deref() {
+    let (service, prepare_ms, transport_ms, initialize_ms) = if let Some(command_name) =
+        config.command.as_deref()
+    {
         let mut environment = config.env.clone();
         for (name, credential) in &config.env_credentials {
             environment.insert(name.clone(), crate::vault::read(config_dir, credential)?);
@@ -2852,12 +2926,19 @@ async fn start_child(
             execution.local_stdio_command(command_name, &config.args, repository, &environment)?;
         let mut command = command;
         command.kill_on_drop(true);
+
+        let prepare_ms = elapsed_ms(total_started);
+        let transport_started = Instant::now();
         let transport = TokioChildProcess::new(command)
             .with_context(|| format!("cannot start required MCP server {server_name:?}"))?;
-        client
+        let transport_ms = elapsed_ms(transport_started);
+        let initialize_started = Instant::now();
+        let service = client
             .serve(transport)
             .await
-            .with_context(|| format!("cannot initialize required MCP server {server_name:?}"))?
+            .with_context(|| format!("cannot initialize required MCP server {server_name:?}"))?;
+        let initialize_ms = elapsed_ms(initialize_started);
+        (service, prepare_ms, transport_ms, initialize_ms)
     } else {
         let url = config
             .url
@@ -2884,6 +2965,9 @@ async fn start_child(
             header_value.set_sensitive(true);
             headers.insert(header_name, header_value);
         }
+
+        let prepare_ms = elapsed_ms(total_started);
+        let transport_started = Instant::now();
         let transport_config =
             StreamableHttpClientTransportConfig::with_uri(url).custom_headers(headers);
         let http = crate::network::mcp_client_builder(config_dir)?
@@ -2892,7 +2976,10 @@ async fn start_child(
             .build()
             .context("cannot construct remote MCP HTTP client")?;
         let transport = StreamableHttpClientTransport::with_client(http, transport_config);
-        client
+        let transport_ms = elapsed_ms(transport_started);
+
+        let initialize_started = Instant::now();
+        let service = client
             .serve(transport)
             .await
             .map_err(|error| {
@@ -2900,19 +2987,30 @@ async fn start_child(
             })
             .with_context(|| {
                 format!("cannot initialize required remote MCP server {server_name:?}")
-            })?
+            })?;
+        let initialize_ms = elapsed_ms(initialize_started);
+        (service, prepare_ms, transport_ms, initialize_ms)
     };
 
+    let tools_started = Instant::now();
     let tools = service
         .list_tools(None)
         .await
         .with_context(|| format!("cannot list tools from required MCP server {server_name:?}"))?
         .tools;
+    let tools_list_ms = elapsed_ms(tools_started);
+    let timing = ProviderStartupTiming {
+        prepare_ms,
+        transport_ms,
+        initialize_ms,
+        tools_list_ms,
+        total_ms: elapsed_ms(total_started),
+    };
     let child = Arc::new(Child {
         peer: service.peer().clone(),
         service: Mutex::new(Some(service)),
     });
-    Ok((child, tools))
+    Ok((child, tools, timing))
 }
 
 // Native primitive declarations only; child and generated unions stay with their owners.
@@ -3978,7 +4076,6 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         runtime.close().await;
         std::fs::remove_dir_all(root).unwrap();
     }
-
     #[cfg(windows)]
     #[tokio::test]
     async fn runtime_close_bounds_multiple_stubborn_stdio_providers_and_reaps_processes() {

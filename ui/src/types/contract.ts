@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: c1042479f694bfeefe7f9ef6142099fa91dcbfc8f33169270af803990fd526e6
+// sha256: 0394857488b3c39a3f7bae7af8a38a276318c5d830e57dde092798164d7b6b81
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "c1042479f694bfeefe7f9ef6142099fa91dcbfc8f33169270af803990fd526e6";
+export const CONTRACT_SHA256 = "0394857488b3c39a3f7bae7af8a38a276318c5d830e57dde092798164d7b6b81";
 export const RELEASE_VERSION = "8.2.0";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -10722,11 +10722,20 @@ export interface OwnerCapabilityMutationRequest {
 
 export type OwnerCapabilityMutationResponseTestExecutionBinding = "repository" | "host" | "remote";
 
+export interface OwnerCapabilityMutationResponseTestStartupTimingMs {
+  "initialize": number;
+  "prepare": number;
+  "tools_list": number;
+  "total": number;
+  "transport": number;
+}
+
 export type OwnerCapabilityMutationResponseTestState = "ready";
 
 export interface OwnerCapabilityMutationResponseTest {
   "execution_binding": OwnerCapabilityMutationResponseTestExecutionBinding;
   "repository_execution_target": string;
+  "startup_timing_ms": OwnerCapabilityMutationResponseTestStartupTimingMs;
   "state": OwnerCapabilityMutationResponseTestState;
   "tool_count": number;
   "tools": Array<string>;

@@ -1058,7 +1058,7 @@ pub async fn manage(
                     (resolved.target, display)
                 }
             };
-            let tools =
+            let tested =
                 crate::core::test_mcp_server(config_dir, &repository, &execution, &name, &server)
                     .await?;
             let binding = safe_inventory(&name, Some(&server))["execution_binding"].clone();
@@ -1066,10 +1066,17 @@ pub async fn manage(
                 changed: false,
                 test: Some(json!({
                     "state":"ready",
-                    "tool_count":tools.len(),
-                    "tools":tools,
+                    "tool_count":tested.tools.len(),
+                    "tools":tested.tools,
                     "execution_binding":binding,
-                    "repository_execution_target":repository_execution_target
+                    "repository_execution_target":repository_execution_target,
+                    "startup_timing_ms":{
+                        "prepare":tested.startup_timing.prepare_ms,
+                        "transport":tested.startup_timing.transport_ms,
+                        "initialize":tested.startup_timing.initialize_ms,
+                        "tools_list":tested.startup_timing.tools_list_ms,
+                        "total":tested.startup_timing.total_ms
+                    }
                 })),
             })
         }
