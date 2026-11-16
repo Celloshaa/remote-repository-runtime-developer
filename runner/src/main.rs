@@ -36,6 +36,7 @@ mod platform;
 mod readiness;
 #[cfg(any(windows, test))]
 mod remote_access;
+mod repository_history;
 mod resource_resolver;
 mod retrieval;
 mod runner_memory;

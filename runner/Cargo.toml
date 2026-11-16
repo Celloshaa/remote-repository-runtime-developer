@@ -27,6 +27,7 @@ libc.workspace = true
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 base64 = "0.22.1"
 standardwebhooks = "=1.0.1"
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
 # MCP is the runtime boundary: inbound Streamable HTTP plus configured stdio or remote Streamable HTTP clients.
 rmcp = { version = "=3.10.0", default-features = false, features = ["client", "server", "reqwest", "transport-child-process", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
 # Loopback MCP/asset transport.
