@@ -48,9 +48,9 @@ fn help() -> Result<()> {
            sync                                regenerate contract-derived wire types\n\
            engineering-review EVIDENCE.json    validate declared decision proof without storing state\n\
            model-eval                          run MCP model-comprehension golden selection gate\n\
-           check                               run source/static/unit gates\n\
+           check                               run source/static gates without executable builds or full test suites\n\
            edge-build [--target TARGET]        build the Windows onboarding/Edge helper\n\
-           test                                run repository verification gates"
+           test                                run full repository verification after source checks"
     );
     Ok(())
 }
@@ -244,7 +244,9 @@ fn edge_build(args: &[String]) -> Result<()> {
 }
 
 fn test() -> Result<()> {
-    check()
+    check()?;
+    let root = root()?;
+    gates::run_full_verification(&root)
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ For this repository:
 - Use current official MCP/OpenAI specifications when MCP behavior changes.
 - Verify deployed/live behavior before readiness claims when deployment is in scope.
 - Do not build, test, package, promote, install, or modify mobile/ARM unless the owner explicitly requests it.
+- Fast development is repository-local policy: use each changed component's language-native incremental/static feedback and the smallest affected target. For Rust use rust-analyzer/LSP plus `cargo check` scoped to affected crates and focused tests; for TypeScript/JavaScript use the existing typecheck/lint/focused-test path without a production bundle; for .NET use the smallest project-level incremental validation needed by the changed boundary. Do not run full-product builds, full-workspace test suites, packaging, signing, or installation during ordinary iteration. After source acceptance, produce one canonical release build/package/install and reuse that exact artifact for installed acceptance. If an earlier executable-level proof is genuinely required, state why, build only the smallest necessary executable once, and reuse it rather than rebuilding.
 - Do not add arbitrary local caps, timeouts, TTLs, retry budgets, polling intervals, concurrency ceilings, page/result limits, or compatibility paths without valid provenance.
 
 <!-- gitnexus:start -->

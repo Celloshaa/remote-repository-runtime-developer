@@ -2601,9 +2601,13 @@ pub fn run_static_toolchain(root: &Path) -> Result<()> {
             "warnings",
         ],
     )?;
+    Ok(())
+}
+
+pub fn run_full_verification(root: &Path) -> Result<()> {
     // Windows shell unit tests execute the real repository-runner helper binary.
-    // Build that binary explicitly so a clean checkout cannot accidentally use a stale
-    // target/debug/repository-runner.exe left by an earlier build.
+    // Build that binary only in the explicit full-verification path so ordinary
+    // source iteration remains check-only and never pays executable/link cost.
     command(
         root,
         "cargo",
@@ -2627,6 +2631,22 @@ pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
         .is_empty()
     {
         bail!("release-owned engineering bootstrap is incomplete");
+    }
+    let agent_policy = read(root, "AGENTS.md")?;
+    for required in [
+        "Fast development is repository-local policy",
+        "language-native incremental/static feedback",
+        "cargo check",
+        "without a production bundle",
+        "Do not run full-product builds, full-workspace test suites, packaging, signing, or installation during ordinary iteration",
+        "one canonical release build/package/install",
+        "reuse that exact artifact",
+    ] {
+        if !agent_policy.contains(required) {
+            bail!(
+                "Developer self-development policy is missing required fast-iteration invariant: {required}"
+            );
+        }
     }
     let evidence = read(root, "EVIDENCE.md")?.replace("\r\n", "\n");
     let mut found = false;
