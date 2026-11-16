@@ -9,13 +9,8 @@ use std::path::{Component, Path, PathBuf};
 
 const ORIGIN: &str = ".developer-origin.json";
 const CURRENT: &str = ".developer-current.json";
-const SYSTEM: &[&str] = &["engineering-workflow"];
-const CORE: &[&str] = &[
-    "engineering-workflow",
-    "architecture-governance",
-    "rust-engineering",
-    "chrome-devtools",
-];
+const SYSTEM: &[&str] = &[];
+const CORE: &[&str] = &["chrome-devtools"];
 
 fn name(value: &str) -> Result<()> {
     if value.is_empty()
@@ -117,7 +112,6 @@ fn files(
 pub fn snapshot(config_dir: &Path, enabled: &[String]) -> Result<BTreeMap<String, PathBuf>> {
     let snapshot: BTreeMap<String, PathBuf> = enabled
         .iter()
-        .filter(|name| name.as_str() != "engineering-workflow")
         .map(|name| Ok((name.clone(), active_root(config_dir, name)?)))
         .collect::<Result<_>>()?;
     for root in snapshot.values() {
@@ -407,9 +401,6 @@ fn snapshot_paths(config_dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
     }
     #[cfg(windows)]
     for alias in CORE {
-        if *alias == "engineering-workflow" {
-            continue;
-        }
         if let Some(path) = crate::windows_release::packaged_skill_path(config_dir, alias) {
             installed.insert((*alias).to_string(), fs::canonicalize(path)?);
         }
@@ -1051,52 +1042,8 @@ mod tests {
     }
 
     #[test]
-    fn shipped_system_skill_can_be_removed_and_reinstalled_from_global_skill_state() {
-        let root =
-            std::env::temp_dir().join(format!("skill-system-remove-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let mut config = RuntimeConfig::default();
-        config.enabled_skills.push("engineering-workflow".into());
-        config.save(&root).unwrap();
-
-        manage(
-            &root,
-            json!({"action":"remove","name":"engineering-workflow"})
-                .as_object()
-                .unwrap(),
-        )
-        .unwrap();
-        let removed = RuntimeConfig::load(&root).unwrap();
-        assert!(
-            !removed
-                .enabled_skills
-                .contains(&"engineering-workflow".into())
-        );
-        assert!(
-            removed
-                .removed_skills
-                .contains(&"engineering-workflow".into())
-        );
-
-        manage(
-            &root,
-            json!({"action":"reinstall","name":"engineering-workflow"})
-                .as_object()
-                .unwrap(),
-        )
-        .unwrap();
-        let restored = RuntimeConfig::load(&root).unwrap();
-        assert!(
-            restored
-                .enabled_skills
-                .contains(&"engineering-workflow".into())
-        );
-        assert!(
-            !restored
-                .removed_skills
-                .contains(&"engineering-workflow".into())
-        );
-
-        fs::remove_dir_all(root).unwrap();
+    fn release_skill_catalog_is_tool_only() {
+        assert!(SYSTEM.is_empty());
+        assert_eq!(CORE, ["chrome-devtools"]);
     }
 }

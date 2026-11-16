@@ -366,9 +366,6 @@ pub fn skill_file(config_dir: &Path, name: &str) -> Result<PathBuf> {
 
 pub fn skill_description(config_dir: &Path, name: &str) -> Result<String> {
     validate_name("skill", name)?;
-    if let Some(content) = crate::engineering::resource(name) {
-        return Ok(description_from_markdown(content));
-    }
     let path = skill_file(config_dir, name)?;
     let content = fs::read_to_string(&path)
         .with_context(|| format!("cannot read configured skill {}", path.display()))?;
@@ -376,9 +373,6 @@ pub fn skill_description(config_dir: &Path, name: &str) -> Result<String> {
 }
 
 pub fn read_skill_resource(config_dir: &Path, requested: &str) -> Result<String> {
-    if let Some(content) = crate::engineering::resource(requested) {
-        return Ok(content.to_string());
-    }
     let mut parts = requested.split('/');
     let skill = parts.next().unwrap_or_default();
     validate_name("skill", skill)?;
@@ -504,7 +498,7 @@ mod tests {
                     "http_headers":{"X-Client":"fixture"}
                 }
             },
-            "enabled_skills":["engineering-workflow"],
+            "enabled_skills":["chrome-devtools"],
             "removed_skills":[],
             "projects":{
                 "A":{"repository":"/repo-a","instructions":"retain me"},
@@ -522,7 +516,7 @@ mod tests {
         );
         assert_eq!(loaded.servers["first"].args, ["--stdio"]);
         assert_eq!(loaded.servers["second"].http_headers["X-Client"], "fixture");
-        assert_eq!(loaded.enabled_skills, ["engineering-workflow"]);
+        assert_eq!(loaded.enabled_skills, ["chrome-devtools"]);
         assert_eq!(loaded.projects["A"].instructions, "retain me");
         assert!(loaded.projects["B"].execution_target.is_some());
         let saved = serde_json::to_value(&loaded).unwrap();
@@ -697,15 +691,13 @@ mod tests {
     }
 
     #[test]
-    fn built_in_engineering_workflow_description_does_not_require_disk_skill() {
-        let description = skill_description(
-            Path::new("definitely-missing-developer-config"),
-            "engineering-workflow",
-        )
-        .unwrap();
-        assert_eq!(
-            description,
-            "Active Developer engineering loop: evidence first, minimal change, focused verification, and reusable learning."
+    fn non_tool_engineering_workflow_is_not_a_built_in_skill() {
+        assert!(
+            skill_description(
+                Path::new("definitely-missing-developer-config"),
+                "engineering-workflow",
+            )
+            .is_err()
         );
     }
 

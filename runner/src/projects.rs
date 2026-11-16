@@ -2730,7 +2730,7 @@ mod tests {
                     "shrimp": {"lifecycle":"owner","execution_binding":"repository","command":"shrimp"},
                     "lsp": {"lifecycle":"owner","execution_binding":"repository","command":"mcpls"}
                 },
-                "enabled_skills": ["engineering-workflow"],
+                "enabled_skills": ["chrome-devtools"],
                 "removed_skills": [],
                 "projects": {}
             }))
@@ -2756,7 +2756,7 @@ mod tests {
                 .get("servers")
                 .is_none()
         );
-        assert_eq!(config.enabled_skills, vec!["engineering-workflow"]);
+        assert_eq!(config.enabled_skills, vec!["chrome-devtools"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

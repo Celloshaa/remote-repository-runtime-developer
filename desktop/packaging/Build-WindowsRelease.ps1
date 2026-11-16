@@ -932,7 +932,9 @@ foreach($row in $rows){
   }
   Mcpls $McplsVersion $mcplsWindowsAsset (Join-Path $stage "runtime/mcpls.exe")
 
-  Copy-Item (Join-Path $Root "skills") (Join-Path $stage "skills") -Recurse -Force
+  $skillsStage=Join-Path $stage "skills"
+  New-Item -ItemType Directory -Force $skillsStage|Out-Null
+  Copy-Item (Join-Path $Root "skills/chrome-devtools") (Join-Path $skillsStage "chrome-devtools") -Recurse -Force
 
   $channelFile=switch($Channel){"Preview"{"channel.preview.json"};"V7"{"channel.v7.json"};"V8"{"channel.v8.json"};default{"channel.production.json"}}
   if($Channel -eq "V8"){
@@ -1013,8 +1015,6 @@ foreach($row in $rows){
     "repository-setup.exe",
     "MicrosoftEdgeWebview2Setup.exe",
     "component-catalog.json",
-    "skills/architecture-governance/SKILL.md",
-    "skills/rust-engineering/SKILL.md",
     "skills/chrome-devtools/SKILL.md",
     "wwwroot/index.html",
     "channel.json"
@@ -1035,7 +1035,8 @@ foreach($row in $rows){
   Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Register-DeveloperIdentity.ps1") -Destination $identityDir -Force
   Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Unregister-DeveloperIdentity.ps1") -Destination $identityDir -Force
   $setupStage=$stage
-  Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Stop-DeveloperForUpdate.ps1") -Destination $identityDir -Force
+  Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Drain-DeveloperForUpdate.ps1") -Destination $identityDir -Force
+  Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Activate-DeveloperRelease.ps1") -Destination $identityDir -Force
 }
 
 if(-not $setupStage -or -not $identityPackage){

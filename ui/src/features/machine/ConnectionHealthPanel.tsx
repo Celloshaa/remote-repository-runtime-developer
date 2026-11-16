@@ -228,11 +228,6 @@ export function ConnectionHealthPanel(props: {
                 <div class="rr-item__actions">
                   <strong>{current().summary}</strong>
                   <Badge tone={tone(current().state)}>{LABELS[current().state]}</Badge>
-                  <Show when={current().model_work_ready !== undefined}>
-                    <Badge tone={current().model_work_ready ? 'ok' : 'warn'}>
-                      {current().model_work_ready ? 'Model work ready' : 'Model work not ready'}
-                    </Badge>
-                  </Show>
                 </div>
                 <span class="rr-item__detail">
                   {current().remote_configured
@@ -334,25 +329,20 @@ export function ConnectionHealthPanel(props: {
               </div>
 
 
-              <Show when={needsCredentialAction() || current().model_work_ready === false || !current().remote_configured}>
+              <Show when={needsCredentialAction() || !current().remote_configured}>
                 <div class="rr-context-callout rr-context-callout--compact">
                   <div>
                     <strong>Recommended action</strong>
                     <p>
                       {needsCredentialAction()
                         ? 'Review the saved Cloudflare credential in Tokens & proxy.'
-                        : current().model_work_ready === false
-                          ? 'Review the repository execution environment that needs attention.'
-                          : 'Configure the Primary Cloudflare account and remote access in Tokens & proxy.'}
+                        : 'Configure the Primary Cloudflare account and remote access in Tokens & proxy.'}
                     </p>
                   </div>
                   <Button
-                    onClick={() => {
-                      if (needsCredentialAction() || !current().remote_configured) props.store.openCredentials();
-                      else props.store.navigate('environment', null);
-                    }}
+                    onClick={() => props.store.openCredentials()}
                   >
-                    {needsCredentialAction() || !current().remote_configured ? 'Open Tokens & proxy' : 'Open environment'}
+                    Open Tokens & proxy
                   </Button>
                 </div>
               </Show>

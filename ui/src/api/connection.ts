@@ -47,11 +47,6 @@ export interface ConnectionHealthSnapshot {
     network: HealthLayer;
   };
   actions: Array<'retry' | 'reconnect_tunnel' | 'diagnose'>;
-  model_work_ready?: boolean;
-  runtime_readiness?: {
-    model_work_ready?: boolean;
-    issues?: string[];
-  };
   evidence: {
     tunnel_status?: string;
     tunnel_connections?: number;

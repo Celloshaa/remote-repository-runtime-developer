@@ -284,7 +284,7 @@ try {
     'core.channel': { management: 'system', kind: 'file', path: path.join(config, 'channel.json') },
     'core.component-catalog': { management: 'system', kind: 'file', path: catalogPath },
   };
-  for (const skill of ['architecture-governance', 'rust-engineering', 'chrome-devtools']) {
+  for (const skill of ['chrome-devtools']) {
     resources[`skill.${skill}`] = { management: 'system', kind: 'file', path: path.join(config, 'skills', skill, 'SKILL.md') };
   }
   await jsonFile(path.join(config, 'startup.json'), { schema: 1, release, resources });

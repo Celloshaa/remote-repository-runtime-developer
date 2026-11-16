@@ -27,9 +27,6 @@ fn has_bom(bytes: &[u8]) -> bool {
 }
 
 fn skill_available(config_dir: &Path, name: &str) -> bool {
-    if name == "engineering-workflow" {
-        return true;
-    }
     if config_dir
         .join("skills")
         .join(name)

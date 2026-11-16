@@ -2625,9 +2625,8 @@ pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
     if crate::engineering::bootstrap_instructions("")
         .trim()
         .is_empty()
-        || crate::engineering::resource("engineering-workflow").is_none()
     {
-        bail!("release-owned engineering resources are incomplete");
+        bail!("release-owned engineering bootstrap is incomplete");
     }
     let evidence = read(root, "EVIDENCE.md")?.replace("\r\n", "\n");
     let mut found = false;

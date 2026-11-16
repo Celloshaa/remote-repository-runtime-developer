@@ -582,8 +582,6 @@ pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
         }
     }
 
-    merge_unique(&mut config.enabled_skills, "engineering-workflow");
-
     if let Err(error) = import_d7_projects(config_dir, &mut config) {
         eprintln!("Developer D7 project import skipped: {error:#}");
     }
@@ -1136,10 +1134,7 @@ pub(crate) fn parse_logical_command(command: &str) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn packaged_skill_path(config_dir: &Path, alias: &str) -> Option<PathBuf> {
-    if !matches!(
-        alias,
-        "architecture-governance" | "rust-engineering" | "chrome-devtools"
-    ) {
+    if alias != "chrome-devtools" {
         return None;
     }
     let path = crate::resource_resolver::Resolver::new(config_dir)
@@ -1296,7 +1291,7 @@ mod tests {
         std::fs::write(source.join("runtime.json"), &source_bytes).unwrap();
 
         let mut config = RuntimeConfig {
-            enabled_skills: vec!["engineering-workflow".into()],
+            enabled_skills: vec!["chrome-devtools".into()],
             ..RuntimeConfig::default()
         };
         config.projects.insert(
@@ -1318,7 +1313,7 @@ mod tests {
             imported.instructions,
             "legacy instructions must remain useful"
         );
-        assert_eq!(config.enabled_skills, ["engineering-workflow"]);
+        assert_eq!(config.enabled_skills, ["chrome-devtools"]);
         assert!(!config.projects.contains_key("p3b-v7"));
         assert_eq!(
             std::fs::read(source.join("runtime.json")).unwrap(),

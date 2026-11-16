@@ -968,16 +968,7 @@ impl Runtime {
     }
 
     pub fn owner_skill_identities(&self) -> BTreeMap<String, Value> {
-        let mut identities = self.skill_identities.clone();
-        identities
-            .entry("engineering-workflow".into())
-            .or_insert_with(|| {
-                json!({
-                    "lifecycle_class":"system",
-                    "provenance":{"kind":"release"}
-                })
-            });
-        identities
+        self.skill_identities.clone()
     }
 
     pub fn contains(&self, tool: &str) -> bool {
@@ -2511,53 +2502,43 @@ impl Runtime {
     ) -> std::result::Result<CallToolResult, ExecutionFailure> {
         let requested = required_string(arguments, "name")?;
         let root = requested.split('/').next().unwrap_or_default();
-        if root != "engineering-workflow" && !self.skills.contains_key(root) {
+        if !self.skills.contains_key(root) {
             return Ok(CallToolResult::structured_error(json!({
                 "message": format!("skill {root:?} is not enabled for this project")
             })));
         }
-        let (content, package_path) = if root == "engineering-workflow" {
-            (
-                crate::core::runtime_config::read_skill_resource(&self.config_dir, requested)
-                    .map_err(ExecutionFailure::Internal)?,
-                None,
-            )
-        } else {
-            let path = self.skills.get(root).unwrap();
-            let relative = requested
+        let path = self.skills.get(root).unwrap();
+        let relative = requested
+            .split_once('/')
+            .map(|(_, path)| path)
+            .unwrap_or("SKILL.md");
+        let dependencies =
+            crate::skills::dependencies(path, &self.skills).map_err(ExecutionFailure::Internal)?;
+        let (resolved_alias, path, relative) = if let Some(sibling) = relative.strip_prefix("../") {
+            let (name, resource) = sibling
                 .split_once('/')
-                .map(|(_, path)| path)
-                .unwrap_or("SKILL.md");
-            let dependencies = crate::skills::dependencies(path, &self.skills)
+                .context("invalid sibling Skill reference")
                 .map_err(ExecutionFailure::Internal)?;
-            let (resolved_alias, path, relative) =
-                if let Some(sibling) = relative.strip_prefix("../") {
-                    let (name, resource) = sibling
-                        .split_once('/')
-                        .context("invalid sibling Skill reference")
-                        .map_err(ExecutionFailure::Internal)?;
-                    let alias = dependencies
-                        .get(name)
-                        .context("resource is not a declared enabled sibling Skill")
-                        .map_err(ExecutionFailure::Internal)?;
-                    (alias.as_str(), self.skills.get(alias).unwrap(), resource)
-                } else {
-                    (root, path, relative)
-                };
-            let dependencies = crate::skills::dependencies(path, &self.skills)
+            let alias = dependencies
+                .get(name)
+                .context("resource is not a declared enabled sibling Skill")
                 .map_err(ExecutionFailure::Internal)?;
-            let content =
-                crate::skills::read(path, relative).map_err(ExecutionFailure::Internal)?;
-            let content = if dependencies.is_empty() {
-                content
-            } else {
-                format!(
-                    "{content}\n\nDeveloper sibling resolver (immutable lease packages): {}. Load an upstream sibling via load_skill name '{resolved_alias}/../<sibling>/SKILL.md'; do not use the nonexistent physical parent directory.",
-                    json!(dependencies)
-                )
-            };
-            (content, Some(path))
+            (alias.as_str(), self.skills.get(alias).unwrap(), resource)
+        } else {
+            (root, path, relative)
         };
+        let dependencies =
+            crate::skills::dependencies(path, &self.skills).map_err(ExecutionFailure::Internal)?;
+        let content = crate::skills::read(path, relative).map_err(ExecutionFailure::Internal)?;
+        let content = if dependencies.is_empty() {
+            content
+        } else {
+            format!(
+                "{content}\n\nDeveloper sibling resolver (immutable lease packages): {}. Load an upstream sibling via load_skill name '{resolved_alias}/../<sibling>/SKILL.md'; do not use the nonexistent physical parent directory.",
+                json!(dependencies)
+            )
+        };
+        let package_path = Some(path);
         let content = if root == "chrome-devtools" {
             format!(
                 "## Developer integration override\n\nInside Developer, ignore upstream instructions that ask the model/user to launch Chrome, run npx, choose a browser executable/profile/port, or edit MCP launch configuration. Developer owns one visible persistent Chrome/profile/fixed loopback endpoint and the chrome-devtools tools are attach-only clients. Use Developer-provided chrome-devtools tools directly; page visibility/selection is Work-Session scoped and stale page IDs after recovery must be reacquired.\n\n{content}"
@@ -3055,7 +3036,7 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
         tool_from_json(json!({
             "name": "load_skill",
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
-            "description": "Load engineering-workflow or its references for any project, or a project-enabled optional skill.",
+            "description": "Load a project-enabled tool Skill or one of its bundled references/resources.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

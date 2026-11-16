@@ -20,17 +20,12 @@ if ([string]::IsNullOrWhiteSpace($PackageName)) {
   throw "Developer package name is required."
 }
 
-# Owner/runtime state lives outside the sparse package identity. Refresh the current-user
-# identity transactionally so upgrades cannot leave an old package version registered
-# against newly copied Program Files bytes.
-Get-AppxPackage -Name $PackageName -ErrorAction SilentlyContinue |
-  ForEach-Object {
-    Remove-AppxPackage -Package $_.PackageFullName -ErrorAction Stop
-  }
-
-Add-AppxPackage -Path $package -ExternalLocation $external -ForceUpdateFromAnyVersion -ErrorAction Stop
+# Owner/runtime state lives outside the sparse package identity. Prepare the candidate
+# registration without unregistering the currently serving release. When the existing
+# packaged app is in use, Windows defers the registration switch until that process exits.
+Add-AppxPackage -Path $package -ExternalLocation $external -ForceUpdateFromAnyVersion -DeferRegistrationWhenPackagesAreInUse -ErrorAction Stop
 
 $registered = Get-AppxPackage -Name $PackageName -ErrorAction SilentlyContinue
 if (-not $registered) {
-  throw "Developer package identity registration did not produce $PackageName."
+  throw "Developer package identity registration did not preserve or prepare $PackageName."
 }

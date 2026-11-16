@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-const BOOTSTRAP: &str = "Developer engineering kernel: current user requirements, repository authorities, and verified provider/protocol evidence govern. For nontrivial changes, use evidence before mutation and load the relevant Skill/workflow on demand; significant architecture uses engineering-workflow and graph evidence. Keep Shrimp as task-state authority. Preserve user work and credentials, keep unsupported constraints explicit, and run appropriate verification before completion.";
+const BOOTSTRAP: &str = "Developer engineering kernel: current user requirements, repository authorities, and verified provider/protocol evidence govern. For nontrivial changes, use evidence before mutation. Keep Shrimp as task-state authority. Preserve user work and credentials, keep unsupported constraints explicit, and run appropriate verification before completion.";
 
 pub fn bootstrap_instructions(project: &str) -> String {
     [BOOTSTRAP, project.trim()]
@@ -10,37 +10,6 @@ pub fn bootstrap_instructions(project: &str) -> String {
         .filter(|section| !section.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-pub fn resource(name: &str) -> Option<&'static str> {
-    match name {
-        "engineering-workflow" => Some(include_str!("../../skills/engineering-workflow/SKILL.md")),
-        "engineering-workflow/references/provider-native.md" => Some(include_str!(
-            "../../skills/engineering-workflow/references/provider-native.md"
-        )),
-        "engineering-workflow/references/constraint-provenance.md" => Some(include_str!(
-            "../../skills/engineering-workflow/references/constraint-provenance.md"
-        )),
-        "engineering-workflow/references/architecture-quality.md" => Some(include_str!(
-            "../../skills/engineering-workflow/references/architecture-quality.md"
-        )),
-        "engineering-workflow/references/engineering-standards.md" => Some(include_str!(
-            "../../skills/engineering-workflow/references/engineering-standards.md"
-        )),
-        "engineering-workflow/references/verification.md" => Some(include_str!(
-            "../../skills/engineering-workflow/references/verification.md"
-        )),
-        "engineering-workflow/references/user-experience.md" => Some(include_str!(
-            "../../skills/engineering-workflow/references/user-experience.md"
-        )),
-        "engineering-workflow/references/product-discovery.md" => Some(include_str!(
-            "../../skills/engineering-workflow/references/product-discovery.md"
-        )),
-        "engineering-workflow/references/capability-workflows.md" => Some(include_str!(
-            "../../skills/engineering-workflow/references/capability-workflows.md"
-        )),
-        _ => None,
-    }
 }
 
 const PROVENANCE: &[&str] = &[
@@ -255,16 +224,11 @@ mod tests {
         assert!(verify(&value).is_err());
     }
     #[test]
-    fn bootstrap_and_references_are_independent_of_installed_skill_membership() {
+    fn bootstrap_is_independent_of_skill_packages() {
         let bootstrap = bootstrap_instructions("project instructions");
         assert!(bootstrap.contains("project instructions"));
         assert!(!bootstrap.contains("discover_tools"));
         assert!(bootstrap.contains("Shrimp"));
-        assert!(resource("engineering-workflow").is_some());
-        assert!(resource("engineering-workflow/references/engineering-standards.md").is_some());
-        assert!(resource("engineering-workflow/references/user-experience.md").is_some());
-        assert!(resource("engineering-workflow/references/product-discovery.md").is_some());
-        assert!(resource("engineering-workflow/../CORE.md").is_none());
     }
     #[test]
     fn declared_discovery_and_user_experience_require_complete_evidence() {

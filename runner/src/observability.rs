@@ -365,9 +365,9 @@ fn local_control_health(
             "agent":{"state":"ready","message":"Local Agent control is available for recovery."},
             "runner":unknown, "edge":unknown, "auth":unknown, "tunnel":unknown,
             "mcp":{"state":"offline","message":"Public MCP reachability is not verified."},
-            "network":{"state":"degraded","message":diagnostic.message}, "runtime":unknown
+            "network":{"state":"degraded","message":diagnostic.message}
         },
-        "runtime_targets":[], "actions":["retry","diagnose"],
+        "actions":["retry","diagnose"],
         "evidence":{"cloudflare_observability":"unavailable", "network_diagnostic":diagnostic}
     })
 }
@@ -436,9 +436,10 @@ mod connection_health_tests {
         let health = super::local_control_health("fixture", &diagnostic);
         assert_eq!(health["state"], "degraded");
         assert_eq!(health["layers"]["host"]["state"], "ready");
-        for layer in ["runner", "edge", "auth", "tunnel", "runtime"] {
+        for layer in ["runner", "edge", "auth", "tunnel"] {
             assert_eq!(health["layers"][layer]["state"], "unknown");
         }
+        assert!(health["layers"].get("runtime").is_none());
         assert_eq!(
             health["evidence"]["network_diagnostic"]["kind"],
             "proxy_authentication"

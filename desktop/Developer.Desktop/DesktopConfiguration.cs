@@ -32,9 +32,6 @@ public sealed record DesktopConfiguration(
         var root = document.RootElement;
         var slug = root.GetProperty("slug").GetString() ?? "";
         var listen = root.GetProperty("listen").GetString() ?? "";
-        var installRelease = root.TryGetProperty("release", out var releaseValue)
-            ? releaseValue.GetString()
-            : null;
 
         if (!SlugPattern.IsMatch(slug))
             throw new InvalidOperationException("Developer instance slug is invalid.");
@@ -42,12 +39,6 @@ public sealed record DesktopConfiguration(
             throw new InvalidOperationException("Developer Desktop requires a loopback-only Agent listener.");
 
         var startup = StartupResourceResolver.Load(configDirectory);
-        if (string.IsNullOrWhiteSpace(installRelease)
-            || !string.Equals(installRelease, startup.Release, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Developer instance release is not compatible with startup authority {startup.Release}.");
-        }
 
         var desktopExecutable = startup.RequireFile("core.desktop");
         var processPath = Environment.ProcessPath

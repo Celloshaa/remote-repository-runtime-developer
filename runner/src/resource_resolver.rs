@@ -275,8 +275,6 @@ impl<'a> Resolver<'a> {
         for logical_id in [
             "core.channel",
             "core.component-catalog",
-            "skill.architecture-governance",
-            "skill.rust-engineering",
             "skill.chrome-devtools",
         ] {
             self.startup(logical_id)?;

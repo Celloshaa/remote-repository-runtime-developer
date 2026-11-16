@@ -81,3 +81,22 @@ if (pathsSource.includes(fixedRootDecode)) {
   fs.writeFileSync(pathsPath, pathsSource);
   process.stdout.write('Shrimp Windows file-root compatibility applied.\n');
 }
+
+const packageRootDataDir = 'return path.join(PROJECT_ROOT, process.env.DATA_DIR);';
+const repositoryCwdDataDir = 'return path.resolve(process.cwd(), process.env.DATA_DIR);';
+if (pathsSource.includes(repositoryCwdDataDir)) {
+  process.stdout.write('Shrimp repository DATA_DIR binding already applied.\n');
+} else {
+  const dataDirFallbackCount = pathsSource.split(packageRootDataDir).length - 1;
+  if (dataDirFallbackCount !== 1) {
+    throw new Error(
+      `Shrimp relative DATA_DIR fallback changed upstream; expected one package-root fallback, found ${dataDirFallbackCount}.`
+    );
+  }
+  pathsSource = pathsSource.replace(packageRootDataDir, repositoryCwdDataDir);
+  if (!pathsSource.includes(repositoryCwdDataDir) || pathsSource.includes(packageRootDataDir)) {
+    throw new Error('Shrimp repository DATA_DIR patch did not produce the expected source shape.');
+  }
+  fs.writeFileSync(pathsPath, pathsSource);
+  process.stdout.write('Shrimp relative DATA_DIR now resolves from the repository process cwd.\n');
+}

@@ -21,17 +21,23 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 
-const USAGE: &str = "usage: repository-setup <desktop-bootstrap --config-dir <dir> --install-root <dir> [--media-root <dir>] [--jobs-root <dir>] [--temp-root <dir>] [--workspaces-root <dir>] [--browser-profile-root <dir>] [--webview-profile-root <dir>]|desktop-onboarding --config-dir <dir>>";
+const USAGE: &str = "usage: repository-setup <desktop-readiness|desktop-bootstrap --config-dir <dir> --install-root <dir> [--media-root <dir>] [--jobs-root <dir>] [--temp-root <dir>] [--workspaces-root <dir>] [--browser-profile-root <dir>] [--webview-profile-root <dir>]|desktop-onboarding --config-dir <dir>>";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
-    DesktopBootstrap {
+    Bootstrap {
         config_dir: PathBuf,
         install_root: PathBuf,
         media_root: Option<PathBuf>,
         relocation: Box<desktop_bootstrap::RelocationRoots>,
     },
-    DesktopOnboarding {
+    Readiness {
+        config_dir: PathBuf,
+        install_root: PathBuf,
+        media_root: Option<PathBuf>,
+        relocation: Box<desktop_bootstrap::RelocationRoots>,
+    },
+    Onboarding {
         config_dir: PathBuf,
     },
 }
@@ -43,7 +49,8 @@ where
     let mut arguments = arguments.into_iter();
     let command = arguments.next().context(USAGE)?;
     match command.as_str() {
-        "desktop-bootstrap" => {
+        "desktop-bootstrap" | "desktop-readiness" => {
+            let readiness = command == "desktop-readiness";
             if arguments.next().as_deref() != Some("--config-dir") {
                 bail!(USAGE);
             }
@@ -74,12 +81,21 @@ where
                     bail!("duplicate relocation root option {flag}");
                 }
             }
-            Ok(Action::DesktopBootstrap {
-                config_dir,
-                install_root,
-                media_root,
-                relocation: Box::new(relocation),
-            })
+            if readiness {
+                Ok(Action::Readiness {
+                    config_dir,
+                    install_root,
+                    media_root,
+                    relocation: Box::new(relocation),
+                })
+            } else {
+                Ok(Action::Bootstrap {
+                    config_dir,
+                    install_root,
+                    media_root,
+                    relocation: Box::new(relocation),
+                })
+            }
         }
         "desktop-onboarding" => {
             if arguments.next().as_deref() != Some("--config-dir") {
@@ -89,7 +105,7 @@ where
             if arguments.next().is_some() {
                 bail!(USAGE);
             }
-            Ok(Action::DesktopOnboarding { config_dir })
+            Ok(Action::Onboarding { config_dir })
         }
         _ => bail!(USAGE),
     }
@@ -105,7 +121,7 @@ fn main() {
     };
 
     let result = match action {
-        Action::DesktopBootstrap {
+        Action::Bootstrap {
             config_dir,
             install_root,
             media_root,
@@ -116,7 +132,18 @@ fn main() {
             media_root.as_deref(),
             &relocation,
         ),
-        Action::DesktopOnboarding { config_dir } => {
+        Action::Readiness {
+            config_dir,
+            install_root,
+            media_root,
+            relocation,
+        } => desktop_bootstrap::readiness(
+            &config_dir,
+            &install_root,
+            media_root.as_deref(),
+            &relocation,
+        ),
+        Action::Onboarding { config_dir } => {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -139,7 +166,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_exposes_only_windows_bootstrap_and_onboarding() {
+    fn cli_exposes_windows_readiness_bootstrap_and_onboarding() {
         assert!(matches!(
             arguments_from([
                 "desktop-bootstrap".into(),
@@ -149,7 +176,18 @@ mod tests {
                 "C:\\Developer".into(),
             ])
             .unwrap(),
-            Action::DesktopBootstrap { .. }
+            Action::Bootstrap { .. }
+        ));
+        assert!(matches!(
+            arguments_from([
+                "desktop-readiness".into(),
+                "--config-dir".into(),
+                "C:\\state".into(),
+                "--install-root".into(),
+                "C:\\Developer".into(),
+            ])
+            .unwrap(),
+            Action::Readiness { .. }
         ));
         assert!(matches!(
             arguments_from([
@@ -170,7 +208,7 @@ mod tests {
                 "G:\\webview-profile".into(),
             ])
             .unwrap(),
-            Action::DesktopBootstrap { media_root, relocation, .. }
+            Action::Bootstrap { media_root, relocation, .. }
                 if media_root == Some(PathBuf::from("D:\\DeveloperMedia"))
                     && relocation.jobs == Some(PathBuf::from("D:\\jobs"))
                     && relocation.temp == Some(PathBuf::from("E:\\temp"))
@@ -184,7 +222,7 @@ mod tests {
                 "C:\\state".into(),
             ])
             .unwrap(),
-            Action::DesktopOnboarding { .. }
+            Action::Onboarding { .. }
         ));
 
         for removed in [

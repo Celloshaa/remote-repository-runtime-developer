@@ -20,7 +20,7 @@ async function modernDiscoverResponse(options?: RequestInit): Promise<Response> 
   return Response.json({ jsonrpc: '2.0', id: request.id ?? null, result: SERVER_DISCOVER_RESULT });
 }
 
-test('owner connection projection combines provider, E2E auth and runtime-target evidence without secrets', async () => {
+test('owner connection projection combines provider and E2E auth evidence without execution-readiness probes or secrets', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async (input, options) => {
     const url = String(input);
@@ -41,15 +41,6 @@ test('owner connection projection combines provider, E2E auth and runtime-target
           conns_active_at: '2026-10-24T00:00:00Z',
           conns_inactive_at: null,
         },
-      });
-    }
-    if (url === 'https://runner.example.test/r/runner/execution') {
-      return Response.json({
-        projects: [{
-          project: 'repo',
-          effective_target: { kind: 'windows' },
-          readiness: 'ready',
-        }],
       });
     }
     if (url === 'https://runner.example.test/r/runner') {
@@ -84,7 +75,7 @@ test('connection projection remains available when Cloudflare observability is u
   globalThis.fetch = async (input) => {
     const url = String(input);
     if (url.startsWith('https://api.cloudflare.com/')) throw new Error('provider unavailable');
-    if (url.endsWith('/execution')) throw new Error('runner unavailable');
+    if (url.endsWith('/execution')) throw new Error('connection health must not request execution diagnostics');
     if (url === 'https://runner.example.test/r/runner') throw new Error('runner unavailable');
     throw new Error(`unexpected fetch ${url}`);
   };
@@ -134,9 +125,6 @@ test('machine connection route requires the installed Cloudflare credential and 
         },
       });
     }
-    if (url === 'https://runner.example.test/r/runner/execution') {
-      return Response.json({ projects: [] });
-    }
     if (url === 'https://runner.example.test/r/runner') {
       const headers = new Headers(options?.headers);
       assert.equal(headers.get('CF-Access-Client-Id'), 'service-id');
@@ -164,13 +152,13 @@ test('machine connection route requires the installed Cloudflare credential and 
   }
 });
 
-test('routine owner and Desktop health refreshes never call the Cloudflare control plane', async () => {
+test('routine owner and machine health refreshes never call execution diagnostics or the Cloudflare control plane', async () => {
   const original = globalThis.fetch;
   const calls: string[] = [];
   globalThis.fetch = async (input, options) => {
     const url = String(input);
     calls.push(url);
-    if (url.endsWith('/execution')) return Response.json({ projects: [] });
+    if (url.endsWith('/execution')) throw new Error('connection health must not request execution diagnostics');
     if (url === 'https://runner.example.test/r/runner') {
       return modernDiscoverResponse(options);
     }
@@ -187,7 +175,7 @@ test('routine owner and Desktop health refreshes never call the Cloudflare contr
       assert.equal((await response.json() as { state: string }).state, 'online');
     }
     assert.equal(calls.filter(url => url === 'https://runner.example.test/r/runner').length, 2);
-    assert.equal(calls.filter(url => url.endsWith('/execution')).length, 2);
+    assert.equal(calls.filter(url => url.endsWith('/execution')).length, 0);
     assert.equal(calls.some(url => url.startsWith('https://api.cloudflare.com/')), false);
   } finally {
     globalThis.fetch = original;

@@ -141,6 +141,8 @@ try {
   Check ($shrimpPatchText -match 'rootPath = fileURLToPath\(firstFileRoot\.uri\);') "Shrimp Windows packaging must decode MCP file roots with fileURLToPath"
   Check ($shrimpPatchText -notmatch 'process\.exit\(0\)') "Shrimp compatibility stages must not skip later patches after an earlier patch is already applied"
   Check ($shrimpPatchText -match 'root URI decoder changed upstream; expected one legacy decoder') "Shrimp Windows root patch must fail closed on upstream source drift"
+  Check ($shrimpPatchText -match 'return path\.resolve\(process\.cwd\(\), process\.env\.DATA_DIR\);') "Shrimp repository-bound relative DATA_DIR must resolve from the child process repository cwd"
+  Check ($shrimpPatchText -match 'relative DATA_DIR fallback changed upstream; expected one package-root fallback') "Shrimp repository DATA_DIR patch must fail closed on upstream path-resolution drift"
   $componentManifest=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "components.manifest.json")|ConvertFrom-Json
   $browserComponent=@($componentManifest.components)|Where-Object {$_.id -eq "browser"}|Select-Object -First 1
   Check ($browserComponent -and $browserComponent.description -match 'Developer-owned Google Chrome Stable') "Browser component must describe the Chrome Stable attach lifecycle"
@@ -180,32 +182,59 @@ try {
   Check ($issText -match "PortableRoot := AddBackslash\(SourceRoot\) \+ 'Developer-\{#MyAppVersion\}-windows-x64'") "Root installer must probe the adjacent versioned portable media directory"
   Check ($issText -match "FileExists\(AddBackslash\(Root\) \+ 'artifacts\\manifest\.json'\)") "Automatic artifact media must require a portable manifest"
   Check ($issText -notmatch "DirExists\(AddBackslash\(Root\) \+ 'components'\)") "A parent components directory alone must never be accepted as verified offline media"
-  Check ($issText -match '\[InstallDelete\][\s\S]*Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"') "Installer upgrades must delete the release-owned wwwroot tree before copying the new UI"
-  Check (([regex]::Matches($issText,'Type:\s*filesandordirs;\s*Name:\s*"\{app\}\\wwwroot"')).Count -eq 1) "Installer must have exactly one scoped wwwroot replacement rule"
-  Check ($issText -match 'UsePreviousAppDir=yes') "Installer upgrades must preserve the previous install directory"
-  Check ($issText -match 'ValueName:\s*"InstallDirectory";\s*ValueData:\s*"\{app\}"') "Installer must persist the canonical install root"
-  Check ($issText -match 'PrepareToInstall[\s\S]*Upgrades must preserve that install root and owner state') "Installer must fail closed before copying when an upgrade targets a different directory"
+  Check ($issText -notmatch '\[InstallDelete\][\s\S]*\{app\}\\wwwroot') "Installer updates must never delete the serving release UI before cutover"
+  Check ($issText -match 'CloseApplications=no') "Installer must leave the serving Developer process running during candidate staging"
+  Check ($issText -match 'RestartApplications=no') "Installer must use the explicit release handoff as the only restart authority"
+  Check ($issText -match 'DestDir:\s*"\{app\}\\releases\\\{#MyAppVersion\}"') "Installer must stage each core payload in a versioned side-by-side release directory"
+  Check ($issText -notmatch 'DestDir:\s*"\{app\}"') "Installer must never overwrite the active core payload in place"
+  Check ($issText -match 'UsePreviousAppDir=yes') "Installer upgrades must preserve the stable install container"
+  Check ($issText -match 'ValueName:\s*"InstallDirectory";\s*ValueData:\s*"\{app\}"') "Installer must persist the stable install container"
+  Check ($issText -match 'PrepareToInstall[\s\S]*Upgrades must preserve that install root and owner state') "Installer must fail closed before copy when an upgrade targets a different directory"
   Check ($issText -match 'PageID = wpSelectDir[\s\S]*ExistingInstallRoot') "Installer must suppress directory relocation during an existing installation upgrade"
-  Check ($issText -match 'Register-DeveloperIdentity\.ps1[\s\S]*-PackageName ""__PACKAGE_NAME__""') "Installer must pass the package identity into the refresh step"
-  Check ($issText -match 'Filename:\s*"\{app\}\\Developer\.exe"[\s\S]*Flags:\s*nowait runasoriginaluser') "Installer must relaunch Developer after both interactive and silent upgrades"
-  Check ($issText -notmatch 'skipifsilent') "Silent upgrades must never leave Developer stopped"
-  Check ($issText -match 'RestartApplications=no') "Installer must not independently restart processes; explicit post-bootstrap Developer relaunch is the single restart authority"
-  Check ($issText -match "ExtractTemporaryFile\('Stop-DeveloperForUpdate\.ps1'\)") "Existing-install upgrades must extract the bundled pre-copy shutdown helper"
-  Check ($issText -match 'Stop-DeveloperForUpdate\.ps1[\s\S]*-InstallRoot "'' \+ ExistingInstallRoot') "Update shutdown must receive the exact preserved install root"
-  Check ($scriptText -match 'Stop-DeveloperForUpdate\.ps1') "Windows release staging must package the update shutdown helper"
+  Check ($issText -notmatch 'Stop-DeveloperForUpdate\.ps1|ExtractTemporaryFile') "Installer must not contain a pre-copy shutdown path"
+  Check ($scriptText -notmatch 'Stop-DeveloperForUpdate\.ps1') "Windows release staging must not package the obsolete pre-copy stop helper"
+  Check ($scriptText -match 'Drain-DeveloperForUpdate\.ps1') "Windows release staging must package the post-cutover drain helper"
+  Check ($scriptText -match 'Activate-DeveloperRelease\.ps1') "Windows release staging must package the activation transaction helper"
 
-  $updateShutdownText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Stop-DeveloperForUpdate.ps1"))
-  Check ($updateShutdownText -match 'Join-Path \$root ''Developer\.exe''') "Update shutdown must target Developer.exe only under the selected install root"
-  Check ($updateShutdownText -match 'Join-Path \$root ''repository-runner\.exe''') "Update shutdown must target repository-runner.exe only under the selected install root"
-  Check ($updateShutdownText -match 'taskkill\.exe.*?/PID.*?/T.*?/F') "Update shutdown must terminate the exact selected process tree, including Runner-owned children"
-  Check ($updateShutdownText -match 'if \(\$remainingRoot\.Count -eq 0\)') "Update shutdown success must depend on install-root executables being gone"
-  Check ($updateShutdownText -notmatch '\$remainingKnown') "Update shutdown must not fail merely because an external descendant survives or reparents"
-  Check ($updateShutdownText -notmatch 'DeveloperD8\\instance|Remove-Item') "Update shutdown must never delete or reset owner state"
+  $activationIndex=$issText.IndexOf('Activate-DeveloperRelease.ps1',[StringComparison]::Ordinal)
+  $shortcutIndex=$issText.IndexOf('CreateReleaseShortcuts(CandidateRoot, ConfigDir)',[StringComparison]::Ordinal)
+  $drainIndex=$issText.IndexOf('Drain-DeveloperForUpdate.ps1',[StringComparison]::Ordinal)
+  $launchIndex=$issText.IndexOf("AddBackslash(CandidateRoot) + 'Developer.exe'",$drainIndex,[StringComparison]::Ordinal)
+  Check ($activationIndex -ge 0 -and $shortcutIndex -gt $activationIndex -and $drainIndex -gt $shortcutIndex -and $launchIndex -gt $drainIndex) "Installer handoff must be activation -> shortcut switch -> old-release drain -> candidate launch"
+  Check ($issText -match 'ExecAsOriginalUser') "Candidate activation/drain/launch must execute in the original user context"
+  Check ($issText -match 'CreateShellLink') "Shortcuts must be switched explicitly only after candidate activation"
+
+  $activationPath=Join-Path $PSScriptRoot "Activate-DeveloperRelease.ps1"
+  $activationTokens=$null; $activationErrors=$null
+  [void][Management.Automation.Language.Parser]::ParseFile($activationPath,[ref]$activationTokens,[ref]$activationErrors)
+  Check ($activationErrors.Count -eq 0) "Activation transaction helper must parse as PowerShell"
+  $activationText=[IO.File]::ReadAllText($activationPath)
+  $readinessIndex=$activationText.IndexOf("Invoke-SetupStep 'desktop-readiness'",[StringComparison]::Ordinal)
+  $bootstrapIndex=$activationText.IndexOf("Invoke-SetupStep 'desktop-bootstrap'",[StringComparison]::Ordinal)
+  $identityIndex=$activationText.IndexOf('& $register -PackagePath',[StringComparison]::Ordinal)
+  Check ($readinessIndex -ge 0 -and $bootstrapIndex -gt $readinessIndex -and $identityIndex -gt $bootstrapIndex) "Activation transaction must validate readiness before bootstrap cutover and identity activation"
+  Check ($activationText -match '\$previousStartup') "Activation transaction must retain the prior startup authority in memory for rollback"
+  Check ($activationText -match '\[IO\.File\]::Replace\(\$temporary,\$startup') "Activation rollback must restore startup authority atomically"
+  Check ($activationText -match 'Restore-StartupAuthority') "Identity activation failure must restore the prior startup authority"
+
+  $drainPath=Join-Path $PSScriptRoot "Drain-DeveloperForUpdate.ps1"
+  $drainTokens=$null; $drainErrors=$null
+  [void][Management.Automation.Language.Parser]::ParseFile($drainPath,[ref]$drainTokens,[ref]$drainErrors)
+  Check ($drainErrors.Count -eq 0) "Post-cutover drain helper must parse as PowerShell"
+  $drainText=[IO.File]::ReadAllText($drainPath)
+  Check ($drainText -match 'CloseMainWindow\(\)') "Old Desktop drain must attempt graceful window close first"
+  Check ($drainText -match 'taskkill\.exe.*?/PID.*?/T.*?/F') "Old release drain may use a bounded exact-process force fallback only after cutover"
+  Check ($drainText -match 'Is-UnderRoot \$exe \$candidate') "Old release drain must explicitly exclude the candidate release tree"
+  Check ($drainText -notmatch 'DeveloperD8\\instance|Remove-Item') "Old release drain must never delete or reset owner state"
 
   $identityRegistrationText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Register-DeveloperIdentity.ps1"))
-  Check ($identityRegistrationText -match 'Get-AppxPackage -Name \$PackageName') "Identity refresh must find the current user's prior sparse identity"
-  Check ($identityRegistrationText -match 'Remove-AppxPackage -Package \$_\.PackageFullName') "Identity refresh must remove the prior sparse identity before registering the new version"
-  Check ($identityRegistrationText -match 'Add-AppxPackage .* -ForceUpdateFromAnyVersion') "Identity refresh must register the signed new sparse package against the preserved external location"
+  Check ($identityRegistrationText -notmatch 'Remove-AppxPackage') "Identity activation must never unregister the serving sparse package before the candidate registration succeeds"
+  Check ($identityRegistrationText -match 'Add-AppxPackage .* -ForceUpdateFromAnyVersion -DeferRegistrationWhenPackagesAreInUse') "Identity activation must defer registration while the serving app is in use"
+
+  $bootstrapText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../setup/src/desktop_bootstrap.rs"))
+  Check ($bootstrapText -match 'pub\(crate\) fn readiness') "Setup helper must expose side-effect-free candidate readiness"
+  Check ($bootstrapText -match 'MoveFileExW') "Startup authority activation must use Windows atomic replacement"
+  Check ($bootstrapText -match 'atomic_write\(&path, text\.as_bytes\(\)\)') "desktop-bootstrap must atomically commit startup authority as its final write"
   $desktopProgramText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../Developer.Desktop/Program.cs"))
   $singleInstanceGate=$desktopProgramText.IndexOf('if (!instance.IsCurrent)',[StringComparison]::Ordinal)
   $agentStart=$desktopProgramText.IndexOf('AgentProcessHost.EnsureStarted(configuration)',[StringComparison]::Ordinal)

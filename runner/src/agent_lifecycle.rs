@@ -1079,21 +1079,12 @@ mod windows {
                     )
                     .await
                     {
-                        Ok(mut connection_health) => {
-                            let readiness = crate::core::runtime_recovery::doctor(&runner.config_dir)
-                                .unwrap_or_else(|error| serde_json::json!({
-                                    "model_work_ready": false,
-                                    "issues": [format!("runtime readiness could not be evaluated: {error:#}")]
-                                }));
-                            connection_health["model_work_ready"] = readiness["model_work_ready"].clone();
-                            connection_health["runtime_readiness"] = readiness;
-                            ControlResponse {
-                                ok: true,
-                                action: request.action.name().into(),
-                                message: "Connection health loaded with local model-work readiness.".into(),
-                                connection_health: Some(connection_health),
-                                ..Default::default()
-                            }
+                        Ok(connection_health) => ControlResponse {
+                            ok: true,
+                            action: request.action.name().into(),
+                            message: "Connection health loaded from the public protocol path.".into(),
+                            connection_health: Some(connection_health),
+                            ..Default::default()
                         },
                         Err(error) => ControlResponse {
                             ok: false,
