@@ -20,7 +20,6 @@ mod execution_environment;
 mod execution_target;
 #[cfg(windows)]
 mod generation_host;
-mod handoff;
 mod host_job;
 mod lease;
 mod mcp;

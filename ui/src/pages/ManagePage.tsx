@@ -16,7 +16,6 @@ import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
 import { ConsolePanel } from '../features/activity/ConsolePanel';
 import { HandoffPanel } from '../features/activity/HandoffPanel';
-import { HistoryDiagnosticsPanel } from '../features/activity/HistoryDiagnosticsPanel';
 import { PlanPanel } from '../features/plan/PlanPanel';
 import { RunnerMemoryPanel } from '../features/memory/RunnerMemoryPanel';
 import { CapabilitiesPanel } from '../features/capabilities/CapabilitiesPanel';
@@ -476,12 +475,6 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                     </div>
                     <ExecutionEnvironmentPanel store={props.store} project={currentProject().name} />
                     <RepositoryManagementPanel store={props.store} project={currentProject().name} />
-                    <details class="rr-disclosure rr-disclosure--technical">
-                      <summary>Repository history diagnostics</summary>
-                      <div class="rr-disclosure__body">
-                        <HistoryDiagnosticsPanel store={props.store} />
-                      </div>
-                    </details>
                   </div>
                 </Match>
               </Switch>

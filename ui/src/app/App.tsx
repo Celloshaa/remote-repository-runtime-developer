@@ -97,7 +97,6 @@ export function App(): JSX.Element {
     navigationMedia?.removeEventListener('change', updateNavigationMode);
     ownerObserver?.close();
     store.stopPlanObservation();
-    store.stopActivityObservation();
   });
 
   return (

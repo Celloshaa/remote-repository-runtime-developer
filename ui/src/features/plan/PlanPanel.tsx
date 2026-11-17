@@ -209,8 +209,7 @@ export function PlanPanel(props: { store: AppStore }): JSX.Element {
             <Show when={selectedTask()} fallback={<div class="plan-inspector-empty"><span>↗</span><h3>{selected() ? 'Exact task unavailable' : 'Explore a task'}</h3><p>{selected() ? `Task ${selected()} is not in this displayed document. Its identity has not been replaced.` : 'Select a node or a task from the outline to inspect its goal, prerequisites, acceptance criteria and latest result.'}</p></div>}>
               {task=><><div class="plan-rail-heading">TASK INSPECTOR<Button aria-label="Close task details" onClick={()=>choose('')}>×</Button></div>
                 <div class="plan-inspector-heading"><span class={'plan-detail-status status-'+task().status} dir="ltr">{blocked(task(),byId())?'Blocked':statusLabel(task().status)}</span><h3 dir="auto">{task().name}</h3><code>{task().id}</code></div>
-                <Button onClick={() => props.store.activityLink(task().id, null)}>View in Console</Button>
-                <Show when={state.activity?.project === props.store.workspaceProject()?.name && state.activity?.spans.some(span => span.task_id === task().id)}><p class="plan-updated">Console history available · last observed Work Session</p></Show>
+                <Button onClick={() => props.store.navigate('console')}>View Console</Button>
                 <Show when={task().updatedAt}><p class="plan-updated">Updated {new Date(task().updatedAt!).toLocaleString()}</p></Show>
                 {detail('Goal',task().description)}{detail('Implementation',task().implementationGuide)}{detail('Acceptance criteria',task().verificationCriteria)}
                 <section class="plan-detail-section"><h4>Prerequisites · {prerequisites(task()).length}</h4>

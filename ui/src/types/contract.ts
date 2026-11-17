@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 8dbe45fe99423a55b59505c080f5b5d1ba0a12541ee001ba07e1462b6271307f
+// sha256: dac74b5f02a0cb25b995a79a0990a77dedf9f31b4a8e85753487732342bbeb4d
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "8dbe45fe99423a55b59505c080f5b5d1ba0a12541ee001ba07e1462b6271307f";
+export const CONTRACT_SHA256 = "dac74b5f02a0cb25b995a79a0990a77dedf9f31b4a8e85753487732342bbeb4d";
 export const RELEASE_VERSION = "8.2.0";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -10331,72 +10331,6 @@ export type RunnerMemoryOutput =
   | RunnerMemoryOutputRunnerMemorySearch
   | RunnerMemoryOutputVariant3
   | RunnerMemoryOutputVariant4;
-
-export interface ConsoleEvent {
-  "event_id": string;
-  "references": JsonObject;
-  "session_id": string;
-  "source": string;
-  "status"?: string;
-  "task_id"?: string;
-  "text": string;
-  "timestamp": number;
-  "tool": string;
-  "turn_id": string | null;
-  "verb": string;
-}
-
-export type HandoffRecordKind = "continuation" | "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
-
-export interface HandoffRecord {
-  "created_at": number;
-  "handoff_id": string;
-  "kind": HandoffRecordKind;
-  "linked_event_id": string;
-  "references": JsonObject;
-  "session_id": string;
-  "text": string;
-  "tool": string;
-  "turn_id": string | null;
-}
-
-export interface HandoffSummary {
-  "blockers": string | null;
-  "changed_areas": string | null;
-  "decisions": string | null;
-  "findings": Array<JsonObject>;
-  "next_safe_action": string | null;
-  "references": Array<JsonObject>;
-  "session_id": string;
-  "turn_id": string | null;
-  "updated_at": number;
-  "verified_state": string | null;
-}
-
-export type FindingReportState = "active" | "superseded" | "resolved";
-
-export interface FindingReport {
-  "created_at": number;
-  "linked_event_id": string;
-  "references": JsonObject;
-  "report_id": string;
-  "session_id": string;
-  "state": FindingReportState;
-  "supersedes_report_id": string | null;
-  "text": string;
-  "title": string;
-  "turn_id": string | null;
-}
-
-export interface RepositoryContextSnapshot {
-  "latest_active_finding": JsonObject | null;
-  "latest_console_event": JsonObject | null;
-  "latest_handoff": JsonObject | null;
-  "predecessor_session_id": string | null;
-  "predecessor_turn_id": string | null;
-  "session_id": string;
-  "turn_id": string | null;
-}
 
 export type ManageExecutionInputRunAction = "run";
 

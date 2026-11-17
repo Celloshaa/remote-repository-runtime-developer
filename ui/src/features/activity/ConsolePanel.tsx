@@ -85,8 +85,8 @@ export function ConsolePanel(props: { store: AppStore }): JSX.Element {
           <h2 id="console-heading">Console</h2>
           <p>Newest repository turns, grouped as User Prompt → chronological Log → Artifacts.</p>
         </div>
-        <Badge tone={state.activityConnection === 'live' ? 'ok' : 'neutral'}>
-          {state.activityConnection === 'live' ? 'Live' : 'History'}
+        <Badge tone={state.historyLoading ? 'neutral' : 'ok'}>
+          {state.historyLoading ? 'Refreshing' : 'Live'}
         </Badge>
       </header>
 

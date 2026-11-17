@@ -1,15 +1,4 @@
 import { createStore } from 'solid-js/store';
-import { ActivityRequestError, observeActivity, readActivity, writeActivityEnabled, deleteActivity, purgeActivityHistory, type ActivityObserver, type ActivitySnapshot, type ActivityPurgeRequest } from '../api/activity';
-import {
-  consoleEvents,
-  findingReports,
-  handoffHistory,
-  handoffSummary,
-  latestActiveFinding,
-  latestConsoleEvent,
-  type ActivityConnection,
-  type ActivityEvent,
-} from '../features/activity/model';
 import { readPlan, type PlanSnapshot } from '../api/plan';
 import { callTool } from '../api/mcp';
 import type { ContentBlock, ToolFailure, ToolOutcome } from '../api/mcp';
@@ -137,12 +126,7 @@ export interface AppState {
   planConnection: 'idle' | 'loading' | 'live' | 'history' | 'paused';
   planError: string | null;
   executions: ExecutionJob[];
-  activity: ActivitySnapshot | null;
-  activityConnection: ActivityConnection;
-  activityError: string | null;
-  activityTask: string;
-  activitySession: string | null;
-  activityTurn: string | null;
+  historyTurn: string | null;
   historyDetails: Record<string, ReadLogItemOutput | undefined>;
   historyDetailLoading: string[];
   historyLoading: boolean;
@@ -208,7 +192,7 @@ export function createAppStore() {
     planError: null,
     executions: [],
     executionOutput: null,
-    activity: null, activityConnection: 'loading', activityError: null, activityTask: '', activitySession: null, activityTurn: null,
+    historyTurn: null,
     historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
   });
 
@@ -221,7 +205,7 @@ export function createAppStore() {
       plan: null,
       executions: [],
       executionOutput: null,
-      activity: null, activityConnection: 'loading', activityError: null, activityTask: '', activitySession: null, activityTurn: null,
+      historyTurn: null,
       historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
     });
   }
@@ -229,29 +213,16 @@ export function createAppStore() {
   const workspaceProject = () => state.projects?.find(project => project.working_dirs.includes(state.workspacePath ?? ''));
   const workspaceLease = () => state.repository?.repository === state.workspacePath ? state.repository : null;
   const historyView = (view: string): boolean => ['overview', 'console', 'handoff'].includes(view);
-  const historyLiveView = (view: string): boolean => view === 'console';
-  const historyConsumer = (view: string): boolean => historyView(view) || view === 'repository-settings';
   let restoredUrl = '';
 
   function navigate(view: string, repository = state.workspacePath, push = true, context: Record<string, string> = {}): void {
     if (view === 'settings') view = 'environment';
     const previousView = state.view;
     const previousRepository = state.workspacePath;
-    const previousTurn = state.activityTurn;
     const historySurface = ['overview', 'console', 'handoff'].includes(view);
-    const historyOwned = historySurface || view === 'repository-settings';
-    const previousHistorySurface = ['overview', 'console', 'handoff'].includes(previousView);
     const scoped = [...['overview', 'console', 'handoff'], 'plan', 'executions', 'repository-settings'].includes(view);
-    // Repository selection is persistent UI context, not a runtime-open ceremony.
-    // Callers may pass explicit null only when the context truly must be cleared.
     const path = repository;
-    const leavingLiveHistory = historyLiveView(previousView) && !historyLiveView(view);
-    if (!historyOwned || path !== state.workspacePath || leavingLiveHistory) {
-      stopActivityObservation();
-      if (leavingLiveHistory && historyOwned && path === state.workspacePath && state.activity) {
-        setState({ activityConnection: 'history' });
-      }
-    }
+
     if (path !== state.workspacePath) {
       stopPlanObservation();
       clearRepositoryViews();
@@ -261,11 +232,10 @@ export function createAppStore() {
       const params = new URLSearchParams({ runner: state.selectedRunner ?? '', view });
       if (path) params.set('repository', path);
       for (const [key,value] of Object.entries(context)) if (value) params.set(key,value);
-      if (historySurface && !Object.hasOwn(context, 'turn') && state.activityTurn) params.set('turn', state.activityTurn);
+      if (historySurface && !Object.hasOwn(context, 'turn') && state.historyTurn) params.set('turn', state.historyTurn);
       history.pushState(null, '', '#workspace?' + params.toString());
       restoredUrl = location.href;
     }
-    // Publish URL before mounting a view: its initial exact selection reads this authority.
     setState({ workspacePath: path, view, error: null, notice: null });
     if ((view !== previousView || path !== previousRepository) && typeof window !== 'undefined') window.scrollTo(0, 0);
     if (scoped && !workspaceProject()) {
@@ -274,19 +244,13 @@ export function createAppStore() {
     }
     if (historySurface) {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
-      const turn = params.get('turn');
-      setState({ activityTask: params.get('task') ?? '', activityTurn: turn });
+      setState({ historyTurn: params.get('turn') });
       if (path && state.repository?.repository !== path) {
         void openRepository(path, view);
         return;
       }
-      const selectionChanged = turn !== previousTurn;
-      const needsSnapshot = !state.activity || !previousHistorySurface || selectionChanged;
-      const needsLiveConsole = historyLiveView(view) && !activityObserverLive;
-      if (needsSnapshot || needsLiveConsole) void loadActivity(null, false, null);
       if (state.repository?.repository === path) void refreshRepositoryHistory();
     }
-    if (view === 'repository-settings' && !activityObserver) void loadActivity(null, false, null);
     if (view === 'plan') {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
       void loadPlan(workspaceProject()?.name, params.get('plan') ?? 'current', true, params.get('task') ?? undefined);
@@ -338,7 +302,6 @@ export function createAppStore() {
   }
 
   function clearRunnerContext(): void {
-    stopActivityObservation();
     componentsGeneration += 1;
     setState({
       credentialsOpen: false,
@@ -623,6 +586,9 @@ export function createAppStore() {
 
       if (all || requested.has('projects') || requested.has('active_work')) {
         tasks.push(listProjects());
+      }
+      if (historyView(state.view) && state.repository && (all || requested.has('active_work'))) {
+        tasks.push(refreshRepositoryHistory());
       }
       if (all || requested.has('connection')) {
         tasks.push(loadConnectionHealth(true));
@@ -1421,376 +1387,16 @@ export function createAppStore() {
     }
   }
 
-  let activityObserver: ActivityObserver | null = null;
-  let activityObserverLive = false;
-  let activityRequest: AbortController | null = null;
-  let activityRefresh: AbortController | null = null;
-  let activityPaging: AbortController | null = null;
-  let activityRefreshQueued = false;
-  let activityEpoch = 0;
-  function stopActivityObservation(): void {
-    activityEpoch += 1;
-    activityRequest?.abort();
-    activityRequest = null;
-    activityRefresh?.abort();
-    activityRefresh = null;
-    activityPaging?.abort();
-    activityPaging = null;
-    activityRefreshQueued = false;
-    activityObserver?.close();
-    activityObserver = null;
-    activityObserverLive = false;
-  }
-  function activityOrientation(snapshot: ActivitySnapshot): ActivityConnection {
-    return snapshot.live ? 'live' : 'history';
-  }
-  function activityFailure(cause: unknown): ActivityConnection {
-    return cause instanceof ActivityRequestError ? cause.kind : 'origin-unavailable';
-  }
-  async function refreshActivity(
-    runner: string,
-    project: string,
-    session: string | null,
-    turn: string | null,
-    epoch: number,
-  ): Promise<void> {
-    if (activityRefresh) {
-      activityRefreshQueued = true;
-      return;
-    }
-    do {
-      activityRefreshQueued = false;
-      const request = new AbortController();
-      activityRefresh = request;
-      try {
-        const value = await readActivity(runner, project, request.signal, session, { turn });
-        if (request.signal.aborted || epoch !== activityEpoch || !historyConsumer(state.view)) return;
-        const activity = mergeRefreshedActivity(state.activity, value);
-        setState({
-          activity,
-          activityConnection: activityOrientation(activity),
-          activityError: null,
-        });
-        if (state.repository?.repository === state.workspacePath && historyView(state.view)) {
-          void refreshRepositoryHistory();
-        }
-        if (!value.live) {
-          activityObserver?.close();
-          activityObserver = { close() {} };
-        }
-      } catch (cause) {
-        if (!request.signal.aborted && epoch === activityEpoch) {
-          setState({
-            activityConnection: activityFailure(cause),
-            activityError: cause instanceof Error
-              ? cause.message
-              : 'Repository history refresh failed. The last valid observation is retained.',
-          });
-        }
-      } finally {
-        if (activityRefresh === request) activityRefresh = null;
-      }
-    } while (activityRefreshQueued && epoch === activityEpoch);
-  }
-
-  async function loadActivity(
-    session: string | null = state.activitySession,
-    reconnect = false,
-    turn: string | null = state.activityTurn,
-  ): Promise<void> {
-    const previousSession = state.activitySession;
-    const previousTurn = state.activityTurn;
-    stopActivityObservation();
-    const epoch = activityEpoch;
-    const runner = state.selectedRunner;
-    const project = workspaceProject()?.name;
-    if (!runner || !project || !historyConsumer(state.view)) return;
-
-    const request = new AbortController();
-    activityRequest = request;
-    // Marks the shared repository-history surface as owned while the initial snapshot is in flight.
-    activityObserver = { close() {} };
-    setState({
-      activitySession: session,
-      activityTurn: turn,
-      activityError: null,
-      activityConnection: reconnect ? 'reconnecting' : 'loading',
-    });
-    if (
-      state.activity?.project !== project
-      || (!reconnect && (previousSession !== session || previousTurn !== turn))
-    ) {
-      setState({ activity: null });
-    }
-
-    try {
-      const value = await readActivity(runner, project, request.signal, session, { turn });
-      if (request.signal.aborted || epoch !== activityEpoch) return;
-      activityRequest = null;
-      const wantsLiveTail = historyLiveView(state.view);
-      setState({
-        activity: value,
-        activityConnection: wantsLiveTail ? activityOrientation(value) : 'history',
-        activityError: null,
-      });
-      if (!value.live || !wantsLiveTail) {
-        activityObserver = { close() {} };
-        activityObserverLive = false;
-        return;
-      }
-
-      const stream = observeActivity(runner, project, session, value.revision, {
-        onOpen() {
-          if (epoch !== activityEpoch) return;
-          setState({ activityConnection: 'live', activityError: null });
-        },
-        onChanged() {
-          if (epoch !== activityEpoch) return;
-          void refreshActivity(runner, project, session, turn, epoch);
-        },
-        onReconnecting() {
-          if (epoch !== activityEpoch) return;
-          setState({
-            activityConnection: 'reconnecting',
-            activityError: 'Live repository history is reconnecting. The last valid observation remains visible.',
-          });
-        },
-        onDataIncompatible(error) {
-          if (epoch !== activityEpoch) return;
-          activityObserver = null;
-          activityObserverLive = false;
-          setState({
-            activityConnection: 'data-incompatible',
-            activityError: error.message,
-          });
-        },
-      });
-      if (epoch !== activityEpoch) {
-        stream.close();
-        return;
-      }
-      activityObserver = stream;
-      activityObserverLive = true;
-    } catch (cause) {
-      if (!request.signal.aborted && epoch === activityEpoch) {
-        activityRequest = null;
-        activityObserver = null;
-        activityObserverLive = false;
-        setState({
-          activityConnection: activityFailure(cause),
-          activityError:
-            cause instanceof Error
-              ? cause.message
-              : 'Repository history is unavailable. The last valid observation is retained.',
-        });
-      }
-    }
-  }
-
-  function mergeActivityRows<T>(
-    newer: T[],
-    older: T[],
-    key: (value: T) => string,
-  ): T[] {
-    const seen = new Set<string>();
-    return [...newer, ...older].filter(value => {
-      const identity = key(value);
-      if (seen.has(identity)) return false;
-      seen.add(identity);
-      return true;
-    });
-  }
-
-  function mergeActivityEvents(newer: ActivityEvent[], older: ActivityEvent[]): ActivityEvent[] {
-    return mergeActivityRows(newer, older, value => value.event_id)
-      .sort((left, right) =>
-        left.timestamp - right.timestamp || left.event_id.localeCompare(right.event_id),
-      );
-  }
-
-  function mergeRefreshedActivity(previous: ActivitySnapshot | null, next: ActivitySnapshot): ActivitySnapshot {
-    if (
-      !previous
-      || previous.project !== next.project
-      || previous.selected !== next.selected
-      || !next.selected
-    ) return next;
-    return {
-      ...next,
-      sessions: mergeActivityRows(next.sessions, previous.sessions, value => value.session_id),
-      events: mergeActivityEvents(next.events, previous.events),
-      metadata: {
-        sessions: mergeActivityRows(next.metadata.sessions, previous.metadata.sessions, value => value.session_id),
-        turns: mergeActivityRows(next.metadata.turns, previous.metadata.turns, value => value.turn_id),
-      },
-      spans: mergeActivityRows(next.spans, previous.spans, value => value.span_id),
-      checkpoints: mergeActivityRows(next.checkpoints, previous.checkpoints, value => value.checkpoint_id),
-      transport: mergeActivityRows(next.transport, previous.transport, value => value.event_id),
-      operations: mergeActivityRows(next.operations, previous.operations, value => value.operation_ref),
-      turns: mergeActivityRows(next.turns, previous.turns, value => value.turn_id),
-      ending: next.ending ?? previous.ending,
-      pagination: {
-        sessions: previous.pagination.sessions,
-        history: previous.pagination.history,
-      },
-    };
-  }
-
-  async function loadOlderActivitySessions(): Promise<void> {
-    const snapshot = state.activity;
-    const runner = state.selectedRunner;
-    const project = workspaceProject()?.name;
-    const cursor = snapshot?.pagination.sessions.next_cursor;
-    if (!snapshot || !runner || !project || !cursor || activityPaging) return;
-    const epoch = activityEpoch;
-    const request = new AbortController();
-    activityPaging = request;
-    try {
-      const page = await readActivity(runner, project, request.signal, snapshot.selected, {
-        sessionsCursor: cursor,
-        historyLimit: 1,
-      });
-      if (request.signal.aborted || epoch !== activityEpoch || state.activity !== snapshot) return;
-      setState({
-        activity: {
-          ...snapshot,
-          revision: page.revision,
-          current: page.current,
-          enabled: page.enabled,
-          degraded: snapshot.degraded || page.degraded,
-          sessions: mergeActivityRows(snapshot.sessions, page.sessions, value => value.session_id),
-          pagination: {
-            ...snapshot.pagination,
-            sessions: page.pagination.sessions,
-          },
-        },
-        activityError: null,
-      });
-    } catch (cause) {
-      if (!request.signal.aborted && epoch === activityEpoch) {
-        setState({ activityError: cause instanceof Error ? cause.message : 'Older Work Sessions could not be loaded.' });
-      }
-    } finally {
-      if (activityPaging === request) activityPaging = null;
-    }
-  }
-
-  async function loadOlderActivityHistory(): Promise<void> {
-    const snapshot = state.activity;
-    const runner = state.selectedRunner;
-    const project = workspaceProject()?.name;
-    const cursor = snapshot?.pagination.history.next_cursor;
-    if (!snapshot || !snapshot.selected || !runner || !project || !cursor || activityPaging) return;
-    const epoch = activityEpoch;
-    const request = new AbortController();
-    activityPaging = request;
-    try {
-      const page = await readActivity(runner, project, request.signal, snapshot.selected, {
-        historyCursor: cursor,
-        sessionLimit: 1,
-        turn: state.activityTurn,
-      });
-      if (request.signal.aborted || epoch !== activityEpoch || state.activity !== snapshot) return;
-      setState({
-        activity: {
-          ...snapshot,
-          revision: page.revision,
-          current: page.current,
-          enabled: page.enabled,
-          degraded: snapshot.degraded || page.degraded,
-          events: mergeActivityEvents(snapshot.events, page.events),
-          metadata: {
-            sessions: mergeActivityRows(snapshot.metadata.sessions, page.metadata.sessions, value => value.session_id),
-            turns: mergeActivityRows(snapshot.metadata.turns, page.metadata.turns, value => value.turn_id),
-          },
-          spans: mergeActivityRows(snapshot.spans, page.spans, value => value.span_id),
-          checkpoints: mergeActivityRows(snapshot.checkpoints, page.checkpoints, value => value.checkpoint_id),
-          transport: mergeActivityRows(snapshot.transport, page.transport, value => value.event_id),
-          operations: mergeActivityRows(snapshot.operations, page.operations, value => value.operation_ref),
-          turns: mergeActivityRows(snapshot.turns, page.turns, value => value.turn_id),
-          ending: snapshot.ending ?? page.ending,
-          pagination: {
-            ...snapshot.pagination,
-            history: page.pagination.history,
-          },
-        },
-        activityError: null,
-      });
-    } catch (cause) {
-      if (!request.signal.aborted && epoch === activityEpoch) {
-        setState({ activityError: cause instanceof Error ? cause.message : 'Older repository history could not be loaded.' });
-      }
-    } finally {
-      if (activityPaging === request) activityPaging = null;
-    }
-  }
   function historyLink(
     view = historyView(state.view) ? state.view : 'console',
-    turn = state.activityTurn,
+    turn = state.historyTurn,
   ): void {
-    navigate(view, state.workspacePath, true, {
-      turn: turn ?? '',
-    });
+    navigate(view, state.workspacePath, true, { turn: turn ?? '' });
   }
-  function activityLink(task = '', session = state.activitySession): void {
-    navigate('console', state.workspacePath, true, {
-      task,
-      session: session ?? '',
-      turn: state.activityTurn ?? '',
-    });
-  }
+
   function planLink(task: string): void {
     navigate('plan', state.workspacePath, true, { task, plan: 'current' });
   }
-  async function setActivityEnabled(enabled: boolean): Promise<void> {
-    const runner = state.selectedRunner, project = workspaceProject()?.name;
-    if (!runner || !project) return;
-    try {
-      await writeActivityEnabled(runner, project, enabled);
-      if (state.activity?.project === project) setState('activity', 'enabled', enabled);
-      setState({ activityError: null });
-    } catch (cause) {
-      setState({ activityError: cause instanceof Error ? cause.message : 'Repository history recording setting could not be saved.' });
-    }
-  }
-  function resetHistoryAfterCleanup(): void {
-    stopActivityObservation();
-    setState({
-      activity: null,
-      activitySession: null,
-      activityTurn: null,
-      activityError: null,
-    });
-    if (state.view === 'repository-settings') {
-      void loadActivity(null, false, null);
-      return;
-    }
-    navigate(historyView(state.view) ? state.view : 'console', state.workspacePath, true, {
-      session: '',
-      turn: '',
-    });
-  }
-
-  async function removeActivity(): Promise<void> {
-    const snapshot = state.activity, runner = state.selectedRunner, project = workspaceProject()?.name;
-    if (!runner || !project || !snapshot?.selected || snapshot.project !== project) return;
-    if (!window.confirm('Delete this recorded Work Session history? Tasks, code, Runner Memory and managed job output remain available.')) return;
-    try {
-      await deleteActivity(runner, project, snapshot.selected);
-      resetHistoryAfterCleanup();
-    } catch (cause) {
-      setState({ activityError: cause instanceof Error ? cause.message : 'Delete failed.' });
-    }
-  }
-
-  async function purgeActivity(request: ActivityPurgeRequest): Promise<number> {
-    const runner = state.selectedRunner, project = workspaceProject()?.name;
-    if (!runner || !project) return 0;
-    const deleted = await purgeActivityHistory(runner, project, request);
-    resetHistoryAfterCleanup();
-    return deleted;
-  }
-
   async function loadExecutions(): Promise<boolean> {
     const runner = state.selectedRunner;
     const project = workspaceProject()?.name;
@@ -1841,11 +1447,9 @@ export function createAppStore() {
     setState({ error: null, notice: null });
   }
 
-  const selectedHistorySession = (): string | null =>
-    state.activity?.selected ?? state.activitySession;
   const repositoryTurns = (): OpenRepositoryOutputHistoryTurnsItem[] => {
     const turns = state.repository?.history.turns ?? [];
-    return state.activityTurn ? turns.filter(turn => turn.turn_id === state.activityTurn) : turns;
+    return state.historyTurn ? turns.filter(turn => turn.turn_id === state.historyTurn) : turns;
   };
   const currentRepositoryHandoff = (): OpenRepositoryOutputHandoff | null =>
     state.repository?.handoff ?? null;
@@ -1853,18 +1457,6 @@ export function createAppStore() {
     state.repository?.history.turns[0] ?? null;
   const repositoryLogItemDetail = (itemId: string): ReadLogItemOutput | undefined =>
     state.historyDetails[itemId];
-  const consoleItems = () =>
-    consoleEvents(state.activity?.events ?? [], selectedHistorySession(), state.activityTurn);
-  const handoffItems = () =>
-    handoffHistory(state.activity?.events ?? [], selectedHistorySession(), state.activityTurn);
-  const currentHandoffSummary = () =>
-    handoffSummary(state.activity?.events ?? [], selectedHistorySession(), state.activityTurn);
-  const findingReportItems = () =>
-    findingReports(state.activity?.events ?? [], selectedHistorySession(), state.activityTurn);
-  const selectLatestConsoleEvent = () =>
-    latestConsoleEvent(state.activity?.events ?? [], selectedHistorySession(), state.activityTurn);
-  const selectLatestActiveFinding = () =>
-    latestActiveFinding(state.activity?.events ?? [], selectedHistorySession(), state.activityTurn);
 
   return {
     state,
@@ -1898,12 +1490,9 @@ export function createAppStore() {
     loadCapabilities, changeCapability,
     loadPlan,
     stopPlanObservation,
-    loadActivity, loadOlderActivitySessions, loadOlderActivityHistory, stopActivityObservation,
     refreshRepositoryHistory, loadOlderRepositoryHistory, loadRepositoryLogItem,
     repositoryTurns, currentRepositoryHandoff, latestRepositoryTurn, repositoryLogItemDetail,
-    historyLink, activityLink, consoleItems, handoffItems, currentHandoffSummary,
-    findingReportItems, selectLatestConsoleEvent, selectLatestActiveFinding,
-    planLink, setActivityEnabled, removeActivity, purgeActivity,
+    historyLink, planLink,
     loadExecutions,
     loadExecutionOutput,
     getLogs,

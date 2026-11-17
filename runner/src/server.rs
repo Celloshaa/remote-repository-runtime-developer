@@ -8,7 +8,7 @@ use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use futures_util::stream;
@@ -24,9 +24,7 @@ use sha2::{Digest, Sha256};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
-use crate::contract::{
-    CONTRACT_SHA256, MCP_REVISION, ManageProjectsInput, OwnerActivityIdentity, RELEASE_VERSION,
-};
+use crate::contract::{CONTRACT_SHA256, MCP_REVISION, ManageProjectsInput, RELEASE_VERSION};
 use crate::lease::LeaseMap;
 use crate::{core, observability};
 
@@ -228,7 +226,6 @@ pub(crate) struct Runner {
     pub(crate) event_state_lock: tokio::sync::Mutex<()>,
     pub(crate) event_changed: tokio::sync::Notify,
     owner_change_revision: tokio::sync::watch::Sender<OwnerChangeRevisions>,
-    activity_enabled: AtomicBool,
 }
 
 fn validate_public_origin(public_origin: Option<String>) -> Result<Vec<String>> {
@@ -296,7 +293,6 @@ impl Runner {
             _ => anyhow::bail!("Runner bind listener must be exactly 127.0.0.1:<1..65535>"),
         }
         let origins = validate_public_origin(install.public_origin)?;
-        let activity_enabled = crate::activity::load_settings(&config_dir)?.enabled;
         crate::host_job::reconcile_stale(&config_dir)
             .context("cannot reconcile stale durable managed execution state")?;
         let (owner_change_revision, _) =
@@ -316,7 +312,6 @@ impl Runner {
             event_state_lock: tokio::sync::Mutex::new(()),
             event_changed: tokio::sync::Notify::new(),
             owner_change_revision,
-            activity_enabled: AtomicBool::new(activity_enabled),
         })
     }
 
@@ -389,17 +384,6 @@ impl Runner {
 
     fn mcp_path(&self) -> String {
         format!("/r/{}", self.slug)
-    }
-
-    pub(crate) fn activity_enabled(&self) -> bool {
-        self.activity_enabled.load(Ordering::Acquire)
-    }
-
-    fn set_activity_enabled(&self, enabled: bool) -> Result<()> {
-        crate::activity::save_settings(&self.config_dir, crate::activity::Settings { enabled })?;
-        self.activity_enabled.store(enabled, Ordering::Release);
-        self.leases.notify_activity();
-        Ok(())
     }
 }
 
@@ -991,8 +975,8 @@ async fn route(
     }
 
     if path == format!("{mcp_path}/activity") {
-        if method != Method::GET && method != Method::PUT && method != Method::DELETE {
-            return not_allowed("GET, PUT, DELETE");
+        if method != Method::GET {
+            return not_allowed("GET");
         }
         if !runner.origin_allowed(
             request
@@ -1002,49 +986,20 @@ async fn route(
         ) {
             return forbidden();
         }
-        if method == Method::GET
-            && request.uri().query().is_some_and(|query| {
-                query
-                    .split('&')
-                    .any(|part| part.starts_with("payload=") || part.starts_with("job="))
-            })
+        if request
+            .uri()
+            .query()
+            .is_some_and(|query| query.split('&').any(|part| part.starts_with("payload=")))
         {
             return activity_diagnostic_route(&runner, &request);
         }
-        if method == Method::PUT {
-            let bytes = match Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT)
-                .collect()
-                .await
-            {
-                Ok(body) => body.to_bytes(),
-                Err(_) => {
-                    return json_response(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        &json!({"error":"Activity settings exceed the owner request limit"}),
-                    );
-                }
-            };
-            let settings: crate::activity::Settings = match serde_json::from_slice(&bytes) {
-                Ok(settings) => settings,
-                Err(_) => {
-                    return json_response(
-                        StatusCode::BAD_REQUEST,
-                        &json!({"error":"Invalid Activity settings"}),
-                    );
-                }
-            };
-            return match runner.set_activity_enabled(settings.enabled) {
-                Ok(()) => json_response(StatusCode::OK, &json!({"enabled":settings.enabled})),
-                Err(error) => json_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    &json!({"error":error.to_string()}),
-                ),
-            };
-        }
-        if method == Method::GET && accepts_event_stream(&request) {
-            return activity_stream_route(Arc::clone(&runner), &request, cancellation.clone());
-        }
-        return activity_route(&runner, &request).await;
+        return json_response(
+            StatusCode::GONE,
+            &json!({
+                "error":"RepositoryHistoryMoved",
+                "message":"Repository history is available through open_repository, query_history and read_log_item."
+            }),
+        );
     }
     if path == mcp_path {
         return if method == Method::POST {
@@ -2631,28 +2586,12 @@ fn activity_payload_page(bytes: &[u8], payload: &str, offset: usize, max_bytes: 
     })
 }
 
-fn activity_job_linked(snapshot: &Value, job: &str) -> bool {
-    snapshot["transport"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|boundary| boundary.pointer("/payload/job_id").and_then(Value::as_str) == Some(job))
-        || snapshot["operations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|operation| {
-                operation.pointer("/result/job_id").and_then(Value::as_str) == Some(job)
-            })
-}
-
 fn activity_diagnostic_route(runner: &Runner, request: &Request<Incoming>) -> Response<HttpBody> {
     let result = (|| -> Result<Value> {
         let url = reqwest::Url::parse(&format!("http://localhost{}", request.uri()))?;
         let mut project = None;
         let mut session = None;
         let mut payload = None;
-        let mut job = None;
         let mut offset = None;
         let mut max_bytes = None;
         for (key, value) in url.query_pairs() {
@@ -2673,11 +2612,6 @@ fn activity_diagnostic_route(runner: &Runner, request: &Request<Incoming>) -> Re
                         anyhow::bail!("Duplicate Activity payload parameter");
                     }
                 }
-                "job" => {
-                    if job.replace(value).is_some() {
-                        anyhow::bail!("Duplicate Activity job parameter");
-                    }
-                }
                 "offset" => {
                     if offset.replace(value).is_some() {
                         anyhow::bail!("Duplicate Activity offset parameter");
@@ -2691,11 +2625,9 @@ fn activity_diagnostic_route(runner: &Runner, request: &Request<Incoming>) -> Re
                 _ => anyhow::bail!("Unknown Activity diagnostic parameter"),
             }
         }
-        if payload.is_some() == job.is_some() {
-            anyhow::bail!("Exactly one Activity payload or job identity is required");
-        }
         let project = project.context("Activity project is required")?;
         let session = session.context("Activity session is required")?;
+        let payload = payload.context("Activity payload identity is required")?;
         let offset = offset
             .as_deref()
             .unwrap_or("0")
@@ -2711,60 +2643,19 @@ fn activity_diagnostic_route(runner: &Runner, request: &Request<Incoming>) -> Re
         }
         let resolved = core::resolve_repository(&runner.config_dir, &project)
             .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
-
-        if let Some(payload) = payload {
-            let bytes = crate::activity::transport::payload(
-                &runner.config_dir,
-                &resolved.canonical_repository,
-                &session,
-                &payload,
-            )?;
-            return Ok(activity_payload_page(&bytes, &payload, offset, max_bytes));
-        }
-
-        let job = job.context("Activity job identity is required")?;
-        let snapshot = crate::activity::snapshot(
+        let bytes = crate::activity::transport::payload(
             &runner.config_dir,
             &resolved.canonical_repository,
-            &runner.leases,
-            Some(&session),
+            &session,
+            &payload,
         )?;
-        if !activity_job_linked(&snapshot, &job) {
-            anyhow::bail!("Managed job is not linked to this Activity session");
-        }
-        let status =
-            crate::host_job::status(&runner.config_dir, &resolved.canonical_repository, &job)?
-                .context("Managed job is unavailable")?;
-        let job_state = match status {
-            crate::host_job::Status::Idle => {
-                anyhow::bail!("Managed job has no recorded state")
-            }
-            crate::host_job::Status::Running { job } => {
-                json!({"state":"running","job":job})
-            }
-            crate::host_job::Status::Complete { job, .. } => {
-                json!({"state":"complete","job":job})
-            }
-        };
-        let output = crate::host_job::read_log_with_limit(
-            &runner.config_dir,
-            &resolved.canonical_repository,
-            &job,
-            offset as u64,
-            max_bytes,
-        )?
-        .context("Managed job output is unavailable")?;
-        Ok(json!({
-            "kind":"activity_job_page",
-            "job":job_state,
-            "output":output
-        }))
+        Ok(activity_payload_page(&bytes, &payload, offset, max_bytes))
     })();
     match result {
         Ok(value) => json_response(StatusCode::OK, &value),
         Err(_) => json_response(
             StatusCode::BAD_REQUEST,
-            &json!({"error":"ActivityUnavailable","message":"Activity diagnostic evidence could not be read."}),
+            &json!({"error":"ActivityUnavailable","message":"Activity diagnostic payload could not be read."}),
         ),
     }
 }
@@ -2999,140 +2890,6 @@ fn owner_stream_route(runner: Arc<Runner>, cancellation: CancellationToken) -> R
         .expect("an owner event stream response is always constructible")
 }
 
-#[derive(Debug)]
-struct ActivityRequest {
-    project: String,
-    session: Option<String>,
-    turn: Option<String>,
-    after: Option<String>,
-    sessions_cursor: Option<String>,
-    history_cursor: Option<String>,
-    session_limit: Option<usize>,
-    history_limit: Option<usize>,
-    purge_before: Option<u64>,
-    purge_from: Option<u64>,
-    purge_to: Option<u64>,
-}
-
-fn activity_request(request: &Request<Incoming>) -> Result<ActivityRequest> {
-    let url = reqwest::Url::parse(&format!("http://localhost{}", request.uri()))?;
-    let mut project = None;
-    let mut session = None;
-    let mut turn = None;
-    let mut after = None;
-    let mut sessions_cursor = None;
-    let mut history_cursor = None;
-    let mut session_limit = None;
-    let mut history_limit = None;
-    let mut purge_before = None;
-    let mut purge_from = None;
-    let mut purge_to = None;
-    for (key, value) in url.query_pairs() {
-        match key.as_ref() {
-            "project" => {
-                if project.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                project = Some(value.into_owned());
-            }
-            "session" => {
-                if session.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                session = Some(value.into_owned());
-            }
-            "turn" => {
-                if turn.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                turn = Some(value.into_owned());
-            }
-            "after" => {
-                if after.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                after = Some(value.into_owned());
-            }
-            "sessions_cursor" => {
-                if sessions_cursor.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                sessions_cursor = Some(value.into_owned());
-            }
-            "history_cursor" => {
-                if history_cursor.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                history_cursor = Some(value.into_owned());
-            }
-            "session_limit" => {
-                if session_limit.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                session_limit = Some(
-                    value
-                        .parse::<usize>()
-                        .context("Activity session limit is invalid")?,
-                );
-            }
-            "history_limit" => {
-                if history_limit.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                history_limit = Some(
-                    value
-                        .parse::<usize>()
-                        .context("Activity history limit is invalid")?,
-                );
-            }
-            "purge_before" => {
-                if purge_before.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                purge_before = Some(
-                    value
-                        .parse::<u64>()
-                        .context("Activity purge_before is invalid")?,
-                );
-            }
-            "purge_from" => {
-                if purge_from.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                purge_from = Some(
-                    value
-                        .parse::<u64>()
-                        .context("Activity purge_from is invalid")?,
-                );
-            }
-            "purge_to" => {
-                if purge_to.is_some() {
-                    anyhow::bail!("Duplicate Activity parameter");
-                }
-                purge_to = Some(
-                    value
-                        .parse::<u64>()
-                        .context("Activity purge_to is invalid")?,
-                );
-            }
-            _ => anyhow::bail!("Unknown Activity parameter"),
-        }
-    }
-    Ok(ActivityRequest {
-        project: project.context("Activity project is required")?,
-        session,
-        turn,
-        after,
-        sessions_cursor,
-        history_cursor,
-        session_limit,
-        history_limit,
-        purge_before,
-        purge_from,
-        purge_to,
-    })
-}
-
 fn accepts_event_stream(request: &Request<Incoming>) -> bool {
     request
         .headers()
@@ -3144,244 +2901,6 @@ fn accepts_event_stream(request: &Request<Incoming>) -> bool {
                 .map(str::trim)
                 .any(|media| media.split(';').next() == Some(EVENT_STREAM))
         })
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "owner route preserves explicit Activity paging fields before delegating to authority"
-)]
-fn owner_activity_snapshot(
-    runner: &Runner,
-    project: &str,
-    repository: &std::path::Path,
-    selected: Option<&str>,
-    requested_turn: Option<&str>,
-    sessions_cursor: Option<&str>,
-    history_cursor: Option<&str>,
-    session_limit: Option<usize>,
-    history_limit: Option<usize>,
-) -> Result<Value> {
-    let mut value = crate::activity::snapshot_page(
-        &runner.config_dir,
-        repository,
-        &runner.leases,
-        selected,
-        requested_turn,
-        sessions_cursor,
-        history_cursor,
-        session_limit.unwrap_or(crate::activity::SESSION_PAGE_DEFAULT),
-        history_limit.unwrap_or(crate::activity::HISTORY_PAGE_DEFAULT),
-    )?;
-    enrich_owner_activity_snapshot(&mut value, project, repository)?;
-    Ok(value)
-}
-
-fn enrich_owner_activity_snapshot(
-    value: &mut Value,
-    project: &str,
-    repository: &std::path::Path,
-) -> Result<()> {
-    let revision = value["revision"]
-        .as_str()
-        .context("Activity snapshot revision is missing")?
-        .to_owned();
-    let identity = OwnerActivityIdentity {
-        contract_version: 1,
-        current: value["current"].as_str().map(str::to_owned),
-        project: project.to_owned(),
-        repository: repository.to_string_lossy().into_owned(),
-        revision,
-        selected: value["selected"].as_str().map(str::to_owned),
-    };
-    identity.validate().map_err(anyhow::Error::msg)?;
-    let Value::Object(object) = value else {
-        anyhow::bail!("Activity snapshot is not an object");
-    };
-    for (key, item) in serde_json::to_value(identity)?
-        .as_object()
-        .context("Activity identity is not an object")?
-    {
-        object.insert(key.clone(), item.clone());
-    }
-    Ok(())
-}
-
-fn activity_sse(change: &Value) -> Result<Bytes> {
-    let revision = change["revision"]
-        .as_str()
-        .context("Activity change revision is missing")?;
-    let data = serde_json::to_string(change)?;
-    Ok(Bytes::from(format!(
-        "id: {revision}\nevent: activity.changed\ndata: {data}\n\n"
-    )))
-}
-
-fn activity_stream_route(
-    runner: Arc<Runner>,
-    request: &Request<Incoming>,
-    cancellation: CancellationToken,
-) -> Response<HttpBody> {
-    let parsed = activity_request(request).and_then(|query| {
-        if query.turn.is_some() {
-            anyhow::bail!("Activity stream does not accept a turn filter");
-        }
-        if query.sessions_cursor.is_some()
-            || query.history_cursor.is_some()
-            || query.session_limit.is_some()
-            || query.history_limit.is_some()
-            || query.purge_before.is_some()
-            || query.purge_from.is_some()
-            || query.purge_to.is_some()
-        {
-            anyhow::bail!("Activity stream does not accept paging or purge parameters");
-        }
-        let resolved = core::resolve_repository(&runner.config_dir, &query.project)
-            .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
-        let resume = request
-            .headers()
-            .get("last-event-id")
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .or(query.after);
-        Ok((
-            resolved.project_name,
-            resolved.canonical_repository,
-            query.session,
-            resume,
-        ))
-    });
-    let (project, repository, selected, resume) = match parsed {
-        Ok(value) => value,
-        Err(_) => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                &json!({"error":"ActivityUnavailable","message":"Activity stream could not resolve the requested project/session."}),
-            );
-        }
-    };
-
-    let stream = stream::unfold(
-        (runner, project, repository, selected, resume, cancellation),
-        |(runner, project, repository, selected, after, cancellation)| async move {
-            let mut snapshot = match crate::activity::observe(
-                &runner.config_dir,
-                &repository,
-                &runner.leases,
-                selected.as_deref(),
-                after.as_deref(),
-                &cancellation,
-            )
-            .await
-            {
-                Ok(value) => value,
-                Err(_) => return None,
-            };
-            if enrich_owner_activity_snapshot(&mut snapshot, &project, &repository).is_err() {
-                return None;
-            }
-            let next_revision = snapshot["revision"].as_str().map(str::to_owned);
-            let bytes = match activity_sse(&snapshot) {
-                Ok(bytes) => bytes,
-                Err(_) => return None,
-            };
-            Some((
-                Ok::<Frame<Bytes>, Infallible>(Frame::data(bytes)),
-                (
-                    runner,
-                    project,
-                    repository,
-                    selected,
-                    next_revision,
-                    cancellation,
-                ),
-            ))
-        },
-    );
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, EVENT_STREAM)
-        .header(
-            hyper::header::CACHE_CONTROL,
-            "no-store, no-cache, no-transform",
-        )
-        .body(StreamBody::new(stream).boxed_unsync())
-        .expect("an Activity event stream response is always constructible")
-}
-
-async fn activity_route(runner: &Runner, request: &Request<Incoming>) -> Response<HttpBody> {
-    let result = (|| {
-        let query = activity_request(request)?;
-        let resolved = core::resolve_repository(&runner.config_dir, &query.project)
-            .map_err(|_| anyhow::anyhow!("Activity project is unavailable"))?;
-        if request.method() == Method::DELETE {
-            if query.turn.is_some() {
-                anyhow::bail!("Delete does not accept an Activity turn filter");
-            }
-            if query.after.is_some()
-                || query.sessions_cursor.is_some()
-                || query.history_cursor.is_some()
-                || query.session_limit.is_some()
-                || query.history_limit.is_some()
-            {
-                anyhow::bail!("Delete does not accept Activity paging or revision parameters");
-            }
-            if let Some(session) = query.session.as_deref() {
-                if query.purge_before.is_some()
-                    || query.purge_from.is_some()
-                    || query.purge_to.is_some()
-                {
-                    anyhow::bail!("Session delete cannot include purge range parameters");
-                }
-                crate::activity::delete(
-                    &runner.config_dir,
-                    &resolved.canonical_repository,
-                    &runner.leases,
-                    session,
-                )?;
-                return Ok(json!({"deleted":1}));
-            }
-
-            let (from, to) = match (query.purge_before, query.purge_from, query.purge_to) {
-                (Some(before), None, None) => (0, before),
-                (None, Some(from), Some(to)) if from < to => (from, to),
-                _ => anyhow::bail!(
-                    "Activity purge requires either purge_before or both purge_from and purge_to"
-                ),
-            };
-            let deleted = crate::activity::purge(
-                &runner.config_dir,
-                &resolved.canonical_repository,
-                &runner.leases,
-                from,
-                to,
-            )?;
-            return Ok(json!({"deleted":deleted}));
-        }
-        owner_activity_snapshot(
-            runner,
-            &resolved.project_name,
-            &resolved.canonical_repository,
-            query.session.as_deref(),
-            query.turn.as_deref(),
-            query.sessions_cursor.as_deref(),
-            query.history_cursor.as_deref(),
-            query.session_limit,
-            query.history_limit,
-        )
-    })();
-    let mut response = match result {
-        Ok(value) => json_response(StatusCode::OK, &value),
-        Err(_) => json_response(
-            StatusCode::BAD_REQUEST,
-            &json!({"error":"ActivityUnavailable","message":"Activity could not be read or changed. Check the project/session and reconnect. Tool execution is unaffected."}),
-        ),
-    };
-    response.headers_mut().insert(
-        hyper::header::CACHE_CONTROL,
-        hyper::header::HeaderValue::from_static("no-store"),
-    );
-    response
 }
 
 #[cfg(test)]
@@ -3408,7 +2927,6 @@ mod tests {
             event_state_lock: tokio::sync::Mutex::new(()),
             event_changed: tokio::sync::Notify::new(),
             owner_change_revision,
-            activity_enabled: AtomicBool::new(true),
         })
     }
 
@@ -3583,30 +3101,6 @@ mod tests {
             offset = next;
         }
         assert_eq!(reconstructed, bytes);
-    }
-
-    #[test]
-    fn activity_diagnostic_job_identity_must_be_linked_to_selected_session_evidence() {
-        let unlinked = json!({"transport":[],"operations":[]});
-        assert!(!activity_job_linked(&unlinked, "job-1"));
-
-        let transport_link = json!({
-            "transport":[{
-                "payload":{"job_id":"job-1"}
-            }],
-            "operations":[]
-        });
-        assert!(activity_job_linked(&transport_link, "job-1"));
-        assert!(!activity_job_linked(&transport_link, "job-2"));
-
-        let operation_link = json!({
-            "transport":[],
-            "operations":[{
-                "result":{"job_id":"job-2"}
-            }]
-        });
-        assert!(activity_job_linked(&operation_link, "job-2"));
-        assert!(!activity_job_linked(&operation_link, "job-1"));
     }
 
     #[test]
@@ -3815,34 +3309,6 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[test]
-    fn activity_identity_is_project_scoped_and_sse_id_is_revision() {
-        let repository = std::path::Path::new(r"C:\Canonical\Alpha");
-        let mut snapshot = json!({
-            "repository": r"C:\display\different",
-            "revision": "rev-2",
-            "selected": "session-1",
-            "current": "session-1"
-        });
-        enrich_owner_activity_snapshot(&mut snapshot, "Alpha", repository).unwrap();
-
-        let identity: OwnerActivityIdentity = serde_json::from_value(snapshot.clone()).unwrap();
-        identity.validate().unwrap();
-        assert_eq!(identity.contract_version, 1);
-        assert_eq!(identity.project, "Alpha");
-        assert_eq!(identity.repository, repository.to_string_lossy());
-        assert_eq!(identity.selected.as_deref(), Some("session-1"));
-
-        let event = String::from_utf8(activity_sse(&snapshot).unwrap().to_vec()).unwrap();
-        assert!(event.starts_with("id: rev-2\nevent: activity.changed\ndata: "));
-        assert!(event.ends_with("\n\n"));
-        assert!(event.contains("\"project\":\"Alpha\""));
-        assert!(event.contains("\"revision\":\"rev-2\""));
-        assert!(!event.contains("\"sessions\""));
-        assert!(!event.contains("\"spans\""));
-        assert!(!event.contains("\"operations\""));
     }
 
     #[tokio::test]
