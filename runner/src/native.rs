@@ -1427,7 +1427,7 @@ async fn invoke(
     colab_offload_enabled: bool,
     cancellation: &CancellationToken,
 ) -> Result<Outcome> {
-    let input: InvokeInput = match input(call) {
+    let input: InvokeInput = match invoke_input(call) {
         Ok(input) => input,
         Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
     };
@@ -2321,6 +2321,60 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     })
 }
 
+fn invoke_input(call: &ToolCall) -> std::result::Result<InvokeInput, String> {
+    match input(call) {
+        Ok(input) => Ok(input),
+        Err(current_error) => {
+            let Some(handoff) = call.arguments.get("handoff").and_then(Value::as_object) else {
+                return Err(current_error);
+            };
+            if handoff.len() != 2 {
+                return Err(current_error);
+            }
+            let Some(kind) = handoff.get("kind").and_then(Value::as_str) else {
+                return Err(current_error);
+            };
+            let Some(text) = handoff.get("text").and_then(Value::as_str) else {
+                return Err(current_error);
+            };
+            if !matches!(
+                kind,
+                "continuation"
+                    | "finding"
+                    | "decision"
+                    | "milestone"
+                    | "verification"
+                    | "blocker"
+                    | "handoff"
+            ) || text.chars().count() < 1
+                || text.chars().count() > 480
+            {
+                return Err(current_error);
+            }
+
+            // A host conversation can retain the pre-RHS-1 invoke schema across an in-place
+            // Runner upgrade. Accept only that exact stale {kind,text} envelope, but normalize it
+            // immediately into the current singleton snapshot. New discovery remains RHS-1-only;
+            // no legacy append-only handoff authority is restored.
+            let mut arguments = call.arguments.clone();
+            arguments.insert(
+                "handoff".into(),
+                json!({
+                    "goal": "Continue repository work from a host session opened before RHS-1.",
+                    "current_state": format!("Legacy host update ({kind}): {text}"),
+                    "completed": [],
+                    "next_actions": [],
+                    "blockers": [],
+                    "verification": [],
+                    "changed_areas": [],
+                    "relevant_artifacts": []
+                }),
+            );
+            serde_json::from_value(Value::Object(arguments)).map_err(|_| current_error)
+        }
+    }
+}
+
 fn input<T: DeserializeOwned>(call: &ToolCall) -> std::result::Result<T, String> {
     serde_json::from_value(Value::Object(call.arguments.clone())).map_err(|error| error.to_string())
 }
@@ -2365,6 +2419,52 @@ fn cancelled(message: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invoke_input_normalizes_exact_pre_rhs1_handoff() {
+        let call = ToolCall {
+            name: INVOKE.into(),
+            arguments: json!({
+                "lease": "fixture-lease",
+                "tool": "shell",
+                "arguments": {"command": "git status"},
+                "handoff": {"kind": "continuation", "text": "Continue the already-open release turn."}
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+
+        let parsed = invoke_input(&call).expect("legacy live-host invoke must normalize to RHS-1");
+        assert_eq!(
+            parsed.handoff.goal,
+            "Continue repository work from a host session opened before RHS-1."
+        );
+        assert_eq!(
+            parsed.handoff.current_state,
+            "Legacy host update (continuation): Continue the already-open release turn."
+        );
+        assert!(parsed.handoff.completed.is_empty());
+        assert!(parsed.handoff.next_actions.is_empty());
+    }
+
+    #[test]
+    fn invoke_input_rejects_noncanonical_legacy_handoff_shape() {
+        let call = ToolCall {
+            name: INVOKE.into(),
+            arguments: json!({
+                "lease": "fixture-lease",
+                "tool": "shell",
+                "arguments": {},
+                "handoff": {"kind": "continuation", "text": "continue", "extra": true}
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+
+        assert!(invoke_input(&call).is_err());
+    }
 
     #[test]
     fn managed_execution_run_accepts_a_stable_caller_idempotency_key() {

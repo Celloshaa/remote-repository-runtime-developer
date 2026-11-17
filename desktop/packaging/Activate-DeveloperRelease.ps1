@@ -11,13 +11,14 @@ Set-StrictMode -Version Latest
 $candidate = [IO.Path]::GetFullPath($CandidateRoot).TrimEnd('\')
 $config = [IO.Path]::GetFullPath($ConfigDirectory).TrimEnd('\')
 $media = [IO.Path]::GetFullPath($MediaRoot).TrimEnd('\')
+$desktop = Join-Path $candidate 'Developer.exe'
 $setup = Join-Path $candidate 'repository-setup.exe'
 $runner = Join-Path $candidate 'repository-runner.exe'
 $register = Join-Path $candidate 'Identity\Register-DeveloperIdentity.ps1'
 $identity = Join-Path $candidate 'Identity\Developer.Identity.msix'
 $startup = Join-Path $config 'startup.json'
 
-foreach ($required in @($setup,$runner,$register,$identity)) {
+foreach ($required in @($desktop,$setup,$runner,$register,$identity)) {
   if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
     throw "Developer candidate activation input is missing: $required"
   }
@@ -40,6 +41,43 @@ function Invoke-SetupStep([string]$Action) {
   & $setup $Action --config-dir $config --install-root $candidate --media-root $media
   if ($LASTEXITCODE -ne 0) {
     throw "Developer $Action failed with exit code $LASTEXITCODE."
+  }
+}
+
+function Assert-SignedCore {
+  foreach ($core in @($desktop,$runner,$setup)) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $core
+    if ($signature.Status -ne [Management.Automation.SignatureStatus]::Valid) {
+      throw "Developer candidate core executable is not validly signed before startup hashing: $core ($($signature.Status))."
+    }
+  }
+}
+
+function Assert-StartupCoreHashes {
+  if (-not (Test-Path -LiteralPath $startup -PathType Leaf)) {
+    throw "Developer startup authority is missing after desktop-bootstrap: $startup"
+  }
+  $document = Get-Content -Raw -LiteralPath $startup | ConvertFrom-Json
+  foreach ($core in @(
+    @{ Id='core.desktop'; Path=$desktop },
+    @{ Id='core.runner'; Path=$runner },
+    @{ Id='core.setup'; Path=$setup }
+  )) {
+    $property = $document.resources.PSObject.Properties[$core.Id]
+    if ($null -eq $property) {
+      throw "Developer startup authority is missing required resource $($core.Id)."
+    }
+    $resource = $property.Value
+    $expectedPath = [IO.Path]::GetFullPath($core.Path)
+    $recordedPath = [IO.Path]::GetFullPath([string]$resource.path)
+    if ($recordedPath -ne $expectedPath) {
+      throw "Developer startup authority path mismatch for $($core.Id): $recordedPath"
+    }
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $core.Path).Hash.ToLowerInvariant()
+    $recorded = ([string]$resource.sha256).ToLowerInvariant()
+    if ($recorded -ne $actual) {
+      throw "Developer startup authority SHA-256 mismatch for $($core.Id): recorded=$recorded actual=$actual"
+    }
   }
 }
 
@@ -80,6 +118,7 @@ function Restore-StartupAuthority {
 }
 
 try {
+  Assert-SignedCore
   Invoke-SetupStep 'desktop-readiness'
 
   # A generation-capable serving host keeps the current core untouched while the candidate
@@ -95,6 +134,7 @@ try {
   # remains the canonical listener throughout this interval, so failure is still rollback-safe.
   Invoke-SetupStep 'desktop-bootstrap'
   $cutoverCommitted = $true
+  Assert-StartupCoreHashes
 
   & $register -PackagePath $identity -ExternalLocation $candidate -PackageName $PackageName
   if ($LASTEXITCODE -ne 0) {

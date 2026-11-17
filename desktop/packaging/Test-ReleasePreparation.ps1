@@ -195,6 +195,9 @@ try {
   Check ($scriptText -notmatch 'Stop-DeveloperForUpdate\.ps1') "Windows release staging must not package the obsolete pre-copy stop helper"
   Check ($scriptText -match 'Drain-DeveloperForUpdate\.ps1') "Windows release staging must package the post-cutover drain helper"
   Check ($scriptText -match 'Activate-DeveloperRelease\.ps1') "Windows release staging must package the activation transaction helper"
+  $ownedSignIndex=$scriptText.IndexOf('Sign $ownedPath $signtool $SigningCertificateThumbprint $TimestampUri',[StringComparison]::Ordinal)
+  $setupStageIndex=$scriptText.IndexOf('$setupStage=$stage',[StringComparison]::Ordinal)
+  Check ($ownedSignIndex -ge 0 -and $setupStageIndex -gt $ownedSignIndex) "Release-owned core executables must be signed before the installer stage is selected"
 
   $activationIndex=$issText.IndexOf('Activate-DeveloperRelease.ps1',[StringComparison]::Ordinal)
   $shortcutIndex=$issText.IndexOf('CreateReleaseShortcuts(CandidateRoot, ConfigDir)',[StringComparison]::Ordinal)
@@ -209,12 +212,17 @@ try {
   [void][Management.Automation.Language.Parser]::ParseFile($activationPath,[ref]$activationTokens,[ref]$activationErrors)
   Check ($activationErrors.Count -eq 0) "Activation transaction helper must parse as PowerShell"
   $activationText=[IO.File]::ReadAllText($activationPath)
+  $signedCoreIndex=$activationText.IndexOf("  Assert-SignedCore",[StringComparison]::Ordinal)
   $readinessIndex=$activationText.IndexOf("Invoke-SetupStep 'desktop-readiness'",[StringComparison]::Ordinal)
   $prepareIndex=$activationText.IndexOf("Invoke-Generation 'prepare'",[StringComparison]::Ordinal)
   $bootstrapIndex=$activationText.IndexOf("Invoke-SetupStep 'desktop-bootstrap'",[StringComparison]::Ordinal)
+  $cutoverIndex=$activationText.IndexOf('$cutoverCommitted = $true',[StringComparison]::Ordinal)
+  $startupHashIndex=$activationText.IndexOf("  Assert-StartupCoreHashes",[StringComparison]::Ordinal)
   $identityIndex=$activationText.IndexOf('& $register -PackagePath',[StringComparison]::Ordinal)
   $commitIndex=$activationText.IndexOf("Invoke-Generation 'commit'",[StringComparison]::Ordinal)
-  Check ($readinessIndex -ge 0 -and $prepareIndex -gt $readinessIndex -and $bootstrapIndex -gt $prepareIndex -and $identityIndex -gt $bootstrapIndex -and $commitIndex -gt $identityIndex) "Activation transaction must be readiness -> generation prepare -> startup bootstrap -> identity -> final generation commit"
+  Check ($signedCoreIndex -ge 0 -and $readinessIndex -gt $signedCoreIndex -and $prepareIndex -gt $readinessIndex -and $bootstrapIndex -gt $prepareIndex -and $cutoverIndex -gt $bootstrapIndex -and $startupHashIndex -gt $cutoverIndex -and $identityIndex -gt $startupHashIndex -and $commitIndex -gt $identityIndex) "Activation transaction must be signed-core check -> readiness -> generation prepare -> startup bootstrap -> rollback marker -> startup hash verification -> identity -> final generation commit"
+  Check ($activationText -match 'Get-AuthenticodeSignature -LiteralPath \$core') "Activation must verify release-owned core signatures before startup hashing"
+  Check ($activationText -match 'Get-FileHash -Algorithm SHA256 -LiteralPath \$core\.Path') "Activation must verify startup SHA-256 values against the signed candidate bytes"
   Check ($activationText -match '\$generationPrepared') "Activation transaction must track prepared candidate generation state"
   Check ($activationText -match "Invoke-Generation 'abort'") "Pre-commit activation failure must abort the prepared candidate generation"
   Check ($activationText -match '\$previousStartup') "Activation transaction must retain the prior startup authority in memory for rollback"
