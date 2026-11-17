@@ -740,8 +740,7 @@ impl GenerationHost {
             {
                 bail!("rollback refused because candidate affinities exist");
             }
-            let failed = std::mem::replace(&mut state.active, old);
-            failed
+            std::mem::replace(&mut state.active, old)
         };
         stop_core(failed).await;
         Ok(())

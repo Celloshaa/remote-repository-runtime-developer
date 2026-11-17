@@ -1236,12 +1236,11 @@ fn activate_work_session(
         None
     };
 
-    if let Some(turn) = turn {
-        if session.current_turn_id().as_deref() != Some(turn.turn_id.as_str())
-            || objective.is_some()
-        {
-            session.resume_turn(turn.turn_id, objective.map(str::to_owned))?;
-        }
+    if let Some(turn) = turn
+        && (session.current_turn_id().as_deref() != Some(turn.turn_id.as_str())
+            || objective.is_some())
+    {
+        session.resume_turn(turn.turn_id, objective.map(str::to_owned))?;
     }
     Ok(())
 }
@@ -1405,15 +1404,15 @@ fn append_history_log(
     let kind = history_log_kind(&input.tool);
     let detail = history_log_detail(input, result);
     let write = repository_history(runner, lease).and_then(|history| {
-        history.append_log_item_auto(
-            linked_event_id,
-            &turn_id,
-            crate::activity::now(),
+        history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+            item_id: linked_event_id,
+            turn_id: &turn_id,
+            occurred_at: crate::activity::now(),
             kind,
-            &format!("{} · {kind}", input.tool),
-            Some(status),
-            Some(&detail),
-        )
+            summary: &format!("{} · {kind}", input.tool),
+            status: Some(status),
+            detail: Some(&detail),
+        })
     });
     if write.is_err() {
         session.mark_degraded();

@@ -104,6 +104,16 @@ pub(crate) struct LogItemWrite<'a> {
     pub detail: Option<&'a Value>,
 }
 
+pub(crate) struct AutoLogItemWrite<'a> {
+    pub item_id: &'a str,
+    pub turn_id: &'a str,
+    pub occurred_at: u64,
+    pub kind: &'a str,
+    pub summary: &'a str,
+    pub status: Option<&'a str>,
+    pub detail: Option<&'a Value>,
+}
+
 pub(crate) struct ArtifactWrite<'a> {
     pub artifact_id: &'a str,
     pub turn_id: &'a str,
@@ -313,43 +323,34 @@ impl RepositoryHistory {
         )
     }
 
-    pub(crate) fn append_log_item_auto(
-        &self,
-        item_id: &str,
-        turn_id: &str,
-        occurred_at: u64,
-        kind: &str,
-        summary: &str,
-        status: Option<&str>,
-        detail: Option<&Value>,
-    ) -> Result<()> {
-        validate_identity("log item", item_id)?;
-        validate_identity("turn", turn_id)?;
-        if kind.trim().is_empty() || summary.trim().is_empty() {
+    pub(crate) fn append_log_item_auto(&self, item: AutoLogItemWrite<'_>) -> Result<()> {
+        validate_identity("log item", item.item_id)?;
+        validate_identity("turn", item.turn_id)?;
+        if item.kind.trim().is_empty() || item.summary.trim().is_empty() {
             bail!("repository history log item kind/summary is empty");
         }
-        let detail_json = detail.map(serde_json::to_vec).transpose()?;
+        let detail_json = item.detail.map(serde_json::to_vec).transpose()?;
         let detail_sha256 = detail_json.as_deref().map(hash);
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let ordinal: i64 = transaction.query_row(
             "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM log_items WHERE turn_id = ?1",
-            [turn_id],
+            [item.turn_id],
             |row| row.get(0),
         )?;
-        let item = LogItemWrite {
-            item_id,
-            turn_id,
+        let row = LogItemWrite {
+            item_id: item.item_id,
+            turn_id: item.turn_id,
             ordinal: sql_u64(ordinal)?,
-            occurred_at,
-            kind,
-            summary,
-            status,
+            occurred_at: item.occurred_at,
+            kind: item.kind,
+            summary: item.summary,
+            status: item.status,
             detail: None,
         };
         insert_log_item(
             &transaction,
-            &item,
+            &row,
             detail_json.as_deref(),
             detail_sha256.as_deref(),
         )?;
