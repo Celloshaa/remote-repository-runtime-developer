@@ -1361,7 +1361,7 @@ impl Runtime {
         };
         drop(selected);
 
-        let mut navigate_arguments = json!({"type":"url","url":url})
+        let mut navigate_arguments = json!({"pageId":page_id,"type":"url","url":url})
             .as_object()
             .expect("Browser navigate arguments")
             .clone();
