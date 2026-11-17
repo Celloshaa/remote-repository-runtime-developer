@@ -1582,7 +1582,10 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         failures.push("invoke must not carry obsolete work_update progress state".into());
     }
     if contract.pointer("/innerTools/report_progress").is_some() {
-        failures.push("report_progress compatibility tool must be removed; invoke.handoff is the sole semantic writer".into());
+        failures.push(
+            "report_progress compatibility tool must be removed; invoke.handoff RHS-1 owns repository continuity"
+                .into(),
+        );
     }
     let invoke_input = invoke
         .get("inputSchema")
@@ -1606,30 +1609,28 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .get("required")
         .and_then(Value::as_array)
         .context("invoke.handoff required fields missing")?;
-    let kind_values = handoff_props
-        .get("kind")
-        .and_then(|value| value.get("enum"))
-        .and_then(Value::as_array)
-        .context("invoke.handoff kind enum missing")?;
-    let expected_kinds = [
-        "continuation",
-        "finding",
-        "decision",
-        "milestone",
+    let expected_fields = [
+        "goal",
+        "current_state",
+        "completed",
+        "next_actions",
+        "blockers",
         "verification",
-        "blocker",
-        "handoff",
+        "changed_areas",
+        "relevant_artifacts",
     ];
     if !invoke_required.iter().any(|value| value == "handoff")
-        || !handoff_required.iter().any(|value| value == "kind")
-        || !handoff_required.iter().any(|value| value == "text")
-        || kind_values.len() != expected_kinds.len()
-        || expected_kinds
+        || expected_fields
             .iter()
-            .any(|expected| !kind_values.iter().any(|value| value == expected))
+            .any(|expected| !handoff_required.iter().any(|value| value == expected))
+        || expected_fields
+            .iter()
+            .any(|expected| !handoff_props.contains_key(*expected))
+        || handoff_props.contains_key("kind")
+        || handoff_props.contains_key("text")
     {
         failures.push(
-            "invoke.handoff must remain required with the complete typed semantic kind vocabulary"
+            "invoke.handoff must remain required as the complete RHS-1 repository snapshot schema"
                 .into(),
         );
     }
