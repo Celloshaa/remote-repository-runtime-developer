@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 0394857488b3c39a3f7bae7af8a38a276318c5d830e57dde092798164d7b6b81
+// sha256: 8dbe45fe99423a55b59505c080f5b5d1ba0a12541ee001ba07e1462b6271307f
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "0394857488b3c39a3f7bae7af8a38a276318c5d830e57dde092798164d7b6b81";
+export const CONTRACT_SHA256 = "8dbe45fe99423a55b59505c080f5b5d1ba0a12541ee001ba07e1462b6271307f";
 export const RELEASE_VERSION = "8.2.0";
 export const MCP_REVISION = "2026-07-28";
 export const SERVER_NAME = "repository-runtime";
@@ -26,9 +26,9 @@ export const HEADER_MCP_NAME = "Mcp-Name";
 export const HEADER_MCP_PARAM_LEASE = "Mcp-Param-Lease";
 export const HEADER_MCP_PARAM_RUNNER = "Mcp-Param-Runner";
 
-export const PUBLIC_TOOL_ORDER = ["capabilities","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","open_ephemeral_workspace","invoke","close_repository"] as const;
+export const PUBLIC_TOOL_ORDER = ["capabilities","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","read_log_item","open_ephemeral_workspace","invoke","close_repository"] as const;
 export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
-export const EDGE_PUBLIC_TOOL_ORDER = ["capabilities","manage_runners","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
+export const EDGE_PUBLIC_TOOL_ORDER = ["capabilities","manage_runners","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","read_log_item","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
 export type EdgePublicToolName = (typeof EDGE_PUBLIC_TOOL_ORDER)[number];
 export const TRANSPORT_ERRORS = {
   "HeaderMismatch": {
@@ -3439,12 +3439,11 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and return a conversation-scoped access/runtime lease plus bounded continuity. This tool never creates, clones, initializes or registers a repository. Repository access is non-exclusive: multiple conversations may open/inspect the same registered repository, and open_repository itself does not create semantic Activity/Handoff or claim repository work. A Developer-issued opaque session_id is prepared in memory; turn_id remains absent until the first work-producing invoke. Exactly one repository-scoped work claim may perform work at a time. Real foreground calls and durable managed jobs block competing work; an idle or abandoned prior lease is reclaimable immediately, and a superseded older claimant fails closed. Repeated opens from the same identifiable host conversation reuse that conversation's live lease. Raw host session identifiers are never stored or exposed. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one already-registered repository on an explicitly selected Runner. open_repository itself creates no semantic Turn. It returns the current RHS-1 snapshot when present, latest 20 compact repository TurnBundles newest-first, and only non-empty live execution awareness. A Developer-issued opaque session_id is used for repository history; raw host conversation identifiers are never stored or exposed. turn_id remains absent until the first semantic work-producing invoke. Repeated opens from the same identifiable host conversation reuse its live lease.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "repository": {
-          "description": "Exact registered Project name or canonical registered repository path. The repository must already be registered by manage_projects.",
           "type": "string"
         },
         "runner": {
@@ -3474,11 +3473,221 @@ export const PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
-            "context": {
-              "description": "Compact repository history context for the current Work Session: current session/turn, predecessor session/last-turn references, latest HandoffSummary, latest ConsoleEvent and latest active FindingReport.",
+            "handoff": {
+              "additionalProperties": false,
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "changed_areas": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "completed": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "current_state": {
+                  "maxLength": 2400,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "goal": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "next_actions": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "relevant_artifacts": {
+                  "items": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "verification": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "goal",
+                "current_state",
+                "completed",
+                "next_actions",
+                "blockers",
+                "verification",
+                "changed_areas",
+                "relevant_artifacts"
+              ],
               "type": "object"
             },
-            "continuity": {
+            "history": {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "next_cursor": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "turns": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "artifacts": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "artifact_id": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "created_at": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "label": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "metadata": {
+                              "type": "object"
+                            },
+                            "ordinal": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "stale": {
+                              "type": "boolean"
+                            },
+                            "uri": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "artifact_id",
+                            "ordinal",
+                            "created_at",
+                            "label",
+                            "uri",
+                            "stale"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "log_items": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "detail_available": {
+                              "type": "boolean"
+                            },
+                            "item_id": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "kind": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "occurred_at": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "ordinal": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "status": {
+                              "type": "string"
+                            },
+                            "summary": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "item_id",
+                            "ordinal",
+                            "occurred_at",
+                            "kind",
+                            "summary",
+                            "detail_available"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "session_id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "started_at": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "turn_id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "user_prompt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "turn_id",
+                      "session_id",
+                      "started_at",
+                      "log_items",
+                      "artifacts"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "turns",
+                "has_more"
+              ],
               "type": "object"
             },
             "instructions": {
@@ -3487,6 +3696,9 @@ export const PUBLIC_TOOLS = [
             "lease": {
               "type": "string"
             },
+            "live_execution": {
+              "type": "object"
+            },
             "project": {
               "type": "string"
             },
@@ -3494,7 +3706,7 @@ export const PUBLIC_TOOLS = [
               "type": "string"
             },
             "session_id": {
-              "description": "Developer-issued opaque semantic session identity for this host conversation. It is independent of the raw host conversation identifier.",
+              "description": "Developer-issued opaque semantic session identity for this host conversation. Raw host conversation identifiers are never stored or exposed.",
               "type": "string"
             },
             "skills": {
@@ -3558,7 +3770,7 @@ export const PUBLIC_TOOLS = [
               "type": "array"
             },
             "turn_id": {
-              "description": "Developer-issued opaque identity of the current Turn when one exists.",
+              "description": "Developer-issued opaque identity of the current Turn when one exists. It remains absent until semantic work creates or resumes a Turn.",
               "type": "string"
             },
             "work_objective": {
@@ -3588,8 +3800,7 @@ export const PUBLIC_TOOLS = [
             "tools",
             "session_id",
             "work_session",
-            "continuity",
-            "context"
+            "history"
           ],
           "type": "object"
         },
@@ -3642,229 +3853,31 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read bounded repository history from the existing append-only repository journal authority using Console, Handoff and Reports vocabulary. Actions: list_sessions, list_turns, read_console, read_handoffs, read_reports and get_context. The tool is lease-bound: it can read only the repository owned by the supplied live lease; optional repository is an exact assertion, never a selector. turn_id without session_id is rejected. Reports default to active findings; include_history=true includes superseded/resolved history. No task, execution, Runner Memory or command-output authority is duplicated.",
+    "description": "Read the single compact repository TurnBundle stream newest-first. Initial open_repository already returns the latest 20; pass next_cursor to load older pages. This tool never returns full per-item invocation/result payloads; expand exactly one row with read_log_item. Optional repository is an exact assertion, never a selector.",
     "inputSchema": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "list_sessions"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 20,
-              "maximum": 50,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease"
-          ],
-          "type": "object"
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "minLength": 1,
+          "type": "string"
         },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "list_turns"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease",
-            "session_id"
-          ],
-          "type": "object"
+        "lease": {
+          "type": "string",
+          "x-mcp-header": "Lease"
         },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "read_console"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "turn_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease",
-            "session_id"
-          ],
-          "type": "object"
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
         },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "read_handoffs"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "turn_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease",
-            "session_id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "read_reports"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "include_history": {
-              "default": false,
-              "type": "boolean"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "turn_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease",
-            "session_id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "get_context"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "turn_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease"
-          ],
-          "type": "object"
+        "repository": {
+          "minLength": 1,
+          "type": "string"
         }
+      },
+      "required": [
+        "lease"
       ],
       "type": "object"
     },
@@ -3872,217 +3885,262 @@ export const PUBLIC_TOOLS = [
     "outputSchema": {
       "anyOf": [
         {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "has_more": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "sessions"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "sessions": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "kind",
-                "sessions",
-                "has_more"
-              ],
-              "type": "object"
+          "additionalProperties": false,
+          "properties": {
+            "has_more": {
+              "type": "boolean"
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "has_more": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "turns"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "session_id": {
-                  "type": "string"
-                },
-                "turns": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "kind",
-                "session_id",
-                "turns",
-                "has_more"
-              ],
-              "type": "object"
+            "kind": {
+              "const": "turn_bundles"
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "events": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "has_more": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "console"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "session_id": {
-                  "type": "string"
-                },
-                "turn_id": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "kind",
-                "session_id",
-                "turn_id",
-                "events",
-                "has_more"
-              ],
-              "type": "object"
+            "next_cursor": {
+              "minLength": 1,
+              "type": "string"
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "handoffs": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "has_more": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "handoffs"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "session_id": {
-                  "type": "string"
-                },
-                "summary": {
-                  "anyOf": [
-                    {
+            "turns": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "artifacts": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "artifact_id": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "label": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "metadata": {
+                          "type": "object"
+                        },
+                        "ordinal": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "stale": {
+                          "type": "boolean"
+                        },
+                        "uri": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "artifact_id",
+                        "ordinal",
+                        "created_at",
+                        "label",
+                        "uri",
+                        "stale"
+                      ],
                       "type": "object"
                     },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "turn_id": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "kind",
-                "session_id",
-                "turn_id",
-                "handoffs",
-                "summary",
-                "has_more"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "has_more": {
-                  "type": "boolean"
-                },
-                "include_history": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "reports"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "reports": {
-                  "items": {
-                    "type": "object"
+                    "type": "array"
                   },
-                  "type": "array"
-                },
-                "session_id": {
-                  "type": "string"
-                },
-                "turn_id": {
-                  "anyOf": [
-                    {
-                      "type": "string"
+                  "log_items": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "detail_available": {
+                          "type": "boolean"
+                        },
+                        "item_id": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "occurred_at": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ordinal": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "summary": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "item_id",
+                        "ordinal",
+                        "occurred_at",
+                        "kind",
+                        "summary",
+                        "detail_available"
+                      ],
+                      "type": "object"
                     },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
+                    "type": "array"
+                  },
+                  "session_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "started_at": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "turn_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "user_prompt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "turn_id",
+                  "session_id",
+                  "started_at",
+                  "log_items",
+                  "artifacts"
+                ],
+                "type": "object"
               },
-              "required": [
-                "kind",
-                "session_id",
-                "turn_id",
-                "include_history",
-                "reports",
-                "has_more"
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "turns",
+            "has_more"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
               ],
+              "type": "string"
+            },
+            "details": {
               "type": "object"
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "context": {
-                  "type": "object"
-                },
-                "kind": {
-                  "const": "context"
-                }
-              },
-              "required": [
-                "kind",
-                "context"
-              ],
-              "type": "object"
+            "message": {
+              "type": "string"
             }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Expand exactly one compact repository log row by item_id and return its real redacted lazy detail. This tool never pages history or prefetches other rows. Optional repository is an exact assertion, never a selector.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "item_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "lease": {
+          "type": "string",
+          "x-mcp-header": "Lease"
+        },
+        "repository": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "lease",
+        "item_id"
+      ],
+      "type": "object"
+    },
+    "name": "read_log_item",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "detail": {
+              "type": "object"
+            },
+            "item_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "occurred_at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ordinal": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "type": "string"
+            },
+            "summary": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "item_id",
+            "turn_id",
+            "ordinal",
+            "occurred_at",
+            "kind",
+            "summary"
           ],
           "type": "object"
         },
@@ -4246,7 +4304,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries exactly one required handoff:{kind,text,...}; use continuation when no new semantic finding exists, otherwise use finding, decision, milestone, verification, blocker, or handoff. Finding corrections/resolutions optionally identify a prior finding HandoffRecord and remain append-only. The Runner persists exactly one HandoffRecord linked to this tool event. Optional work_session selects the Work Session returned by open_repository. Every result receives centralized developer/postToolReview after execution, correlated to the exact repository/session/turn/tool event when applicable, plus the separate Runner Memory review branch for stable machine-specific learning.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Every call carries the complete Repository Handoff Snapshot v1 (RHS-1) reflecting all known results through the previous tool result. The Runner atomically replaces the repository singleton only when snapshot content changes. Do not paste chronological tool activity into RHS-1; TurnBundle log_items are the action-by-action audit authority. Optional work_session selects the Work Session returned by open_repository.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4255,43 +4313,82 @@ export const PUBLIC_TOOLS = [
         },
         "handoff": {
           "additionalProperties": false,
+          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
           "properties": {
-            "finding_state": {
-              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
-              "enum": [
-                "active",
-                "superseded",
-                "resolved"
-              ],
+            "blockers": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "changed_areas": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "completed": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "current_state": {
+              "maxLength": 2400,
+              "minLength": 1,
               "type": "string"
             },
-            "kind": {
-              "enum": [
-                "continuation",
-                "finding",
-                "decision",
-                "milestone",
-                "verification",
-                "blocker",
-                "handoff"
-              ],
-              "type": "string"
-            },
-            "supersedes_handoff_id": {
-              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
-              "maxLength": 36,
-              "minLength": 36,
-              "type": "string"
-            },
-            "text": {
+            "goal": {
               "maxLength": 480,
               "minLength": 1,
               "type": "string"
+            },
+            "next_actions": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "relevant_artifacts": {
+              "items": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "verification": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
             }
           },
           "required": [
-            "kind",
-            "text"
+            "goal",
+            "current_state",
+            "completed",
+            "next_actions",
+            "blockers",
+            "verification",
+            "changed_areas",
+            "relevant_artifacts"
           ],
           "type": "object"
         },
@@ -4324,49 +4421,88 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. Every close carries exactly one required final handoff envelope. kind=continuation records that the prior semantic state remains current; other kinds record one concise final finding, decision, milestone, verification, blocker, or handoff before the session/lease ending is recorded. Closing still does not imply workflow success unless outcome says so.",
+    "description": "Close only the referenced repository lease ownership. Every close carries the complete final Repository Handoff Snapshot v1 (RHS-1), reflecting all known results through the last tool result. RHS-1 is a replaceable current-state snapshot, not a chronological log. Closing does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "handoff": {
           "additionalProperties": false,
+          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
           "properties": {
-            "finding_state": {
-              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
-              "enum": [
-                "active",
-                "superseded",
-                "resolved"
-              ],
+            "blockers": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "changed_areas": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "completed": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "current_state": {
+              "maxLength": 2400,
+              "minLength": 1,
               "type": "string"
             },
-            "kind": {
-              "enum": [
-                "continuation",
-                "finding",
-                "decision",
-                "milestone",
-                "verification",
-                "blocker",
-                "handoff"
-              ],
-              "type": "string"
-            },
-            "supersedes_handoff_id": {
-              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
-              "maxLength": 36,
-              "minLength": 36,
-              "type": "string"
-            },
-            "text": {
+            "goal": {
               "maxLength": 480,
               "minLength": 1,
               "type": "string"
+            },
+            "next_actions": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "relevant_artifacts": {
+              "items": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "verification": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
             }
           },
           "required": [
-            "kind",
-            "text"
+            "goal",
+            "current_state",
+            "completed",
+            "next_actions",
+            "blockers",
+            "verification",
+            "changed_areas",
+            "relevant_artifacts"
           ],
           "type": "object"
         },
@@ -7770,12 +7906,11 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and return a conversation-scoped access/runtime lease plus bounded continuity. This tool never creates, clones, initializes or registers a repository. Repository access is non-exclusive: multiple conversations may open/inspect the same registered repository, and open_repository itself does not create semantic Activity/Handoff or claim repository work. A Developer-issued opaque session_id is prepared in memory; turn_id remains absent until the first work-producing invoke. Exactly one repository-scoped work claim may perform work at a time. Real foreground calls and durable managed jobs block competing work; an idle or abandoned prior lease is reclaimable immediately, and a superseded older claimant fails closed. Repeated opens from the same identifiable host conversation reuse that conversation's live lease. Raw host session identifiers are never stored or exposed. On the public Edge endpoint, runner is required routing metadata and is removed before the canonical Runner-local call.",
+    "description": "Open one already-registered repository on an explicitly selected Runner. open_repository itself creates no semantic Turn. It returns the current RHS-1 snapshot when present, latest 20 compact repository TurnBundles newest-first, and only non-empty live execution awareness. A Developer-issued opaque session_id is used for repository history; raw host conversation identifiers are never stored or exposed. turn_id remains absent until the first semantic work-producing invoke. Repeated opens from the same identifiable host conversation reuse its live lease.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "repository": {
-          "description": "Exact registered Project name or canonical registered repository path. The repository must already be registered by manage_projects.",
           "type": "string"
         },
         "runner": {
@@ -7807,11 +7942,221 @@ export const EDGE_PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
-            "context": {
-              "description": "Compact repository history context for the current Work Session: current session/turn, predecessor session/last-turn references, latest HandoffSummary, latest ConsoleEvent and latest active FindingReport.",
+            "handoff": {
+              "additionalProperties": false,
+              "properties": {
+                "blockers": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "changed_areas": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "completed": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "current_state": {
+                  "maxLength": 2400,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "goal": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "next_actions": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "relevant_artifacts": {
+                  "items": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                },
+                "verification": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 32,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "goal",
+                "current_state",
+                "completed",
+                "next_actions",
+                "blockers",
+                "verification",
+                "changed_areas",
+                "relevant_artifacts"
+              ],
               "type": "object"
             },
-            "continuity": {
+            "history": {
+              "additionalProperties": false,
+              "properties": {
+                "has_more": {
+                  "type": "boolean"
+                },
+                "next_cursor": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "turns": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "artifacts": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "artifact_id": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "created_at": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "label": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "metadata": {
+                              "type": "object"
+                            },
+                            "ordinal": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "stale": {
+                              "type": "boolean"
+                            },
+                            "uri": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "artifact_id",
+                            "ordinal",
+                            "created_at",
+                            "label",
+                            "uri",
+                            "stale"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "log_items": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "detail_available": {
+                              "type": "boolean"
+                            },
+                            "item_id": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "kind": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "occurred_at": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "ordinal": {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "status": {
+                              "type": "string"
+                            },
+                            "summary": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "item_id",
+                            "ordinal",
+                            "occurred_at",
+                            "kind",
+                            "summary",
+                            "detail_available"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "session_id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "started_at": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "turn_id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "user_prompt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "turn_id",
+                      "session_id",
+                      "started_at",
+                      "log_items",
+                      "artifacts"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "turns",
+                "has_more"
+              ],
               "type": "object"
             },
             "instructions": {
@@ -7820,6 +8165,9 @@ export const EDGE_PUBLIC_TOOLS = [
             "lease": {
               "type": "string"
             },
+            "live_execution": {
+              "type": "object"
+            },
             "project": {
               "type": "string"
             },
@@ -7827,7 +8175,7 @@ export const EDGE_PUBLIC_TOOLS = [
               "type": "string"
             },
             "session_id": {
-              "description": "Developer-issued opaque semantic session identity for this host conversation. It is independent of the raw host conversation identifier.",
+              "description": "Developer-issued opaque semantic session identity for this host conversation. Raw host conversation identifiers are never stored or exposed.",
               "type": "string"
             },
             "skills": {
@@ -7891,7 +8239,7 @@ export const EDGE_PUBLIC_TOOLS = [
               "type": "array"
             },
             "turn_id": {
-              "description": "Developer-issued opaque identity of the current Turn when one exists.",
+              "description": "Developer-issued opaque identity of the current Turn when one exists. It remains absent until semantic work creates or resumes a Turn.",
               "type": "string"
             },
             "work_objective": {
@@ -7921,8 +8269,7 @@ export const EDGE_PUBLIC_TOOLS = [
             "tools",
             "session_id",
             "work_session",
-            "continuity",
-            "context"
+            "history"
           ],
           "type": "object"
         },
@@ -7975,229 +8322,31 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read bounded repository history from the existing append-only repository journal authority using Console, Handoff and Reports vocabulary. Actions: list_sessions, list_turns, read_console, read_handoffs, read_reports and get_context. The tool is lease-bound: it can read only the repository owned by the supplied live lease; optional repository is an exact assertion, never a selector. turn_id without session_id is rejected. Reports default to active findings; include_history=true includes superseded/resolved history. No task, execution, Runner Memory or command-output authority is duplicated.",
+    "description": "Read the single compact repository TurnBundle stream newest-first. Initial open_repository already returns the latest 20; pass next_cursor to load older pages. This tool never returns full per-item invocation/result payloads; expand exactly one row with read_log_item. Optional repository is an exact assertion, never a selector.",
     "inputSchema": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "list_sessions"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 20,
-              "maximum": 50,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease"
-          ],
-          "type": "object"
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "minLength": 1,
+          "type": "string"
         },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "list_turns"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease",
-            "session_id"
-          ],
-          "type": "object"
+        "lease": {
+          "type": "string",
+          "x-mcp-header": "Lease"
         },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "read_console"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "turn_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease",
-            "session_id"
-          ],
-          "type": "object"
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
         },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "read_handoffs"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "turn_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease",
-            "session_id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "read_reports"
-            },
-            "cursor": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "include_history": {
-              "default": false,
-              "type": "boolean"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "limit": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "turn_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease",
-            "session_id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": {
-              "const": "get_context"
-            },
-            "lease": {
-              "type": "string",
-              "x-mcp-header": "Lease"
-            },
-            "repository": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "session_id": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "turn_id": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "action",
-            "lease"
-          ],
-          "type": "object"
+        "repository": {
+          "minLength": 1,
+          "type": "string"
         }
+      },
+      "required": [
+        "lease"
       ],
       "type": "object"
     },
@@ -8205,217 +8354,262 @@ export const EDGE_PUBLIC_TOOLS = [
     "outputSchema": {
       "anyOf": [
         {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "has_more": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "sessions"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "sessions": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "kind",
-                "sessions",
-                "has_more"
-              ],
-              "type": "object"
+          "additionalProperties": false,
+          "properties": {
+            "has_more": {
+              "type": "boolean"
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "has_more": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "turns"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "session_id": {
-                  "type": "string"
-                },
-                "turns": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                }
-              },
-              "required": [
-                "kind",
-                "session_id",
-                "turns",
-                "has_more"
-              ],
-              "type": "object"
+            "kind": {
+              "const": "turn_bundles"
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "events": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "has_more": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "console"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "session_id": {
-                  "type": "string"
-                },
-                "turn_id": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "kind",
-                "session_id",
-                "turn_id",
-                "events",
-                "has_more"
-              ],
-              "type": "object"
+            "next_cursor": {
+              "minLength": 1,
+              "type": "string"
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "handoffs": {
-                  "items": {
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "has_more": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "handoffs"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "session_id": {
-                  "type": "string"
-                },
-                "summary": {
-                  "anyOf": [
-                    {
+            "turns": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "artifacts": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "artifact_id": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "label": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "metadata": {
+                          "type": "object"
+                        },
+                        "ordinal": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "stale": {
+                          "type": "boolean"
+                        },
+                        "uri": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "artifact_id",
+                        "ordinal",
+                        "created_at",
+                        "label",
+                        "uri",
+                        "stale"
+                      ],
                       "type": "object"
                     },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "turn_id": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "kind",
-                "session_id",
-                "turn_id",
-                "handoffs",
-                "summary",
-                "has_more"
-              ],
-              "type": "object"
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "has_more": {
-                  "type": "boolean"
-                },
-                "include_history": {
-                  "type": "boolean"
-                },
-                "kind": {
-                  "const": "reports"
-                },
-                "next_cursor": {
-                  "type": "string"
-                },
-                "reports": {
-                  "items": {
-                    "type": "object"
+                    "type": "array"
                   },
-                  "type": "array"
-                },
-                "session_id": {
-                  "type": "string"
-                },
-                "turn_id": {
-                  "anyOf": [
-                    {
-                      "type": "string"
+                  "log_items": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "detail_available": {
+                          "type": "boolean"
+                        },
+                        "item_id": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "kind": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "occurred_at": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ordinal": {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "summary": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "item_id",
+                        "ordinal",
+                        "occurred_at",
+                        "kind",
+                        "summary",
+                        "detail_available"
+                      ],
+                      "type": "object"
                     },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
+                    "type": "array"
+                  },
+                  "session_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "started_at": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "turn_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "user_prompt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "turn_id",
+                  "session_id",
+                  "started_at",
+                  "log_items",
+                  "artifacts"
+                ],
+                "type": "object"
               },
-              "required": [
-                "kind",
-                "session_id",
-                "turn_id",
-                "include_history",
-                "reports",
-                "has_more"
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "turns",
+            "has_more"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
               ],
+              "type": "string"
+            },
+            "details": {
               "type": "object"
             },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "context": {
-                  "type": "object"
-                },
-                "kind": {
-                  "const": "context"
-                }
-              },
-              "required": [
-                "kind",
-                "context"
-              ],
-              "type": "object"
+            "message": {
+              "type": "string"
             }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Expand exactly one compact repository log row by item_id and return its real redacted lazy detail. This tool never pages history or prefetches other rows. Optional repository is an exact assertion, never a selector.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "item_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "lease": {
+          "type": "string",
+          "x-mcp-header": "Lease"
+        },
+        "repository": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "lease",
+        "item_id"
+      ],
+      "type": "object"
+    },
+    "name": "read_log_item",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "detail": {
+              "type": "object"
+            },
+            "item_id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "occurred_at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ordinal": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "type": "string"
+            },
+            "summary": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "turn_id": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "item_id",
+            "turn_id",
+            "ordinal",
+            "occurred_at",
+            "kind",
+            "summary"
           ],
           "type": "object"
         },
@@ -8690,7 +8884,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Before machine-specific trial-and-error, query runner_memory on the lease-owning Runner and reuse a verified procedure when one exists. Every call carries exactly one required handoff:{kind,text,...}; use continuation when no new semantic finding exists, otherwise use finding, decision, milestone, verification, blocker, or handoff. Finding corrections/resolutions optionally identify a prior finding HandoffRecord and remain append-only. The Runner persists exactly one HandoffRecord linked to this tool event. Optional work_session selects the Work Session returned by open_repository. Every result receives centralized developer/postToolReview after execution, correlated to the exact repository/session/turn/tool event when applicable, plus the separate Runner Memory review branch for stable machine-specific learning.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Every call carries the complete Repository Handoff Snapshot v1 (RHS-1) reflecting all known results through the previous tool result. The Runner atomically replaces the repository singleton only when snapshot content changes. Do not paste chronological tool activity into RHS-1; TurnBundle log_items are the action-by-action audit authority. Optional work_session selects the Work Session returned by open_repository.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8699,43 +8893,82 @@ export const EDGE_PUBLIC_TOOLS = [
         },
         "handoff": {
           "additionalProperties": false,
+          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
           "properties": {
-            "finding_state": {
-              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
-              "enum": [
-                "active",
-                "superseded",
-                "resolved"
-              ],
+            "blockers": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "changed_areas": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "completed": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "current_state": {
+              "maxLength": 2400,
+              "minLength": 1,
               "type": "string"
             },
-            "kind": {
-              "enum": [
-                "continuation",
-                "finding",
-                "decision",
-                "milestone",
-                "verification",
-                "blocker",
-                "handoff"
-              ],
-              "type": "string"
-            },
-            "supersedes_handoff_id": {
-              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
-              "maxLength": 36,
-              "minLength": 36,
-              "type": "string"
-            },
-            "text": {
+            "goal": {
               "maxLength": 480,
               "minLength": 1,
               "type": "string"
+            },
+            "next_actions": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "relevant_artifacts": {
+              "items": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "verification": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
             }
           },
           "required": [
-            "kind",
-            "text"
+            "goal",
+            "current_state",
+            "completed",
+            "next_actions",
+            "blockers",
+            "verification",
+            "changed_areas",
+            "relevant_artifacts"
           ],
           "type": "object"
         },
@@ -8768,49 +9001,88 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. Every close carries exactly one required final handoff envelope. kind=continuation records that the prior semantic state remains current; other kinds record one concise final finding, decision, milestone, verification, blocker, or handoff before the session/lease ending is recorded. Closing still does not imply workflow success unless outcome says so.",
+    "description": "Close only the referenced repository lease ownership. Every close carries the complete final Repository Handoff Snapshot v1 (RHS-1), reflecting all known results through the last tool result. RHS-1 is a replaceable current-state snapshot, not a chronological log. Closing does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "handoff": {
           "additionalProperties": false,
+          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
           "properties": {
-            "finding_state": {
-              "description": "Only valid when kind=finding. Omit for a new active finding. resolved/superseded requires supersedes_handoff_id so history remains append-only.",
-              "enum": [
-                "active",
-                "superseded",
-                "resolved"
-              ],
+            "blockers": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "changed_areas": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "completed": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "current_state": {
+              "maxLength": 2400,
+              "minLength": 1,
               "type": "string"
             },
-            "kind": {
-              "enum": [
-                "continuation",
-                "finding",
-                "decision",
-                "milestone",
-                "verification",
-                "blocker",
-                "handoff"
-              ],
-              "type": "string"
-            },
-            "supersedes_handoff_id": {
-              "description": "Canonical prior finding HandoffRecord UUID in the same Work Session. Used for append-only correction/resolution; never deletes prior history.",
-              "maxLength": 36,
-              "minLength": 36,
-              "type": "string"
-            },
-            "text": {
+            "goal": {
               "maxLength": 480,
               "minLength": 1,
               "type": "string"
+            },
+            "next_actions": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "relevant_artifacts": {
+              "items": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "verification": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
             }
           },
           "required": [
-            "kind",
-            "text"
+            "goal",
+            "current_state",
+            "completed",
+            "next_actions",
+            "blockers",
+            "verification",
+            "changed_areas",
+            "relevant_artifacts"
           ],
           "type": "object"
         },
@@ -8915,15 +9187,15 @@ export interface CapabilitiesOutput {
   "kind": CapabilitiesOutputKind;
 }
 
-export type CloseRepositoryInputHandoffFindingState = "active" | "superseded" | "resolved";
-
-export type CloseRepositoryInputHandoffKind = "continuation" | "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
-
 export interface CloseRepositoryInputHandoff {
-  "finding_state"?: CloseRepositoryInputHandoffFindingState;
-  "kind": CloseRepositoryInputHandoffKind;
-  "supersedes_handoff_id"?: string;
-  "text": string;
+  "blockers": Array<string>;
+  "changed_areas": Array<string>;
+  "completed": Array<string>;
+  "current_state": string;
+  "goal": string;
+  "next_actions": Array<string>;
+  "relevant_artifacts": Array<string>;
+  "verification": Array<string>;
 }
 
 export type CloseRepositoryInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
@@ -8951,15 +9223,15 @@ export interface GetLogsOutput {
   "worker_events": Array<JsonObject>;
 }
 
-export type InvokeInputHandoffFindingState = "active" | "superseded" | "resolved";
-
-export type InvokeInputHandoffKind = "continuation" | "finding" | "decision" | "milestone" | "verification" | "blocker" | "handoff";
-
 export interface InvokeInputHandoff {
-  "finding_state"?: InvokeInputHandoffFindingState;
-  "kind": InvokeInputHandoffKind;
-  "supersedes_handoff_id"?: string;
-  "text": string;
+  "blockers": Array<string>;
+  "changed_areas": Array<string>;
+  "completed": Array<string>;
+  "current_state": string;
+  "goal": string;
+  "next_actions": Array<string>;
+  "relevant_artifacts": Array<string>;
+  "verification": Array<string>;
 }
 
 export interface InvokeInput {
@@ -9801,6 +10073,53 @@ export interface OpenRepositoryInput {
   "work_title"?: string;
 }
 
+export interface OpenRepositoryOutputHandoff {
+  "blockers": Array<string>;
+  "changed_areas": Array<string>;
+  "completed": Array<string>;
+  "current_state": string;
+  "goal": string;
+  "next_actions": Array<string>;
+  "relevant_artifacts": Array<string>;
+  "verification": Array<string>;
+}
+
+export interface OpenRepositoryOutputHistoryTurnsItemArtifactsItem {
+  "artifact_id": string;
+  "created_at": number;
+  "label": string;
+  "metadata"?: JsonObject;
+  "ordinal": number;
+  "stale": boolean;
+  "uri": string;
+}
+
+export interface OpenRepositoryOutputHistoryTurnsItemLogItemsItem {
+  "detail_available": boolean;
+  "item_id": string;
+  "kind": string;
+  "occurred_at": number;
+  "ordinal": number;
+  "status"?: string;
+  "summary": string;
+}
+
+export interface OpenRepositoryOutputHistoryTurnsItem {
+  "artifacts": Array<OpenRepositoryOutputHistoryTurnsItemArtifactsItem>;
+  "log_items": Array<OpenRepositoryOutputHistoryTurnsItemLogItemsItem>;
+  "session_id": string;
+  "started_at": number;
+  "title"?: string;
+  "turn_id": string;
+  "user_prompt"?: string;
+}
+
+export interface OpenRepositoryOutputHistory {
+  "has_more": boolean;
+  "next_cursor"?: string;
+  "turns": Array<OpenRepositoryOutputHistoryTurnsItem>;
+}
+
 export interface OpenRepositoryOutputSkillsItem {
   "description": string;
   "name": string;
@@ -9820,10 +10139,11 @@ export interface OpenRepositoryOutputToolsItem {
 export type OpenRepositoryOutputWorkspaceKind = "repository";
 
 export interface OpenRepositoryOutput {
-  "context": JsonObject;
-  "continuity": JsonObject;
+  "handoff"?: OpenRepositoryOutputHandoff;
+  "history": OpenRepositoryOutputHistory;
   "instructions": string;
   "lease": string;
+  "live_execution"?: JsonObject;
   "project": string;
   "repository": string;
   "session_id": string;
@@ -9837,150 +10157,68 @@ export interface OpenRepositoryOutput {
   "workspace_kind": OpenRepositoryOutputWorkspaceKind;
 }
 
-export type QueryHistoryInputListSessionsAction = "list_sessions";
-
-export interface QueryHistoryInputListSessions {
-  "action": QueryHistoryInputListSessionsAction;
+export interface QueryHistoryInput {
   "cursor"?: string;
   "lease": string;
   "limit"?: number;
   "repository"?: string;
 }
 
-export type QueryHistoryInputListTurnsAction = "list_turns";
+export type QueryHistoryOutputKind = "turn_bundles";
 
-export interface QueryHistoryInputListTurns {
-  "action": QueryHistoryInputListTurnsAction;
-  "cursor"?: string;
-  "lease": string;
-  "limit"?: number;
-  "repository"?: string;
-  "session_id": string;
+export interface QueryHistoryOutputTurnsItemArtifactsItem {
+  "artifact_id": string;
+  "created_at": number;
+  "label": string;
+  "metadata"?: JsonObject;
+  "ordinal": number;
+  "stale": boolean;
+  "uri": string;
 }
 
-export type QueryHistoryInputReadConsoleAction = "read_console";
-
-export interface QueryHistoryInputReadConsole {
-  "action": QueryHistoryInputReadConsoleAction;
-  "cursor"?: string;
-  "lease": string;
-  "limit"?: number;
-  "repository"?: string;
-  "session_id": string;
-  "turn_id"?: string;
+export interface QueryHistoryOutputTurnsItemLogItemsItem {
+  "detail_available": boolean;
+  "item_id": string;
+  "kind": string;
+  "occurred_at": number;
+  "ordinal": number;
+  "status"?: string;
+  "summary": string;
 }
 
-export type QueryHistoryInputReadHandoffsAction = "read_handoffs";
-
-export interface QueryHistoryInputReadHandoffs {
-  "action": QueryHistoryInputReadHandoffsAction;
-  "cursor"?: string;
-  "lease": string;
-  "limit"?: number;
-  "repository"?: string;
+export interface QueryHistoryOutputTurnsItem {
+  "artifacts": Array<QueryHistoryOutputTurnsItemArtifactsItem>;
+  "log_items": Array<QueryHistoryOutputTurnsItemLogItemsItem>;
   "session_id": string;
-  "turn_id"?: string;
+  "started_at": number;
+  "title"?: string;
+  "turn_id": string;
+  "user_prompt"?: string;
 }
 
-export type QueryHistoryInputReadReportsAction = "read_reports";
-
-export interface QueryHistoryInputReadReports {
-  "action": QueryHistoryInputReadReportsAction;
-  "cursor"?: string;
-  "include_history"?: boolean;
-  "lease": string;
-  "limit"?: number;
-  "repository"?: string;
-  "session_id": string;
-  "turn_id"?: string;
+export interface QueryHistoryOutput {
+  "has_more": boolean;
+  "kind": QueryHistoryOutputKind;
+  "next_cursor"?: string;
+  "turns": Array<QueryHistoryOutputTurnsItem>;
 }
 
-export type QueryHistoryInputGetContextAction = "get_context";
-
-export interface QueryHistoryInputGetContext {
-  "action": QueryHistoryInputGetContextAction;
+export interface ReadLogItemInput {
+  "item_id": string;
   "lease": string;
   "repository"?: string;
-  "session_id"?: string;
-  "turn_id"?: string;
 }
 
-export type QueryHistoryInput =
-  | QueryHistoryInputListSessions
-  | QueryHistoryInputListTurns
-  | QueryHistoryInputReadConsole
-  | QueryHistoryInputReadHandoffs
-  | QueryHistoryInputReadReports
-  | QueryHistoryInputGetContext;
-
-export type QueryHistoryOutputSessionsKind = "sessions";
-
-export interface QueryHistoryOutputSessions {
-  "has_more": boolean;
-  "kind": QueryHistoryOutputSessionsKind;
-  "next_cursor"?: string;
-  "sessions": Array<JsonObject>;
+export interface ReadLogItemOutput {
+  "detail"?: JsonObject;
+  "item_id": string;
+  "kind": string;
+  "occurred_at": number;
+  "ordinal": number;
+  "status"?: string;
+  "summary": string;
+  "turn_id": string;
 }
-
-export type QueryHistoryOutputTurnsKind = "turns";
-
-export interface QueryHistoryOutputTurns {
-  "has_more": boolean;
-  "kind": QueryHistoryOutputTurnsKind;
-  "next_cursor"?: string;
-  "session_id": string;
-  "turns": Array<JsonObject>;
-}
-
-export type QueryHistoryOutputConsoleKind = "console";
-
-export interface QueryHistoryOutputConsole {
-  "events": Array<JsonObject>;
-  "has_more": boolean;
-  "kind": QueryHistoryOutputConsoleKind;
-  "next_cursor"?: string;
-  "session_id": string;
-  "turn_id": string | null;
-}
-
-export type QueryHistoryOutputHandoffsKind = "handoffs";
-
-export interface QueryHistoryOutputHandoffs {
-  "handoffs": Array<JsonObject>;
-  "has_more": boolean;
-  "kind": QueryHistoryOutputHandoffsKind;
-  "next_cursor"?: string;
-  "session_id": string;
-  "summary": JsonObject | null;
-  "turn_id": string | null;
-}
-
-export type QueryHistoryOutputReportsKind = "reports";
-
-export interface QueryHistoryOutputReports {
-  "has_more": boolean;
-  "include_history": boolean;
-  "kind": QueryHistoryOutputReportsKind;
-  "next_cursor"?: string;
-  "reports": Array<JsonObject>;
-  "session_id": string;
-  "turn_id": string | null;
-}
-
-export type QueryHistoryOutputContextKind = "context";
-
-export interface QueryHistoryOutputContext {
-  "context": JsonObject;
-  "kind": QueryHistoryOutputContextKind;
-}
-
-export type QueryHistoryOutput =
-  | QueryHistoryOutputSessions
-  | QueryHistoryOutputTurns
-  | QueryHistoryOutputConsole
-  | QueryHistoryOutputHandoffs
-  | QueryHistoryOutputReports
-  | QueryHistoryOutputContext;
 
 export type RunnerMemoryInputListAction = "list";
 

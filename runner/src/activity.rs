@@ -747,6 +747,16 @@ impl Session {
         self.state().degraded = true;
         self.changed.notify_waiters();
     }
+
+    pub(crate) fn resume_turn(&self, turn_id: String, objective: Option<String>) -> Result<()> {
+        Uuid::parse_str(&turn_id).context("Invalid Activity turn")?;
+        let mut state = self.state();
+        state.current_turn_id = Some(turn_id);
+        state.current_objective = objective;
+        drop(state);
+        self.changed.notify_waiters();
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1061,8 +1071,30 @@ pub(crate) fn begin_turn(
     title: Option<&str>,
     objective: Option<&str>,
 ) -> Result<Turn> {
+    begin_turn_with_id(
+        config,
+        lease,
+        session,
+        Uuid::new_v4().to_string(),
+        title,
+        objective,
+    )
+}
+
+pub(crate) fn begin_turn_with_id(
+    config: &Path,
+    lease: &Lease,
+    session: &Session,
+    turn_id: String,
+    title: Option<&str>,
+    objective: Option<&str>,
+) -> Result<Turn> {
+    let id = Uuid::parse_str(&turn_id).context("Invalid Activity turn")?;
+    if id.to_string() != turn_id {
+        bail!("Invalid Activity turn");
+    }
     let turn = Turn {
-        turn_id: Uuid::new_v4().to_string(),
+        turn_id,
         session_id: session.id.clone(),
         started_at: now(),
         title: title.map(str::to_owned),

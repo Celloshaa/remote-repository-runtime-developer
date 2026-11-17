@@ -10,14 +10,12 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::contract::{
-    CloseRepositoryInput, CloseRepositoryInputHandoffFindingState, CloseRepositoryInputHandoffKind,
-    CloseRepositoryOutput, InvokeInput, InvokeInputHandoffFindingState, InvokeInputHandoffKind,
-    JsonObject, LiteralTrue, ManageExecutionInput, ManageMcpInput, ManageProjectsInput,
-    ManageRunnersInput, ManageRunnersOutput, ManageRunnersOutputRunnerRestartRequested,
+    CloseRepositoryInput, CloseRepositoryOutput, InvokeInput, JsonObject, LiteralTrue,
+    ManageExecutionInput, ManageMcpInput, ManageProjectsInput, ManageRunnersInput,
+    ManageRunnersOutput, ManageRunnersOutputRunnerRestartRequested,
     ManageRunnersOutputRunnerRestartRequestedKind, ManageWorkspacesInput,
-    OpenEphemeralWorkspaceInput, OpenRepositoryInput, OpenRepositoryOutput,
-    OpenRepositoryOutputWorkspaceKind, QueryHistoryInput, RepositoryContextSnapshot,
-    ToolErrorContentCode,
+    OpenEphemeralWorkspaceInput, OpenRepositoryInput, OpenRepositoryOutput, QueryHistoryInput,
+    QueryHistoryOutput, ReadLogItemInput, ReadLogItemOutput, ToolErrorContentCode,
 };
 use crate::lease::{self, InsertRefusal, Lease, RepositoryInsert};
 use crate::mcp::{self, ToolCall};
@@ -32,6 +30,7 @@ const MANAGE_MCP: &str = "manage_mcp";
 const MANAGE_WORKSPACES: &str = "manage_workspaces";
 const OPEN_REPOSITORY: &str = "open_repository";
 const QUERY_HISTORY: &str = "query_history";
+const READ_LOG_ITEM: &str = "read_log_item";
 const OPEN_EPHEMERAL_WORKSPACE: &str = "open_ephemeral_workspace";
 const RUNNER_MEMORY: &str = "runner_memory";
 
@@ -130,6 +129,7 @@ pub async fn dispatch_native(
         MANAGE_WORKSPACES => manage_workspaces(runner, call).await,
         OPEN_REPOSITORY => open_repository(runner, call, runner_slug, cancellation).await,
         QUERY_HISTORY => query_history(runner, call),
+        READ_LOG_ITEM => read_log_item(runner, call),
         OPEN_EPHEMERAL_WORKSPACE => {
             open_ephemeral_workspace(runner, call, runner_slug, cancellation).await
         }
@@ -754,140 +754,95 @@ fn history_repository_assertion(
     }
 }
 
-// This adapter forwards the explicit query-history paging dimensions to Activity.
-#[allow(clippy::too_many_arguments)]
-fn history_snapshot(
+fn repository_history(
     runner: &Runner,
     lease: &Lease,
-    session_id: Option<&str>,
-    turn_id: Option<&str>,
-    sessions_cursor: Option<&str>,
-    history_cursor: Option<&str>,
-    session_limit: usize,
-    history_limit: usize,
-) -> std::result::Result<Value, Outcome> {
-    crate::activity::snapshot_page(
+) -> Result<crate::repository_history::RepositoryHistory> {
+    let history = crate::repository_history::RepositoryHistory::open(
         &runner.config_dir,
         &lease.canonical_repository,
-        &runner.leases,
-        session_id,
-        turn_id,
-        sessions_cursor,
-        history_cursor,
-        session_limit,
-        history_limit,
-    )
-    .map_err(history_error)
-}
-
-fn history_pagination(page: &Value, kind: &str) -> (Option<String>, bool) {
-    let pagination = &page["pagination"][kind];
-    (
-        pagination["next_cursor"].as_str().map(str::to_owned),
-        pagination["has_more"].as_bool().unwrap_or(false),
-    )
-}
-
-fn console_page_events(page: &Value) -> Vec<Value> {
-    page["events"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|event| event["source"] != "journal")
-        .collect()
-}
-
-fn handoff_projection(event: &Value) -> Option<Value> {
-    if event["source"] != "journal" {
-        return None;
+    )?;
+    if history.is_empty()? {
+        let legacy =
+            crate::activity::history_export(&runner.config_dir, &lease.canonical_repository)?;
+        if !legacy.is_empty() {
+            history.import_legacy_activity(&legacy)?;
+        }
     }
-    let references = event["references"].as_object()?;
-    let handoff_id = references.get("handoff_id").and_then(Value::as_str)?;
-    let linked_event_id = references.get("linked_event_id").and_then(Value::as_str)?;
-    Some(json!({
-        "handoff_id": handoff_id,
-        "session_id": event["session_id"],
-        "turn_id": event["turn_id"],
-        "linked_event_id": linked_event_id,
-        "tool": event["tool"].as_str()?,
-        "kind": event["verb"],
-        "text": event["text"],
-        "created_at": event["timestamp"],
-        "references": event["references"],
+    Ok(history)
+}
+
+fn turn_bundle_value(bundle: crate::repository_history::TurnBundleRecord) -> Result<Value> {
+    let user_prompt = bundle
+        .turn
+        .prompt_bytes
+        .map(String::from_utf8)
+        .transpose()
+        .context("repository history prompt bytes are not UTF-8")?;
+    let log_items = bundle
+        .log_items
+        .into_iter()
+        .map(|item| {
+            json!({
+                "item_id": item.item_id,
+                "ordinal": item.ordinal,
+                "occurred_at": item.occurred_at,
+                "kind": item.kind,
+                "summary": item.summary,
+                "status": item.status,
+                "detail_available": item.detail_sha256.is_some(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let artifacts = bundle
+        .artifacts
+        .into_iter()
+        .map(|artifact| {
+            json!({
+                "artifact_id": artifact.artifact_id,
+                "ordinal": artifact.ordinal,
+                "created_at": artifact.created_at,
+                "label": artifact.label,
+                "uri": artifact.uri,
+                "stale": artifact.stale,
+                "metadata": artifact.metadata,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "turn_id": bundle.turn.turn_id,
+        "session_id": bundle.turn.conversation_id,
+        "started_at": bundle.turn.started_at,
+        "user_prompt": user_prompt,
+        "title": bundle.turn.title,
+        "log_items": log_items,
+        "artifacts": artifacts,
     }))
 }
 
-fn history_context(
-    runner: &Runner,
-    lease: &Lease,
-    session_id: &str,
-    requested_turn_id: Option<&str>,
-) -> std::result::Result<RepositoryContextSnapshot, Outcome> {
-    let current_session = current_work_session(
-        &runner
-            .leases
-            .get(&lease.token())
-            .ok_or_else(lease_not_live)?,
-    );
-    let turn_id = requested_turn_id.map(str::to_owned).or_else(|| {
-        (current_session.id == session_id)
-            .then(|| current_session.current_turn_id())
-            .flatten()
-    });
-    let page = history_snapshot(
-        runner,
-        lease,
-        Some(session_id),
-        turn_id.as_deref(),
-        None,
-        None,
-        1,
-        200,
-    )?;
-
-    let latest_console_event = console_page_events(&page)
+fn turn_bundle_page_value(
+    history: &crate::repository_history::RepositoryHistory,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    let cursor = cursor
+        .map(crate::repository_history::decode_turn_cursor)
+        .transpose()?;
+    let (bundles, next) = history.turn_bundle_page(cursor.as_ref(), limit)?;
+    let turns = bundles
         .into_iter()
-        .last()
-        .and_then(|value| value.as_object().cloned());
-    let latest_handoff = crate::activity::handoff_summary_scoped(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        session_id,
-        turn_id.as_deref(),
-    )
-    .map_err(history_error)?
-    .and_then(|value| value.as_object().cloned());
-    let latest_active_finding = crate::activity::finding_reports_scoped(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        session_id,
-        turn_id.as_deref(),
-    )
-    .map_err(history_error)?
-    .into_iter()
-    .rfind(|report| report["state"] == "active")
-    .and_then(|value| value.as_object().cloned());
-    let predecessor = crate::activity::predecessor_session_context(
-        &runner.config_dir,
-        &lease.canonical_repository,
-        session_id,
-    )
-    .map_err(history_error)?;
-    let (predecessor_session_id, predecessor_turn_id) = match predecessor {
-        Some((session_id, turn_id)) => (Some(session_id), turn_id),
-        None => (None, None),
-    };
-
-    Ok(RepositoryContextSnapshot {
-        session_id: session_id.to_owned(),
-        turn_id,
-        predecessor_session_id,
-        predecessor_turn_id,
-        latest_handoff,
-        latest_console_event,
-        latest_active_finding,
-    })
+        .map(turn_bundle_value)
+        .collect::<Result<Vec<_>>>()?;
+    let next_cursor = next
+        .as_ref()
+        .map(crate::repository_history::encode_turn_cursor)
+        .transpose()?;
+    Ok(json!({
+        "kind": "turn_bundles",
+        "turns": turns,
+        "next_cursor": next_cursor,
+        "has_more": next_cursor.is_some(),
+    }))
 }
 
 fn query_history(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
@@ -898,15 +853,7 @@ fn query_history(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     if let Err(message) = input.validate() {
         return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
     }
-    let lease_token = match &input {
-        QueryHistoryInput::ListSessions(value) => &value.lease,
-        QueryHistoryInput::ListTurns(value) => &value.lease,
-        QueryHistoryInput::ReadConsole(value) => &value.lease,
-        QueryHistoryInput::ReadHandoffs(value) => &value.lease,
-        QueryHistoryInput::ReadReports(value) => &value.lease,
-        QueryHistoryInput::GetContext(value) => &value.lease,
-    };
-    let Some(lease) = runner.leases.get(lease_token) else {
+    let Some(lease) = runner.leases.get(&input.lease) else {
         return Ok(lease_not_live());
     };
     let host_session_hash = crate::activity::transport::current_host_session_hash();
@@ -916,177 +863,74 @@ fn query_history(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             "repository lease belongs to another host conversation",
         ));
     }
-
-    let result: std::result::Result<Value, Outcome> = (|| {
-        let result = match input {
-            QueryHistoryInput::ListSessions(input) => {
-                history_repository_assertion(&lease, input.repository.as_deref())?;
-                let limit = history_limit(input.limit, 20, 50, "query_history session limit")?;
-                let (sessions, next_cursor) = crate::activity::session_history_page(
-                    &runner.config_dir,
-                    &lease.canonical_repository,
-                    input.cursor.as_deref(),
-                    limit,
-                )
-                .map_err(history_error)?;
-                json!({
-                    "kind": "sessions",
-                    "sessions": sessions,
-                    "next_cursor": next_cursor,
-                    "has_more": next_cursor.is_some(),
-                })
-            }
-            QueryHistoryInput::ListTurns(input) => {
-                history_repository_assertion(&lease, input.repository.as_deref())?;
-                let limit = history_limit(input.limit, 50, 200, "query_history turn limit")?;
-                let (turns, next_cursor) = crate::activity::turn_page(
-                    &runner.config_dir,
-                    &lease.canonical_repository,
-                    &input.session_id,
-                    input.cursor.as_deref(),
-                    limit,
-                )
-                .map_err(history_error)?;
-                json!({
-                    "kind": "turns",
-                    "session_id": input.session_id,
-                    "turns": turns,
-                    "next_cursor": next_cursor,
-                    "has_more": next_cursor.is_some(),
-                })
-            }
-            QueryHistoryInput::ReadConsole(input) => {
-                history_repository_assertion(&lease, input.repository.as_deref())?;
-                let limit = history_limit(input.limit, 50, 200, "query_history console limit")?;
-                let page = history_snapshot(
-                    runner,
-                    &lease,
-                    Some(&input.session_id),
-                    input.turn_id.as_deref(),
-                    None,
-                    input.cursor.as_deref(),
-                    1,
-                    limit,
-                )?;
-                let (next_cursor, has_more) = history_pagination(&page, "history");
-                json!({
-                    "kind": "console",
-                    "session_id": input.session_id,
-                    "turn_id": input.turn_id,
-                    "events": console_page_events(&page),
-                    "next_cursor": next_cursor,
-                    "has_more": has_more,
-                })
-            }
-            QueryHistoryInput::ReadHandoffs(input) => {
-                history_repository_assertion(&lease, input.repository.as_deref())?;
-                let limit = history_limit(input.limit, 50, 200, "query_history handoff limit")?;
-                let page = history_snapshot(
-                    runner,
-                    &lease,
-                    Some(&input.session_id),
-                    input.turn_id.as_deref(),
-                    None,
-                    input.cursor.as_deref(),
-                    1,
-                    limit,
-                )?;
-                let handoffs = page["events"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(handoff_projection)
-                    .collect::<Vec<_>>();
-                let summary = crate::activity::handoff_summary_scoped(
-                    &runner.config_dir,
-                    &lease.canonical_repository,
-                    &input.session_id,
-                    input.turn_id.as_deref(),
-                )
-                .map_err(history_error)?;
-                let (next_cursor, has_more) = history_pagination(&page, "history");
-                json!({
-                    "kind": "handoffs",
-                    "session_id": input.session_id,
-                    "turn_id": input.turn_id,
-                    "handoffs": handoffs,
-                    "summary": summary,
-                    "next_cursor": next_cursor,
-                    "has_more": has_more,
-                })
-            }
-            QueryHistoryInput::ReadReports(input) => {
-                history_repository_assertion(&lease, input.repository.as_deref())?;
-                let limit = history_limit(input.limit, 50, 200, "query_history report limit")?;
-                let page = history_snapshot(
-                    runner,
-                    &lease,
-                    Some(&input.session_id),
-                    input.turn_id.as_deref(),
-                    None,
-                    input.cursor.as_deref(),
-                    1,
-                    limit,
-                )?;
-                let final_reports = crate::activity::finding_reports_scoped(
-                    &runner.config_dir,
-                    &lease.canonical_repository,
-                    &input.session_id,
-                    input.turn_id.as_deref(),
-                )
-                .map_err(history_error)?
-                .into_iter()
-                .filter_map(|value| {
-                    let id = value["report_id"].as_str()?.to_owned();
-                    Some((id, value))
-                })
-                .collect::<std::collections::BTreeMap<_, _>>();
-                let include_history = input.include_history.unwrap_or(false);
-                let reports = page["events"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|event| event["source"] == "journal" && event["verb"] == "finding")
-                    .filter_map(|event| {
-                        let id = event["references"]["handoff_id"].as_str();
-                        id.and_then(|id| final_reports.get(id).cloned())
-                    })
-                    .filter(|report| include_history || report["state"] == "active")
-                    .collect::<Vec<_>>();
-                let (next_cursor, has_more) = history_pagination(&page, "history");
-                json!({
-                    "kind": "reports",
-                    "session_id": input.session_id,
-                    "turn_id": input.turn_id,
-                    "include_history": include_history,
-                    "reports": reports,
-                    "next_cursor": next_cursor,
-                    "has_more": has_more,
-                })
-            }
-            QueryHistoryInput::GetContext(input) => {
-                history_repository_assertion(&lease, input.repository.as_deref())?;
-                if input.turn_id.is_some() && input.session_id.is_none() {
-                    return Err(tool_error(
-                        ToolErrorContentCode::InvalidConfig,
-                        "query_history turn_id requires session_id",
-                    ));
-                }
-                let current = current_work_session(&lease);
-                let session_id = input.session_id.unwrap_or_else(|| current.id.clone());
-                let context =
-                    history_context(runner, &lease, &session_id, input.turn_id.as_deref())?;
-                json!({"kind":"context","context":context})
-            }
-        };
-        Ok(result)
-    })();
-    match result {
-        Ok(result) => structured(result),
-        Err(outcome) => Ok(outcome),
+    if let Err(outcome) = history_repository_assertion(&lease, input.repository.as_deref()) {
+        return Ok(outcome);
     }
+    let limit = match history_limit(input.limit, 20, 50, "query_history limit") {
+        Ok(limit) => limit,
+        Err(outcome) => return Ok(outcome),
+    };
+    let history = match repository_history(runner, &lease) {
+        Ok(history) => history,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let value = match turn_bundle_page_value(&history, input.cursor.as_deref(), limit) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let output: QueryHistoryOutput = serde_json::from_value(value)
+        .context("failed to construct query_history TurnBundle output")?;
+    structured(output)
+}
+
+fn read_log_item(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let input: ReadLogItemInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    let Some(lease) = runner.leases.get(&input.lease) else {
+        return Ok(lease_not_live());
+    };
+    let host_session_hash = crate::activity::transport::current_host_session_hash();
+    if lease.conversation_conflicts(host_session_hash.as_deref()) {
+        return Ok(tool_error(
+            ToolErrorContentCode::SessionMismatch,
+            "repository lease belongs to another host conversation",
+        ));
+    }
+    if let Err(outcome) = history_repository_assertion(&lease, input.repository.as_deref()) {
+        return Ok(outcome);
+    }
+    let history = match repository_history(runner, &lease) {
+        Ok(history) => history,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let detail = match history.log_item_detail(&input.item_id) {
+        Ok(Some(detail)) => detail,
+        Ok(None) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "repository log item is unavailable",
+            ));
+        }
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let value = json!({
+        "item_id": detail.item.item_id,
+        "turn_id": detail.item.turn_id,
+        "ordinal": detail.item.ordinal,
+        "occurred_at": detail.item.occurred_at,
+        "kind": detail.item.kind,
+        "summary": detail.item.summary,
+        "status": detail.item.status,
+        "detail": detail.detail,
+    });
+    let output: ReadLogItemOutput =
+        serde_json::from_value(value).context("failed to construct read_log_item output")?;
+    structured(output)
 }
 
 async fn open_repository(
@@ -1253,6 +1097,20 @@ fn bridged_task_awareness_debts(lease: &Lease) -> Result<Vec<Value>> {
     .collect())
 }
 
+fn live_execution_awareness(lease: &Lease) -> Result<Option<JsonObject>> {
+    let jobs = running_jobs(lease)?;
+    let bridged_tasks = bridged_task_awareness_debts(lease)?;
+    if jobs.is_empty() && bridged_tasks.is_empty() {
+        return Ok(None);
+    }
+    Ok(json!({
+        "managed_jobs": jobs,
+        "bridged_tasks": bridged_tasks,
+    })
+    .as_object()
+    .cloned())
+}
+
 fn work_continuity(runner: &Runner, lease: &Lease) -> Result<Value> {
     let plan = match crate::plan::continuity(&runner.config_dir, &lease.project_name) {
         Ok(value) => value,
@@ -1397,8 +1255,7 @@ fn open_access_session(
     lease: &Arc<Lease>,
     title: Option<&str>,
     objective: Option<&str>,
-) -> Result<(Arc<crate::activity::Session>, Value)> {
-    let continuity = work_continuity(runner, lease)?;
+) -> Result<Arc<crate::activity::Session>> {
     let title = title.map(str::trim);
     if title.is_some_and(|title| title.is_empty() || title.chars().any(char::is_control)) {
         anyhow::bail!(
@@ -1452,14 +1309,18 @@ fn open_access_session(
     };
 
     lease.set_pending_turn(title.map(str::to_owned), objective.map(str::to_owned));
-    Ok((session, continuity))
+    Ok(session)
 }
 
 fn activate_work_session(
     runner: &Runner,
     lease: &Arc<Lease>,
     session: &Arc<crate::activity::Session>,
+    ingress: Option<&crate::activity::transport::TurnIngress>,
 ) -> Result<()> {
+    let history = repository_history(runner, lease)?;
+    history.ensure_conversation(&session.id, session.started_at, "host")?;
+
     if runner.activity_enabled()
         && !crate::activity::session_exists(
             &runner.config_dir,
@@ -1470,17 +1331,48 @@ fn activate_work_session(
     {
         session.mark_degraded();
     }
-    if let Some((title, objective)) = lease.take_pending_turn() {
-        crate::activity::begin_turn(
+
+    let pending = lease.take_pending_turn();
+    let (title, objective) = pending
+        .as_ref()
+        .map(|(title, objective)| (title.as_deref(), objective.as_deref()))
+        .unwrap_or((None, None));
+
+    if let Some(ingress) = ingress {
+        let (turn, inserted) = history.ensure_turn(
+            &session.id,
+            Some(&ingress.host_turn_hash),
+            ingress.prompt_bytes.as_deref(),
+            crate::activity::now(),
+            title,
+        )?;
+        if session.current_turn_id().as_deref() != Some(turn.turn_id.as_str()) {
+            if inserted {
+                crate::activity::begin_turn_with_id(
+                    &runner.config_dir,
+                    lease,
+                    session,
+                    turn.turn_id,
+                    title,
+                    objective,
+                )?;
+            } else {
+                session.resume_turn(turn.turn_id, objective.map(str::to_owned))?;
+            }
+        }
+    } else if pending.is_some() || session.current_turn_id().is_none() {
+        let (turn, _) =
+            history.ensure_turn(&session.id, None, None, crate::activity::now(), title)?;
+        crate::activity::begin_turn_with_id(
             &runner.config_dir,
             lease,
             session,
-            title.as_deref(),
-            objective.as_deref(),
+            turn.turn_id,
+            title,
+            objective,
         )?;
-    } else if session.current_turn_id().is_none() {
-        crate::activity::begin_turn(&runner.config_dir, lease, session, None, None)?;
     }
+
     lease.activity.changed.notify_waiters();
     Ok(())
 }
@@ -1495,204 +1387,167 @@ fn open_repository_output(
         Ok(tools) => tools,
         Err(failure) => return core_failure(failure),
     };
-    let (session, continuity) =
-        match open_access_session(runner, &lease, work_title, work_objective) {
-            Ok(value) => value,
-            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
-        };
-    let Value::Object(mut continuity) = continuity else {
-        return Ok(Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
-            "continuity bootstrap must be a JSON object"
-        ))));
+    let session = match open_access_session(runner, &lease, work_title, work_objective) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
-    let concurrent_live_session_ids = runner
-        .leases
-        .leases_by_repository(&lease.canonical_repository)
-        .into_iter()
-        .flat_map(|candidate| {
-            candidate
-                .sessions
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .filter(|session_id| session_id != &session.id)
-        .collect::<Vec<_>>();
-    if continuity.get("suppressed").and_then(Value::as_bool) != Some(true)
-        && let Ok(Some(handoff)) = crate::handoff::bootstrap(
-            &lease.canonical_repository,
-            &session.id,
-            &concurrent_live_session_ids,
-        )
-    {
-        continuity.insert("handoff".into(), handoff);
+    let history = match repository_history(runner, &lease) {
+        Ok(history) => history,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    if let Err(error) = history.ensure_conversation(&session.id, session.started_at, "host") {
+        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
     }
-    let turn_id = None;
-    let context =
-        history_context(runner, &lease, &session.id, turn_id.as_deref()).unwrap_or_else(|_| {
-            RepositoryContextSnapshot {
-                session_id: session.id.clone(),
-                turn_id: turn_id.clone(),
-                predecessor_session_id: None,
-                predecessor_turn_id: None,
-                latest_handoff: None,
-                latest_console_event: None,
-                latest_active_finding: None,
-            }
-        });
-    let context = serde_json::to_value(context)
-        .context("failed to serialize repository context")?
-        .as_object()
-        .cloned()
-        .context("repository context must serialize as an object")?;
+    let handoff = match history.handoff() {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let mut history_value = match turn_bundle_page_value(&history, None, 20) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    if let Some(history_object) = history_value.as_object_mut() {
+        history_object.remove("kind");
+    }
+    let live_execution = match live_execution_awareness(&lease) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
     let instructions = format!(
-        "{}\n\n{}.\n\nLease capabilities: {}. Access Session: {}. open_repository and read-only invokes do not create semantic Activity/Handoff or repository work ownership. The first work-producing invoke acquires the single repository work claim and starts the Turn. Use query_history for bounded Console/Handoff/Reports history and current context instead of guessing IDs or reconstructing state from logs. Every invoke and close_repository keeps the same handoff envelope shape; access/read-only envelopes are not persisted as semantic HandoffRecords. When this current turn/interaction is finished and no further call or durable-job observation is needed, close_repository before the final response even if project/Shrimp work remains pending for a later turn.",
+        "{}\n\n{}.\n\nLease capabilities: {}. Access Session: {}. open_repository itself creates no semantic Turn. Repository history is the compact TurnBundle stream returned here and paged with query_history; use read_log_item only to expand one row's real redacted detail. Every invoke and close_repository must carry the complete current Repository Handoff Snapshot v1 (RHS-1): goal, current_state, completed, next_actions, blockers, verification, changed_areas, and relevant_artifacts. RHS-1 replaces the current snapshot; never paste the chronological tool log into it. Exact user prompt bytes are persisted only when the host supplies explicit turn ingress metadata and are never reconstructed. When this current interaction is finished and no further call or durable-job observation is needed, close_repository before the final response even if repository work remains pending for a later turn.",
         crate::engineering::bootstrap_instructions(&lease.project_instructions),
         lease.runtime.execution_instruction(),
         lease.runtime.capability_summary(),
         session.id,
     );
 
-    structured(OpenRepositoryOutput {
-        context,
-        continuity,
-        instructions,
-        lease: lease.token(),
-        project: lease.project_name.clone(),
-        repository: lease.canonical_repository.to_string_lossy().into_owned(),
-        skills: Vec::new(),
-        tools,
-        session_id: session.id.clone(),
-        work_objective: work_objective.map(str::to_owned),
-        work_session: session.id.clone(),
-        turn_id,
-        work_title: work_title
-            .map(str::to_owned)
-            .or_else(|| session.title.clone()),
-        workspace: lease.workspace.id.clone(),
-        workspace_kind: OpenRepositoryOutputWorkspaceKind::Repository,
-    })
+    let value = json!({
+        "handoff": handoff,
+        "history": history_value,
+        "instructions": instructions,
+        "lease": lease.token(),
+        "live_execution": live_execution,
+        "project": lease.project_name,
+        "repository": lease.canonical_repository.to_string_lossy(),
+        "session_id": session.id,
+        "skills": [],
+        "tools": tools,
+        "turn_id": Value::Null,
+        "work_objective": work_objective,
+        "work_session": session.id,
+        "work_title": work_title.map(str::to_owned).or_else(|| session.title.clone()),
+        "workspace": lease.workspace.id,
+        "workspace_kind": "repository",
+    });
+    let output: OpenRepositoryOutput =
+        serde_json::from_value(value).context("failed to construct open_repository R7 output")?;
+    structured(output)
 }
 
-fn invoke_journal_kind(kind: InvokeInputHandoffKind) -> crate::activity::JournalKind {
-    match kind {
-        InvokeInputHandoffKind::Continuation => crate::activity::JournalKind::Continuation,
-        InvokeInputHandoffKind::Finding => crate::activity::JournalKind::Finding,
-        InvokeInputHandoffKind::Decision => crate::activity::JournalKind::Decision,
-        InvokeInputHandoffKind::Milestone => crate::activity::JournalKind::Milestone,
-        InvokeInputHandoffKind::Verification => crate::activity::JournalKind::Verification,
-        InvokeInputHandoffKind::Blocker => crate::activity::JournalKind::Blocker,
-        InvokeInputHandoffKind::Handoff => crate::activity::JournalKind::Handoff,
-    }
-}
-
-fn close_journal_kind(kind: CloseRepositoryInputHandoffKind) -> crate::activity::JournalKind {
-    match kind {
-        CloseRepositoryInputHandoffKind::Continuation => crate::activity::JournalKind::Continuation,
-        CloseRepositoryInputHandoffKind::Finding => crate::activity::JournalKind::Finding,
-        CloseRepositoryInputHandoffKind::Decision => crate::activity::JournalKind::Decision,
-        CloseRepositoryInputHandoffKind::Milestone => crate::activity::JournalKind::Milestone,
-        CloseRepositoryInputHandoffKind::Verification => crate::activity::JournalKind::Verification,
-        CloseRepositoryInputHandoffKind::Blocker => crate::activity::JournalKind::Blocker,
-        CloseRepositoryInputHandoffKind::Handoff => crate::activity::JournalKind::Handoff,
-    }
-}
-
-fn invoke_finding_state(
-    state: Option<InvokeInputHandoffFindingState>,
-) -> Option<crate::activity::FindingState> {
-    state.map(|state| match state {
-        InvokeInputHandoffFindingState::Active => crate::activity::FindingState::Active,
-        InvokeInputHandoffFindingState::Superseded => crate::activity::FindingState::Superseded,
-        InvokeInputHandoffFindingState::Resolved => crate::activity::FindingState::Resolved,
-    })
-}
-
-fn close_finding_state(
-    state: Option<CloseRepositoryInputHandoffFindingState>,
-) -> Option<crate::activity::FindingState> {
-    state.map(|state| match state {
-        CloseRepositoryInputHandoffFindingState::Active => crate::activity::FindingState::Active,
-        CloseRepositoryInputHandoffFindingState::Superseded => {
-            crate::activity::FindingState::Superseded
-        }
-        CloseRepositoryInputHandoffFindingState::Resolved => {
-            crate::activity::FindingState::Resolved
-        }
-    })
-}
-
-fn record_handoff_projection(
+fn replace_repository_handoff<T: Serialize>(
+    runner: &Runner,
     lease: &Lease,
-    session: &crate::activity::Session,
-    handoff: &crate::activity::HandoffRecord,
-    kind: crate::activity::JournalKind,
-    text: &str,
-) -> bool {
-    crate::handoff::record(
-        &lease.canonical_repository,
-        session,
-        &handoff.handoff_id,
-        kind,
-        handoff.finding_state,
-        handoff.supersedes_handoff_id.as_deref(),
-        text,
-    )
-    .unwrap_or(false)
+    handoff: &T,
+) -> std::result::Result<(), Outcome> {
+    let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    let value = serde_json::to_value(handoff).map_err(|error| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "failed to serialize RHS-1 handoff: {error}"
+        )))
+    })?;
+    history
+        .replace_handoff(&value, crate::activity::now())
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    Ok(())
 }
 
 fn apply_invoke_handoff(
     runner: &Runner,
     lease: &Lease,
-    session: &crate::activity::Session,
     input: &InvokeInput,
-    linked_event_id: &str,
 ) -> std::result::Result<(), Outcome> {
-    let kind = invoke_journal_kind(input.handoff.kind);
-    let handoff = match crate::activity::record_handoff(
-        &runner.config_dir,
-        &runner.slug,
-        lease,
-        linked_event_id,
-        &input.tool,
-        kind,
-        invoke_finding_state(input.handoff.finding_state),
-        input.handoff.supersedes_handoff_id.as_deref(),
-        &input.handoff.text,
-    ) {
-        Ok(handoff) => handoff,
-        Err(error) => return Err(Outcome::Tool(mcp::internal_tool_error(&error))),
-    };
-    let _ = record_handoff_projection(lease, session, &handoff, kind, &input.handoff.text);
-    Ok(())
+    replace_repository_handoff(runner, lease, &input.handoff)
 }
 
 fn apply_close_handoff(
     runner: &Runner,
     lease: &Lease,
-    session: &crate::activity::Session,
     input: &CloseRepositoryInput,
-    linked_event_id: &str,
 ) -> std::result::Result<(), Outcome> {
-    let kind = close_journal_kind(input.handoff.kind);
-    let handoff = match crate::activity::record_handoff(
-        &runner.config_dir,
-        &runner.slug,
-        lease,
-        linked_event_id,
-        CLOSE_REPOSITORY,
-        kind,
-        close_finding_state(input.handoff.finding_state),
-        input.handoff.supersedes_handoff_id.as_deref(),
-        &input.handoff.text,
-    ) {
-        Ok(handoff) => handoff,
-        Err(error) => return Err(Outcome::Tool(mcp::internal_tool_error(&error))),
+    replace_repository_handoff(runner, lease, &input.handoff)
+}
+
+fn history_log_kind(tool: &str) -> &'static str {
+    if tool.starts_with("octofs__view") || tool.starts_with("octofs__extract") {
+        "viewed"
+    } else if tool.starts_with("octofs__text_editor") || tool.starts_with("octofs__batch_edit") {
+        "edited"
+    } else if tool == "shell" || tool == "manage_execution" {
+        "ran"
+    } else if tool.contains("verify") || tool.contains("test") {
+        "verified"
+    } else {
+        "called"
+    }
+}
+
+fn history_log_detail(input: &InvokeInput, result: &Result<Outcome>) -> Value {
+    if input.tool == "manage_credentials" {
+        return json!({
+            "tool": input.tool,
+            "arguments": {"redacted": "credential operation"},
+            "result": {"redacted": "credential operation"},
+        });
+    }
+    let result = match result {
+        Ok(Outcome::Tool(value)) | Ok(Outcome::Cancelled(value)) => {
+            crate::activity::transport::redact_value(Value::Object(value.clone()))
+        }
+        Err(_) => json!({"error": "internal execution error"}),
     };
-    let _ = record_handoff_projection(lease, session, &handoff, kind, &input.handoff.text);
-    Ok(())
+    json!({
+        "tool": input.tool,
+        "arguments": crate::activity::transport::redact_value(Value::Object(input.arguments.clone())),
+        "result": result,
+    })
+}
+
+fn append_history_log(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    linked_event_id: &str,
+    input: &InvokeInput,
+    result: &Result<Outcome>,
+) {
+    let Some(turn_id) = session.current_turn_id() else {
+        return;
+    };
+    let status = match result {
+        Ok(Outcome::Cancelled(_)) => "cancelled",
+        Ok(Outcome::Tool(value)) if value.get("isError").and_then(Value::as_bool) == Some(true) => {
+            "failed"
+        }
+        Ok(Outcome::Tool(_)) => "success",
+        Err(_) => "failed",
+    };
+    let kind = history_log_kind(&input.tool);
+    let detail = history_log_detail(input, result);
+    let write = repository_history(runner, lease).and_then(|history| {
+        history.append_log_item_auto(
+            linked_event_id,
+            &turn_id,
+            crate::activity::now(),
+            kind,
+            &format!("{} · {kind}", input.tool),
+            Some(status),
+            Some(&detail),
+        )
+    });
+    if write.is_err() {
+        session.mark_degraded();
+    }
 }
 
 async fn invoke(
@@ -1722,6 +1577,14 @@ async fn invoke(
         Ok(session) => session,
         Err(outcome) => return Ok(outcome),
     };
+
+    let turn_ingress = match crate::activity::transport::current_turn_ingress() {
+        Ok(ingress) => ingress,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(outcome) = apply_invoke_handoff(runner, &lease, &input) {
+        return Ok(outcome);
+    }
     let read_only = match crate::activity::ACTIVE_SESSION
         .scope(
             session.clone(),
@@ -1738,10 +1601,13 @@ async fn invoke(
         let linked_event_id = Uuid::new_v4().to_string();
         publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
         return crate::activity::ACTIVE_SESSION
-            .scope(
-                session,
-                invoke_leased(runner, &lease, &input, colab_offload_enabled, cancellation),
-            )
+            .scope(session.clone(), async {
+                let result =
+                    invoke_leased(runner, &lease, &input, colab_offload_enabled, cancellation)
+                        .await;
+                append_history_log(runner, &lease, &session, &linked_event_id, &input, &result);
+                result
+            })
             .await;
     }
 
@@ -1775,18 +1641,13 @@ async fn invoke(
             ));
         }
     };
-    if let Err(error) = activate_work_session(runner, &lease, &session) {
+    if let Err(error) = activate_work_session(runner, &lease, &session, turn_ingress.as_ref()) {
         return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
     }
     let linked_event_id = Uuid::new_v4().to_string();
     publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
     crate::activity::ACTIVE_SESSION
         .scope(session.clone(), async {
-            if let Err(outcome) =
-                apply_invoke_handoff(runner, &lease, &session, &input, &linked_event_id)
-            {
-                return Ok(outcome);
-            }
             let activity_enabled = runner.activity_enabled();
             let observation = crate::activity::start(
                 &runner.config_dir,
@@ -1848,6 +1709,8 @@ async fn invoke(
             {
                 crate::activity::reconcile_task(&runner.config_dir, &lease, &input);
             }
+
+            append_history_log(runner, &lease, &session, &linked_event_id, &input, &result);
             result
         })
         .await
@@ -2576,18 +2439,14 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
+
+    if let Err(outcome) = apply_close_handoff(runner, &lease, &input) {
+        return Ok(outcome);
+    }
     let linked_event_id = Uuid::new_v4().to_string();
     let mut close_observation = None;
     if semantic_started {
         publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, CLOSE_REPOSITORY);
-        let semantic = crate::activity::ACTIVE_SESSION
-            .scope(session.clone(), async {
-                apply_close_handoff(runner, &lease, &session, &input, &linked_event_id)
-            })
-            .await;
-        if let Err(outcome) = semantic {
-            return Ok(outcome);
-        }
         close_observation = crate::activity::ACTIVE_SESSION
             .scope(session.clone(), async {
                 crate::activity::start_tool_event(
@@ -2863,8 +2722,14 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             object.insert(
                 "handoff".into(),
                 json!({
-                    "kind": "milestone",
-                    "text": "Native regression fixture reached the requested operation."
+                    "goal": "Exercise native R7 lifecycle regression fixtures.",
+                    "current_state": "The fixture reached the requested operation.",
+                    "completed": [],
+                    "next_actions": [],
+                    "blockers": [],
+                    "verification": [],
+                    "changed_areas": [],
+                    "relevant_artifacts": []
                 }),
             );
         }

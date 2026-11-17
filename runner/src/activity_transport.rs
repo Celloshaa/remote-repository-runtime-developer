@@ -3,6 +3,7 @@
 use super::{Record, Session};
 use crate::lease::Lease;
 use anyhow::{Context, Result, bail};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -14,6 +15,8 @@ use uuid::Uuid;
 
 pub(crate) const CONTEXT_HEADER: &str = "x-developer-activity-context";
 pub(crate) const EDGE_HEADER: &str = "x-developer-activity-edge";
+const HOST_TURN_META: &str = "openai/turn";
+const USER_PROMPT_META: &str = "openai/userPromptBase64";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -72,11 +75,18 @@ struct EdgeIngress {
     bytes: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TurnIngress {
+    pub host_turn_hash: String,
+    pub prompt_bytes: Option<Vec<u8>>,
+}
+
 pub(crate) struct Capture {
     body: hyper::body::Bytes,
     id: Value,
     correlation: String,
     client: Value,
+    turn_ingress: std::result::Result<Option<TurnIngress>, String>,
     edge: Option<EdgeIngress>,
     credential_operation: bool,
     managed_job: bool,
@@ -84,6 +94,40 @@ pub(crate) struct Capture {
     serialized: AtomicBool,
 }
 
+fn parse_turn_ingress(meta: &Value) -> std::result::Result<Option<TurnIngress>, String> {
+    let turn = meta.get(HOST_TURN_META);
+    let prompt = meta.get(USER_PROMPT_META);
+    if turn.is_none() && prompt.is_none() {
+        return Ok(None);
+    }
+    let raw_turn = turn
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{HOST_TURN_META} must be a non-empty string"))?;
+    if raw_turn.is_empty() || raw_turn.chars().any(char::is_control) {
+        return Err(format!(
+            "{HOST_TURN_META} must be a non-empty string without control characters"
+        ));
+    }
+    let prompt_bytes = match prompt {
+        None => None,
+        Some(value) => {
+            let encoded = value
+                .as_str()
+                .ok_or_else(|| format!("{USER_PROMPT_META} must be a base64 string"))?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| format!("{USER_PROMPT_META} must contain valid base64"))?;
+            std::str::from_utf8(&bytes).map_err(|_| {
+                format!("{USER_PROMPT_META} must decode to UTF-8 user prompt bytes")
+            })?;
+            Some(bytes)
+        }
+    };
+    Ok(Some(TurnIngress {
+        host_turn_hash: super::hash(raw_turn.as_bytes()),
+        prompt_bytes,
+    }))
+}
 tokio::task_local! { pub(crate) static REQUEST: Arc<Capture>; }
 
 fn sensitive_key(name: &str) -> bool {
@@ -126,6 +170,18 @@ fn redact(value: &mut Value) -> bool {
                         });
                     *value = json!({"sha256":digest,"redacted":"host session correlation"});
                     changed = true;
+                } else if key.eq_ignore_ascii_case(HOST_TURN_META) {
+                    let digest = value
+                        .as_str()
+                        .map(|turn| super::hash(turn.as_bytes()))
+                        .unwrap_or_else(|| {
+                            super::hash(&serde_json::to_vec(value).unwrap_or_default())
+                        });
+                    *value = json!({"sha256":digest,"redacted":"host turn correlation"});
+                    changed = true;
+                } else if key.eq_ignore_ascii_case(USER_PROMPT_META) {
+                    *value = json!({"redacted":"exact user prompt ingress"});
+                    changed = true;
                 } else if sensitive_key(key) {
                     *value = json!({"redacted":"authentication material"});
                     changed = true;
@@ -140,6 +196,11 @@ fn redact(value: &mut Value) -> bool {
             .fold(false, |changed, value| redact(value) || changed),
         _ => false,
     }
+}
+
+pub(crate) fn redact_value(mut value: Value) -> Value {
+    redact(&mut value);
+    value
 }
 fn blob_directory(config: &Path, repository: &Path, session: &str) -> Result<PathBuf> {
     // Reuse the journal UUID validator; no caller-controlled paths are accepted.
@@ -304,6 +365,7 @@ impl Capture {
             .cloned()
             .unwrap_or(Value::Null);
         let session = meta.get("openai/session").and_then(Value::as_str);
+        let turn_ingress = parse_turn_ingress(&meta);
         let tool = request
             .pointer("/params/arguments/tool")
             .and_then(Value::as_str);
@@ -318,6 +380,7 @@ impl Capture {
             id: request.get("id").cloned().unwrap_or(Value::Null),
             correlation: Uuid::new_v4().to_string(),
             client: json!({"client":client,"protocol_version":protocol_version,"client_capabilities":client_capabilities,"host_session_hash":session.map(|value|super::hash(value.as_bytes())),"traceparent":traceparent}),
+            turn_ingress,
             credential_operation: tool == Some("manage_credentials"),
             managed_job: tool == Some("manage_execution"),
             body,
@@ -549,6 +612,12 @@ pub(crate) fn current_host_session_hash() -> Option<String> {
         .flatten()
 }
 
+pub(crate) fn current_turn_ingress() -> std::result::Result<Option<TurnIngress>, String> {
+    REQUEST
+        .try_with(|capture| capture.turn_ingress.clone())
+        .unwrap_or(Ok(None))
+}
+
 pub(crate) fn session_context(lease: &Lease) -> Value {
     let client = REQUEST
         .try_with(|capture| capture.client_context())
@@ -739,6 +808,38 @@ mod tests_additional {
         assert_eq!(
             context["host_session_hash"],
             super::super::hash(b"host-session-secret")
+        );
+    }
+
+    #[test]
+    fn exact_turn_ingress_is_hashed_and_prompt_metadata_is_redacted() {
+        use base64::Engine as _;
+
+        let raw_turn = "host-turn-secret";
+        let prompt = "Exact user prompt — byte stable\n";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(prompt.as_bytes());
+        let meta = json!({
+            HOST_TURN_META: raw_turn,
+            USER_PROMPT_META: encoded,
+        });
+        let ingress = parse_turn_ingress(&meta).unwrap().unwrap();
+        assert_eq!(
+            ingress.host_turn_hash,
+            super::super::hash(raw_turn.as_bytes())
+        );
+        assert_eq!(ingress.prompt_bytes.as_deref(), Some(prompt.as_bytes()));
+
+        let redacted = redact_value(json!({"_meta": meta}));
+        let persisted = serde_json::to_string(&redacted).unwrap();
+        assert!(!persisted.contains(raw_turn));
+        assert!(!persisted.contains(&encoded));
+        assert!(persisted.contains("host turn correlation"));
+        assert!(persisted.contains("exact user prompt ingress"));
+
+        assert!(parse_turn_ingress(&json!({USER_PROMPT_META: encoded})).is_err());
+        assert!(
+            parse_turn_ingress(&json!({HOST_TURN_META: raw_turn, USER_PROMPT_META: "%%%"}))
+                .is_err()
         );
     }
 

@@ -940,6 +940,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "manage_workspaces",
                 "open_repository",
                 "query_history",
+                "read_log_item",
                 "open_ephemeral_workspace",
                 "invoke",
                 "close_repository"
