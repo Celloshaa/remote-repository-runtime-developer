@@ -623,7 +623,10 @@ mod source_contract_tests {
         let host = include_str!("../../desktop/Developer.Desktop/AgentProcessHost.cs");
         assert!(!host.contains("AppContext.BaseDirectory"));
         assert!(host.contains("configuration.RunnerExecutable"));
-        assert!(host.contains("JobObjectLimitKillOnJobClose"));
+        assert!(host.contains("GenerationHostHeader"));
+        assert!(host.contains("\"generation-host\""));
+        assert!(host.contains("\"windows-generation\""));
+        assert!(!host.contains("JobObjectLimitKillOnJobClose"));
 
         let lifecycle = include_str!("agent_lifecycle.rs");
         let production = lifecycle.split("#[cfg(test)]").next().unwrap_or(lifecycle);

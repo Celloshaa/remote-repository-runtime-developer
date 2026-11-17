@@ -2565,7 +2565,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     #[tokio::test]
     #[cfg(windows)]
     async fn same_host_chat_reuses_repository_lease_and_work_session_with_child_turns() {
-        let (root, repository, runner) = runner_fixture();
+        let (root, _, runner) = runner_fixture();
         let first = dispatch_fixture_with_host_session(
             &runner,
             OPEN_REPOSITORY,
@@ -2589,11 +2589,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":lease_token,
                 "work_session":session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output first-turn","timeout_secs":5},
-                "handoff":{
-                    "kind":"finding",
-                    "text":"First Turn Activity is linked."
-                }
+                "arguments":{"command":"Write-Output first-turn","timeout_secs":5}
             }),
             "chat-a",
         )
@@ -2627,11 +2623,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":lease_token,
                 "work_session":session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output second-turn","timeout_secs":5},
-                "handoff":{
-                    "kind":"verification",
-                    "text":"Second Turn Activity is linked."
-                }
+                "arguments":{"command":"Write-Output second-turn","timeout_secs":5}
             }),
             "chat-a",
         )
@@ -2641,45 +2633,31 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             Some(&Value::Bool(true)),
             "{second_activity}"
         );
-        let handoff_files = std::fs::read_dir(repository.join(".handoff"))
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .collect::<Vec<_>>();
-        assert_eq!(handoff_files.len(), 1);
+        let lease = runner.leases.get(&lease_token).unwrap();
+        let history = repository_history(&runner, &lease).unwrap();
+        let handoff = history.handoff().unwrap().unwrap();
         assert_eq!(
-            handoff_files[0].file_name().to_string_lossy(),
-            format!("{session}.md")
+            handoff["goal"],
+            "Exercise native R7 lifecycle regression fixtures."
         );
-        let handoff_content = std::fs::read_to_string(handoff_files[0].path()).unwrap();
-        assert!(
-            handoff_content
-                .contains("## Objective\nContinue the same chat without a new Work Session.")
+        assert_eq!(
+            handoff["current_state"],
+            "The fixture reached the requested operation."
         );
+        assert!(handoff.get("kind").is_none());
+        assert!(handoff.get("text").is_none());
 
-        let snapshot =
-            crate::activity::snapshot(&root, &repository, &runner.leases, Some(&session)).unwrap();
-        let turns = snapshot["turns"].as_array().unwrap();
-        assert_eq!(turns.len(), 2);
-        assert_eq!(turns[0]["title"], "First turn");
-        assert_eq!(turns[1]["title"], "Second turn");
-        let first_turn = turns[0]["turn_id"].as_str().unwrap();
-        let second_turn = turns[1]["turn_id"].as_str().unwrap();
-        assert_ne!(first_turn, second_turn);
-        let spans = snapshot["spans"].as_array().unwrap();
-        let checkpoints = snapshot["checkpoints"].as_array().unwrap();
-        assert_eq!(spans.len(), 2);
-        assert_eq!(checkpoints.len(), 2);
-        for (record, turn_id) in spans.iter().zip([first_turn, second_turn]) {
-            assert_eq!(record["session_id"].as_str(), Some(session.as_str()));
-            assert_eq!(record["turn_id"].as_str(), Some(turn_id));
-        }
-        for (record, turn_id) in checkpoints.iter().zip([first_turn, second_turn]) {
-            assert_eq!(record["session_id"].as_str(), Some(session.as_str()));
-            assert_eq!(record["turn_id"].as_str(), Some(turn_id));
-        }
+        let (bundles, next) = history.turn_bundle_page(None, 20).unwrap();
+        assert!(next.is_none());
+        assert_eq!(bundles.len(), 2);
+        assert_eq!(bundles[0].turn.title.as_deref(), Some("Second turn"));
+        assert_eq!(bundles[1].turn.title.as_deref(), Some("First turn"));
+        assert_eq!(bundles[0].turn.conversation_id, session);
+        assert_eq!(bundles[1].turn.conversation_id, session);
+        assert_ne!(bundles[0].turn.turn_id, bundles[1].turn.turn_id);
         assert!(
-            crate::activity::delete(&root, &repository, &runner.leases, &session).is_err(),
-            "the live semantic Work Session must be protected from deletion"
+            bundles.iter().all(|bundle| !bundle.log_items.is_empty()),
+            "each invoke TurnBundle must contain its real tool log item"
         );
 
         let closed = dispatch_fixture_with_host_session(
@@ -2723,8 +2701,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
     #[tokio::test]
     #[cfg(windows)]
-    async fn same_host_chat_restores_unended_work_session_after_runner_reload() {
-        let (root, repository, runner) = runner_fixture();
+    async fn same_host_chat_starts_new_access_session_after_runner_reload_with_history_continuity()
+    {
+        let (root, _, runner) = runner_fixture();
         let first = dispatch_fixture_with_host_session(
             &runner,
             OPEN_REPOSITORY,
@@ -2749,8 +2728,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":lease_token,
                 "work_session":session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output before-restart","timeout_secs":5},
-                "handoff":{"kind":"milestone","text":"Persistent work exists before restart."}
+                "arguments":{"command":"Write-Output before-restart","timeout_secs":5}
             }),
             "chat-restart",
         )
@@ -2790,18 +2768,26 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             "{reopened}"
         );
         let reopened = structured_content(&reopened);
-        assert_eq!(reopened["work_session"], session);
-
+        let reopened_session = reopened["work_session"].as_str().unwrap().to_owned();
+        assert_ne!(
+            reopened_session, session,
+            "Runner reload must create a fresh ephemeral Access Session"
+        );
         assert!(reopened["turn_id"].is_null());
+        let bootstrap_turns = reopened["history"]["turns"].as_array().unwrap();
+        assert_eq!(bootstrap_turns.len(), 1);
+        assert_eq!(bootstrap_turns[0]["session_id"], session);
+        assert_eq!(bootstrap_turns[0]["title"], "Before restart");
+
+        let reopened_lease = reopened["lease"].as_str().unwrap().to_owned();
         let after_restart = dispatch_fixture_with_host_session(
             &restarted,
             INVOKE,
             json!({
-                "lease":reopened["lease"].as_str().unwrap(),
-                "work_session":session,
+                "lease":reopened_lease,
+                "work_session":reopened_session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output after-restart","timeout_secs":5},
-                "handoff":{"kind":"continuation","text":"Persistent work resumed after restart."}
+                "arguments":{"command":"Write-Output after-restart","timeout_secs":5}
             }),
             "chat-restart",
         )
@@ -2811,20 +2797,36 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             Some(&Value::Bool(true)),
             "{after_restart}"
         );
-        let snapshot =
-            crate::activity::snapshot(&root, &repository, &restarted.leases, Some(&session))
-                .unwrap();
-        let turns = snapshot["turns"].as_array().unwrap();
+
+        let history = dispatch_fixture_with_host_session(
+            &restarted,
+            QUERY_HISTORY,
+            json!({
+                "lease":reopened_lease,
+                "limit":10
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_ne!(
+            history.get("isError"),
+            Some(&Value::Bool(true)),
+            "{history}"
+        );
+        let history = structured_content(&history);
+        let turns = history["turns"].as_array().unwrap();
         assert_eq!(turns.len(), 2);
-        assert_eq!(turns[0]["title"], "Before restart");
-        assert_eq!(turns[1]["title"], "After restart");
+        assert_eq!(turns[0]["title"], "After restart");
+        assert_eq!(turns[0]["session_id"], reopened_session);
+        assert_eq!(turns[1]["title"], "Before restart");
+        assert_eq!(turns[1]["session_id"], session);
 
         let closed = dispatch_fixture_with_host_session(
             &restarted,
             CLOSE_REPOSITORY,
             json!({
-                "lease":reopened["lease"].as_str().unwrap(),
-                "work_session":session
+                "lease":reopened_lease,
+                "work_session":reopened_session
             }),
             "chat-restart",
         )
@@ -2863,8 +2865,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":first_lease,
                 "work_session":first_session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output predecessor","timeout_secs":5},
-                "handoff":{"kind":"milestone","text":"Predecessor work established."}
+                "arguments":{"command":"Write-Output predecessor","timeout_secs":5}
             }),
             "chat-context",
         )
@@ -2892,11 +2893,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             json!({
                 "lease":first_lease,
                 "work_session":first_session,
-                "outcome":"completed",
-                "handoff":{
-                    "kind":"handoff",
-                    "text":"Predecessor session is complete and ready for successor context."
-                }
+                "outcome":"completed"
             }),
             "chat-context",
         )
@@ -2929,8 +2926,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":second_lease,
                 "work_session":second_session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output successor","timeout_secs":5},
-                "handoff":{"kind":"continuation","text":"Successor work started."}
+                "arguments":{"command":"Write-Output successor","timeout_secs":5}
             }),
             "chat-context",
         )
@@ -2951,26 +2947,6 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .unwrap()
             .current_turn_id()
             .unwrap();
-
-        let queried = dispatch_fixture_with_host_session(
-            &runner,
-            QUERY_HISTORY,
-            json!({
-                "action":"get_context",
-                "lease":second_lease,
-                "session_id":second_session
-            }),
-            "chat-context",
-        )
-        .await;
-        assert_ne!(
-            queried.get("isError"),
-            Some(&Value::Bool(true)),
-            "{queried}"
-        );
-        let queried = structured_content(&queried);
-        assert_eq!(queried["context"]["predecessor_session_id"], first_session);
-        assert_eq!(queried["context"]["predecessor_turn_id"], first_turn);
 
         let follow_up = dispatch_fixture_with_host_session(
             &runner,
@@ -3001,8 +2977,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":second_lease,
                 "work_session":second_session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output follow-up","timeout_secs":5},
-                "handoff":{"kind":"continuation","text":"Follow-up work started."}
+                "arguments":{"command":"Write-Output follow-up","timeout_secs":5}
             }),
             "chat-context",
         )
@@ -3025,11 +3000,10 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .unwrap();
         assert_ne!(follow_up_turn, successor_turn);
 
-        let session_page_one = dispatch_fixture_with_host_session(
+        let page_one = dispatch_fixture_with_host_session(
             &runner,
             QUERY_HISTORY,
             json!({
-                "action":"list_sessions",
                 "lease":second_lease,
                 "repository":"Fixture",
                 "limit":1
@@ -3037,102 +3011,62 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             "chat-context",
         )
         .await;
-        let session_page_one = structured_content(&session_page_one);
-        assert_eq!(session_page_one["kind"], "sessions");
-        assert_eq!(session_page_one["sessions"].as_array().unwrap().len(), 1);
-        assert_eq!(session_page_one["has_more"], true);
-        let session_cursor = session_page_one["next_cursor"].as_str().unwrap().to_owned();
-        let first_paged_session = session_page_one["sessions"][0]["session_id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-
-        let session_page_two = dispatch_fixture_with_host_session(
-            &runner,
-            QUERY_HISTORY,
-            json!({
-                "action":"list_sessions",
-                "lease":second_lease,
-                "cursor":session_cursor,
-                "limit":1
-            }),
-            "chat-context",
-        )
-        .await;
-        let session_page_two = structured_content(&session_page_two);
-        assert_eq!(session_page_two["sessions"].as_array().unwrap().len(), 1);
         assert_ne!(
-            session_page_two["sessions"][0]["session_id"],
-            first_paged_session
+            page_one.get("isError"),
+            Some(&Value::Bool(true)),
+            "{page_one}"
         );
+        let page_one = structured_content(&page_one);
+        assert_eq!(page_one["kind"], "turn_bundles");
+        assert_eq!(page_one["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(page_one["turns"][0]["turn_id"], follow_up_turn);
+        assert_eq!(page_one["turns"][0]["session_id"], second_session);
+        assert_eq!(page_one["has_more"], true);
+        let cursor_one = page_one["next_cursor"].as_str().unwrap().to_owned();
 
-        let turn_page_one = dispatch_fixture_with_host_session(
+        let page_two = dispatch_fixture_with_host_session(
             &runner,
             QUERY_HISTORY,
             json!({
-                "action":"list_turns",
                 "lease":second_lease,
-                "session_id":second_session,
+                "cursor":cursor_one,
                 "limit":1
             }),
             "chat-context",
         )
         .await;
-        let turn_page_one = structured_content(&turn_page_one);
-        assert_eq!(turn_page_one["kind"], "turns");
-        assert_eq!(turn_page_one["turns"].as_array().unwrap().len(), 1);
-        assert_eq!(turn_page_one["has_more"], true);
-        assert_eq!(turn_page_one["turns"][0]["turn_id"], follow_up_turn);
-        let turn_cursor = turn_page_one["next_cursor"].as_str().unwrap().to_owned();
+        let page_two = structured_content(&page_two);
+        assert_eq!(page_two["kind"], "turn_bundles");
+        assert_eq!(page_two["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(page_two["turns"][0]["turn_id"], successor_turn);
+        assert_eq!(page_two["turns"][0]["session_id"], second_session);
+        assert_eq!(page_two["has_more"], true);
+        let cursor_two = page_two["next_cursor"].as_str().unwrap().to_owned();
 
-        let turn_page_two = dispatch_fixture_with_host_session(
+        let page_three = dispatch_fixture_with_host_session(
             &runner,
             QUERY_HISTORY,
             json!({
-                "action":"list_turns",
                 "lease":second_lease,
-                "session_id":second_session,
-                "cursor":turn_cursor,
+                "cursor":cursor_two,
                 "limit":1
             }),
             "chat-context",
         )
         .await;
-        let turn_page_two = structured_content(&turn_page_two);
-        assert_eq!(turn_page_two["turns"].as_array().unwrap().len(), 1);
-        assert_eq!(turn_page_two["turns"][0]["turn_id"], successor_turn);
-        assert_eq!(turn_page_two["has_more"], false);
-
-        let invalid_turn_without_session = dispatch_fixture_with_host_session(
-            &runner,
-            QUERY_HISTORY,
-            json!({
-                "action":"get_context",
-                "lease":second_lease,
-                "turn_id":follow_up_turn
-            }),
-            "chat-context",
-        )
-        .await;
-        assert_eq!(
-            invalid_turn_without_session.get("isError"),
-            Some(&Value::Bool(true))
-        );
-        assert_eq!(
-            structured_content(&invalid_turn_without_session)["code"],
-            "InvalidConfig"
-        );
+        let page_three = structured_content(&page_three);
+        assert_eq!(page_three["kind"], "turn_bundles");
+        assert_eq!(page_three["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(page_three["turns"][0]["turn_id"], first_turn);
+        assert_eq!(page_three["turns"][0]["session_id"], first_session);
+        assert_eq!(page_three["has_more"], false);
         let cleanup = dispatch_fixture_with_host_session(
             &runner,
             CLOSE_REPOSITORY,
             json!({
                 "lease":second_lease,
                 "work_session":second_session,
-                "outcome":"completed",
-                "handoff":{
-                    "kind":"continuation",
-                    "text":"Successor context verification is complete."
-                }
+                "outcome":"completed"
             }),
             "chat-context",
         )
@@ -3175,11 +3109,12 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert!(second["turn_id"].is_null());
         assert_eq!(runner.leases.leases_by_repository(&repository).len(), 2);
 
-        let (sessions, _) =
-            crate::activity::session_history_page(&root, &repository, None, 20).unwrap();
+        let history =
+            repository_history(&runner, &runner.leases.get(&first_lease).unwrap()).unwrap();
+        let (turns, _) = history.turn_bundle_page(None, 20).unwrap();
         assert!(
-            sessions.is_empty(),
-            "open_repository must not create semantic history"
+            turns.is_empty(),
+            "open_repository must not create semantic TurnBundle history"
         );
 
         let read_only = dispatch_fixture_with_host_session(
@@ -3189,8 +3124,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":first_lease,
                 "work_session":first_session,
                 "tool":"discover_tools",
-                "arguments":{"name":"shell"},
-                "handoff":{"kind":"continuation","text":"Access-only discovery."}
+                "arguments":{"name":"shell"}
             }),
             "chat-owner",
         )
@@ -3200,12 +3134,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             Some(&Value::Bool(true)),
             "{read_only}"
         );
-        let (sessions, _) =
-            crate::activity::session_history_page(&root, &repository, None, 20).unwrap();
-        assert!(
-            sessions.is_empty(),
-            "read-only invoke must stay semantically quiet"
-        );
+        let (turns, _) = history.turn_bundle_page(None, 20).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].turn.conversation_id, first_session);
 
         let first_live = runner.leases.get(&first_lease).unwrap();
         let active = runner
@@ -3221,8 +3152,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":second_lease,
                 "work_session":second_session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output blocked","timeout_secs":5},
-                "handoff":{"kind":"continuation","text":"Competing work must be rejected."}
+                "arguments":{"command":"Write-Output blocked","timeout_secs":5}
             }),
             "chat-other",
         )
@@ -3239,8 +3169,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":second_lease,
                 "work_session":second_session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output takeover","timeout_secs":5},
-                "handoff":{"kind":"milestone","text":"Second session took idle repository work."}
+                "arguments":{"command":"Write-Output takeover","timeout_secs":5}
             }),
             "chat-other",
         )
@@ -3252,10 +3181,13 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
         assert!(!runner.leases.repository_has_active_work(&repository));
 
-        let (sessions, _) =
-            crate::activity::session_history_page(&root, &repository, None, 20).unwrap();
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0]["session_id"], second_session);
+        let (turns, _) = history.turn_bundle_page(None, 20).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert!(
+            turns
+                .iter()
+                .any(|bundle| bundle.turn.conversation_id == second_session)
+        );
 
         let stale = dispatch_fixture_with_host_session(
             &runner,
@@ -3264,8 +3196,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "lease":first_lease,
                 "work_session":first_session,
                 "tool":"shell",
-                "arguments":{"command":"Write-Output stale","timeout_secs":5},
-                "handoff":{"kind":"continuation","text":"Superseded work must fail closed."}
+                "arguments":{"command":"Write-Output stale","timeout_secs":5}
             }),
             "chat-owner",
         )
@@ -3521,19 +3452,16 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         )
         .await;
         assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
-        let continuity = &structured_content(&opened)["continuity"];
+        let bootstrap = structured_content(&opened);
         assert!(
-            continuity.get("terminal_completions").is_none(),
-            "terminal job history must stay in execution authority, not bootstrap continuity"
+            bootstrap.get("continuity").is_none(),
+            "legacy continuity must stay retired from the R7 open_repository bootstrap"
         );
         assert!(
-            continuity["do_not_repeat"]
+            bootstrap["history"]["turns"]
                 .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_str)
-                .all(|text| !text.contains(&format!("job:{job_id}"))),
-            "mechanically enforced terminal-job state must not inflate model bootstrap context"
+                .is_some_and(Vec::is_empty),
+            "terminal execution history must not be projected into repository TurnBundles"
         );
         assert_eq!(
             crate::host_job::statuses(&root, &repository)

@@ -673,38 +673,43 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         )
         .with_protocol_version(ProtocolVersion::V_2026_07_28);
         let (client_transport, server_transport) = tokio::io::duplex(64 * 1024);
-        let (server_service, client_service) = tokio::join!(
-            serve_server(
-                DeveloperServer::new(Arc::clone(&runner), false)
-                    .with_request_capture(Arc::clone(&capture)),
-                server_transport
-            ),
-            serve_client_with_lifecycle(
-                client_config,
-                client_transport,
-                ClientLifecycleMode::Discover {
-                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-                },
+        let server_task = tokio::spawn(serve_server(
+            DeveloperServer::new(Arc::clone(&runner), false)
+                .with_request_capture(Arc::clone(&capture)),
+            server_transport,
+        ));
+        let client_service = serve_client_with_lifecycle(
+            client_config,
+            client_transport,
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .expect("client MCP discovery should start");
+
+        let first_call = client_service.call_tool_once(
+            CallToolRequestParams::new("open_repository").with_arguments(
+                serde_json::json!({
+                    "repository":"Fixture",
+                    "runner":"fixture",
+                    "work_title":"Capture propagation"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
             ),
         );
-        let server_service = server_service.expect("server MCP lifecycle should start");
-        let client_service = client_service.expect("client MCP lifecycle should start");
-
-        let response = client_service
-            .call_tool_once(
-                CallToolRequestParams::new("open_repository").with_arguments(
-                    serde_json::json!({
-                        "repository":"Fixture",
-                        "runner":"fixture",
-                        "work_title":"Capture propagation"
-                    })
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-                ),
-            )
-            .await
-            .expect("open_repository should succeed through the SDK boundary");
+        let (server_service, response) = tokio::join!(
+            async {
+                server_task
+                    .await
+                    .expect("server MCP startup task should join")
+                    .expect("server MCP lifecycle should start")
+            },
+            first_call
+        );
+        let response = response.expect("open_repository should succeed through the SDK boundary");
         assert!(matches!(response, CallToolResponse::Complete(_)));
 
         let lease = runner
@@ -721,9 +726,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             "SDK handler must preserve the HTTP request Capture for conversation ownership"
         );
 
+        lease.runtime.close().await;
         client_service.cancel().await.unwrap();
         server_service.cancel().await.unwrap();
-        lease.runtime.close().await;
         drop(lease);
         drop(runner);
         std::fs::remove_dir_all(root).unwrap();
@@ -744,46 +749,58 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         )
         .with_protocol_version(ProtocolVersion::V_2026_07_28);
         let (client_transport, server_transport) = tokio::io::duplex(64 * 1024);
-        let (server_service, client_service) = tokio::join!(
-            serve_server(
-                DeveloperServer::new(Arc::clone(&runner), false),
-                server_transport
-            ),
-            serve_client_with_lifecycle(
-                client_config,
-                client_transport,
-                ClientLifecycleMode::Discover {
-                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-                },
+        let server_task = tokio::spawn(serve_server(
+            DeveloperServer::new(Arc::clone(&runner), false),
+            server_transport,
+        ));
+        let client_service = serve_client_with_lifecycle(
+            client_config,
+            client_transport,
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .expect("client MCP discovery should start");
+
+        let first_call = client_service.call_tool_once(
+            CallToolRequestParams::new("invoke").with_arguments(
+                serde_json::json!({
+                    "lease": lease.clone(),
+                    "work_session": work_session.clone(),
+                    "tool": "manage_execution",
+                    "arguments": {
+                        "action": "run",
+                        "command": "Write-Output non-tasks-ok",
+                        "idempotency_key": "non-tasks-can-start"
+                    },
+                    "handoff": {
+                        "goal":"Exercise the OpenAI-standard managed execution lifecycle.",
+                        "current_state":"The durable managed execution job is starting.",
+                        "completed":[],
+                        "next_actions":["Observe the same durable job to terminal state."],
+                        "blockers":[],
+                        "verification":[],
+                        "changed_areas":[],
+                        "relevant_artifacts":[]
+                    }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
             ),
         );
-        let server_service = server_service.expect("server MCP lifecycle should start");
-        let client_service = client_service.expect("client MCP lifecycle should start");
-
-        let response = client_service
-            .call_tool_once(
-                CallToolRequestParams::new("invoke").with_arguments(
-                    serde_json::json!({
-                        "lease": lease.clone(),
-                        "work_session": work_session.clone(),
-                        "tool": "manage_execution",
-                        "arguments": {
-                            "action": "run",
-                            "command": "Write-Output non-tasks-ok",
-                            "idempotency_key": "non-tasks-can-start"
-                        },
-                        "handoff": {
-                            "kind":"verification",
-                            "text":"OpenAI-standard managed execution lifecycle is running."
-                        }
-                    })
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-                ),
-            )
-            .await
-            .expect("standard MCP clients should receive a durable managed job result");
+        let (server_service, response) = tokio::join!(
+            async {
+                server_task
+                    .await
+                    .expect("server MCP startup task should join")
+                    .expect("server MCP lifecycle should start")
+            },
+            first_call
+        );
+        let response =
+            response.expect("standard MCP clients should receive a durable managed job result");
 
         let job_id = match response {
             CallToolResponse::Complete(result) => {
@@ -832,7 +849,16 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                             "operation_ref": format!("job:{job_id}"),
                             "timeout_secs": 10
                         },
-                        "handoff": {"kind":"continuation","text":"Continue waiting for the managed execution result."}
+                        "handoff": {
+                            "goal":"Exercise the OpenAI-standard managed execution lifecycle.",
+                            "current_state":"The durable managed execution job is being observed.",
+                            "completed":["Started the durable managed execution job."],
+                            "next_actions":[],
+                            "blockers":[],
+                            "verification":[],
+                            "changed_areas":[],
+                            "relevant_artifacts":[]
+                        }
                     })
                     .as_object()
                     .unwrap()
@@ -862,6 +888,12 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             other => panic!("expected terminal complete result, got {other:?}"),
         }
 
+        let live_lease = runner
+            .leases
+            .get(&lease)
+            .expect("managed execution fixture lease must remain live");
+        live_lease.runtime.close().await;
+        drop(live_lease);
         client_service.cancel().await.unwrap();
         server_service.cancel().await.unwrap();
         drop(runner);

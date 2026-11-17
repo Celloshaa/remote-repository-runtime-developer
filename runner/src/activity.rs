@@ -5974,7 +5974,7 @@ mod tests {
         let root = fixture();
         let session = Arc::new(Session::new());
         let path = file(&root, &session.id).unwrap();
-        let input:InvokeInput=serde_json::from_value(json!({"lease":"secret bearer lease","tool":"manage_execution","handoff":{"kind":"continuation","text":"Continue secret redaction fixture."},"arguments":{
+        let input:InvokeInput=serde_json::from_value(json!({"lease":"secret bearer lease","tool":"manage_execution","handoff":{"goal":"Exercise activity redaction fixture.","current_state":"Redaction projection is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{
             "action":"run","command":"PASSWORD_SECRET", "Authorization":"BEARER_SECRET", "access_token":"ACCESS_SECRET", "refresh_token":"REFRESH_SECRET",
             "api_key":"API_SECRET","password":"PASSWORD_SECRET","cookie":"COOKIE_SECRET","session_secret":"SESSION_SECRET","code":"OAUTH_SECRET","credentials":"CREDENTIAL_SECRET"}})).unwrap();
         assert_eq!(action(&input), Some("run".into()));
@@ -6362,7 +6362,7 @@ mod tests {
         );
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
         let input: InvokeInput = serde_json::from_value(
-            json!({"lease":"x","tool":"manage_execution","handoff":{"kind":"continuation","text":"Continue action allowlist fixture."},"arguments":{"action":"secret"}}),
+            json!({"lease":"x","tool":"manage_execution","handoff":{"goal":"Exercise activity action allowlist fixture.","current_state":"Action filtering is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{"action":"secret"}}),
         )
         .unwrap();
         assert_eq!(action(&input), None);
@@ -6378,7 +6378,7 @@ mod correlation_tests {
         let session = Session::new();
         let input: InvokeInput = serde_json::from_value(json!({
             "lease": "fixture", "tool": "fixture",
-            "handoff": {"kind":"continuation","text":"Continue request-id isolation fixture."},
+            "handoff": {"goal":"Exercise request-id isolation fixture.","current_state":"Concurrent request correlation is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},
             "arguments": {}
         }))
         .unwrap();
@@ -6459,7 +6459,7 @@ mod correlation_tests {
     fn captured_task_and_unknown_tool_cannot_inherit_payload_secrets() {
         let session = Session::new();
         let task = Uuid::new_v4().to_string();
-        let input:InvokeInput=serde_json::from_value(json!({"lease":"bearer","tool":"SECRET_UNKNOWN_TOOL","handoff":{"kind":"continuation","text":"Continue unknown-tool redaction fixture."},"arguments":{"action":"SECRET_ACTION"}})).unwrap();
+        let input:InvokeInput=serde_json::from_value(json!({"lease":"bearer","tool":"SECRET_UNKNOWN_TOOL","handoff":{"goal":"Exercise unknown-tool redaction fixture.","current_state":"Unknown-tool projection is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{"action":"SECRET_ACTION"}})).unwrap();
         let span = projected_span(
             &session,
             Path::new("/fixture"),

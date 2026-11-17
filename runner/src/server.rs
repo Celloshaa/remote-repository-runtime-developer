@@ -543,21 +543,30 @@ async fn accept(
                 observer_cancellation,
             ));
             let service_cancellation = cancellation.clone();
+            let service_process_shutdown = process_shutdown.clone();
             let service = service_fn(move |request: Request<Incoming>| {
                 let runner = Arc::clone(&runner);
                 let request_cancellation = service_cancellation.clone();
-                let process_shutdown = process_shutdown.clone();
+                let process_shutdown = service_process_shutdown.clone();
                 async move {
                     Ok::<_, Infallible>(
                         route(runner, request, &request_cancellation, &process_shutdown).await,
                     )
                 }
             });
-            if let Err(error) = http1::Builder::new()
+            let connection = http1::Builder::new()
                 .serve_connection(TokioIo::new(transport), service)
-                .with_upgrades()
-                .await
-            {
+                .with_upgrades();
+            tokio::pin!(connection);
+            let result = tokio::select! {
+                result = &mut connection => result,
+                _ = process_shutdown.cancelled() => {
+                    cancellation.cancel();
+                    connection.as_mut().graceful_shutdown();
+                    connection.await
+                }
+            };
+            if let Err(error) = result {
                 eprintln!("loopback connection failed: {error}");
             }
             cancellation.cancel();
@@ -3426,21 +3435,33 @@ mod tests {
                 .contains("full-synthetic-owner-token")
         );
 
-        for path in ["workers-ai", "activity"] {
-            let oversized = client
-                .put(format!("{origin}/r/test/{path}"))
-                .header("Origin", "https://example.test")
-                .header("Content-Type", "application/json")
-                .body("x".repeat(OWNER_CAPABILITY_BODY_LIMIT + 1))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(
-                oversized.status(),
-                reqwest::StatusCode::PAYLOAD_TOO_LARGE,
-                "{path} must enforce the canonical owner request limit"
-            );
-        }
+        let oversized = client
+            .put(format!("{origin}/r/test/workers-ai"))
+            .header("Origin", "https://example.test")
+            .header("Content-Type", "application/json")
+            .body("x".repeat(OWNER_CAPABILITY_BODY_LIMIT + 1))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            oversized.status(),
+            reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+            "workers-ai must enforce the canonical owner request limit"
+        );
+
+        let retired_activity = client
+            .put(format!("{origin}/r/test/activity"))
+            .header("Origin", "https://example.test")
+            .header("Content-Type", "application/json")
+            .body("x".repeat(OWNER_CAPABILITY_BODY_LIMIT + 1))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            retired_activity.status(),
+            reqwest::StatusCode::METHOD_NOT_ALLOWED,
+            "R7D retired semantic Activity mutation; only GET diagnostics remain"
+        );
         assert!(!crate::vault::contains(&root, crate::core::GITHUB_CREDENTIAL_ID).unwrap());
         assert!(!crate::vault::contains(&root, crate::retrieval::PRIMARY_CREDENTIAL).unwrap());
         shutdown.cancel();
