@@ -1485,6 +1485,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "manage_workspaces",
         "open_repository",
         "query_history",
+        "read_log_item",
         "open_ephemeral_workspace",
         "invoke",
         "close_repository",
@@ -1510,6 +1511,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "manage_workspaces",
         "open_repository",
         "query_history",
+        "read_log_item",
         "open_ephemeral_workspace",
         "get_logs",
         "invoke",
@@ -1788,12 +1790,13 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let store = read(root, "ui/src/app/store.ts")?;
     let console_panel = read(root, "ui/src/features/activity/ConsolePanel.tsx")?;
     if !manage_page.contains("<ConsolePanel store={props.store} />")
-        || !console_panel.contains("class=\"console-stream\"")
-        || !console_panel.contains("Loading Console…")
-        || !console_panel.contains("No Console events match this Work Session and turn.")
+        || !console_panel.contains("class=\"console-stream turn-bundle-stream\"")
+        || !console_panel.contains("state.historyLoading ? 'Refreshing' : 'Live'")
+        || !console_panel.contains("No repository turns are recorded yet.")
+        || !console_panel.contains("observability-empty")
     {
         failures.push(
-            "Console must stay routed from ManagePage and always render its stream region, including loading/empty sessions"
+            "Console must stay routed from ManagePage and always render the TurnBundle stream with refresh and empty states"
                 .into(),
         );
     }
@@ -1839,7 +1842,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !manage_page.contains("<PlanPanel")
         || !manage_page.contains("<ConsolePanel")
         || !manage_page.contains("<HandoffPanel")
-        || !manage_page.contains("<ReportsPanel")
+        || manage_page.contains("<ReportsPanel")
         || !manage_page.contains("<RunnerMemoryPanel")
         || !manage_page.contains("<DeploymentPanel")
     {
@@ -2086,13 +2089,12 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .contains("Preserve the called tool's structuredContent and isError semantics")
         || !invoke_contract.contains("developer/postToolReview")
         || !invoke_contract.contains("without changing payload or success meaning")
-        || !invoke_contract.contains("developer/runnerMemoryReview")
         || !mcp_server.contains("developer/postToolReview")
         || !mcp_server.contains("developer/runnerMemoryReview")
         || !mcp_server.contains("stamp_reviews(")
     {
         failures.push(
-            "invoke must preserve structured payload/error semantics while centrally appending exactly one Runner Memory review"
+            "invoke must preserve structured payload/error semantics while centrally stamping post-tool and Runner Memory review metadata"
                 .into(),
         );
     }
@@ -2141,12 +2143,13 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     if server.contains("workbench")
         || server.contains("WebSocket")
         || server.contains("SEC_WEBSOCKET")
-        || server.contains("host_job::read_log(")
-        || (server.contains("host_job::read_log_with_limit")
-            && (!server.contains("activity_job_linked") || !server.contains("Activity diagnostic")))
+        || !server.contains("fn activity_diagnostic_route")
+        || !server.contains("crate::activity::transport::payload(")
+        || server.contains("activity_job_linked")
     {
         failures.push(
-            "Runner must expose no custom Workbench/WebSocket path; owner Activity diagnostics may read only bounded output linked to the selected Activity session".into(),
+            "Runner must expose no custom Workbench/WebSocket path; retired Activity diagnostics may read only bounded redacted transport payloads while Runs owns job output"
+                .into(),
         );
     }
 
