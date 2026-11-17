@@ -153,16 +153,15 @@ test('contract refactor preserves unrelated primary product capabilities', () =>
   assert.match(manage, /\{ id: 'plan', label: 'Plan' \}/);
   assert.match(manage, /\{ id: 'console', label: 'Console' \}/);
   assert.match(manage, /\{ id: 'handoff', label: 'Handoff' \}/);
-  assert.match(manage, /\{ id: 'reports', label: 'Reports' \}/);
+  assert.doesNotMatch(manage, /\{ id: 'reports', label: 'Reports' \}/);
   assert.match(manage, /\{ id: 'executions', label: 'Runs' \}/);
   assert.match(manage, /<PlanPanel store={props\.store} \/>/);
   assert.match(manage, /<ConsolePanel store={props\.store} \/>/);
   assert.match(manage, /<HandoffPanel store={props\.store} \/>/);
-  assert.match(manage, /<ReportsPanel store={props\.store} \/>/);
+  assert.doesNotMatch(manage, /<ReportsPanel store={props\.store} \/>/);
   assert.match(manage, /<ExecutionsPanel store={props\.store} \/>/);
   assert.match(manage, /title="Tools"/);
   assert.match(manage, /<CapabilitiesPanel store={props\.store} \/>/);
-  assert.match(manage, /<LearningsPanel store={props\.store} \/>/);
   assert.match(manage, /<RepositoriesView store={props\.store} \/>/);
   assert.match(setupWizard, /<ComponentsPanel store={props\.store} \/>/);
 });

@@ -16,7 +16,6 @@ import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
 import { ConsolePanel } from '../features/activity/ConsolePanel';
 import { HandoffPanel } from '../features/activity/HandoffPanel';
-import { ReportsPanel } from '../features/activity/ReportsPanel';
 import { HistoryDiagnosticsPanel } from '../features/activity/HistoryDiagnosticsPanel';
 import { PlanPanel } from '../features/plan/PlanPanel';
 import { RunnerMemoryPanel } from '../features/memory/RunnerMemoryPanel';
@@ -36,7 +35,6 @@ const REPOSITORY_TABS = [
   { id: 'plan', label: 'Plan' },
   { id: 'console', label: 'Console' },
   { id: 'handoff', label: 'Handoff' },
-  { id: 'reports', label: 'Reports' },
   { id: 'executions', label: 'Runs' },
   { id: 'repository-settings', label: 'Environment' },
 ];
@@ -71,7 +69,7 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page">
       <PageHeader
         title="Repositories"
-        description={<>Choose a repository to inspect Overview, Console, Handoff, Reports, Plan, Runs and Environment. Opening it does not start execution.</>}
+        description={<>Choose a repository to inspect Overview, Console, Handoff, Plan, Runs and Environment. Opening it does not start execution.</>}
         actions={
           <Button variant="primary" data-add-workspace onClick={() => {
             setAdding(true);
@@ -408,7 +406,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                       <div>
                         <span class="rr-home-row__label">Work session</span>
                         <strong>{currentLease() ? 'Ready for repository-scoped execution' : 'Inspection only · no session started'}</strong>
-                        <p>{currentLease() ? 'This tab has an execution session for this repository.' : 'Overview, Console, Handoff, Reports, Plan, Runs, and Environment remain available without starting execution.'}</p>
+                        <p>{currentLease() ? 'This tab has an execution session for this repository.' : 'Overview, Console, Handoff, Plan, Runs, and Environment remain available without starting execution.'}</p>
                       </div>
                       <div class="rr-repository-summary__actions">
                         <Button onClick={() => props.store.navigate('plan')}>Open plan</Button>
@@ -419,19 +417,19 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                     <section class="rr-current-context" aria-labelledby="current-context-heading">
                       <div class="rr-settings-group__intro">
                         <h2 id="current-context-heading">Current context</h2>
-                        <p>Latest repository continuity, execution and finding state for the selected Work Session.</p>
+                        <p>Current repository Handoff and latest TurnBundle state.</p>
                       </div>
                       <div class="rr-current-context__grid">
                         <article class="rr-current-context__card">
                           <span>Handoff</span>
                           <Show
-                            when={props.store.currentHandoffSummary()}
-                            fallback={<p>No meaningful Handoff state yet.</p>}
+                            when={props.store.currentRepositoryHandoff()}
+                            fallback={<p>No current Handoff snapshot yet.</p>}
                           >
                             {handoff => (
                               <>
-                                <strong>{handoff().next_safe_action ?? handoff().verified_state ?? 'Current semantic state recorded'}</strong>
-                                <p>{new Date(handoff().updated_at).toLocaleString()}</p>
+                                <strong>{handoff().next_actions[0] ?? handoff().current_state ?? handoff().goal}</strong>
+                                <p>{handoff().goal}</p>
                                 <Button onClick={() => props.store.navigate('handoff')}>Open Handoff</Button>
                               </>
                             )}
@@ -440,37 +438,20 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                         <article class="rr-current-context__card">
                           <span>Console</span>
                           <Show
-                            when={props.store.selectLatestConsoleEvent()}
-                            fallback={<p>No Console event yet.</p>}
+                            when={props.store.latestRepositoryTurn()}
+                            fallback={<p>No repository turn yet.</p>}
                           >
-                            {event => (
+                            {turn => (
                               <>
-                                <strong>{event().text}</strong>
-                                <p>{event().tool ?? event().verb} · {new Date(event().timestamp).toLocaleTimeString()}</p>
+                                <strong>{turn().title?.trim() || turn().user_prompt || 'Repository turn'}</strong>
+                                <p>{new Date(turn().started_at).toLocaleString()} · {turn().log_items.length} log item{turn().log_items.length === 1 ? '' : 's'}</p>
                                 <Button
                                   onClick={() => props.store.navigate('console', state.workspacePath, true, {
-                                    session: event().session_id,
-                                    turn: event().turn_id ?? '',
-                                    event: event().event_id,
+                                    turn: turn().turn_id,
                                   })}
                                 >
-                                  Open event
+                                  Open turn
                                 </Button>
-                              </>
-                            )}
-                          </Show>
-                        </article>
-                        <article class="rr-current-context__card">
-                          <span>Active finding</span>
-                          <Show
-                            when={props.store.selectLatestActiveFinding()}
-                            fallback={<p>No active finding.</p>}
-                          >
-                            {finding => (
-                              <>
-                                <strong>{finding().title || 'Finding'}</strong>
-                                <p>{finding().text}</p>
-                                <Button onClick={() => props.store.navigate('reports')}>Open Reports</Button>
                               </>
                             )}
                           </Show>
@@ -484,7 +465,6 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                 <Match when={state.view === 'plan'}><PlanPanel store={props.store} /></Match>
                 <Match when={state.view === 'console'}><ConsolePanel store={props.store} /></Match>
                 <Match when={state.view === 'handoff'}><HandoffPanel store={props.store} /></Match>
-                <Match when={state.view === 'reports'}><ReportsPanel store={props.store} /></Match>
                 <Match when={state.view === 'executions'}>
                   <ExecutionsPanel store={props.store} />
                 </Match>

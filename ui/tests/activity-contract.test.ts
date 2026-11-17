@@ -296,43 +296,46 @@ test('Activity checkpoints preserve supported semantic kinds and reject unknown 
   );
 });
 
-test('R4 repository navigation exposes Console, Handoff and Reports without a user-facing Activity tab', () => {
+test('R7C repository navigation exposes only Console and current Handoff observability surfaces', () => {
   const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
   assert.match(manage, /\{ id: 'console', label: 'Console' \}/);
   assert.match(manage, /\{ id: 'handoff', label: 'Handoff' \}/);
-  assert.match(manage, /\{ id: 'reports', label: 'Reports' \}/);
+  assert.doesNotMatch(manage, /\{ id: 'reports', label: 'Reports' \}/);
   assert.doesNotMatch(manage, /\{ id: 'activity', label: 'Activity' \}/);
-  assert.doesNotMatch(manage, /ActivityPanel/);
-  assert.match(manage, /HistoryDiagnosticsPanel/);
-  assert.match(manage, /Repository history diagnostics/);
+  assert.doesNotMatch(manage, /<ReportsPanel/);
+  assert.doesNotMatch(manage, /Active finding/);
 
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(consoleSource, /aria-label="Console event stream"/);
-  assert.match(consoleSource, /Load older Console events/);
-  assert.match(consoleSource, /timeline\.scrollTop = timeline\.scrollHeight/);
+  assert.match(consoleSource, /aria-label="Repository TurnBundle stream"/);
+  assert.match(consoleSource, /User Prompt/);
+  assert.match(consoleSource, /Chronological log/);
+  assert.match(consoleSource, /Produced Artifacts/);
+  assert.match(consoleSource, /loadRepositoryLogItem/);
+  assert.match(consoleSource, /Show more/);
+  assert.match(consoleSource, /console-log-row--finding/);
+  assert.match(consoleSource, /loadOlderRepositoryHistory/);
   assert.match(consoleSource, /top \+ timeline\.scrollHeight - height/);
-  assert.doesNotMatch(consoleSource, /Current Task/);
-  assert.doesNotMatch(consoleSource, /HandoffSummary/);
-  assert.doesNotMatch(consoleSource, /FindingReport/);
+  assert.doesNotMatch(consoleSource, /Console event stream/);
 
   const handoffSource = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
-  assert.match(handoffSource, /Current Handoff summary/);
-  assert.match(handoffSource, /Continuation-only calls are intentionally omitted/);
-
-  const reportsSource = readFileSync('ui/src/features/activity/ReportsPanel.tsx', 'utf8');
-  assert.match(reportsSource, /useSignal<ReportFilter>\('active'\)|createSignal<ReportFilter>\('active'\)/);
-  assert.match(reportsSource, /Superseded/);
-  assert.match(reportsSource, /Resolved/);
+  assert.match(handoffSource, /Current Handoff snapshot/);
+  assert.match(handoffSource, /One replaceable RHS-1 snapshot/);
+  assert.match(handoffSource, /Next actions/);
+  assert.match(handoffSource, /Relevant artifacts/);
+  assert.doesNotMatch(handoffSource, /Meaningful history/);
+  assert.doesNotMatch(handoffSource, /HistoryFilters/);
 
   const filters = readFileSync('ui/src/features/activity/HistoryFilters.tsx', 'utf8');
-  assert.match(filters, /Work session/);
-  assert.match(filters, /All turns/);
+  assert.match(filters, /All loaded turns/);
+  assert.match(filters, /Repository history/);
+  assert.doesNotMatch(filters, /Work session/);
 
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
-  assert.match(store, /events: mergeActivityEvents/);
-  assert.match(store, /turn: state\.activityTurn/);
-  assert.match(store, /historyView/);
-  assert.match(store, /activity'\) view = 'console'/);
+  assert.match(store, /repositoryHistoryCall<QueryHistoryOutput>/);
+  assert.match(store, /loadRepositoryLogItem/);
+  assert.match(store, /currentRepositoryHandoff/);
+  assert.match(store, /latestRepositoryTurn/);
+  assert.match(store, /const historyView = \(view: string\): boolean => \['overview', 'console', 'handoff'\]\.includes\(view\)/);
 });
 
 test('Activity parser reports schema/project mismatch as data incompatible', () => {
@@ -595,16 +598,15 @@ test('Activity purge client sends explicit bounded DELETE parameters only on dem
   }
 });
 
-test('Console alone owns live repository-history observation while semantic surfaces keep bounded snapshots', () => {
+test('Console alone owns live invalidation while R7C history reads come from Runner TurnBundles', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
-  assert.match(store, /const historyView = \(view: string\): boolean => \['overview', 'console', 'handoff', 'reports'\]\.includes\(view\)/);
+  assert.match(store, /const historyView = \(view: string\): boolean => \['overview', 'console', 'handoff'\]\.includes\(view\)/);
   assert.match(store, /const historyLiveView = \(view: string\): boolean => view === 'console'/);
   assert.match(store, /historyLiveView\(previousView\) && !historyLiveView\(view\)/);
   assert.match(store, /const needsLiveConsole = historyLiveView\(view\) && !activityObserverLive/);
-  assert.match(store, /const wantsLiveTail = historyLiveView\(state\.view\)/);
-  assert.match(store, /if \(!value\.live \|\| !wantsLiveTail\)/);
-  assert.match(store, /activityConnection: wantsLiveTail \? activityOrientation\(value\) : 'history'/);
-  assert.match(store, /activityObserver\?\.close\(\)/);
+  assert.match(store, /void refreshRepositoryHistory\(\)/);
+  assert.match(store, /'query_history'/);
+  assert.match(store, /'read_log_item'/);
   assert.doesNotMatch(store, /view === 'activity'/);
 });
 

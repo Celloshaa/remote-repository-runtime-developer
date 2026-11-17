@@ -57,6 +57,10 @@ import type {
   ManageProjectsOutputProjectListBrowser,
   ManageProjectsOutputProjectListProjectsItem,
   OpenRepositoryOutput,
+  OpenRepositoryOutputHandoff,
+  OpenRepositoryOutputHistoryTurnsItem,
+  QueryHistoryOutput,
+  ReadLogItemOutput,
   OwnerCapabilitiesResponse,
   OwnerCapabilityMutationResponse,
 } from '../types/contract';
@@ -139,6 +143,10 @@ export interface AppState {
   activityTask: string;
   activitySession: string | null;
   activityTurn: string | null;
+  historyDetails: Record<string, ReadLogItemOutput | undefined>;
+  historyDetailLoading: string[];
+  historyLoading: boolean;
+  historyError: string | null;
   executionOutput: { jobId: string; text: string; done: boolean } | null;
 }
 
@@ -201,6 +209,7 @@ export function createAppStore() {
     executions: [],
     executionOutput: null,
     activity: null, activityConnection: 'loading', activityError: null, activityTask: '', activitySession: null, activityTurn: null,
+    historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
   });
 
   let capabilitiesGeneration = 0;
@@ -213,12 +222,13 @@ export function createAppStore() {
       executions: [],
       executionOutput: null,
       activity: null, activityConnection: 'loading', activityError: null, activityTask: '', activitySession: null, activityTurn: null,
+      historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
     });
   }
 
   const workspaceProject = () => state.projects?.find(project => project.working_dirs.includes(state.workspacePath ?? ''));
   const workspaceLease = () => state.repository?.repository === state.workspacePath ? state.repository : null;
-  const historyView = (view: string): boolean => ['overview', 'console', 'handoff', 'reports'].includes(view);
+  const historyView = (view: string): boolean => ['overview', 'console', 'handoff'].includes(view);
   const historyLiveView = (view: string): boolean => view === 'console';
   const historyConsumer = (view: string): boolean => historyView(view) || view === 'repository-settings';
   let restoredUrl = '';
@@ -227,12 +237,11 @@ export function createAppStore() {
     if (view === 'settings') view = 'environment';
     const previousView = state.view;
     const previousRepository = state.workspacePath;
-    const previousSession = state.activitySession;
     const previousTurn = state.activityTurn;
-    const historySurface = ['overview', 'console', 'handoff', 'reports'].includes(view);
+    const historySurface = ['overview', 'console', 'handoff'].includes(view);
     const historyOwned = historySurface || view === 'repository-settings';
-    const previousHistorySurface = ['overview', 'console', 'handoff', 'reports'].includes(previousView);
-    const scoped = [...['overview', 'console', 'handoff', 'reports'], 'plan', 'executions', 'repository-settings'].includes(view);
+    const previousHistorySurface = ['overview', 'console', 'handoff'].includes(previousView);
+    const scoped = [...['overview', 'console', 'handoff'], 'plan', 'executions', 'repository-settings'].includes(view);
     // Repository selection is persistent UI context, not a runtime-open ceremony.
     // Callers may pass explicit null only when the context truly must be cleared.
     const path = repository;
@@ -252,7 +261,6 @@ export function createAppStore() {
       const params = new URLSearchParams({ runner: state.selectedRunner ?? '', view });
       if (path) params.set('repository', path);
       for (const [key,value] of Object.entries(context)) if (value) params.set(key,value);
-      if (historySurface && !Object.hasOwn(context, 'session') && state.activitySession) params.set('session', state.activitySession);
       if (historySurface && !Object.hasOwn(context, 'turn') && state.activityTurn) params.set('turn', state.activityTurn);
       history.pushState(null, '', '#workspace?' + params.toString());
       restoredUrl = location.href;
@@ -266,13 +274,17 @@ export function createAppStore() {
     }
     if (historySurface) {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
-      const session = params.get('session');
       const turn = params.get('turn');
       setState({ activityTask: params.get('task') ?? '', activityTurn: turn });
-      const selectionChanged = session !== previousSession || turn !== previousTurn;
+      if (path && state.repository?.repository !== path) {
+        void openRepository(path, view);
+        return;
+      }
+      const selectionChanged = turn !== previousTurn;
       const needsSnapshot = !state.activity || !previousHistorySurface || selectionChanged;
       const needsLiveConsole = historyLiveView(view) && !activityObserverLive;
-      if (needsSnapshot || needsLiveConsole) void loadActivity(session, false, turn);
+      if (needsSnapshot || needsLiveConsole) void loadActivity(null, false, null);
+      if (state.repository?.repository === path) void refreshRepositoryHistory();
     }
     if (view === 'repository-settings' && !activityObserver) void loadActivity(null, false, null);
     if (view === 'plan') {
@@ -322,7 +334,7 @@ export function createAppStore() {
     const path = params.get('repository') ?? oldProject?.working_dirs[0] ?? null;
     const view = params.get('view') ?? (location.hash.startsWith('#plan') ? 'plan' : 'home');
     restoredUrl = location.href;
-    navigate(['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','handoff','reports','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home', path, false);
+    navigate(['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','handoff','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home', path, false);
   }
 
   function clearRunnerContext(): void {
@@ -753,7 +765,9 @@ export function createAppStore() {
       setState({ error: 'Close this tab\'s existing runtime lease before opening another repository lease.' });
       return;
     }
-    navigate(destinationView, repository, true);
+    if (state.workspacePath !== repository || state.view !== destinationView) {
+      navigate(destinationView, repository, true);
+    }
     const opened = await request<OpenRepositoryOutput>(
       'open_repository',
       toArgs({ repository }),
@@ -764,6 +778,10 @@ export function createAppStore() {
         setState({
           repository: structured,
           activeRepository: structured.repository,
+          historyDetails: {},
+          historyDetailLoading: [],
+          historyLoading: false,
+          historyError: null,
           notice: `Repository lease opened for ${structured.project}.`,
         });
       },
@@ -786,6 +804,10 @@ export function createAppStore() {
     setState({
       repository: null,
       activeRepository: null,
+      historyDetails: {},
+      historyDetailLoading: [],
+      historyLoading: false,
+      historyError: null,
       notice: 'Repository lease closed.',
     });
     setState({ runnerMemory: null, executions: [], executionOutput: null });
@@ -793,6 +815,127 @@ export function createAppStore() {
     if (state.view === 'capabilities' || state.capabilities) await loadCapabilities();
   }
 
+
+  async function repositoryHistoryCall<T>(
+    name: 'query_history' | 'read_log_item',
+    args: JsonObject,
+    lease: string,
+  ): Promise<T> {
+    const runner = state.selectedRunner;
+    if (!runner) throw new Error('Select a Runner first.');
+    const outcome = await callTool<T>(managedPath(runner), name, args, { lease });
+    if (outcome.kind === 'ok' && outcome.structured) return outcome.structured;
+    if (outcome.kind === 'ok') throw new Error(`${name} returned no structured result.`);
+    throw new Error(outcome.message);
+  }
+
+  function mergeRepositoryTurns(
+    newer: OpenRepositoryOutputHistoryTurnsItem[],
+    older: OpenRepositoryOutputHistoryTurnsItem[],
+  ): OpenRepositoryOutputHistoryTurnsItem[] {
+    const seen = new Set<string>();
+    return [...newer, ...older].filter(turn => {
+      if (seen.has(turn.turn_id)) return false;
+      seen.add(turn.turn_id);
+      return true;
+    });
+  }
+
+  async function refreshRepositoryHistory(): Promise<void> {
+    const opened = state.repository;
+    if (!opened || state.historyLoading) return;
+    setState({ historyLoading: true, historyError: null });
+    try {
+      const page = await repositoryHistoryCall<QueryHistoryOutput>(
+        'query_history',
+        toArgs({ lease: opened.lease, repository: opened.repository, limit: 20 }),
+        opened.lease,
+      );
+      if (state.repository?.lease !== opened.lease) return;
+      const current = state.repository;
+      const alreadyPaged = current.history.turns.length > 20;
+      const turns = mergeRepositoryTurns(
+        page.turns as OpenRepositoryOutputHistoryTurnsItem[],
+        current.history.turns,
+      );
+      setState({
+        repository: {
+          ...current,
+          history: {
+            turns,
+            has_more: alreadyPaged ? current.history.has_more : page.has_more,
+            ...(alreadyPaged
+              ? (current.history.next_cursor ? { next_cursor: current.history.next_cursor } : {})
+              : (page.next_cursor ? { next_cursor: page.next_cursor } : {})),
+          },
+        },
+        historyError: null,
+      });
+    } catch (cause) {
+      if (state.repository?.lease === opened.lease) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Repository history refresh failed.' });
+      }
+    } finally {
+      if (state.repository?.lease === opened.lease) setState({ historyLoading: false });
+    }
+  }
+
+  async function loadOlderRepositoryHistory(): Promise<void> {
+    const opened = state.repository;
+    const cursor = opened?.history.next_cursor;
+    if (!opened || !cursor || state.historyLoading) return;
+    setState({ historyLoading: true, historyError: null });
+    try {
+      const page = await repositoryHistoryCall<QueryHistoryOutput>(
+        'query_history',
+        toArgs({ lease: opened.lease, repository: opened.repository, cursor, limit: 20 }),
+        opened.lease,
+      );
+      if (state.repository?.lease !== opened.lease) return;
+      const current = state.repository;
+      setState({
+        repository: {
+          ...current,
+          history: {
+            turns: mergeRepositoryTurns(
+              current.history.turns,
+              page.turns as OpenRepositoryOutputHistoryTurnsItem[],
+            ),
+            has_more: page.has_more,
+            ...(page.next_cursor ? { next_cursor: page.next_cursor } : {}),
+          },
+        },
+        historyError: null,
+      });
+    } catch (cause) {
+      if (state.repository?.lease === opened.lease) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Older repository history could not be loaded.' });
+      }
+    } finally {
+      if (state.repository?.lease === opened.lease) setState({ historyLoading: false });
+    }
+  }
+
+  async function loadRepositoryLogItem(itemId: string): Promise<void> {
+    const opened = state.repository;
+    if (!opened || state.historyDetails[itemId] || state.historyDetailLoading.includes(itemId)) return;
+    setState('historyDetailLoading', values => [...values, itemId]);
+    setState({ historyError: null });
+    try {
+      const detail = await repositoryHistoryCall<ReadLogItemOutput>(
+        'read_log_item',
+        toArgs({ lease: opened.lease, repository: opened.repository, item_id: itemId }),
+        opened.lease,
+      );
+      if (state.repository?.lease === opened.lease) setState('historyDetails', itemId, detail);
+    } catch (cause) {
+      if (state.repository?.lease === opened.lease) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Log detail could not be loaded.' });
+      }
+    } finally {
+      setState('historyDetailLoading', values => values.filter(value => value !== itemId));
+    }
+  }
   async function loadExecutionEnvironment(): Promise<boolean> {
     const runner = state.selectedRunner;
     if (!runner) {
@@ -1328,6 +1471,9 @@ export function createAppStore() {
           activityConnection: activityOrientation(activity),
           activityError: null,
         });
+        if (state.repository?.repository === state.workspacePath && historyView(state.view)) {
+          void refreshRepositoryHistory();
+        }
         if (!value.live) {
           activityObserver?.close();
           activityObserver = { close() {} };
@@ -1580,14 +1726,10 @@ export function createAppStore() {
   }
   function historyLink(
     view = historyView(state.view) ? state.view : 'console',
-    session = state.activitySession,
     turn = state.activityTurn,
-    event = '',
   ): void {
     navigate(view, state.workspacePath, true, {
-      session: session ?? '',
       turn: turn ?? '',
-      event,
     });
   }
   function activityLink(task = '', session = state.activitySession): void {
@@ -1701,6 +1843,16 @@ export function createAppStore() {
 
   const selectedHistorySession = (): string | null =>
     state.activity?.selected ?? state.activitySession;
+  const repositoryTurns = (): OpenRepositoryOutputHistoryTurnsItem[] => {
+    const turns = state.repository?.history.turns ?? [];
+    return state.activityTurn ? turns.filter(turn => turn.turn_id === state.activityTurn) : turns;
+  };
+  const currentRepositoryHandoff = (): OpenRepositoryOutputHandoff | null =>
+    state.repository?.handoff ?? null;
+  const latestRepositoryTurn = (): OpenRepositoryOutputHistoryTurnsItem | null =>
+    state.repository?.history.turns[0] ?? null;
+  const repositoryLogItemDetail = (itemId: string): ReadLogItemOutput | undefined =>
+    state.historyDetails[itemId];
   const consoleItems = () =>
     consoleEvents(state.activity?.events ?? [], selectedHistorySession(), state.activityTurn);
   const handoffItems = () =>
@@ -1747,6 +1899,8 @@ export function createAppStore() {
     loadPlan,
     stopPlanObservation,
     loadActivity, loadOlderActivitySessions, loadOlderActivityHistory, stopActivityObservation,
+    refreshRepositoryHistory, loadOlderRepositoryHistory, loadRepositoryLogItem,
+    repositoryTurns, currentRepositoryHandoff, latestRepositoryTurn, repositoryLogItemDetail,
     historyLink, activityLink, consoleItems, handoffItems, currentHandoffSummary,
     findingReportItems, selectLatestConsoleEvent, selectLatestActiveFinding,
     planLink, setActivityEnabled, removeActivity, purgeActivity,

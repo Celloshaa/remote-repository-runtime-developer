@@ -138,62 +138,68 @@ test('R4 projections separate Console, Handoff and Reports over one event stream
   assert.equal(model.latestConsoleEvent(events, 'session-1').event_id, 'tool-b');
 });
 
-test('R4 repository surface taxonomy removes Activity from the visible tab contract', () => {
+test('R7C repository surface taxonomy keeps Console and Handoff only', () => {
   const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
   assert.match(manage, /\{ id: 'console', label: 'Console' \}/);
   assert.match(manage, /\{ id: 'handoff', label: 'Handoff' \}/);
-  assert.match(manage, /\{ id: 'reports', label: 'Reports' \}/);
+  assert.doesNotMatch(manage, /\{ id: 'reports', label: 'Reports' \}/);
   assert.doesNotMatch(manage, /\{ id: 'activity', label: 'Activity' \}/);
-  assert.doesNotMatch(manage, /ActivityPanel/);
-  assert.match(manage, /HistoryDiagnosticsPanel/);
-  assert.match(manage, /Repository history diagnostics/);
-  assert.match(manage, /selectLatestConsoleEvent/);
-  assert.match(manage, /selectLatestActiveFinding/);
-  assert.match(manage, /currentHandoffSummary/);
+  assert.doesNotMatch(manage, /<ReportsPanel/);
+  assert.doesNotMatch(manage, /Active finding/);
+  assert.match(manage, /currentRepositoryHandoff/);
+  assert.match(manage, /latestRepositoryTurn/);
 });
 
-test('Console is a dense mechanical stream and owner diagnostics stay outside it', () => {
+test('R7C Console is a TurnBundle stream with lazy detail and inline findings', () => {
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(consoleSource, /aria-label="Console event stream"/);
-  assert.match(consoleSource, /Load older Console events/);
-  assert.match(consoleSource, /timeline\.scrollTop = timeline\.scrollHeight/);
+  assert.match(consoleSource, /aria-label="Repository TurnBundle stream"/);
+  assert.match(consoleSource, /User Prompt/);
+  assert.match(consoleSource, /Chronological log/);
+  assert.match(consoleSource, /Produced Artifacts/);
+  assert.match(consoleSource, /loadRepositoryLogItem/);
+  assert.match(consoleSource, /Show more/);
+  assert.match(consoleSource, /console-log-row--finding/);
+  assert.match(consoleSource, /loadOlderRepositoryHistory/);
   assert.match(consoleSource, /top \+ timeline\.scrollHeight - height/);
-  assert.match(consoleSource, /Inspect/);
-  assert.doesNotMatch(consoleSource, /Current Task/);
   assert.doesNotMatch(consoleSource, /HistoryDiagnosticsPanel/);
-  assert.doesNotMatch(consoleSource, /FindingReport/);
-
-  const diagnostics = readFileSync(
-    'ui/src/features/activity/HistoryDiagnosticsPanel.tsx',
-    'utf8',
-  );
-  assert.match(diagnostics, /Export selected Work Session/);
-  assert.match(diagnostics, /Delete selected Work Session history/);
-  assert.match(diagnostics, /Purge recorded history by date range/);
 });
 
-test('shared history filters and responsive CSS cover session/turn and compact layouts', () => {
+test('R7C Handoff is one current RHS-1 snapshot with no feed', () => {
+  const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
+  assert.match(handoff, /Current Handoff snapshot/);
+  assert.match(handoff, /One replaceable RHS-1 snapshot/);
+  assert.match(handoff, /Next actions/);
+  assert.match(handoff, /Completed/);
+  assert.match(handoff, /Verification/);
+  assert.match(handoff, /Blockers/);
+  assert.match(handoff, /Changed areas/);
+  assert.match(handoff, /Relevant artifacts/);
+  assert.doesNotMatch(handoff, /HistoryFilters/);
+  assert.doesNotMatch(handoff, /Meaningful history/);
+});
+
+test('R7C turn filters and responsive CSS cover the unified history layout', () => {
   const filters = readFileSync('ui/src/features/activity/HistoryFilters.tsx', 'utf8');
-  assert.match(filters, /Work session/);
-  assert.match(filters, /All turns/);
-  assert.match(filters, /historyLink\(props\.surface/);
+  assert.match(filters, /All loaded turns/);
+  assert.match(filters, /Repository history/);
+  assert.doesNotMatch(filters, /Work session/);
 
   const css = readFileSync('ui/src/features/activity/observability.css', 'utf8');
   assert.match(css, /@media\(max-width:650px\)/);
   assert.match(css, /:focus-visible/);
-  assert.match(css, /\.console-stream/);
-  assert.match(css, /\.handoff-summary__grid/);
-  assert.match(css, /\.reports-list/);
+  assert.match(css, /\.turn-bundle/);
+  assert.match(css, /\.console-log-row--finding/);
+  assert.match(css, /\.handoff-summary__hero/);
 });
 
-test('post-R5 responsiveness keeps live-tail churn exclusive to Console', () => {
+test('R7C keeps live churn exclusive to Console and refreshes Runner TurnBundles', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   assert.match(store, /const historyLiveView = \(view: string\): boolean => view === 'console'/);
   assert.match(store, /historyLiveView\(previousView\) && !historyLiveView\(view\)/);
   assert.match(store, /const needsLiveConsole = historyLiveView\(view\) && !activityObserverLive/);
-  assert.match(store, /const wantsLiveTail = historyLiveView\(state\.view\)/);
-  assert.match(store, /activityConnection: wantsLiveTail \? activityOrientation\(value\) : 'history'/);
-  assert.match(store, /if \(!value\.live \|\| !wantsLiveTail\)/);
+  assert.match(store, /void refreshRepositoryHistory\(\)/);
+  assert.match(store, /'query_history'/);
+  assert.match(store, /'read_log_item'/);
   assert.match(store, /activityObserverLive = true/);
   assert.match(store, /activityObserverLive = false/);
 });

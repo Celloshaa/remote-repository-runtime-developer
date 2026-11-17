@@ -52,7 +52,7 @@ export function ReportsPanel(props: { store: AppStore }): JSX.Element {
         </div>
       </header>
 
-      <HistoryFilters store={props.store} surface="reports" />
+      <HistoryFilters store={props.store} />
 
       <div class="reports-toolbar">
         <label>
