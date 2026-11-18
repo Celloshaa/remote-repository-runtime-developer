@@ -187,7 +187,7 @@ export function ConsolePanel(props: Props) {
     const opened = repository();
     const runner = state.selectedRunner;
     const conversationId = opened?.conversation?.conversation_id ?? '';
-    const turnId = opened?.turn_id ?? '';
+    const turnId = opened?.history.turns.find(turn => turn.turn_id === opened.turn_id && turn.status === 'active')?.turn_id ?? '';
     const expanded = Boolean(turnId && openTurns()[turnId]);
     const key = runner && opened && conversationId && turnId && expanded
       ? `${runner}\u0000${opened.project}\u0000${conversationId}\u0000${turnId}`
@@ -415,7 +415,7 @@ export function ConsolePanel(props: Props) {
             <section class="turns" aria-label="Repository Conversation turns">
               <For each={pageTurns()}>
                 {(turn, localIndex) => {
-                  const active = () => turn.turn_id === opened().turn_id;
+                  const active = () => turn.turn_id === opened().turn_id && turn.status === 'active';
                   const open = () => Boolean(openTurns()[turn.turn_id]);
                   const logs = () => [...(turn.log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
                   const artifacts = () => [...(turn.artifacts ?? [])].sort((left, right) => left.ordinal - right.ordinal);
