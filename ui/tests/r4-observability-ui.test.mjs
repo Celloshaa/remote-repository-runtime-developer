@@ -70,17 +70,18 @@ test('R7C turn filters and responsive CSS cover the unified history layout', () 
   assert.match(css, /\.handoff-summary__hero/);
 });
 
-test('8.5 live Turn history is receiver-driven and not refreshed by the global owner observer', () => {
+test('8.5 live Turn history refreshes repository headers without collapsing Turn-local state', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   const historyApi = readFileSync('ui/src/api/history.ts', 'utf8');
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.doesNotMatch(store, /tasks\.push\(refreshRepositoryHistory\(\)\)/);
-  assert.match(store, /refreshRepositoryTurn\(/);
-  assert.match(historyApi, /\/history\/observe/);
-  assert.match(historyApi, /observeDesktopActivity/);
+  assert.match(store, /state\.view === 'console'.*refreshRepositoryHistory\(\)/s);
+  assert.match(store, /scope: repositoryScope \? 'repository' : 'conversation'/);
+  assert.match(historyApi, /scope\?: 'conversation' \| 'repository'/);
+  assert.match(historyApi, /\['scope', options\.scope\]/);
+  assert.match(consoleSource, /repositoryIdentity/);
+  assert.doesNotMatch(consoleSource, /conversationIdentity/);
+  assert.match(consoleSource, /currentTurn\?\.conversation_id/);
   assert.match(consoleSource, /observeRepositoryTurn/);
-  assert.match(consoleSource, /liveObserver\?\.close\(\)/);
-  assert.match(consoleSource, /const expanded = Boolean\(turnId && openTurns\(\)\[turnId\]\)/);
   assert.match(store, /readRepositoryHistory\(/);
   assert.match(store, /readRepositoryLogItem\(/);
   assert.doesNotMatch(store, /'query_history'/);

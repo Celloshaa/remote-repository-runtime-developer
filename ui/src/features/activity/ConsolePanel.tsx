@@ -129,11 +129,11 @@ export function ConsolePanel(props: Props) {
   let liveObserver: RepositoryTurnObserver | undefined;
   let liveObserverKey = '';
   let liveObserverGeneration = 0;
-  let conversationIdentity = '';
+  let repositoryIdentity = '';
 
   const repository = () => state.historyRepository;
   const turns = () => props.store.repositoryTurns();
-  const totalTurns = () => repository()?.conversation?.turn_count ?? turns().length;
+  const totalTurns = () => turns().length;
   const pageTurns = createMemo(() => turns().slice(page() * 10, page() * 10 + 10));
   const rangeStart = () => totalTurns() === 0 ? 0 : page() * 10 + 1;
   const rangeEnd = () => Math.min((page() + 1) * 10, totalTurns());
@@ -142,9 +142,10 @@ export function ConsolePanel(props: Props) {
 
   createEffect(() => {
     const opened = repository();
-    const identity = opened?.conversation?.conversation_id ?? '';
-    if (!opened || !identity || identity === conversationIdentity) return;
-    conversationIdentity = identity;
+    if (!opened) return;
+    const identity = `${state.selectedRunner ?? ''}\u0000${opened.repository}`;
+    if (!identity || identity === repositoryIdentity) return;
+    repositoryIdentity = identity;
     setPage(0);
     const current = opened.history.turns.find(turn => turn.turn_id === opened.turn_id && turn.status === 'active');
     setOpenTurns(current ? { [current.turn_id]: true } : {});
@@ -186,8 +187,9 @@ export function ConsolePanel(props: Props) {
   createEffect(() => {
     const opened = repository();
     const runner = state.selectedRunner;
-    const conversationId = opened?.conversation?.conversation_id ?? '';
-    const turnId = opened?.history.turns.find(turn => turn.turn_id === opened.turn_id && turn.status === 'active')?.turn_id ?? '';
+    const currentTurn = opened?.history.turns.find(turn => turn.turn_id === opened.turn_id && turn.status === 'active');
+    const conversationId = currentTurn?.conversation_id ?? '';
+    const turnId = currentTurn?.turn_id ?? '';
     const expanded = Boolean(turnId && openTurns()[turnId]);
     const key = runner && opened && conversationId && turnId && expanded
       ? `${runner}\u0000${opened.project}\u0000${conversationId}\u0000${turnId}`
@@ -383,7 +385,7 @@ export function ConsolePanel(props: Props) {
     return (
       <div class="pager">
         <button type="button" disabled={!canNewer()} onClick={newerPage}>← Newer</button>
-        <span class="range">{rangeStart()}–{rangeEnd()} of {totalTurns()} {repository()?.project ?? 'repository'} turns</span>
+        <span class="range">{rangeStart()}–{rangeEnd()} of {turns().length}{repository()?.history.has_more ? '+' : ''} {repository()?.project ?? 'repository'} turns</span>
         <button type="button" disabled={!canOlder()} onClick={() => void olderPage()}>Older →</button>
       </div>
     );
