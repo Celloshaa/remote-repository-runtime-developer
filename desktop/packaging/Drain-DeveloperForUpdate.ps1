@@ -61,21 +61,46 @@ function Get-OldDeveloperProcesses {
 
 $old = @(Get-OldDeveloperProcesses)
 $desktops = @($old | Where-Object { [IO.Path]::GetFileName((Normalize-Path $_.ExecutablePath)) -eq 'Developer.exe' })
+$releaseHandoffDelivered = $false
+
+function Stop-ExactProcess([int]$ProcessId,[string]$Description) {
+  if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
+    & "$env:SystemRoot\System32\taskkill.exe" /PID $ProcessId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) {
+      throw "Unable to stop $Description ($ProcessId)."
+    }
+  }
+}
 
 if ($generationHostAvailable -and $desktops.Count -gt 0) {
   $candidateDesktop = Join-Path $candidate 'Developer.exe'
   if (-not (Test-Path -LiteralPath $candidateDesktop -PathType Leaf)) {
     throw "Developer candidate Desktop is missing for release handoff: $candidateDesktop"
   }
-  $handoff = Start-Process -FilePath $candidateDesktop -ArgumentList @('--config-dir',('"{0}"' -f $config),'--release-handoff') -PassThru -Wait
-  if ($handoff.ExitCode -ne 0) {
-    throw "Developer Desktop release handoff failed with exit code $($handoff.ExitCode)."
+  $handoff = Start-Process -FilePath $candidateDesktop -ArgumentList @('--config-dir',('"{0}"' -f $config),'--release-handoff') -PassThru
+  if ($handoff.WaitForExit(3000)) {
+    if ($handoff.ExitCode -ne 0) {
+      throw "Developer Desktop release handoff failed with exit code $($handoff.ExitCode)."
+    }
+    $releaseHandoffDelivered = $true
+  } else {
+    Stop-ExactProcess $handoff.Id 'Developer candidate release-handoff probe'
+    Write-Output "Developer candidate release handoff did not redirect within 3 seconds; using Desktop-only force drain while preserving the generation host."
   }
 }
-foreach ($process in $desktops) {
-  $desktop = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
-  if ($desktop) {
-    [void]$desktop.CloseMainWindow()
+
+if ($releaseHandoffDelivered -or -not $generationHostAvailable) {
+  foreach ($process in $desktops) {
+    $desktop = Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
+    if ($desktop) {
+      [void]$desktop.CloseMainWindow()
+    }
+  }
+} else {
+  # A candidate that remained primary did not detach the old Desktop. Force-stopping only the
+  # old Desktop bypasses MainWindow_Closed and therefore cannot request generation-host shutdown.
+  foreach ($process in $desktops) {
+    Stop-ExactProcess $process.ProcessId 'previous Developer Desktop'
   }
 }
 
@@ -83,7 +108,7 @@ $deadline = [DateTime]::UtcNow.AddSeconds(8)
 do {
   $remaining = @(Get-OldDeveloperProcesses)
   if ($remaining.Count -eq 0) {
-    Write-Output "Developer previous release drained gracefully."
+    Write-Output "Developer previous release drained successfully."
     exit 0
   }
   Start-Sleep -Milliseconds 150
@@ -95,12 +120,7 @@ do {
 # Runner/Desktop fallback.
 $remaining = @(Get-OldDeveloperProcesses)
 foreach ($process in $remaining) {
-  if (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue) {
-    & "$env:SystemRoot\System32\taskkill.exe" /PID $process.ProcessId /T /F | Out-Null
-    if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue)) {
-      throw "Unable to drain previous Developer process $($process.Name):$($process.ProcessId)."
-    }
-  }
+  Stop-ExactProcess $process.ProcessId "previous Developer process $($process.Name)"
 }
 
 $deadline = [DateTime]::UtcNow.AddSeconds(4)

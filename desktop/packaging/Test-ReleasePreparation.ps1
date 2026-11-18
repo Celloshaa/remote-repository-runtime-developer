@@ -248,6 +248,12 @@ try {
   $handoffIndex=$drainText.IndexOf('--release-handoff',[StringComparison]::Ordinal)
   $closeIndex=$drainText.IndexOf('CloseMainWindow()',[StringComparison]::Ordinal)
   Check ($handoffIndex -ge 0 -and $closeIndex -gt $handoffIndex) "Old Desktop must detach generation-host ownership before graceful window close"
+  Check ($drainText -notmatch '-PassThru\s+-Wait') "Candidate Desktop handoff must never wait indefinitely for a cross-identity redirect"
+  Check ($drainText -match '\.WaitForExit\(3000\)') "Candidate Desktop handoff must use a bounded redirect probe"
+  Check ($drainText -match '\$releaseHandoffDelivered') "Drain must track whether the old Desktop actually received release ownership detach"
+  Check ($drainText -match 'Stop-ExactProcess \$handoff\.Id') "A candidate handoff probe that remains primary must be terminated before old-Desktop drain"
+  Check ($drainText -match 'if \(\$releaseHandoffDelivered -or -not \$generationHostAvailable\)') "Graceful old-Desktop close is allowed only after detach or in legacy no-host mode"
+  Check ($drainText -match 'previous Developer Desktop') "Missing handoff delivery must use a Desktop-only force drain that bypasses shutdown callbacks"
   Check ($drainText -match 'taskkill\.exe.*?/PID.*?/T.*?/F') "Old Desktop/legacy drain may use a bounded exact-process force fallback only after cutover"
   Check ($drainText -match 'windows-generation --config-dir \$config status') "Post-cutover drain must detect the serving generation host through its canonical management surface"
   Check ($drainText -match '\$generationHostAvailable -and \$name -eq ''repository-runner\.exe''') "Generation-aware drain must exclude host-owned Runner/core processes from packaging taskkill"
