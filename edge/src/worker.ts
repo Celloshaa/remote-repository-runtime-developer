@@ -2,7 +2,7 @@
 // owner/Runner API namespace and is never the URL an owner or MCP client enters.
 
 import { isSlug, registeredRunners, runnerMappings } from './runners';
-import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerCapabilities, routeOwnerComponents, routeOwnerConnection, routeOwnerExecution, routeOwnerMemory, routeOwnerNetwork, routeOwnerOnboarding, routeOwnerProjects, routeOwnerRuns, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials, routePublicMcp, type RoutingEnvironment } from './routing';
+import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerCapabilities, routeOwnerComponents, routeOwnerConnection, routeOwnerExecution, routeOwnerHistory, routeOwnerMemory, routeOwnerNetwork, routeOwnerOnboarding, routeOwnerProjects, routeOwnerRuns, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials, routePublicMcp, type RoutingEnvironment } from './routing';
 import { verifyAccess, type AccessEnvironment } from './auth';
 
 export interface Environment extends AccessEnvironment, RoutingEnvironment {
@@ -123,6 +123,20 @@ export default {
       if (!isSlug(slug)) return invalidSlug();
       if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();
       return routeOwnerProjects(request, env, slug);
+    }
+
+    const history = /^\/r\/([^/]+)\/history(?:\/log)?$/.exec(url.pathname);
+    if (history) {
+      if (request.method !== 'GET') {
+        return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+      }
+      if (!await verifyAccess(request, env)) return forbidden();
+      const origin = request.headers.get('Origin');
+      if (origin !== null && origin !== env.PUBLIC_ORIGIN) return forbidden();
+      const slug = history[1];
+      if (!isSlug(slug)) return invalidSlug();
+      if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();
+      return routeOwnerHistory(request, env, slug);
     }
 
     const runs = /^\/r\/([^/]+)\/runs$/.exec(url.pathname);

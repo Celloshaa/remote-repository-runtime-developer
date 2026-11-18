@@ -5,7 +5,7 @@ import { Button } from '../../design/primitives/Button';
 
 export function HistoryFilters(props: { store: AppStore }): JSX.Element {
   const state = props.store.state;
-  const turns = () => state.repository?.history.turns ?? [];
+  const turns = () => state.historyRepository?.history.turns ?? [];
   const selected = () => state.historyTurn ?? '';
 
   const chooseTurn = (value: string): void => {

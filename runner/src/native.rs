@@ -758,22 +758,26 @@ fn history_repository_assertion(
     }
 }
 
-fn repository_history(
+fn repository_history_for_repository(
     runner: &Runner,
-    lease: &Lease,
+    repository: &std::path::Path,
 ) -> Result<crate::repository_history::RepositoryHistory> {
-    let history = crate::repository_history::RepositoryHistory::open(
-        &runner.config_dir,
-        &lease.canonical_repository,
-    )?;
+    let history =
+        crate::repository_history::RepositoryHistory::open(&runner.config_dir, repository)?;
     if history.is_empty()? {
-        let legacy =
-            crate::activity::history_export(&runner.config_dir, &lease.canonical_repository)?;
+        let legacy = crate::activity::history_export(&runner.config_dir, repository)?;
         if !legacy.is_empty() {
             history.import_legacy_activity(&legacy)?;
         }
     }
     Ok(history)
+}
+
+fn repository_history(
+    runner: &Runner,
+    lease: &Lease,
+) -> Result<crate::repository_history::RepositoryHistory> {
+    repository_history_for_repository(runner, &lease.canonical_repository)
 }
 
 fn conversation_value(
@@ -950,6 +954,166 @@ fn turn_header_page_value(
         "turns": turns,
         "next_cursor": next_cursor,
         "has_more": next.is_some(),
+    }))
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OwnerRepositoryHistoryQuery {
+    pub conversation_id: Option<String>,
+    pub cursor: Option<String>,
+    pub turn_id: Option<String>,
+    pub log_cursor: Option<String>,
+    pub log_limit: Option<i64>,
+    pub artifact_cursor: Option<String>,
+    pub artifact_limit: Option<i64>,
+    pub tool: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+fn owner_history_limit(
+    value: Option<i64>,
+    default: usize,
+    max: usize,
+    label: &str,
+) -> Result<usize> {
+    let value = value.unwrap_or(default as i64);
+    match usize::try_from(value) {
+        Ok(value) if (1..=max).contains(&value) => Ok(value),
+        _ => anyhow::bail!("{label} must be between 1 and {max}"),
+    }
+}
+
+pub(crate) fn owner_repository_history(
+    runner: &Runner,
+    project: &str,
+    query: &OwnerRepositoryHistoryQuery,
+) -> Result<Value> {
+    let resolved = crate::core::resolve_repository(&runner.config_dir, project)
+        .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
+    let history = repository_history_for_repository(runner, &resolved.canonical_repository)?;
+    let selected = match query.conversation_id.as_deref() {
+        Some(conversation_id) => history.conversation(conversation_id)?,
+        None => history.latest_conversation()?,
+    };
+    let handoff = history.handoff()?;
+    let Some(selected) = selected else {
+        return Ok(json!({
+            "kind": "repository_history",
+            "project": project,
+            "repository": resolved.canonical_repository.to_string_lossy(),
+            "conversation": Value::Null,
+            "turn_id": Value::Null,
+            "handoff": handoff,
+            "history": {"turns": [], "has_more": false}
+        }));
+    };
+    let conversation_id = selected.conversation_id.clone();
+    let current_turn_id = selected.current_turn_id.clone();
+    let conversation = conversation_value(&history, &conversation_id)?;
+
+    let history_value = if let Some(turn_id) = query.turn_id.as_deref() {
+        if query.cursor.is_some() {
+            anyhow::bail!("owner repository history cursor cannot be combined with turn_id");
+        }
+        let log_limit = owner_history_limit(query.log_limit, 20, 20, "owner history log_limit")?;
+        let artifact_limit =
+            owner_history_limit(query.artifact_limit, 20, 20, "owner history artifact_limit")?;
+        let turn = history
+            .turn(&conversation_id, turn_id)?
+            .context("owner repository history turn is unavailable in the selected Conversation")?;
+        let turn = hydrated_turn_value(
+            &history,
+            turn,
+            TurnHydrationQuery {
+                log_cursor: query.log_cursor.as_deref(),
+                log_limit,
+                artifact_cursor: query.artifact_cursor.as_deref(),
+                artifact_limit,
+                tool: query.tool.as_deref(),
+                kind: query.kind.as_deref(),
+                status: query.status.as_deref(),
+            },
+        )?;
+        json!({"turns":[turn],"has_more":false})
+    } else {
+        if query.log_cursor.is_some()
+            || query.log_limit.is_some()
+            || query.artifact_cursor.is_some()
+            || query.artifact_limit.is_some()
+            || query.tool.is_some()
+            || query.kind.is_some()
+            || query.status.is_some()
+        {
+            anyhow::bail!("owner repository history log/artifact filters require turn_id");
+        }
+        let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
+        let mut page =
+            turn_header_page_value(&history, &conversation_id, query.cursor.as_deref(), limit)?;
+        if query.cursor.is_none()
+            && let Some(current_turn_id) = current_turn_id.as_deref()
+            && let Some(turn) = history.turn(&conversation_id, current_turn_id)?
+        {
+            let hydrated = hydrated_turn_value(
+                &history,
+                turn,
+                TurnHydrationQuery {
+                    log_cursor: None,
+                    log_limit: 20,
+                    artifact_cursor: None,
+                    artifact_limit: 20,
+                    tool: None,
+                    kind: None,
+                    status: None,
+                },
+            )?;
+            if let Some(active) = page
+                .get_mut("turns")
+                .and_then(Value::as_array_mut)
+                .and_then(|turns| {
+                    turns.iter_mut().find(|value| {
+                        value.get("turn_id").and_then(Value::as_str) == Some(current_turn_id)
+                    })
+                })
+            {
+                *active = hydrated;
+            }
+        }
+        page
+    };
+
+    Ok(json!({
+        "kind": "repository_history",
+        "project": project,
+        "repository": resolved.canonical_repository.to_string_lossy(),
+        "conversation": conversation,
+        "turn_id": current_turn_id,
+        "handoff": handoff,
+        "history": history_value
+    }))
+}
+
+pub(crate) fn owner_repository_log_item(
+    runner: &Runner,
+    project: &str,
+    item_id: &str,
+) -> Result<Value> {
+    let resolved = crate::core::resolve_repository(&runner.config_dir, project)
+        .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
+    let history = repository_history_for_repository(runner, &resolved.canonical_repository)?;
+    let detail = history
+        .log_item_detail(item_id)?
+        .context("repository log item is unavailable")?;
+    Ok(json!({
+        "item_id": detail.item.item_id,
+        "turn_id": detail.item.turn_id,
+        "ordinal": detail.item.ordinal,
+        "occurred_at": detail.item.occurred_at,
+        "kind": detail.item.kind,
+        "summary": detail.item.summary,
+        "status": detail.item.status,
+        "detail": detail.detail,
     }))
 }
 
@@ -3128,6 +3292,101 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         value
             .get("structuredContent")
             .expect("tool result must contain structuredContent")
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn owner_repository_history_reads_latest_conversation_without_execution_lease() {
+        let (root, repository, runner) = runner_fixture();
+        let history = repository_history_for_repository(&runner, &repository).unwrap();
+
+        history
+            .ensure_conversation("conversation-old", 1, "host-old")
+            .unwrap();
+        history
+            .ensure_turn(
+                "conversation-old",
+                Some("host-turn-old"),
+                Some(b"older prompt"),
+                2,
+                Some("Older turn"),
+            )
+            .unwrap();
+
+        history
+            .ensure_conversation("conversation-new", 10, "host-new")
+            .unwrap();
+        let (current_turn, created) = history
+            .ensure_turn(
+                "conversation-new",
+                Some("host-turn-new"),
+                Some(b"new exact prompt"),
+                11,
+                Some("Current turn"),
+            )
+            .unwrap();
+        assert!(created);
+        history
+            .append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+                item_id: "owner-log-1",
+                turn_id: &current_turn.turn_id,
+                occurred_at: 12,
+                kind: "tool_result",
+                tool: Some("shell"),
+                summary: "owner history log",
+                status: Some("complete"),
+                request_preview: Some("echo owner-history"),
+                result_preview: Some("ok"),
+                detail: None,
+            })
+            .unwrap();
+
+        assert!(runner.leases.live_leases().is_empty());
+        let snapshot =
+            owner_repository_history(&runner, "Fixture", &OwnerRepositoryHistoryQuery::default())
+                .unwrap();
+
+        assert_eq!(
+            snapshot
+                .pointer("/conversation/conversation_id")
+                .and_then(Value::as_str),
+            Some("conversation-new")
+        );
+        assert_eq!(
+            snapshot
+                .pointer("/conversation/turn_count")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            snapshot
+                .pointer("/history/turns/0/turn_id")
+                .and_then(Value::as_str),
+            Some(current_turn.turn_id.as_str())
+        );
+        assert_eq!(
+            snapshot
+                .pointer("/history/turns/0/user_prompt")
+                .and_then(Value::as_str),
+            Some("new exact prompt")
+        );
+        assert_eq!(
+            snapshot
+                .pointer("/history/turns/0/log_items/0/summary")
+                .and_then(Value::as_str),
+            Some("owner history log")
+        );
+        assert_eq!(
+            snapshot
+                .pointer("/history/turns/0/log_items/0/tool")
+                .and_then(Value::as_str),
+            Some("shell")
+        );
+        assert!(runner.leases.live_leases().is_empty());
+
+        drop(history);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     #[cfg(windows)]

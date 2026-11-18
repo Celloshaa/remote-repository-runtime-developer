@@ -74,12 +74,12 @@ test('inspection pages remain available without runtime-open ceremony', () => {
   assert.match(repositoryWorkspace, /Overview/);
   assert.match(repositoryWorkspace, /ConsolePanel/);
   assert.match(repositoryWorkspace, /HandoffPanel/);
-  assert.match(repositoryWorkspace, /ReportsPanel/);
+  assert.doesNotMatch(repositoryWorkspace, /ReportsPanel/);
   assert.match(repositoryWorkspace, /PlanPanel/);
   assert.match(repositoryWorkspace, /Runs/);
   assert.match(repositoryWorkspace, /Environment/);
   assert.match(repositoryWorkspace, /Inspection only · no session started/);
-  assert.match(repositoryWorkspace, /Overview, Console, Handoff, Reports, Plan, Runs, and Environment remain available without starting execution/);
+  assert.match(repositoryWorkspace, /Overview, Console, Handoff, Plan, Runs, and Environment remain available without starting execution/);
   assert.doesNotMatch(repositoryWorkspace, />Open runtime|>Start work session/);
 });
 

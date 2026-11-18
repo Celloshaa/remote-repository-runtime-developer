@@ -107,9 +107,9 @@ export function ConsolePanel(props: Props) {
   const initializedLogWindows = new Set<string>();
   let conversationIdentity = '';
 
-  const repository = () => state.repository;
+  const repository = () => state.historyRepository;
   const turns = () => props.store.repositoryTurns();
-  const totalTurns = () => repository()?.conversation.turn_count ?? turns().length;
+  const totalTurns = () => repository()?.conversation?.turn_count ?? turns().length;
   const pageTurns = createMemo(() => turns().slice(page() * 10, page() * 10 + 10));
   const rangeStart = () => totalTurns() === 0 ? 0 : page() * 10 + 1;
   const rangeEnd = () => Math.min((page() + 1) * 10, totalTurns());
@@ -118,11 +118,11 @@ export function ConsolePanel(props: Props) {
 
   createEffect(() => {
     const opened = repository();
-    const identity = opened?.conversation.conversation_id ?? '';
+    const identity = opened?.conversation?.conversation_id ?? '';
     if (!opened || !identity || identity === conversationIdentity) return;
     conversationIdentity = identity;
     setPage(0);
-    setOpenTurns({ [opened.turn_id]: true });
+    setOpenTurns(opened.turn_id ? { [opened.turn_id]: true } : {});
     setExpandedItems({});
     initializedLogWindows.clear();
   });

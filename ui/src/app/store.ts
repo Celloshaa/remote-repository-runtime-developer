@@ -24,6 +24,7 @@ import {
   type OnboardingState,
 } from '../api/onboarding';
 import { readOwnerProjects, writeProjectVisibility, type OwnerActiveSession } from '../api/projects';
+import { readRepositoryHistory, readRepositoryLogItem, type OwnerRepositoryHistorySnapshot } from '../api/history';
 import { deleteRunnerMemory, readRunnerMemory, writeRunnerMemory } from '../api/memory';
 import {
   readExecutionEnvironment,
@@ -48,7 +49,6 @@ import type {
   OpenRepositoryOutput,
   OpenRepositoryOutputHandoff,
   OpenRepositoryOutputHistoryTurnsItem,
-  QueryHistoryOutput,
   ReadLogItemOutput,
   OwnerCapabilitiesResponse,
   OwnerCapabilityMutationResponse,
@@ -93,6 +93,7 @@ export interface AppState {
   activeRepository: string | null;
   activeSessions: OwnerActiveSession[];
   repository: OpenRepositoryOutput | null;
+  historyRepository: OwnerRepositoryHistorySnapshot | null;
   repositoryConnection: 'idle' | 'opening' | 'ready' | 'error';
   workspaceSyncStatus: ManageProjectsOutputRepositorySyncStatus | null;
   handoff: (Omit<HandoffResult, 'state'> & { state: HandoffResult['state'] | 'synchronizing' }) | null;
@@ -159,6 +160,7 @@ export function createAppStore() {
     activeRepository: null,
     activeSessions: [],
     repository: null,
+    historyRepository: null,
     repositoryConnection: 'idle',
     workspaceSyncStatus: null,
     handoff: null,
@@ -208,6 +210,7 @@ export function createAppStore() {
       plan: null,
       executions: [],
       executionOutput: null,
+      historyRepository: null,
       historyTurn: null,
       historyDetails: {}, historyDetailLoading: [], historyLoading: false, historyError: null,
     });
@@ -248,7 +251,7 @@ export function createAppStore() {
     if (historySurface) {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
       setState({ historyTurn: params.get('turn') });
-      if (state.repository?.repository === path) void refreshRepositoryHistory();
+      if (path) void refreshRepositoryHistory(path);
     }
     if (view === 'plan') {
       const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
@@ -837,18 +840,6 @@ export function createAppStore() {
   }
 
 
-  async function repositoryHistoryCall<T>(
-    name: 'query_history' | 'read_log_item',
-    args: JsonObject,
-    lease: string,
-  ): Promise<T> {
-    const runner = state.selectedRunner;
-    if (!runner) throw new Error('Select a Runner first.');
-    const outcome = await callTool<T>(managedPath(runner), name, args, { lease });
-    if (outcome.kind === 'ok' && outcome.structured) return outcome.structured;
-    if (outcome.kind === 'ok') throw new Error(`${name} returned no structured result.`);
-    throw new Error(outcome.message);
-  }
 
   function mergeRepositoryTurns(
     newer: OpenRepositoryOutputHistoryTurnsItem[],
@@ -877,16 +868,6 @@ export function createAppStore() {
     );
   }
 
-  function repositoryIdentityCurrent(opened: OpenRepositoryOutput): boolean {
-    const current = state.repository;
-    return Boolean(
-      current
-      && current.repository === opened.repository
-      && current.lease === opened.lease
-      && current.conversation.conversation_id === opened.conversation.conversation_id
-      && current.turn_id === opened.turn_id
-    );
-  }
 
   function repositoryCloseArgs(opened: OpenRepositoryOutput): JsonObject {
     const active = opened.history.turns.find(turn => turn.turn_id === opened.turn_id);
@@ -927,113 +908,134 @@ export function createAppStore() {
     });
   }
 
-  async function refreshRepositoryHistory(): Promise<void> {
-    const opened = state.repository;
-    if (!opened || state.historyLoading) return;
+  function historyIdentityCurrent(
+    snapshot: OwnerRepositoryHistorySnapshot,
+    runner: string,
+    repositoryPath: string,
+  ): boolean {
+    const current = state.historyRepository;
+    return Boolean(
+      current
+      && state.selectedRunner === runner
+      && state.workspacePath === repositoryPath
+      && current.project === snapshot.project
+      && current.conversation?.conversation_id === snapshot.conversation?.conversation_id
+    );
+  }
+
+  async function refreshRepositoryHistory(repositoryPath = state.workspacePath ?? ''): Promise<void> {
+    const runner = state.selectedRunner;
+    const project = state.projects?.find(candidate => candidate.working_dirs.includes(repositoryPath))?.name;
+    if (!runner || !repositoryPath || !project || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const page = await repositoryHistoryCall<QueryHistoryOutput>(
-        'query_history',
-        toArgs({ lease: opened.lease, repository: opened.repository, limit: 10 }),
-        opened.lease,
-      );
-      const current = state.repository;
-      if (!current || !repositoryIdentityCurrent(opened)) return;
-      const alreadyPaged = current.history.turns.length > 10;
-      const turns = mergeRepositoryTurns(
-        page.turns as OpenRepositoryOutputHistoryTurnsItem[],
-        current.history.turns,
-      );
-      setState({
-        repository: {
-          ...current,
-          history: {
-            turns,
-            has_more: alreadyPaged ? current.history.has_more : page.has_more,
-            ...(alreadyPaged
-              ? (current.history.next_cursor ? { next_cursor: current.history.next_cursor } : {})
-              : (page.next_cursor ? { next_cursor: page.next_cursor } : {})),
+      const page = await readRepositoryHistory(runner, project, { limit: 10 });
+      if (state.selectedRunner !== runner || state.workspacePath !== repositoryPath) return;
+      const current = state.historyRepository;
+      if (
+        current
+        && current.project === page.project
+        && current.conversation?.conversation_id === page.conversation?.conversation_id
+      ) {
+        const alreadyPaged = current.history.turns.length > 10;
+        setState({
+          historyRepository: {
+            ...page,
+            history: {
+              turns: mergeRepositoryTurns(page.history.turns, current.history.turns),
+              has_more: alreadyPaged ? current.history.has_more : page.history.has_more,
+              ...(alreadyPaged
+                ? (current.history.next_cursor ? { next_cursor: current.history.next_cursor } : {})
+                : (page.history.next_cursor ? { next_cursor: page.history.next_cursor } : {})),
+            },
           },
-        },
-        historyError: null,
-      });
+          historyError: null,
+        });
+      } else {
+        setState({
+          historyRepository: page,
+          historyDetails: {},
+          historyDetailLoading: [],
+          historyTurn: null,
+          historyError: null,
+        });
+      }
     } catch (cause) {
-      if (repositoryIdentityCurrent(opened)) {
+      if (state.selectedRunner === runner && state.workspacePath === repositoryPath) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Repository history refresh failed.' });
       }
     } finally {
-      if (repositoryIdentityCurrent(opened)) setState({ historyLoading: false });
+      if (state.selectedRunner === runner && state.workspacePath === repositoryPath) setState({ historyLoading: false });
     }
   }
 
   async function loadOlderRepositoryHistory(): Promise<void> {
-    const opened = state.repository;
-    const cursor = opened?.history.next_cursor;
-    if (!opened || !cursor || state.historyLoading) return;
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    const cursor = snapshot?.history.next_cursor;
+    if (!snapshot || !runner || !repositoryPath || !cursor || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const page = await repositoryHistoryCall<QueryHistoryOutput>(
-        'query_history',
-        toArgs({ lease: opened.lease, repository: opened.repository, cursor, limit: 10 }),
-        opened.lease,
-      );
-      const current = state.repository;
-      if (!current || !repositoryIdentityCurrent(opened)) return;
+      const page = await readRepositoryHistory(runner, snapshot.project, {
+        conversationId: snapshot.conversation?.conversation_id,
+        cursor,
+        limit: 10,
+      });
+      const current = state.historyRepository;
+      if (!current || !historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
       setState({
-        repository: {
+        historyRepository: {
           ...current,
           history: {
-            turns: mergeRepositoryTurns(
-              current.history.turns,
-              page.turns as OpenRepositoryOutputHistoryTurnsItem[],
-            ),
-            has_more: page.has_more,
-            ...(page.next_cursor ? { next_cursor: page.next_cursor } : {}),
+            turns: mergeRepositoryTurns(current.history.turns, page.history.turns),
+            has_more: page.history.has_more,
+            ...(page.history.next_cursor ? { next_cursor: page.history.next_cursor } : {}),
           },
         },
         historyError: null,
       });
     } catch (cause) {
-      if (repositoryIdentityCurrent(opened)) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Older repository history could not be loaded.' });
       }
     } finally {
-      if (repositoryIdentityCurrent(opened)) setState({ historyLoading: false });
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
     }
   }
 
   async function loadRepositoryLogItem(itemId: string): Promise<void> {
-    const opened = state.repository;
-    if (!opened || state.historyDetails[itemId] || state.historyDetailLoading.includes(itemId)) return;
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    if (!snapshot || !runner || !repositoryPath || state.historyDetails[itemId] || state.historyDetailLoading.includes(itemId)) return;
     setState('historyDetailLoading', values => [...values, itemId]);
     setState({ historyError: null });
     try {
-      const detail = await repositoryHistoryCall<ReadLogItemOutput>(
-        'read_log_item',
-        toArgs({ lease: opened.lease, repository: opened.repository, item_id: itemId }),
-        opened.lease,
-      );
-      if (repositoryIdentityCurrent(opened)) setState('historyDetails', itemId, detail);
+      const detail = await readRepositoryLogItem(runner, snapshot.project, itemId);
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState('historyDetails', itemId, detail);
     } catch (cause) {
-      if (repositoryIdentityCurrent(opened)) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Log detail could not be loaded.' });
       }
     } finally {
-      if (repositoryIdentityCurrent(opened)) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState('historyDetailLoading', values => values.filter(value => value !== itemId));
       }
     }
   }
 
   function updateRepositoryTurn(
-    opened: OpenRepositoryOutput,
+    snapshot: OwnerRepositoryHistorySnapshot,
+    runner: string,
+    repositoryPath: string,
     turnId: string,
     update: (turn: OpenRepositoryOutputHistoryTurnsItem) => OpenRepositoryOutputHistoryTurnsItem,
   ): void {
-    const current = state.repository;
-    if (!current || !repositoryIdentityCurrent(opened)) return;
+    const current = state.historyRepository;
+    if (!current || !historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
     setState({
-      repository: {
+      historyRepository: {
         ...current,
         history: {
           ...current.history,
@@ -1044,48 +1046,55 @@ export function createAppStore() {
   }
 
   async function loadRepositoryTurn(turnId: string): Promise<void> {
-    const opened = state.repository;
-    if (!opened || state.historyLoading) return;
-    const existing = opened.history.turns.find(turn => turn.turn_id === turnId);
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    if (!snapshot || !runner || !repositoryPath || state.historyLoading) return;
+    const existing = snapshot.history.turns.find(turn => turn.turn_id === turnId);
     if (!existing || existing.hydrated) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const page = await repositoryHistoryCall<QueryHistoryOutput>(
-        'query_history',
-        toArgs({ lease: opened.lease, repository: opened.repository, turn_id: turnId, log_limit: 20, artifact_limit: 20 }),
-        opened.lease,
-      );
-      if (!repositoryIdentityCurrent(opened)) return;
-      const hydrated = page.turns[0] as OpenRepositoryOutputHistoryTurnsItem | undefined;
-      if (!hydrated || hydrated.turn_id !== turnId || hydrated.conversation_id !== opened.conversation.conversation_id) {
+      const page = await readRepositoryHistory(runner, snapshot.project, {
+        conversationId: snapshot.conversation?.conversation_id,
+        turnId,
+        logLimit: 20,
+        artifactLimit: 20,
+      });
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
+      const hydrated = page.history.turns[0];
+      if (!hydrated || hydrated.turn_id !== turnId || hydrated.conversation_id !== snapshot.conversation?.conversation_id) {
         throw new Error('Targeted Turn hydration returned inconsistent Conversation/Turn identity.');
       }
-      updateRepositoryTurn(opened, turnId, () => hydrated);
+      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, () => hydrated);
     } catch (cause) {
-      if (repositoryIdentityCurrent(opened)) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turn could not be loaded.' });
       }
     } finally {
-      if (repositoryIdentityCurrent(opened)) setState({ historyLoading: false });
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
     }
   }
 
   async function loadOlderRepositoryTurnLogs(turnId: string): Promise<void> {
-    const opened = state.repository;
-    const turn = opened?.history.turns.find(candidate => candidate.turn_id === turnId);
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    const turn = snapshot?.history.turns.find(candidate => candidate.turn_id === turnId);
     const cursor = turn?.log_next_cursor;
-    if (!opened || !turn || !cursor || state.historyLoading) return;
+    if (!snapshot || !runner || !repositoryPath || !turn || !cursor || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const page = await repositoryHistoryCall<QueryHistoryOutput>(
-        'query_history',
-        toArgs({ lease: opened.lease, repository: opened.repository, turn_id: turnId, log_cursor: cursor, log_limit: 20, artifact_limit: 1 }),
-        opened.lease,
-      );
-      if (!repositoryIdentityCurrent(opened)) return;
-      const older = page.turns[0] as OpenRepositoryOutputHistoryTurnsItem | undefined;
+      const page = await readRepositoryHistory(runner, snapshot.project, {
+        conversationId: snapshot.conversation?.conversation_id,
+        turnId,
+        logCursor: cursor,
+        logLimit: 20,
+        artifactLimit: 1,
+      });
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
+      const older = page.history.turns[0];
       if (!older || older.turn_id !== turnId) throw new Error('Older log page returned the wrong Turn.');
-      updateRepositoryTurn(opened, turnId, currentTurn => {
+      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, currentTurn => {
         const seen = new Set<string>();
         const logItems = [...(older.log_items ?? []), ...(currentTurn.log_items ?? [])]
           .filter(item => !seen.has(item.item_id) && Boolean(seen.add(item.item_id)))
@@ -1098,30 +1107,34 @@ export function createAppStore() {
         };
       });
     } catch (cause) {
-      if (repositoryIdentityCurrent(opened)) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Older log page could not be loaded.' });
       }
     } finally {
-      if (repositoryIdentityCurrent(opened)) setState({ historyLoading: false });
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
     }
   }
 
   async function loadOlderRepositoryTurnArtifacts(turnId: string): Promise<void> {
-    const opened = state.repository;
-    const turn = opened?.history.turns.find(candidate => candidate.turn_id === turnId);
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    const turn = snapshot?.history.turns.find(candidate => candidate.turn_id === turnId);
     const cursor = turn?.artifact_next_cursor;
-    if (!opened || !turn || !cursor || state.historyLoading) return;
+    if (!snapshot || !runner || !repositoryPath || !turn || !cursor || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const page = await repositoryHistoryCall<QueryHistoryOutput>(
-        'query_history',
-        toArgs({ lease: opened.lease, repository: opened.repository, turn_id: turnId, log_limit: 1, artifact_cursor: cursor, artifact_limit: 20 }),
-        opened.lease,
-      );
-      if (!repositoryIdentityCurrent(opened)) return;
-      const older = page.turns[0] as OpenRepositoryOutputHistoryTurnsItem | undefined;
+      const page = await readRepositoryHistory(runner, snapshot.project, {
+        conversationId: snapshot.conversation?.conversation_id,
+        turnId,
+        logLimit: 1,
+        artifactCursor: cursor,
+        artifactLimit: 20,
+      });
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
+      const older = page.history.turns[0];
       if (!older || older.turn_id !== turnId) throw new Error('Older Artifact page returned the wrong Turn.');
-      updateRepositoryTurn(opened, turnId, currentTurn => {
+      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, currentTurn => {
         const seen = new Set<string>();
         const artifacts = [...(older.artifacts ?? []), ...(currentTurn.artifacts ?? [])]
           .filter(item => !seen.has(item.artifact_id) && Boolean(seen.add(item.artifact_id)))
@@ -1134,11 +1147,11 @@ export function createAppStore() {
         };
       });
     } catch (cause) {
-      if (repositoryIdentityCurrent(opened)) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Older Artifact page could not be loaded.' });
       }
     } finally {
-      if (repositoryIdentityCurrent(opened)) setState({ historyLoading: false });
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
     }
   }
 
@@ -1688,13 +1701,13 @@ export function createAppStore() {
   }
 
   const repositoryTurns = (): OpenRepositoryOutputHistoryTurnsItem[] => {
-    const turns = state.repository?.history.turns ?? [];
+    const turns = state.historyRepository?.history.turns ?? [];
     return state.historyTurn ? turns.filter(turn => turn.turn_id === state.historyTurn) : turns;
   };
   const currentRepositoryHandoff = (): OpenRepositoryOutputHandoff | null =>
-    state.repository?.handoff ?? null;
+    state.historyRepository?.handoff ?? null;
   const latestRepositoryTurn = (): OpenRepositoryOutputHistoryTurnsItem | null =>
-    state.repository?.history.turns[0] ?? null;
+    state.historyRepository?.history.turns[0] ?? null;
   const repositoryLogItemDetail = (itemId: string): ReadLogItemOutput | undefined =>
     state.historyDetails[itemId];
 

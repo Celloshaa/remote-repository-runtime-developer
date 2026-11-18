@@ -65,8 +65,10 @@ test('R7D refreshes Runner TurnBundles through the generic owner observer only',
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   assert.match(store, /requested\.has\('active_work'\)/);
   assert.match(store, /tasks\.push\(refreshRepositoryHistory\(\)\)/);
-  assert.match(store, /'query_history'/);
-  assert.match(store, /'read_log_item'/);
+  assert.match(store, /readRepositoryHistory\(/);
+  assert.match(store, /readRepositoryLogItem\(/);
+  assert.doesNotMatch(store, /'query_history'/);
+  assert.doesNotMatch(store, /'read_log_item'/);
   assert.doesNotMatch(store, /activityObserverLive/);
   assert.doesNotMatch(store, /observeActivity/);
 });

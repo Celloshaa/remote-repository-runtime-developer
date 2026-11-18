@@ -983,6 +983,21 @@ async fn route(
         return activity_receipt_route(&runner, request).await;
     }
 
+    if path == format!("{mcp_path}/history") || path == format!("{mcp_path}/history/log") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_history_route(&runner, &request, path.ends_with("/log"));
+    }
+
     if path == format!("{mcp_path}/activity") {
         if method != Method::GET {
             return not_allowed("GET");
@@ -1006,7 +1021,7 @@ async fn route(
             StatusCode::GONE,
             &json!({
                 "error":"RepositoryHistoryMoved",
-                "message":"Repository history is available through open_repository, query_history and read_log_item."
+                "message":"Repository history is available through the owner /history surface or model open_repository/query_history/read_log_item."
             }),
         );
     }
@@ -2025,6 +2040,83 @@ fn owner_repository_action_read_only(input: &ManageProjectsInput) -> bool {
         input,
         ManageProjectsInput::InspectRepository(_) | ManageProjectsInput::ListRemoteRepositories(_)
     )
+}
+
+fn owner_history_query(
+    request: &Request<Incoming>,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let query = request.uri().query().unwrap_or_default();
+    let parsed = reqwest::Url::parse(&format!("http://owner.invalid/?{query}"))
+        .context("owner history query is invalid")?;
+    let mut values = std::collections::BTreeMap::new();
+    for (key, value) in parsed.query_pairs() {
+        let key = key.into_owned();
+        if values.insert(key.clone(), value.into_owned()).is_some() {
+            anyhow::bail!("owner history query parameter {key} must appear only once");
+        }
+    }
+    Ok(values)
+}
+
+fn owner_history_i64(
+    values: &std::collections::BTreeMap<String, String>,
+    key: &str,
+) -> Result<Option<i64>> {
+    values
+        .get(key)
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .with_context(|| format!("owner history {key} must be an integer"))
+        })
+        .transpose()
+}
+
+fn owner_history_route(
+    runner: &Runner,
+    request: &Request<Incoming>,
+    log_detail: bool,
+) -> Response<HttpBody> {
+    let result = (|| -> Result<Value> {
+        let values = owner_history_query(request)?;
+        let project = values
+            .get("project")
+            .filter(|value| !value.trim().is_empty())
+            .context("owner history project is required")?;
+        if log_detail {
+            let item_id = values
+                .get("item_id")
+                .filter(|value| !value.trim().is_empty())
+                .context("owner history item_id is required")?;
+            return crate::native::owner_repository_log_item(runner, project, item_id);
+        }
+        let query = crate::native::OwnerRepositoryHistoryQuery {
+            conversation_id: values.get("conversation_id").cloned(),
+            cursor: values.get("cursor").cloned(),
+            turn_id: values.get("turn_id").cloned(),
+            log_cursor: values.get("log_cursor").cloned(),
+            log_limit: owner_history_i64(&values, "log_limit")?,
+            artifact_cursor: values.get("artifact_cursor").cloned(),
+            artifact_limit: owner_history_i64(&values, "artifact_limit")?,
+            tool: values.get("tool").cloned(),
+            kind: values.get("kind").cloned(),
+            status: values.get("status").cloned(),
+            limit: owner_history_i64(&values, "limit")?,
+        };
+        crate::native::owner_repository_history(runner, project, &query)
+    })();
+    let mut response = match result {
+        Ok(value) => json_response(StatusCode::OK, &value),
+        Err(error) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"RepositoryHistoryUnavailable","message":error.to_string()}),
+        ),
+    };
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {

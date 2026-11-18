@@ -242,6 +242,30 @@ impl RepositoryHistory {
             .map_err(Into::into)
     }
 
+    pub(crate) fn latest_conversation(&self) -> Result<Option<ConversationRecord>> {
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT conversation_id, created_at, updated_at, turn_count, current_turn_id, metadata_json
+                 FROM conversations
+                 ORDER BY updated_at DESC, created_at DESC, conversation_id ASC
+                 LIMIT 1",
+                [],
+                |row| {
+                    Ok(ConversationRecord {
+                        conversation_id: row.get(0)?,
+                        created_at: sql_u64(row.get::<_, i64>(1)?)?,
+                        updated_at: sql_u64(row.get::<_, i64>(2)?)?,
+                        turn_count: sql_u64(row.get::<_, i64>(3)?)?,
+                        current_turn_id: row.get(4)?,
+                        metadata: decode_optional_json(row.get(5)?)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub(crate) fn is_empty(&self) -> Result<bool> {
         let connection = self.connection()?;
         let count: i64 =
