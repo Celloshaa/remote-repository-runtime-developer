@@ -58,6 +58,7 @@ const LEASE_TOOLS: readonly PublicToolName[] = [
   'read_log_item',
   'invoke',
   'close_repository',
+  'finalize_turn',
 ];
 
 export interface PublicMcpAuthContext extends ControlAuthContext {}
@@ -174,6 +175,7 @@ async function forward(
   request: Request,
   slug: string,
   env: RoutingEnvironment,
+  auth?: PublicMcpAuthContext,
 ): Promise<Response> {
   const origin = runnerOrigin(env, slug);
   if (origin === null) {
@@ -210,6 +212,7 @@ async function forward(
     forwarded_at: Date.now(),
     sha256: await sha256Hex(requestBytes),
     bytes: requestBytes.byteLength,
+    ...(auth ? { authenticated_subject_hash: await sha256Hex(new TextEncoder().encode(auth.subject)) } : {}),
   }));
 
   console.log({
@@ -334,13 +337,13 @@ export async function routePublicMcp(
       const slug = owner === null ? null : runnerSlugForLeaseOwner(env, owner);
       return slug === null
         ? routingFailure('LeaseInvalid', 400)
-        : forward(request, slug, env);
+        : forward(request, slug, env, auth);
     }
     if (isPublicTool(name) && PRE_LEASE_TOOLS.includes(name)) {
       const slug = selectedRunnerFromHeader(request, env);
       return slug === null
         ? routingFailure('RunnerNotRegistered', 404)
-        : forward(request, slug, env);
+        : forward(request, slug, env, auth);
     }
     return routeControlMcp(request, env, auth);
   }
@@ -349,14 +352,14 @@ export async function routePublicMcp(
     const slug = selectedRunnerFromTaskName(name, env);
     return slug === null
       ? routingFailure('RunnerNotRegistered', 404)
-      : forward(request, slug, env);
+      : forward(request, slug, env, auth);
   }
 
   if (method === 'subscriptions/listen') {
     const slug = selectedRunnerFromHeader(request, env);
     return slug === null
       ? routingFailure('RunnerNotRegistered', 404)
-      : forward(request, slug, env);
+      : forward(request, slug, env, auth);
   }
 
   return routeControlMcp(request, env, auth);

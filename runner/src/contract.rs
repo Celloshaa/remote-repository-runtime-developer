@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd
+// sha256: b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd";
-pub const RELEASE_VERSION: &str = "2.2.0";
+    "b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385";
+pub const RELEASE_VERSION: &str = "2.2.1";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -71,7 +71,7 @@ pub const HEADER_MCP_NAME: &str = "Mcp-Name";
 pub const HEADER_MCP_PARAM_LEASE: &str = "Mcp-Param-Lease";
 pub const HEADER_MCP_PARAM_RUNNER: &str = "Mcp-Param-Runner";
 
-pub const PUBLIC_TOOL_ORDER: [&str; 12] = [
+pub const PUBLIC_TOOL_ORDER: [&str; 13] = [
     "capabilities",
     "runner_memory",
     "manage_projects",
@@ -83,15 +83,17 @@ pub const PUBLIC_TOOL_ORDER: [&str; 12] = [
     "read_log_item",
     "open_ephemeral_workspace",
     "invoke",
+    "finalize_turn",
     "close_repository",
 ];
-pub const TOOL_ERROR_CODES: [&str; 18] = [
+pub const TOOL_ERROR_CODES: [&str; 19] = [
     "AmbiguousWorkingDir",
     "ExecutionInProgress",
     "InstallFailed",
     "InternalError",
     "InvalidConfig",
     "LeaseInvalid",
+    "NoActiveTurn",
     "ObservabilityUnavailable",
     "ProjectInUse",
     "ProjectNotFound",
@@ -150,7 +152,7 @@ pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
   },
   {
     "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection: omitted/true uses the Runner-configured canonical proxy policy and protected credentials; false opens that requested page direct. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
-    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. new_page proxy defaults to true; proxy failure is typed and fail-closed with no direct fallback, while direct and proxied pages coexist in isolated contexts without restarting/reconfiguring shared Chrome. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
+    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. new_page proxy defaults to true and uses the selected persistent profile with the Runner-configured manual proxy; sign-in survives managed Browser restarts. proxy=false is an explicit owner-requested isolated direct page. Configuration mismatches fail before navigation with Browser restart diagnostics, with no direct fallback. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
   },
@@ -213,7 +215,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.2.0"
+      "version": "2.2.1"
     }
   },
   "cacheScope": "private",
@@ -221,14 +223,14 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd",
+        "contract_sha256": "b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.2.0"
+        "release_version": "2.2.1"
       }
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files. Before sending the final user-visible response for repository work, MUST call close_repository exactly once so the current Turn becomes terminal instead of remaining live.",
+  "instructions": "Developer is local-first. Start with capabilities then discover_tools; search runner_memory before machine-specific trial-and-error. Each request: open_repository with exact user_prompt and fresh interaction_id (retry: reuse ID); generic hosts resume via conversation_id. Pass turn_id to invoke. Before answering, finalize_turn with truthful outcome/summary and Handoff; close_repository releases the lease, not Conversation. Long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Discover tools/skills lazily. Browser is Developer-owned; use page tools only. Consoles: manage_terminal/terminal. Shrimp owns plans; Octofs owns files. MCP cannot record uninvoked messages.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -636,6 +638,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -1019,6 +1022,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -1998,6 +2002,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -2135,6 +2140,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -3328,6 +3334,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -3508,6 +3515,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -3546,15 +3554,25 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Raw host conversation identifiers are never stored or exposed.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "conversation_id": {
+          "description": "Generic MCP hosts: omit to create a conversation; pass the returned conversation_id to resume it across lease releases and restarts. ChatGPT host metadata resolves the conversation automatically; an explicit conflicting ID is rejected.",
+          "minLength": 1,
+          "type": "string"
+        },
         "interaction_id": {
           "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
           "maxLength": 36,
           "minLength": 36,
           "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "type": "string"
+        },
+        "known_handoff_sha256": {
+          "description": "Hash of a Handoff body this client already has. Only an exact match suppresses that unchanged body; omit to request the full current body.",
+          "pattern": "^[a-f0-9]{64}$",
           "type": "string"
         },
         "repository": {
@@ -3753,6 +3771,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "relevant_artifacts"
               ],
               "type": "object"
+            },
+            "handoff_sha256": {
+              "description": "Digest of the current Handoff body. Matching known_handoff_sha256 means the omitted body is unchanged.",
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
             },
             "history": {
               "additionalProperties": false,
@@ -4063,6 +4086,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -4101,7 +4125,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read current-Conversation repository history. Without turn_id, return newest-first Turn headers in pages of at most 10 with no inactive Turn bodies. With turn_id, hydrate exactly that Turn with its prompt, a compact log page of at most 20 using log_cursor and optional tool/kind/status filters, plus an Artifact descriptor page of at most 20 using artifact_cursor. Expand exactly one full log row with read_log_item. Optional repository is an exact assertion, never a selector.",
+    "description": "Browse repository Conversations and ordered Turn headers lazily. Select conversation_id to inspect prior chats. With turn_id, view selects prompt, logs, artifacts or final_state independently; omitted view retains full bounded Turn hydration. view=conversations returns descriptor pages only, using cursor/limit.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4114,6 +4138,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "maximum": 20,
           "minimum": 1,
           "type": "integer"
+        },
+        "conversation_id": {
+          "description": "Select any existing Conversation in the leased repository; omitted selects the current host Conversation.",
+          "minLength": 1,
+          "type": "string"
         },
         "cursor": {
           "minLength": 1,
@@ -4147,6 +4176,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "minLength": 1,
           "type": "string"
         },
+        "scope": {
+          "description": "Default conversation. repository pages Turns across all Conversations in the leased repository; each row retains its Conversation ID/date. Evidence bodies remain explicitly selected and paged.",
+          "pattern": "^(conversation|repository)$",
+          "type": "string"
+        },
         "status": {
           "minLength": 1,
           "type": "string"
@@ -4157,6 +4191,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         },
         "turn_id": {
           "minLength": 1,
+          "type": "string"
+        },
+        "view": {
+          "description": "Optional lazy selection. conversations lists repository Conversation descriptors. With turn_id selects only that evidence; without turn_id pages selected evidence across conversation or repository scope. Logs/artifacts retain per-Turn continuation cursors.",
+          "pattern": "^(conversations|prompt|logs|artifacts|final_state)$",
           "type": "string"
         }
       },
@@ -4205,6 +4244,45 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "turn_count"
               ],
               "type": "object"
+            },
+            "conversations": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "conversation_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "created_at": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "current_turn_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "turn_count": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "updated_at": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "conversation_id",
+                  "created_at",
+                  "updated_at",
+                  "turn_count"
+                ],
+                "type": "object"
+              },
+              "maxItems": 10,
+              "type": "array"
             },
             "has_more": {
               "type": "boolean"
@@ -4400,6 +4478,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -4519,6 +4598,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -4630,6 +4710,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -4668,7 +4749,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Call open_repository first for each new user interaction; invoke never begins an unrecorded or implicit Turn.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4834,8 +4915,13 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         "tool": {
           "type": "string"
         },
+        "turn_id": {
+          "description": "Returned Turn identity. Reject a stale or different active Turn.",
+          "minLength": 1,
+          "type": "string"
+        },
         "user_prompt": {
-          "description": "Exact current user message. It is persisted once for interaction_id before any child tool work and must be reused byte-for-byte across all Developer calls for that same interaction_id.",
+          "description": "Optional consistency assertion for the active Turn. A new user message must begin with open_repository; invoke never silently creates a Turn.",
           "maxLength": 120000,
           "minLength": 1,
           "type": "string"
@@ -4849,9 +4935,9 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         "lease",
         "tool",
         "arguments",
-        "user_prompt",
         "handoff_delta",
-        "next_action"
+        "next_action",
+        "turn_id"
       ],
       "type": "object"
     },
@@ -4864,10 +4950,16 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied.",
+    "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository. Retry the same final state safely; conflicting finalization is rejected.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "final_summary": {
+          "description": "Model-recorded final semantic state; not an automatically captured ChatGPT final message.",
+          "maxLength": 2400,
+          "minLength": 1,
+          "type": "string"
+        },
         "handoff_delta": {
           "additionalProperties": false,
           "description": "Bounded update to the one canonical current repository Handoff. Only fields that changed are sent; the Runner atomically merges them into the singleton document.",
@@ -5028,6 +5120,266 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "minLength": 1,
           "type": "string"
         },
+        "turn_id": {
+          "description": "Returned Turn identity. Reject a stale or different active Turn.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "work_session": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "lease",
+        "handoff_delta",
+        "next_action",
+        "turn_id",
+        "outcome",
+        "final_summary"
+      ],
+      "type": "object"
+    },
+    "name": "finalize_turn",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "closed": {
+              "const": true
+            }
+          },
+          "required": [
+            "closed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "NoActiveTurn",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "final_summary": {
+          "description": "Model-recorded final semantic state; not an automatically captured ChatGPT final message.",
+          "maxLength": 2400,
+          "minLength": 1,
+          "type": "string"
+        },
+        "handoff_delta": {
+          "additionalProperties": false,
+          "description": "Bounded update to the one canonical current repository Handoff. Only fields that changed are sent; the Runner atomically merges them into the singleton document.",
+          "properties": {
+            "blockers": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "changed_areas": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "completed": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "current_state": {
+              "maxLength": 2400,
+              "minLength": 1,
+              "type": "string"
+            },
+            "goal": {
+              "maxLength": 480,
+              "minLength": 1,
+              "type": "string"
+            },
+            "next_actions": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "relevant_artifacts": {
+              "items": {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            },
+            "verification": {
+              "items": {
+                "maxLength": 480,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 32,
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "lease": {
+          "type": "string",
+          "x-mcp-header": "Lease"
+        },
+        "next_action": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
+        },
+        "outcome": {
+          "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
+          "enum": [
+            "completed",
+            "completed_open",
+            "cancelled",
+            "interrupted",
+            "failed"
+          ],
+          "type": "string"
+        },
+        "review": {
+          "additionalProperties": false,
+          "description": "Independent answers for the previous linked tool result. Required by runtime when review_of is required; omit both before the first linked result. Empty semantic strings mean no update for that category.",
+          "properties": {
+            "blocker": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "continuation": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "decision": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "finding": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "handoff_update": {
+              "enum": [
+                "changed",
+                "unchanged"
+              ],
+              "type": "string"
+            },
+            "milestone": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "runner_memory": {
+              "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
+              "enum": [
+                "none",
+                "handled"
+              ],
+              "type": "string"
+            },
+            "turn_finalization": {
+              "enum": [
+                "continue",
+                "close"
+              ],
+              "type": "string"
+            },
+            "verification": {
+              "maxLength": 480,
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "decision",
+            "milestone",
+            "verification",
+            "blocker",
+            "continuation",
+            "handoff_update",
+            "turn_finalization",
+            "runner_memory"
+          ],
+          "type": "object"
+        },
+        "review_of": {
+          "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "turn_id": {
+          "description": "Returned Turn identity. Reject a stale or different active Turn.",
+          "minLength": 1,
+          "type": "string"
+        },
         "work_session": {
           "minLength": 1,
           "type": "string"
@@ -5066,6 +5418,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -5341,6 +5694,7 @@ pub const RUNNER_CONTROL_TOOLS_JSON: &str = r#"[
                 "InternalError",
                 "InvalidConfig",
                 "LeaseInvalid",
+                "NoActiveTurn",
                 "ObservabilityUnavailable",
                 "ProjectInUse",
                 "ProjectNotFound",
@@ -5553,6 +5907,8 @@ pub struct CloseRepositoryInputReview {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseRepositoryInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_summary: Option<String>,
     pub handoff_delta: CloseRepositoryInputHandoffDelta,
     pub lease: String,
     pub next_action: String,
@@ -5563,11 +5919,21 @@ pub struct CloseRepositoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
 }
 
 impl CloseRepositoryInput {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.final_summary.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "final_summary"
+            ));
+        }
         self.handoff_delta.validate()?;
         if self.next_action.chars().count() < 1 {
             return Err(format!(
@@ -5579,6 +5945,11 @@ impl CloseRepositoryInput {
             && value0.chars().count() < 1
         {
             return Err(format!("{} must have at least 1 character(s)", "review_of"));
+        }
+        if let Some(value0) = self.turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "turn_id"));
         }
         if let Some(value0) = self.work_session.as_ref()
             && value0.chars().count() < 1
@@ -5595,6 +5966,214 @@ impl CloseRepositoryInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseRepositoryOutput {
+    pub closed: LiteralTrue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizeTurnInputHandoffDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blockers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_areas: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_actions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relevant_artifacts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Vec<String>>,
+}
+
+impl FinalizeTurnInputHandoffDelta {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.blockers.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "blockers"));
+                }
+            }
+        }
+        if let Some(value0) = self.changed_areas.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "changed_areas"
+                    ));
+                }
+            }
+        }
+        if let Some(value0) = self.completed.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "completed"));
+                }
+            }
+        }
+        if let Some(value0) = self.current_state.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "current_state"
+            ));
+        }
+        if let Some(value0) = self.goal.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "goal"));
+        }
+        if let Some(value0) = self.next_actions.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "next_actions"
+                    ));
+                }
+            }
+        }
+        if let Some(value0) = self.relevant_artifacts.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "relevant_artifacts"
+                    ));
+                }
+            }
+        }
+        if let Some(value0) = self.verification.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "verification"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FinalizeTurnInputOutcome {
+    #[default]
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "completed_open")]
+    CompletedOpen,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "interrupted")]
+    Interrupted,
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FinalizeTurnInputReviewHandoffUpdate {
+    #[default]
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FinalizeTurnInputReviewRunnerMemory {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "handled")]
+    Handled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FinalizeTurnInputReviewTurnFinalization {
+    #[default]
+    #[serde(rename = "continue")]
+    Continue,
+    #[serde(rename = "close")]
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizeTurnInputReview {
+    pub blocker: String,
+    pub continuation: String,
+    pub decision: String,
+    pub finding: String,
+    pub handoff_update: FinalizeTurnInputReviewHandoffUpdate,
+    pub milestone: String,
+    pub runner_memory: FinalizeTurnInputReviewRunnerMemory,
+    pub turn_finalization: FinalizeTurnInputReviewTurnFinalization,
+    pub verification: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizeTurnInput {
+    pub final_summary: String,
+    pub handoff_delta: FinalizeTurnInputHandoffDelta,
+    pub lease: String,
+    pub next_action: String,
+    pub outcome: FinalizeTurnInputOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<FinalizeTurnInputReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<String>,
+    pub turn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_session: Option<String>,
+}
+
+impl FinalizeTurnInput {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.final_summary.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "final_summary"
+            ));
+        }
+        self.handoff_delta.validate()?;
+        if self.next_action.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "next_action"
+            ));
+        }
+        if let Some(value0) = self.review_of.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "review_of"));
+        }
+        if self.turn_id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "turn_id"));
+        }
+        if let Some(value0) = self.work_session.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "work_session"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizeTurnOutput {
     pub closed: LiteralTrue,
 }
 
@@ -5777,7 +6356,9 @@ pub struct InvokeInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
     pub tool: String,
-    pub user_prompt: String,
+    pub turn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
 }
@@ -5804,7 +6385,12 @@ impl InvokeInput {
         {
             return Err(format!("{} must have at least 1 character(s)", "review_of"));
         }
-        if self.user_prompt.chars().count() < 1 {
+        if self.turn_id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "turn_id"));
+        }
+        if let Some(value0) = self.user_prompt.as_ref()
+            && value0.chars().count() < 1
+        {
             return Err(format!(
                 "{} must have at least 1 character(s)",
                 "user_prompt"
@@ -8559,7 +9145,11 @@ pub struct OpenEphemeralWorkspaceOutput {
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interaction_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_handoff_sha256: Option<String>,
     pub repository: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
@@ -8572,6 +9162,14 @@ pub struct OpenRepositoryInput {
 
 impl OpenRepositoryInput {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.conversation_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "conversation_id"
+            ));
+        }
         if let Some(value0) = self.interaction_id.as_ref()
             && value0.chars().count() < 36
         {
@@ -8968,6 +9566,8 @@ pub struct OpenRepositoryOutput {
     pub git: OpenRepositoryOutputGit,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<OpenRepositoryOutputHandoff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_sha256: Option<String>,
     pub history: OpenRepositoryOutputHistory,
     pub instructions: String,
     pub lease: String,
@@ -9008,6 +9608,8 @@ pub struct QueryHistoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_limit: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -9021,11 +9623,15 @@ pub struct QueryHistoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
 }
 
 impl QueryHistoryInput {
@@ -9036,6 +9642,14 @@ impl QueryHistoryInput {
             return Err(format!(
                 "{} must have at least 1 character(s)",
                 "artifact_cursor"
+            ));
+        }
+        if let Some(value0) = self.conversation_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "conversation_id"
             ));
         }
         if let Some(value0) = self.cursor.as_ref()
@@ -9097,6 +9711,39 @@ pub struct QueryHistoryOutputConversation {
 }
 
 impl QueryHistoryOutputConversation {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.conversation_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "conversation_id"
+            ));
+        }
+        if let Some(value0) = self.current_turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "current_turn_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryOutputConversationsItem {
+    pub conversation_id: String,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<JsonObject>,
+    pub turn_count: i64,
+    pub updated_at: i64,
+}
+
+impl QueryHistoryOutputConversationsItem {
     pub fn validate(&self) -> Result<(), String> {
         if self.conversation_id.chars().count() < 1 {
             return Err(format!(
@@ -9272,6 +9919,8 @@ impl QueryHistoryOutputTurnsItem {
 #[serde(deny_unknown_fields)]
 pub struct QueryHistoryOutput {
     pub conversation: QueryHistoryOutputConversation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversations: Option<Vec<QueryHistoryOutputConversationsItem>>,
     pub has_more: bool,
     pub kind: QueryHistoryOutputKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -9282,6 +9931,11 @@ pub struct QueryHistoryOutput {
 impl QueryHistoryOutput {
     pub fn validate(&self) -> Result<(), String> {
         self.conversation.validate()?;
+        if let Some(value0) = self.conversations.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
         if let Some(value0) = self.next_cursor.as_ref()
             && value0.chars().count() < 1
         {
@@ -11690,8 +12344,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.2.0")]
-    V220,
+    #[serde(rename = "2.2.1")]
+    V221,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -11717,6 +12371,8 @@ pub enum ToolErrorContentCode {
     InvalidConfig,
     #[serde(rename = "LeaseInvalid")]
     LeaseInvalid,
+    #[serde(rename = "NoActiveTurn")]
+    NoActiveTurn,
     #[serde(rename = "ObservabilityUnavailable")]
     ObservabilityUnavailable,
     #[serde(rename = "ProjectInUse")]

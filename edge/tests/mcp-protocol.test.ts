@@ -55,8 +55,8 @@ function request(
 test('contract exposes SDK-valid top-level public Runner-header projections without mutating Runner-local schemas', () => {
   const publicOpen = PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
   const edgeOpen = EDGE_PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
-  assert.deepEqual(publicOpen.inputSchema.required, ['interaction_id', 'repository', 'user_prompt']);
-  assert.deepEqual(edgeOpen.inputSchema.required, ['interaction_id', 'repository', 'user_prompt', 'runner']);
+  assert.deepEqual(publicOpen.inputSchema.required, ['repository', 'user_prompt']);
+  assert.deepEqual(edgeOpen.inputSchema.required, ['repository', 'user_prompt', 'runner']);
   assert.equal(
     (edgeOpen.inputSchema.properties.runner as { 'x-mcp-header'?: string })['x-mcp-header'],
     'Runner',
@@ -93,6 +93,11 @@ test('Thin Router forwards public pre-lease Runner calls byte-for-byte from Mcp-
     assert.equal(headers.get('CF-Access-Client-Id'), 'service-id');
     assert.equal(headers.get('CF-Access-Client-Secret'), 'service-secret');
     assert.equal(headers.get('Authorization'), null);
+    const ingress = JSON.parse(headers.get('x-developer-activity-edge')!);
+    const subjectDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('verified-owner'));
+    assert.equal(ingress.authenticated_subject_hash,
+      Array.from(new Uint8Array(subjectDigest), byte => byte.toString(16).padStart(2, '0')).join(''));
+    assert.notEqual(ingress.authenticated_subject_hash, 'forged-subject');
     return new Response('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}', {
       headers: { 'Content-Type': 'application/json', 'Set-Cookie': 'private=1' },
     });
@@ -101,7 +106,8 @@ test('Thin Router forwards public pre-lease Runner calls byte-for-byte from Mcp-
     const response = await routePublicMcp(request('tools/call', body, {
       'Mcp-Name': 'open_repository',
       'Mcp-Param-Runner': 'runner',
-    }), env);
+      'x-developer-activity-edge': JSON.stringify({ authenticated_subject_hash: 'forged-subject' }),
+    }), env, { subject: 'verified-owner' });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('Set-Cookie'), null);
     assert.equal(await response.text(), '{"jsonrpc":"2.0","id":1,"result":{"ok":true}}');

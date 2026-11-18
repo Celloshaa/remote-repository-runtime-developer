@@ -1,7 +1,8 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { observeRepositoryTurn, type RepositoryTurnObserver } from '../../api/history';
+import { observeRepositoryTurn, readRepositoryConversations, type RepositoryTurnObserver } from '../../api/history';
 import type {
   JsonObject,
+  OpenRepositoryOutputConversation,
   OpenRepositoryOutputHistoryTurnsItem,
   OpenRepositoryOutputHistoryTurnsItemLogItemsItem,
   ReadLogItemOutput,
@@ -117,6 +118,8 @@ export function ConsolePanel(props: Props) {
   const { state } = props.store;
   const [page, setPage] = createSignal(0);
   const [openTurns, setOpenTurns] = createSignal<Record<string, boolean>>({});
+  const [turnViews, setTurnViews] = createSignal<Record<string, TurnView>>({});
+  const [sectionLoading, setSectionLoading] = createSignal<Record<string, boolean>>({});
   const [expandedItems, setExpandedItems] = createSignal<Record<string, boolean>>({});
   const logWindows = new Map<string, HTMLDivElement>();
   const initializedLogWindows = new Set<string>();
@@ -129,6 +132,12 @@ export function ConsolePanel(props: Props) {
   let liveObserverKey = '';
   let liveObserverGeneration = 0;
   let conversationIdentity = '';
+  let conversationListIdentity = '';
+  let conversationListGeneration = 0;
+  const [conversations, setConversations] = createSignal<OpenRepositoryOutputConversation[]>([]);
+  const [conversationCursor, setConversationCursor] = createSignal<string>();
+  const [conversationsLoading, setConversationsLoading] = createSignal(false);
+  const [conversationError, setConversationError] = createSignal('');
 
   const repository = () => state.historyRepository;
   const turns = () => props.store.repositoryTurns();
@@ -139,13 +148,42 @@ export function ConsolePanel(props: Props) {
   const canNewer = () => page() > 0;
   const canOlder = () => rangeEnd() < totalTurns() || Boolean(repository()?.history.has_more);
 
+  async function loadConversations(append = false) {
+    const runner = state.selectedRunner;
+    const project = repository()?.project;
+    if (!runner || !project) return;
+    const generation = ++conversationListGeneration;
+    setConversationsLoading(true);
+    setConversationError('');
+    try {
+      const result = await readRepositoryConversations(runner, project, append ? conversationCursor() : undefined);
+      if (generation !== conversationListGeneration || state.selectedRunner !== runner || repository()?.project !== project) return;
+      setConversations(previous => append ? [...previous, ...result.conversations] : result.conversations);
+      setConversationCursor(result.next_cursor);
+    } catch (error) {
+      if (generation === conversationListGeneration) setConversationError(error instanceof Error ? error.message : 'Conversation list unavailable.');
+    } finally {
+      if (generation === conversationListGeneration) setConversationsLoading(false);
+    }
+  }
+
+  createEffect(() => {
+    const key = `${state.selectedRunner ?? ''}\u0000${repository()?.project ?? ''}`;
+    if (key === conversationListIdentity) return;
+    conversationListIdentity = key;
+    conversationListGeneration++;
+    setConversations([]);
+    setConversationCursor(undefined);
+    void loadConversations();
+  });
+
   createEffect(() => {
     const opened = repository();
     const identity = opened?.conversation?.conversation_id ?? '';
     if (!opened || !identity || identity === conversationIdentity) return;
     conversationIdentity = identity;
     setPage(0);
-    setOpenTurns(opened.turn_id ? { [opened.turn_id]: true } : {});
+    setOpenTurns({});
     setExpandedItems({});
     setNewActivity({});
     initializedLogWindows.clear();
@@ -185,7 +223,7 @@ export function ConsolePanel(props: Props) {
     const runner = state.selectedRunner;
     const conversationId = opened?.conversation?.conversation_id ?? '';
     const turnId = opened?.turn_id ?? '';
-    const expanded = Boolean(turnId && openTurns()[turnId]);
+    const expanded = Boolean(turnId && openTurns()[turnId] && turnViews()[turnId] === 'logs');
     const key = runner && opened && conversationId && turnId && expanded
       ? `${runner}\u0000${opened.project}\u0000${conversationId}\u0000${turnId}`
       : '';
@@ -267,6 +305,22 @@ export function ConsolePanel(props: Props) {
     });
   }
 
+  type TurnView = 'prompt' | 'logs' | 'artifacts' | 'final_state';
+  async function selectTurnView(turnId: string, view: TurnView): Promise<void> {
+    const key = `${turnId}:${view}`;
+    setTurnViews(current => ({ ...current, [turnId]: view }));
+    if (sectionLoading()[key]) return;
+    const turn = props.store.repositoryTurns().find(value => value.turn_id === turnId);
+    const loaded = view === 'prompt' ? turn?.user_prompt !== undefined
+      : view === 'logs' ? turn?.log_items !== undefined
+      : view === 'artifacts' ? turn?.artifacts !== undefined
+      : turn?.metadata?.final_state != null;
+    if (loaded) return;
+    setSectionLoading(current => ({ ...current, [key]: true }));
+    try { await props.store.loadRepositoryTurn(turnId, view); }
+    finally { setSectionLoading(current => ({ ...current, [key]: false })); }
+  }
+
   async function toggleTurn(turn: OpenRepositoryOutputHistoryTurnsItem): Promise<void> {
     const turnId = turn.turn_id;
     if (openTurns()[turnId]) {
@@ -274,11 +328,7 @@ export function ConsolePanel(props: Props) {
       setOpenTurns(current => ({ ...current, [turnId]: false }));
       return;
     }
-    if (!turn.hydrated) {
-      await props.store.loadRepositoryTurn(turnId);
-      const hydrated = props.store.repositoryTurns().find(candidate => candidate.turn_id === turnId);
-      if (!hydrated?.hydrated) return;
-    }
+    await selectTurnView(turnId, turnViews()[turnId] ?? 'prompt');
     clearNewActivity(turnId);
     setOpenTurns(current => ({ ...current, [turnId]: true }));
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -367,7 +417,7 @@ export function ConsolePanel(props: Props) {
       setPage(0);
       setExpandedItems({});
       setNewActivity({});
-      setOpenTurns(opened.turn_id ? { [opened.turn_id]: true } : {});
+      setOpenTurns({});
     } finally {
       setClearingTurns(false);
     }
@@ -394,6 +444,22 @@ export function ConsolePanel(props: Props) {
                 <span class="sub">{opened().project} TurnBundle history · newest first</span>
               </div>
               <div class="console-actions">
+                <label>
+                  Conversation{' '}
+                  <select aria-label="Repository conversation" value={opened().conversation?.conversation_id ?? ''}
+                    disabled={state.historyLoading || conversationsLoading()}
+                    onChange={event => void props.store.refreshRepositoryHistory(state.workspacePath ?? '', event.currentTarget.value)}>
+                    <Show when={!conversations().some(item => item.conversation_id === opened().conversation?.conversation_id)}>
+                      <option value={opened().conversation?.conversation_id ?? ''}>Current conversation</option>
+                    </Show>
+                    <For each={conversations()}>{item => <option value={item.conversation_id}>
+                      {item.conversation_id.slice(0, 8)} · {item.turn_count} turns · {exactDateTime(item.updated_at)}
+                    </option>}</For>
+                  </select>
+                </label>
+                <button type="button" disabled={conversationsLoading()} onClick={() => void loadConversations()}>Refresh conversations</button>
+                <Show when={conversationCursor()}><button type="button" disabled={conversationsLoading()} onClick={() => void loadConversations(true)}>More conversations</button></Show>
+                <Show when={conversationError()}><span role="alert">{conversationError()}</span></Show>
                 <button
                   class="danger-action"
                   type="button"
@@ -460,8 +526,15 @@ export function ConsolePanel(props: Props) {
                       </div>
 
                       <div class="bodyhost">
-                        <Show when={open() && turn.hydrated}>
+                        <Show when={open()}>
                           <div class="body">
+                            <nav aria-label="Turn evidence">
+                              <For each={['prompt', 'logs', 'artifacts', 'final_state'] as TurnView[]}>
+                                {view => <button type="button" aria-pressed={(turnViews()[turn.turn_id] ?? 'prompt') === view} onClick={() => void selectTurnView(turn.turn_id, view)}>{view.replace('_', ' ')}</button>}
+                              </For>
+                            </nav>
+                            <Show when={sectionLoading()[`${turn.turn_id}:${turnViews()[turn.turn_id] ?? 'prompt'}`]}><p role="status">Loading requested evidence…</p></Show>
+                            <Show when={(turnViews()[turn.turn_id] ?? 'prompt') === 'prompt'}>
                             <section class="prompt">
                               <div class="label">User prompt</div>
                               <div class="prompttext" classList={{ rtl: isRtl(turn.user_prompt ?? '') }}>
@@ -474,6 +547,8 @@ export function ConsolePanel(props: Props) {
                               </div>
                             </section>
 
+                            </Show>
+                            <Show when={turnViews()[turn.turn_id] === 'logs'}>
                             <section class="logsection">
                               <div class="loghead">
                                 <div><strong>Execution log</strong> <span>{logs().length} loaded of {turnLogCount(turn)}</span></div>
@@ -566,6 +641,8 @@ export function ConsolePanel(props: Props) {
                               </div>
                             </section>
 
+                            </Show>
+                            <Show when={turnViews()[turn.turn_id] === 'artifacts'}>
                             <section class="artifacts">
                               <div class="label">Artifacts · {turnArtifactCount(turn)}</div>
                               <div class="artifactlist">
@@ -585,6 +662,11 @@ export function ConsolePanel(props: Props) {
                               </div>
                             </section>
 
+                              <Show when={turn.artifact_has_more}><button type="button" disabled={state.historyLoading} onClick={() => void props.store.loadOlderRepositoryTurnArtifacts(turn.turn_id)}>Load older artifacts</button></Show>
+                            </Show>
+                            <Show when={turnViews()[turn.turn_id] === 'final_state'}>
+                              <pre>{JSON.stringify(turn.metadata?.final_state ?? null, null, 2)}</pre>
+                            </Show>
                             <div class="turnfoot">
                               <span>Prompt → Log → Metadata (collapsed) → Artifacts</span>
                               <div class="turnfoot-actions">

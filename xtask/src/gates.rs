@@ -1500,6 +1500,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "read_log_item",
         "open_ephemeral_workspace",
         "invoke",
+        "finalize_turn",
         "close_repository",
     ];
     if runner_order
@@ -1527,6 +1528,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "open_ephemeral_workspace",
         "get_logs",
         "invoke",
+        "finalize_turn",
         "close_repository",
     ];
     if edge_order
@@ -1876,7 +1878,9 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !console_panel.contains("class=\"console-oracle\"")
         || !console_panel.contains("page() * 10")
         || !console_panel.contains("slice(page() * 10, page() * 10 + 10)")
-        || !console_panel.contains("loadRepositoryTurn(turnId)")
+        || !console_panel.contains("loadRepositoryTurn(turnId, view)")
+        || !console_panel.contains("Loading requested evidence")
+        || !console_panel.contains("aria-label=\"Turn evidence\"")
         || !console_panel.contains("loadOlderRepositoryTurnLogs(turnId)")
         || !console_panel.contains("loadRepositoryLogItem(item.item_id)")
         || !console_panel.contains("class=\"logwindow\"")
@@ -1888,7 +1892,7 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || console_panel.contains("turn-bundle")
     {
         failures.push(
-            "Console must stay routed from ManagePage and implement the repository-scoped Conversation/Turn UI with exact 10-Turn paging, lazy inactive hydration, backend 20-log paging, targeted lazy detail, newest-first logs, top Show latest, bottom Load older, and no legacy TurnBundle stream"
+            "Console must stay routed from ManagePage and implement the repository-scoped Conversation/Turn UI with exact 10-Turn paging, independent lazy evidence tabs/loading, backend 20-log paging, targeted lazy detail, newest-first logs, top Show latest, bottom Load older, and no legacy TurnBundle stream"
                 .into(),
         );
     }

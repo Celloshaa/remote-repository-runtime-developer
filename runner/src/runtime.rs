@@ -254,7 +254,7 @@ struct CapabilityIndex {
 }
 
 struct BrowserProxyContext {
-    browser_context_id: String,
+    browser_context_id: Option<String>,
     auth_cancel: Option<CancellationToken>,
 }
 
@@ -560,6 +560,48 @@ fn browser_proxy_unavailable_result() -> CallToolResult {
     }))
 }
 
+fn browser_failure_code(result: &CallToolResult) -> Option<&'static str> {
+    if !browser_result_is_error(result) {
+        return None;
+    }
+    let text = serde_json::to_string(result)
+        .unwrap_or_default()
+        .to_lowercase();
+    Some(
+        if text.contains("browsercdpunavailable")
+            || text.contains("could not connect to chrome")
+            || text.contains("failed to fetch browser websocket url")
+            || text.contains("econnrefused")
+        {
+            "BrowserCdpUnavailable"
+        } else if text.contains("page crashed") || text.contains("target crashed") {
+            "BrowserPageCrashed"
+        } else if text.contains("no page found") || text.contains("target closed") {
+            "BrowserPageUnavailable"
+        } else if text.contains("net::err_") {
+            "BrowserNavigationFailed"
+        } else {
+            "BrowserToolFailed"
+        },
+    )
+}
+
+fn typed_browser_failure(result: CallToolResult) -> CallToolResult {
+    let Some(code) = browser_failure_code(&result) else {
+        return result;
+    };
+    let Ok(mut value) = serde_json::to_value(&result) else {
+        return result;
+    };
+    if !value.get("structuredContent").is_some_and(Value::is_object) {
+        value["structuredContent"] = json!({});
+    }
+    if value["structuredContent"].get("code").is_none() {
+        value["structuredContent"]["code"] = json!(code);
+    }
+    serde_json::from_value(value).unwrap_or(result)
+}
+
 async fn browser_cdp_connect() -> Result<BrowserCdpSocket> {
     #[cfg(windows)]
     let endpoint = crate::windows_release::browser_devtools_endpoint()?;
@@ -759,35 +801,42 @@ async fn browser_proxy_auth_loop(
 async fn create_browser_proxy_context(
     policy: crate::network::BrowserProxyPolicy,
     background: bool,
+    persistent: bool,
 ) -> Result<(BrowserProxyContext, String)> {
     let mut socket = browser_cdp_connect().await?;
-    let context = browser_cdp_call(
-        &mut socket,
-        1,
-        "Target.createBrowserContext",
-        json!({
-            "disposeOnDetach": false,
-            "proxyServer": policy.server,
-            "proxyBypassList": policy.bypass,
-        }),
-        None,
-    )
-    .await?;
-    let browser_context_id = context
-        .get("browserContextId")
-        .and_then(Value::as_str)
-        .context("Developer Browser did not create an isolated proxy context")?
-        .to_owned();
+    let browser_context_id = if persistent {
+        None
+    } else {
+        let context = browser_cdp_call(
+            &mut socket,
+            1,
+            "Target.createBrowserContext",
+            json!({
+                "disposeOnDetach": false,
+                "proxyServer": policy.server,
+                "proxyBypassList": policy.bypass,
+            }),
+            None,
+        )
+        .await?;
+        Some(
+            context
+                .get("browserContextId")
+                .and_then(Value::as_str)
+                .context("Developer Browser did not create an isolated proxy context")?
+                .to_owned(),
+        )
+    };
     let marker = format!("about:blank#developer-proxy-{}", uuid::Uuid::new_v4());
+    let mut target_parameters = json!({"url":marker,"background":background});
+    if let Some(context) = &browser_context_id {
+        target_parameters["browserContextId"] = json!(context);
+    }
     let target = browser_cdp_call(
         &mut socket,
         2,
         "Target.createTarget",
-        json!({
-            "url": marker,
-            "browserContextId": browser_context_id,
-            "background": background,
-        }),
+        target_parameters,
         None,
     )
     .await?;
@@ -843,12 +892,15 @@ async fn create_browser_proxy_context(
 
 async fn dispose_browser_proxy_context(context: BrowserProxyContext) -> Result<()> {
     context.cancel_auth();
+    let Some(context_id) = context.browser_context_id else {
+        return Ok(());
+    };
     let mut socket = browser_cdp_connect().await?;
     browser_cdp_call(
         &mut socket,
         1,
         "Target.disposeBrowserContext",
-        json!({"browserContextId":context.browser_context_id}),
+        json!({"browserContextId":context_id}),
         None,
     )
     .await?;
@@ -1211,16 +1263,16 @@ impl Runtime {
                         json!({"message":"Tool is not available from this provider"}),
                     ));
                 }
-                if server_name == "chrome-devtools"
-                    && actual == "new_page"
-                    && arguments
-                        .get("proxy")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(true)
-                {
-                    return self
+                if server_name == "chrome-devtools" && actual == "new_page" {
+                    let result = self
                         .browser_open_proxied_page(&provider, arguments, cancellation)
-                        .await;
+                        .await?;
+                    if browser_failure_code(&result) == Some("BrowserCdpUnavailable") {
+                        self.invalidate_provider_if_current(server_name, &provider)
+                            .await;
+                        provider.child.close().await;
+                    }
+                    return Ok(typed_browser_failure(result));
                 }
                 let provider_arguments = provider_call_arguments(
                     server_name,
@@ -1237,6 +1289,16 @@ impl Runtime {
                 if server_name != "chrome-devtools" {
                     return first;
                 }
+                let first = match first {
+                    Ok(result)
+                        if browser_failure_code(&result) == Some("BrowserCdpUnavailable") =>
+                    {
+                        Err(ExecutionFailure::Internal(anyhow::anyhow!(
+                            "Managed Chrome/CDP child is unavailable"
+                        )))
+                    }
+                    result => result,
+                };
 
                 match first {
                     Ok(result) => self
@@ -1295,17 +1357,43 @@ impl Runtime {
                 "message":"BROWSER_ARGUMENT_INVALID: new_page requires url"
             })));
         };
+        #[cfg(windows)]
+        if let Err(error) = crate::windows_release::verify_browser_configuration(&self.config_dir) {
+            return Ok(CallToolResult::structured_error(json!({
+                "code":"BrowserConfigurationMismatch","message":error.to_string()
+            })));
+        }
         let background = arguments
             .get("background")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let policy = match crate::network::browser_proxy_policy(&self.config_dir) {
-            Ok(policy) => policy,
-            Err(_) => return Ok(browser_proxy_unavailable_result()),
+        let persistent = arguments
+            .get("proxy")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let policy = if persistent {
+            match crate::network::browser_proxy_policy(&self.config_dir) {
+                Ok(policy) => policy,
+                Err(_) => return Ok(browser_proxy_unavailable_result()),
+            }
+        } else {
+            crate::network::BrowserProxyPolicy {
+                server: "direct://".into(),
+                bypass: String::new(),
+                username: None,
+                password: None,
+            }
         };
-        let (context, marker) = match create_browser_proxy_context(policy, background).await {
+        let (context, marker) = match create_browser_proxy_context(policy, background, persistent)
+            .await
+        {
             Ok(created) => created,
-            Err(_) => return Ok(browser_proxy_unavailable_result()),
+            Err(error) => {
+                return Ok(CallToolResult::structured_error(json!({
+                    "code":"BrowserCdpUnavailable",
+                    "message":format!("Managed Chrome/CDP failed before page readiness: {error:#}. Retry new_page to reattach or relaunch the managed Browser; Runner history remains available.")
+                })));
+            }
         };
 
         let listed = match self
@@ -1427,7 +1515,7 @@ impl Runtime {
         result: CallToolResult,
     ) -> Result<CallToolResult> {
         if browser_result_is_error(&result) {
-            return Ok(result);
+            return Ok(typed_browser_failure(result));
         }
         let session = active_work_session_id();
         let selected_from_result = serde_json::to_value(&result)
@@ -4545,6 +4633,36 @@ Start-Sleep -Seconds 600
             .unwrap();
         assert!(description.contains("owned by this Work Session"));
         assert!(description.contains("never exposes other sessions"));
+    }
+
+    #[test]
+    fn browser_errors_distinguish_child_page_navigation_and_application_failures() {
+        for (message, expected) in [
+            (
+                "Could not connect to Chrome. Failed to fetch browser WebSocket URL: ECONNREFUSED",
+                "BrowserCdpUnavailable",
+            ),
+            ("Page crashed", "BrowserPageCrashed"),
+            ("No page found", "BrowserPageUnavailable"),
+            (
+                "Navigation failed: net::ERR_CONNECTION_RESET",
+                "BrowserNavigationFailed",
+            ),
+            ("Account chooser has not completed", "BrowserToolFailed"),
+        ] {
+            let result = CallToolResult::structured_error(json!({"message":message}));
+            assert_eq!(browser_failure_code(&result), Some(expected));
+            let typed = serde_json::to_value(typed_browser_failure(result)).unwrap();
+            assert_eq!(typed["structuredContent"]["code"], expected);
+            assert_eq!(typed["structuredContent"]["message"], message);
+        }
+        let result = CallToolResult::structured_error(
+            json!({"code":"BrowserProxyUnavailable","message":"No proxy configured"}),
+        );
+        assert_eq!(
+            serde_json::to_value(typed_browser_failure(result)).unwrap()["structuredContent"]["code"],
+            "BrowserProxyUnavailable"
+        );
     }
 
     #[test]

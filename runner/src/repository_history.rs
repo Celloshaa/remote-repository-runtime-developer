@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 const HISTORY_ROOT: &str = "repository-history";
 const DATABASE_FILE: &str = "history.sqlite3";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Clone, Debug)]
 pub(crate) struct RepositoryHistory {
@@ -219,6 +219,76 @@ impl RepositoryHistory {
         Ok(())
     }
 
+    /// The binding survives lease release and process restart. Host metadata is correlation,
+    /// never authorization; the caller has already selected an authorized repository database.
+    pub(crate) fn resolve_conversation(
+        &self,
+        host_key: Option<&str>,
+        explicit_id: Option<&str>,
+        now: u64,
+    ) -> Result<ConversationRecord> {
+        let mut connection = self.connection()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let bound: Option<String> = match host_key {
+            Some(key) => transaction
+                .query_row(
+                    "SELECT conversation_id FROM conversation_hosts WHERE host_key = ?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
+        if let (Some(bound), Some(explicit)) = (bound.as_deref(), explicit_id)
+            && bound != explicit
+        {
+            bail!("conversation_id does not match this host conversation");
+        }
+        let id = bound
+            .or_else(|| explicit_id.map(str::to_owned))
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        validate_identity("conversation", &id)?;
+        if explicit_id.is_some()
+            && !transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE conversation_id = ?1)",
+                [&id],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            bail!("conversation_id is unavailable in this repository");
+        }
+        transaction.execute(
+            "INSERT INTO conversations(conversation_id,created_at,updated_at,source)
+             VALUES (?1,?2,?2,'host') ON CONFLICT(conversation_id) DO NOTHING",
+            params![id, sql_i64(now)?],
+        )?;
+        if let Some(key) = host_key {
+            let existing: Option<String> = transaction
+                .query_row(
+                    "SELECT host_key FROM conversation_hosts WHERE conversation_id = ?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if existing.as_deref().is_some_and(|value| value != key) {
+                bail!("conversation_id belongs to a different host conversation");
+            }
+            transaction.execute(
+                "INSERT INTO conversation_hosts(host_key,conversation_id) VALUES (?1,?2)
+                 ON CONFLICT(host_key) DO NOTHING",
+                params![key, id],
+            )?;
+        }
+        transaction.execute(
+            "UPDATE conversations SET updated_at = MAX(updated_at,?2) WHERE conversation_id = ?1",
+            params![id, sql_i64(now)?],
+        )?;
+        transaction.commit()?;
+        self.conversation(&id)?
+            .context("resolved conversation is unavailable")
+    }
+
     pub(crate) fn conversation(&self, conversation_id: &str) -> Result<Option<ConversationRecord>> {
         validate_identity("conversation", conversation_id)?;
         let connection = self.connection()?;
@@ -271,6 +341,57 @@ impl RepositoryHistory {
         let count: i64 =
             connection.query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))?;
         Ok(count == 0)
+    }
+
+    /// Stable repository-scoped descriptors; never reads Turn bodies or evidence.
+    pub(crate) fn conversation_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<ConversationRecord>, Option<String>)> {
+        let connection = self.connection()?;
+        let before = cursor
+            .map(|id| {
+                self.conversation(id)
+                    .and_then(|value| value.context("Conversation cursor is unavailable"))
+            })
+            .transpose()?;
+        let mut statement = connection.prepare(
+            "SELECT conversation_id, created_at, updated_at, turn_count, current_turn_id, metadata_json
+             FROM conversations WHERE ?1 IS NULL OR created_at < ?2
+                 OR (created_at = ?2 AND conversation_id < ?1)
+             ORDER BY created_at DESC, conversation_id DESC LIMIT ?3")?;
+        let rows = statement.query_map(
+            params![
+                before.as_ref().map(|value| value.conversation_id.as_str()),
+                before
+                    .as_ref()
+                    .map(|value| sql_i64(value.created_at))
+                    .transpose()?,
+                i64::try_from(
+                    limit
+                        .checked_add(1)
+                        .context("Conversation limit overflow")?
+                )?,
+            ],
+            |row| {
+                Ok(ConversationRecord {
+                    conversation_id: row.get(0)?,
+                    created_at: sql_u64(row.get(1)?)?,
+                    updated_at: sql_u64(row.get(2)?)?,
+                    turn_count: sql_u64(row.get(3)?)?,
+                    current_turn_id: row.get(4)?,
+                    metadata: decode_optional_json(row.get(5)?)?,
+                })
+            },
+        )?;
+        let mut values = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let more = values.len() > limit;
+        values.truncate(limit);
+        let next = more
+            .then(|| values.last().map(|value| value.conversation_id.clone()))
+            .flatten();
+        Ok((values, next))
     }
 
     pub(crate) fn ensure_turn(
@@ -332,6 +453,13 @@ impl RepositoryHistory {
              FROM turns WHERE conversation_id = ?1",
             [conversation_id],
             |row| row.get(0),
+        )?;
+        // Beginning a new interaction is concrete evidence that an unfinished prior one
+        // was superseded. Do this atomically with insertion, without an invented TTL.
+        transaction.execute(
+            "UPDATE turns SET completed_at = ?2, status = 'superseded_unfinalized'
+             WHERE conversation_id = ?1 AND status = 'active'",
+            params![conversation_id, sql_i64(started_at)?],
         )?;
         let turn_id = Uuid::new_v4().to_string();
         transaction.execute(
@@ -534,12 +662,46 @@ impl RepositoryHistory {
             .map_err(Into::into)
     }
 
+    pub(crate) fn record_turn_git_before(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        git: &Value,
+    ) -> Result<()> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let stored: Option<Vec<u8>> = transaction.query_row(
+            "SELECT metadata_json FROM turns WHERE conversation_id=?1 AND turn_id=?2",
+            params![conversation_id, turn_id],
+            |row| row.get(0),
+        )?;
+        let mut metadata = decode_optional_json(stored)?.unwrap_or_else(|| serde_json::json!({}));
+        if metadata.get("git_before").is_none() {
+            metadata["git_before"] = git.clone();
+            transaction.execute("UPDATE turns SET metadata_json=?3 WHERE conversation_id=?1 AND turn_id=?2 AND status='active'",
+                params![conversation_id,turn_id,serde_json::to_vec(&metadata)?])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn finalize_turn(
         &self,
         conversation_id: &str,
         turn_id: &str,
         completed_at: u64,
         status: &str,
+    ) -> Result<()> {
+        self.finalize_turn_with_state(conversation_id, turn_id, completed_at, status, None)
+    }
+
+    pub(crate) fn finalize_turn_with_state(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        completed_at: u64,
+        status: &str,
+        final_state: Option<&Value>,
     ) -> Result<()> {
         validate_identity("conversation", conversation_id)?;
         validate_identity("turn", turn_id)?;
@@ -548,14 +710,61 @@ impl RepositoryHistory {
         }
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
+        let metadata: Option<Vec<u8>> = if let Some(final_state) = final_state {
+            let previous: Option<Vec<u8>> = transaction.query_row(
+                "SELECT metadata_json FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+                params![conversation_id, turn_id],
+                |row| row.get(0),
+            )?;
+            let mut metadata =
+                decode_optional_json(previous)?.unwrap_or_else(|| serde_json::json!({}));
+            if let Some(existing) = metadata.get("final_state")
+                && existing != final_state
+            {
+                bail!("Turn final state is already recorded and cannot be changed");
+            }
+            if metadata.get("final_state").is_none() {
+                let existing_status: String = transaction.query_row(
+                    "SELECT status FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+                    params![conversation_id, turn_id],
+                    |row| row.get(0),
+                )?;
+                if existing_status != "active" {
+                    bail!("A terminal Turn cannot acquire a new final state");
+                }
+            }
+            metadata["final_state"] = final_state.clone();
+            Some(serde_json::to_vec(&metadata)?)
+        } else {
+            None
+        };
         let changed = transaction.execute(
             "UPDATE turns
-             SET completed_at = COALESCE(completed_at, ?3), status = ?4
-             WHERE conversation_id = ?1 AND turn_id = ?2",
-            params![conversation_id, turn_id, sql_i64(completed_at)?, status],
+             SET completed_at = COALESCE(completed_at, ?3), status = ?4,
+                 metadata_json = COALESCE(?5,metadata_json)
+             WHERE conversation_id = ?1 AND turn_id = ?2 AND status = 'active'",
+            params![
+                conversation_id,
+                turn_id,
+                sql_i64(completed_at)?,
+                status,
+                metadata
+            ],
         )?;
         if changed != 1 {
-            bail!("repository history turn is unavailable");
+            let existing: Option<String> = transaction
+                .query_row(
+                    "SELECT status FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+                    params![conversation_id, turn_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if existing.as_deref() == Some(status) {
+                return Ok(());
+            }
+            bail!(
+                "repository history turn is unavailable or already finalized with a different outcome"
+            );
         }
         transaction.execute(
             "UPDATE conversations
@@ -811,6 +1020,63 @@ impl RepositoryHistory {
                 turn_id: oldest.turn_id.clone(),
             }
         });
+        Ok((turns, next))
+    }
+
+    /// Repository-wide keyset pagination; this database belongs to exactly one repository.
+    pub(crate) fn evidence_turn_page(
+        &self,
+        conversation_id: Option<&str>,
+        turn_id: Option<&str>,
+        view: Option<&str>,
+        before: Option<&TurnPageCursor>,
+        limit: usize,
+    ) -> Result<(Vec<TurnRecord>, Option<TurnPageCursor>)> {
+        let query_limit = bounded_limit(limit)?
+            .checked_add(1)
+            .context("repository history page limit overflow")?;
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT turn_id, conversation_id, ordinal, started_at,
+                    completed_at, status,
+                    CASE WHEN ?6 = 'prompt' THEN prompt_bytes
+                         WHEN ?6 IS NULL THEN CAST(substr(CAST(prompt_bytes AS TEXT),1,240) AS BLOB)
+                         ELSE NULL END,
+                    prompt_sha256, title,
+                    CASE WHEN ?6 = 'final_state' THEN
+                        CAST(json_object('final_state',json_extract(CAST(metadata_json AS TEXT),'$.final_state')) AS BLOB)
+                        ELSE NULL END
+             FROM turns
+             WHERE (?1 IS NULL OR started_at < ?1 OR (started_at = ?1 AND turn_id < ?2))
+             AND (?4 IS NULL OR conversation_id = ?4)
+               AND (?5 IS NULL OR turn_id = ?5)
+             ORDER BY started_at DESC, turn_id DESC LIMIT ?3",
+        )?;
+        let mut turns = statement
+            .query_map(
+                params![
+                    before
+                        .map(|cursor| sql_i64(cursor.started_at))
+                        .transpose()?,
+                    before.map(|cursor| cursor.turn_id.as_str()),
+                    query_limit,
+                    conversation_id,
+                    turn_id,
+                    view
+                ],
+                turn_record,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let has_more = turns.len() > limit;
+        turns.truncate(limit);
+        let next = if has_more {
+            turns.last().map(|turn| TurnPageCursor {
+                started_at: turn.started_at,
+                turn_id: turn.turn_id.clone(),
+            })
+        } else {
+            None
+        };
         Ok((turns, next))
     }
 
@@ -1259,6 +1525,11 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
            ON conversations(legacy_source_sha256)
            WHERE legacy_source_sha256 IS NOT NULL;
 
+         CREATE TABLE IF NOT EXISTS conversation_hosts(
+            host_key TEXT PRIMARY KEY NOT NULL,
+            conversation_id TEXT NOT NULL UNIQUE REFERENCES conversations(conversation_id) ON DELETE CASCADE
+         );
+
          CREATE TABLE IF NOT EXISTS turns(
             turn_id TEXT PRIMARY KEY NOT NULL,
             conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
@@ -1329,7 +1600,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );",
     )?;
     match existing_version {
-        0..=2 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
+        0..=3 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
         SCHEMA_VERSION => {}
         _ => bail!("unsupported repository history schema version {existing_version}"),
     }
@@ -1631,6 +1902,122 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let history = RepositoryHistory::open_key(&root, &"a".repeat(64)).unwrap();
         (root, history)
+    }
+
+    #[test]
+    fn hosted_conversation_mapping_survives_finalization_reopen_and_restart() {
+        let (root, history) = fixture();
+        let key = |session: &str, subject: &str, organization: &str| {
+            crate::activity::transport::host_conversation_key(&json!({
+                "openai/session":session,"openai/subject":subject,"openai/organization":organization,
+            })).unwrap()
+        };
+        let a = key("chat-A", "user-A", "org-A");
+        let conversation = history.resolve_conversation(Some(&a), None, 1).unwrap();
+        let c1 = conversation.conversation_id;
+        let prompt = "Exact prompt\nمتن کاربر\n".as_bytes();
+        let (t1, created) = history
+            .ensure_turn(&c1, Some("interaction-1"), Some(prompt), 2, None)
+            .unwrap();
+        assert!(created);
+        let state = json!({"summary":"Verified outcome","next_action":"Done"});
+        history
+            .finalize_turn_with_state(&c1, &t1.turn_id, 3, "completed", Some(&state))
+            .unwrap();
+        history
+            .finalize_turn_with_state(&c1, &t1.turn_id, 4, "completed", Some(&state))
+            .unwrap();
+        assert!(
+            history
+                .finalize_turn(&c1, &t1.turn_id, 5, "failed")
+                .is_err()
+        );
+        assert!(
+            history
+                .finalize_turn_with_state(
+                    &c1,
+                    &t1.turn_id,
+                    5,
+                    "completed",
+                    Some(&json!({"summary":"Changed"}))
+                )
+                .is_err()
+        );
+        let reopened = RepositoryHistory::open_key(&root, &"a".repeat(64)).unwrap();
+        assert_eq!(
+            reopened
+                .resolve_conversation(Some(&a), None, 6)
+                .unwrap()
+                .conversation_id,
+            c1
+        );
+        let (retry, created) = reopened
+            .ensure_turn(&c1, Some("interaction-1"), Some(prompt), 7, None)
+            .unwrap();
+        assert!(!created);
+        assert_eq!(retry.turn_id, t1.turn_id);
+        assert_eq!(retry.completed_at, Some(3));
+        assert_eq!(retry.prompt_bytes.as_deref(), Some(prompt));
+        let (t2, _) = reopened
+            .ensure_turn(&c1, Some("interaction-2"), Some(b"second"), 8, None)
+            .unwrap();
+        let (t3, _) = reopened
+            .ensure_turn(&c1, Some("interaction-3"), Some(b"third"), 9, None)
+            .unwrap();
+        assert_eq!(
+            reopened.turn(&c1, &t2.turn_id).unwrap().unwrap().status,
+            "superseded_unfinalized"
+        );
+        assert_eq!(t3.ordinal, t1.ordinal + 2);
+        for other in [
+            key("chat-B", "user-A", "org-A"),
+            key("chat-A", "user-B", "org-A"),
+            key("chat-A", "user-A", "org-B"),
+        ] {
+            assert_ne!(
+                reopened
+                    .resolve_conversation(Some(&other), None, 10)
+                    .unwrap()
+                    .conversation_id,
+                c1
+            );
+            assert!(
+                reopened
+                    .resolve_conversation(Some(&other), Some(&c1), 11)
+                    .is_err()
+            );
+        }
+        let repo_b = RepositoryHistory::open_key(&root, &"b".repeat(64)).unwrap();
+        assert_ne!(
+            repo_b
+                .resolve_conversation(Some(&a), None, 12)
+                .unwrap()
+                .conversation_id,
+            c1
+        );
+        assert!(repo_b.resolve_conversation(None, Some(&c1), 13).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generic_hosts_explicitly_resume_conversations_and_cannot_guess_missing_ids() {
+        let (root, history) = fixture();
+        let first = history.resolve_conversation(None, None, 1).unwrap();
+        let second = history.resolve_conversation(None, None, 2).unwrap();
+        assert_ne!(first.conversation_id, second.conversation_id);
+        assert_eq!(
+            history
+                .resolve_conversation(None, Some(&first.conversation_id), 3)
+                .unwrap()
+                .conversation_id,
+            first.conversation_id
+        );
+        assert!(
+            history
+                .resolve_conversation(None, Some("unknown"), 4)
+                .is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn seed_turn(history: &RepositoryHistory, conversation: &str, turn: &str, started_at: u64) {
@@ -2250,7 +2637,7 @@ mod tests {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, SCHEMA_VERSION);
         let host_turn_column: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'host_turn_hash'",

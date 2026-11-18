@@ -3229,6 +3229,32 @@ fn resumable_session_state(path: &Path) -> Result<(u64, u64, Option<String>, Opt
     ))
 }
 
+/// Restore execution bookkeeping by the durable database identity, including closed leases.
+pub(crate) fn restore_conversation(
+    config: &Path,
+    repository: &Path,
+    id: &str,
+    created_at: u64,
+) -> Result<Session> {
+    let directory = root(config, repository)?;
+    let path = file(&directory, id)?;
+    let (sequence, authored, turn, objective) = if path.is_file() {
+        resumable_session_state(&path)?
+    } else {
+        (0, 0, None, None)
+    };
+    Ok(Session::restored(
+        id.to_owned(),
+        created_at,
+        None,
+        sequence,
+        authored,
+        turn,
+        objective,
+    ))
+}
+
+#[cfg(test)]
 pub(crate) fn resumable_host_session(
     config: &Path,
     repository: &Path,
@@ -5974,7 +6000,7 @@ mod tests {
         let root = fixture();
         let session = Arc::new(Session::new());
         let path = file(&root, &session.id).unwrap();
-        let input:InvokeInput=serde_json::from_value(json!({"lease":"secret bearer lease","tool":"manage_execution","next_action":"Check redaction.","handoff_delta":{"goal":"Exercise activity redaction fixture.","current_state":"Redaction projection is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{
+        let input:InvokeInput=serde_json::from_value(json!({"turn_id":"00000000-0000-4000-8000-000000000000","lease":"secret bearer lease","tool":"manage_execution","next_action":"Check redaction.","handoff_delta":{"goal":"Exercise activity redaction fixture.","current_state":"Redaction projection is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{
             "action":"run","command":"PASSWORD_SECRET", "Authorization":"BEARER_SECRET", "access_token":"ACCESS_SECRET", "refresh_token":"REFRESH_SECRET",
             "api_key":"API_SECRET","password":"PASSWORD_SECRET","cookie":"COOKIE_SECRET","session_secret":"SESSION_SECRET","code":"OAUTH_SECRET","credentials":"CREDENTIAL_SECRET"}})).unwrap();
         assert_eq!(action(&input), Some("run".into()));
@@ -6377,7 +6403,7 @@ mod correlation_tests {
     async fn mcp_request_ids_are_isolated_and_old_journals_remain_readable() {
         let session = Session::new();
         let input: InvokeInput = serde_json::from_value(json!({
-            "lease": "fixture", "tool": "fixture",
+            "lease": "fixture", "tool": "fixture", "turn_id":"00000000-0000-4000-8000-000000000000",
             "next_action":"Check isolation.", "handoff_delta": {"goal":"Exercise request-id isolation fixture.","current_state":"Concurrent request correlation is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},
             "arguments": {}
         }))
@@ -6459,7 +6485,7 @@ mod correlation_tests {
     fn captured_task_and_unknown_tool_cannot_inherit_payload_secrets() {
         let session = Session::new();
         let task = Uuid::new_v4().to_string();
-        let input:InvokeInput=serde_json::from_value(json!({"lease":"bearer","tool":"SECRET_UNKNOWN_TOOL","next_action":"Check unknown-tool redaction.","handoff_delta":{"goal":"Exercise unknown-tool redaction fixture.","current_state":"Unknown-tool projection is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{"action":"SECRET_ACTION"}})).unwrap();
+        let input:InvokeInput=serde_json::from_value(json!({"turn_id":"00000000-0000-4000-8000-000000000000","lease":"bearer","tool":"SECRET_UNKNOWN_TOOL","next_action":"Check unknown-tool redaction.","handoff_delta":{"goal":"Exercise unknown-tool redaction fixture.","current_state":"Unknown-tool projection is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{"action":"SECRET_ACTION"}})).unwrap();
         let span = projected_span(
             &session,
             Path::new("/fixture"),

@@ -73,6 +73,8 @@ struct EdgeIngress {
     forwarded_at: u64,
     sha256: String,
     bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authenticated_subject_hash: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +131,98 @@ fn parse_turn_ingress(meta: &Value) -> std::result::Result<Option<TurnIngress>, 
     }))
 }
 tokio::task_local! { pub(crate) static REQUEST: Arc<Capture>; }
+tokio::task_local! { pub(crate) static HOST_CONVERSATION: Option<String>; }
+
+/// ChatGPT host correlation is independent of leases, widgets and interaction IDs.
+/// These anonymized hints partition history; they do not grant authorization.
+pub(crate) fn host_conversation_key(meta: &Value) -> Option<String> {
+    let session = meta
+        .get("openai/session")?
+        .as_str()
+        .filter(|value| !value.is_empty())?;
+    let subject = meta
+        .get("openai/subject")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    let organization = meta
+        .get("openai/organization")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    Some(super::hash(
+        &serde_json::to_vec(&json!(["chatgpt", subject, organization, session]))
+            .expect("host context serializes"),
+    ))
+}
+
+#[cfg(test)]
+mod host_context_tests {
+    use super::*;
+
+    #[test]
+    fn host_identity_ignores_widgets_and_interactions_but_partitions_subject_and_org() {
+        let base = json!({"openai/session":"session-A","openai/subject":"user-A"});
+        let key = host_conversation_key(&base).unwrap();
+        assert_eq!(key.len(), 64);
+        let mut changed = base.clone();
+        changed["openai/widgetSessionId"] = json!("widget-B");
+        changed["interaction_id"] = json!("another-turn");
+        assert_eq!(
+            host_conversation_key(&changed).as_deref(),
+            Some(key.as_str())
+        );
+        for (field, value) in [
+            ("openai/session", "session-B"),
+            ("openai/subject", "user-B"),
+            ("openai/organization", "org-B"),
+        ] {
+            let mut changed = base.clone();
+            changed[field] = json!(value);
+            assert_ne!(host_conversation_key(&changed).unwrap(), key);
+        }
+        assert_eq!(
+            host_conversation_key(&json!({"openai/widgetSessionId":"widget-only"})),
+            None
+        );
+        assert_eq!(host_conversation_key(&json!({"openai/session":""})), None);
+        let mut redacted = base;
+        redact(&mut redacted);
+        assert!(!redacted.to_string().contains("session-A"));
+        assert!(!redacted.to_string().contains("user-A"));
+    }
+
+    #[test]
+    fn verified_edge_subject_partitions_untrusted_host_hints() {
+        let body = hyper::body::Bytes::from(
+            serde_json::to_vec(&json!({
+                "id":1,"method":"tools/call","params":{"name":"open_repository",
+                    "_meta":{"openai/session":"same-chat","openai/subject":"same-hint"}}
+            }))
+            .unwrap(),
+        );
+        let context = |subject: &str| {
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert(
+                EDGE_HEADER,
+                serde_json::to_string(&json!({
+                    "received_at":1,"forwarded_at":2,"sha256":super::super::hash(&body),
+                    "bytes":body.len(),"authenticated_subject_hash":subject,
+                }))
+                .unwrap()
+                .parse()
+                .unwrap(),
+            );
+            Capture::new(body.clone(), &headers).client_context()
+        };
+        assert_eq!(
+            context("owner-A")["host_session_hash"],
+            context("owner-A")["host_session_hash"]
+        );
+        assert_ne!(
+            context("owner-A")["host_session_hash"],
+            context("owner-B")["host_session_hash"]
+        );
+    }
+}
 
 fn sensitive_key(name: &str) -> bool {
     matches!(
@@ -161,7 +255,10 @@ fn redact(value: &mut Value) -> bool {
         Value::Object(map) => {
             let mut changed = false;
             for (key, value) in map {
-                if key.eq_ignore_ascii_case("openai/session") {
+                if ["openai/session", "openai/subject", "openai/organization"]
+                    .iter()
+                    .any(|name| key.eq_ignore_ascii_case(name))
+                {
                     let digest = value
                         .as_str()
                         .map(|session| super::hash(session.as_bytes()))
@@ -364,7 +461,7 @@ impl Capture {
             .get("io.modelcontextprotocol/clientCapabilities")
             .cloned()
             .unwrap_or(Value::Null);
-        let session = meta.get("openai/session").and_then(Value::as_str);
+        let host_key = host_conversation_key(&meta);
         let turn_ingress = parse_turn_ingress(&meta);
         let tool = request
             .pointer("/params/arguments/tool")
@@ -372,14 +469,26 @@ impl Capture {
         let traceparent = headers
             .get("traceparent")
             .and_then(|value| value.to_str().ok());
-        let edge = headers
+        let edge: Option<EdgeIngress> = headers
             .get(EDGE_HEADER)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| serde_json::from_str(value).ok());
+        let host_key = host_key.map(|key| {
+            match edge
+                .as_ref()
+                .and_then(|edge| edge.authenticated_subject_hash.as_deref())
+            {
+                Some(subject) => super::hash(
+                    &serde_json::to_vec(&json!(["authenticated_host", subject, key]))
+                        .expect("host partition serializes"),
+                ),
+                None => key,
+            }
+        });
         Self {
             id: request.get("id").cloned().unwrap_or(Value::Null),
             correlation: Uuid::new_v4().to_string(),
-            client: json!({"client":client,"protocol_version":protocol_version,"client_capabilities":client_capabilities,"host_session_hash":session.map(|value|super::hash(value.as_bytes())),"traceparent":traceparent}),
+            client: json!({"client":client,"protocol_version":protocol_version,"client_capabilities":client_capabilities,"host_session_hash":host_key,"traceparent":traceparent}),
             turn_ingress,
             credential_operation: tool == Some("manage_credentials"),
             managed_job: tool == Some("manage_execution"),
@@ -610,6 +719,7 @@ pub(crate) fn current_host_session_hash() -> Option<String> {
         })
         .ok()
         .flatten()
+        .or_else(|| HOST_CONVERSATION.try_with(Clone::clone).ok().flatten())
 }
 
 pub(crate) fn current_turn_ingress() -> std::result::Result<Option<TurnIngress>, String> {
@@ -807,7 +917,7 @@ mod tests_additional {
         assert_ne!(context["host_session_hash"], "host-session-secret");
         assert_eq!(
             context["host_session_hash"],
-            super::super::hash(b"host-session-secret")
+            host_conversation_key(&json!({"openai/session":"host-session-secret"})).unwrap()
         );
     }
 
@@ -1087,7 +1197,7 @@ mod tests_obs1 {
         );
         let capture = Capture::new(hyper::body::Bytes::from(body.clone()), &headers);
         let context = capture.client_context();
-        let digest = super::super::hash(host_session.as_bytes());
+        let digest = host_conversation_key(&json!({"openai/session":host_session})).unwrap();
         assert_eq!(context["client"]["name"], "fixture-client");
         assert_eq!(context["protocol_version"], "2026-07-28");
         assert_eq!(context["host_session_hash"], digest);
@@ -1110,7 +1220,7 @@ mod tests_obs1 {
         .unwrap();
         let stored = String::from_utf8(stored).unwrap();
         assert!(!stored.contains(host_session));
-        assert!(stored.contains(&digest));
+        assert!(stored.contains(&super::super::hash(host_session.as_bytes())));
         std::fs::remove_dir_all(config).unwrap();
     }
 

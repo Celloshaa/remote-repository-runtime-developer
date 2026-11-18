@@ -858,7 +858,12 @@ export function createAppStore() {
         byId.set(turn.turn_id, turn);
         continue;
       }
-      if (!existing.hydrated && turn.hydrated) byId.set(turn.turn_id, turn);
+      // Header refreshes retain requested evidence; newer status/counts remain authoritative.
+      byId.set(turn.turn_id, {
+        ...turn,
+        ...existing,
+        metadata: { ...turn.metadata, ...existing.metadata },
+      });
     }
     return order.map(turnId => byId.get(turnId)!).filter(Boolean);
   }
@@ -927,13 +932,15 @@ export function createAppStore() {
     );
   }
 
-  async function refreshRepositoryHistory(repositoryPath = state.workspacePath ?? ''): Promise<void> {
+  async function refreshRepositoryHistory(repositoryPath = state.workspacePath ?? '', conversationId?: string): Promise<void> {
     const runner = state.selectedRunner;
     const project = state.projects?.find(candidate => candidate.working_dirs.includes(repositoryPath))?.name;
     if (!runner || !repositoryPath || !project || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const page = await readRepositoryHistory(runner, project, { limit: 10 });
+      const selectedConversation = conversationId ?? (state.historyRepository?.project === project
+        ? state.historyRepository.conversation?.conversation_id : undefined);
+      const page = await readRepositoryHistory(runner, project, { limit: 10, conversationId: selectedConversation });
       if (state.selectedRunner !== runner || state.workspacePath !== repositoryPath) return;
       const current = state.historyRepository;
       if (
@@ -1049,18 +1056,19 @@ export function createAppStore() {
     });
   }
 
-  async function loadRepositoryTurn(turnId: string): Promise<void> {
+  async function loadRepositoryTurn(turnId: string, view: 'prompt' | 'logs' | 'artifacts' | 'final_state' = 'prompt'): Promise<void> {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
     const repositoryPath = state.workspacePath;
-    if (!snapshot || !runner || !repositoryPath || state.historyLoading) return;
+    if (!snapshot || !runner || !repositoryPath) return;
     const existing = snapshot.history.turns.find(turn => turn.turn_id === turnId);
-    if (!existing || existing.hydrated) return;
-    setState({ historyLoading: true, historyError: null });
+    if (!existing) return;
+    setState({ historyError: null });
     try {
       const page = await readRepositoryHistory(runner, snapshot.project, {
         conversationId: snapshot.conversation?.conversation_id,
         turnId,
+        view,
         logLimit: 20,
         artifactLimit: 20,
       });
@@ -1069,13 +1077,11 @@ export function createAppStore() {
       if (!hydrated || hydrated.turn_id !== turnId || hydrated.conversation_id !== snapshot.conversation?.conversation_id) {
         throw new Error('Targeted Turn hydration returned inconsistent Conversation/Turn identity.');
       }
-      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, () => hydrated);
+      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, current => ({ ...current, ...hydrated, metadata: { ...current.metadata, ...hydrated.metadata }, hydrated: false }));
     } catch (cause) {
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turn could not be loaded.' });
       }
-    } finally {
-      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
     }
   }
 
@@ -1084,13 +1090,14 @@ export function createAppStore() {
     const runner = state.selectedRunner;
     const repositoryPath = state.workspacePath;
     const existing = snapshot?.history.turns.find(turn => turn.turn_id === turnId);
-    if (!snapshot || !runner || !repositoryPath || !existing) return 0;
+    if (!snapshot || !runner || !repositoryPath || !existing || existing.log_items === undefined) return 0;
 
     const knownLogIds = new Set((existing.log_items ?? []).map(item => item.item_id));
     try {
       const page = await readRepositoryHistory(runner, snapshot.project, {
         conversationId: snapshot.conversation?.conversation_id,
         turnId,
+        view: 'logs',
         logLimit: 20,
         artifactLimit: 20,
       });
@@ -1105,20 +1112,14 @@ export function createAppStore() {
         const logItems = [...(currentTurn.log_items ?? []), ...(fresh.log_items ?? [])]
           .filter(item => !logSeen.has(item.item_id) && Boolean(logSeen.add(item.item_id)))
           .sort((left, right) => left.ordinal - right.ordinal);
-        const artifactSeen = new Set<string>();
-        const artifacts = [...(currentTurn.artifacts ?? []), ...(fresh.artifacts ?? [])]
-          .filter(item => !artifactSeen.has(item.artifact_id) && Boolean(artifactSeen.add(item.artifact_id)))
-          .sort((left, right) => left.ordinal - right.ordinal);
         const preserveOlderLogs = (currentTurn.log_items?.length ?? 0) > (fresh.log_items?.length ?? 0);
-        const preserveOlderArtifacts = (currentTurn.artifacts?.length ?? 0) > (fresh.artifacts?.length ?? 0);
         return {
+          ...currentTurn,
           ...fresh,
+          metadata: { ...currentTurn.metadata, ...fresh.metadata },
           log_items: logItems,
           log_has_more: preserveOlderLogs ? currentTurn.log_has_more : fresh.log_has_more,
           log_next_cursor: preserveOlderLogs ? currentTurn.log_next_cursor : fresh.log_next_cursor,
-          artifacts,
-          artifact_has_more: preserveOlderArtifacts ? currentTurn.artifact_has_more : fresh.artifact_has_more,
-          artifact_next_cursor: preserveOlderArtifacts ? currentTurn.artifact_next_cursor : fresh.artifact_next_cursor,
         };
       });
       return newLogCount;
@@ -1234,6 +1235,7 @@ export function createAppStore() {
       const page = await readRepositoryHistory(runner, snapshot.project, {
         conversationId: snapshot.conversation?.conversation_id,
         turnId,
+        view: 'logs',
         logCursor: cursor,
         logLimit: 20,
         artifactLimit: 1,
@@ -1274,6 +1276,7 @@ export function createAppStore() {
       const page = await readRepositoryHistory(runner, snapshot.project, {
         conversationId: snapshot.conversation?.conversation_id,
         turnId,
+        view: 'artifacts',
         logLimit: 1,
         artifactCursor: cursor,
         artifactLimit: 20,

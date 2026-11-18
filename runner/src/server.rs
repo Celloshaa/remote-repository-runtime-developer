@@ -2127,6 +2127,7 @@ fn owner_history_route(
             return crate::native::owner_repository_log_item(runner, project, item_id);
         }
         let query = crate::native::OwnerRepositoryHistoryQuery {
+            view: values.get("view").cloned(),
             conversation_id: values.get("conversation_id").cloned(),
             cursor: values.get("cursor").cloned(),
             turn_id: values.get("turn_id").cloned(),

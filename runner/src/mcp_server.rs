@@ -103,9 +103,12 @@ impl DeveloperServer {
         correlation: Option<&serde_json::Value>,
     ) -> String {
         let correlation = Self::post_tool_review_correlation(runner_slug, tool, correlation, None);
+        let link = correlation
+            .get("linked_event_id")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         format!(
-            "Post-tool review: inspect this actual result and answer each question independently before the next Developer call: finding? decision? milestone? verification? blocker? continuation? Did the structured Handoff change? Should this Turn continue or close? Did this reveal verified machine-operation knowledge for Runner Memory? Repository/project/task knowledge is forbidden in Runner Memory. Carry the structured review + exact review_of + bounded Handoff delta + next_action in the next invoke/close; never make an acknowledgement-only call. Correlation: {}.",
-            serde_json::to_string(&correlation).unwrap_or_else(|_| "{}".to_owned())
+            "Post-tool review: independently assess finding, decision, milestone, verification, blocker, continuation, Handoff changed/unchanged, Turn continue/close, Runner Memory none/handled (verified machine facts only). With the next invoke/finalize_turn/close_repository, carry review, changed handoff_delta, next_action and review_of={link} when non-null. No acknowledgement-only call."
         )
     }
 
@@ -141,6 +144,16 @@ impl DeveloperServer {
         tool: &str,
         correlation: Option<&serde_json::Value>,
     ) -> CallToolResult {
+        if let Some(structured) = &result.structured_content {
+            result.content.retain(|block| {
+                let encoded = serde_json::to_value(block).unwrap_or(serde_json::Value::Null);
+                let duplicate = encoded
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+                duplicate.as_ref() != Some(structured)
+            });
+        }
         let review = Self::post_tool_review_value(runner_slug, tool, correlation, Some(&result));
         let mut meta = result
             .meta
@@ -295,6 +308,9 @@ impl ServerHandler for DeveloperServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let tool_name = request.name.as_ref().to_owned();
+        let host_conversation = crate::activity::transport::host_conversation_key(
+            &serde_json::to_value(&request.meta).unwrap_or(serde_json::Value::Null),
+        );
         let correlation = Arc::new(std::sync::Mutex::new(None::<serde_json::Value>));
         let result = async {
             if self.get_tool(&request.name).is_none() {
@@ -321,6 +337,8 @@ impl ServerHandler for DeveloperServer {
                     .await
                 }),
             );
+            let dispatch =
+                crate::activity::transport::HOST_CONVERSATION.scope(host_conversation, dispatch);
             let result = if let Some(capture) = &self.request_capture {
                 crate::activity::transport::REQUEST
                     .scope(Arc::clone(capture), dispatch)
@@ -431,6 +449,49 @@ mod tests {
             item["text"]
                 .as_str()
                 .is_some_and(|text| text.contains("Post-tool review"))
+        }));
+    }
+
+    #[test]
+    fn review_removes_only_exact_structured_json_duplicates() {
+        let payload =
+            serde_json::json!({"catalog":[{"name":"tool","description":"D".repeat(8192)}]});
+        let mut result = CallToolResult::structured(payload.clone());
+        result.content.push(ContentBlock::text(
+            serde_json::to_string_pretty(&payload).unwrap(),
+        ));
+        result
+            .content
+            .push(ContentBlock::text("Human-readable evidence"));
+        result
+            .content
+            .push(ContentBlock::text(r#"{"different":true}"#));
+        let before_bytes = serde_json::to_vec(&result).unwrap().len();
+        let result = DeveloperServer::stamp_reviews(result, "runner-a", "invoke", None);
+        let value = serde_json::to_value(result).unwrap();
+        let after_bytes = serde_json::to_vec(&value).unwrap().len();
+        assert!(after_bytes < before_bytes);
+        eprintln!(
+            "structured payload budget: {before_bytes} -> {after_bytes} bytes with review metadata preserved"
+        );
+        assert_eq!(value["structuredContent"], payload);
+        let texts = value["content"].as_array().unwrap();
+        assert!(
+            texts
+                .iter()
+                .any(|item| item["text"] == "Human-readable evidence")
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|item| item["text"] == r#"{"different":true}"#)
+        );
+        assert!(!texts.iter().any(|item| {
+            item["text"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .as_ref()
+                == Some(&payload)
         }));
     }
 
@@ -688,10 +749,10 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .leases
             .get_by_repository(&repository)
             .expect("open_repository must create the repository lease");
-        let expected_owner = <sha2::Sha256 as sha2::Digest>::digest(host_session.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let expected_owner = crate::activity::transport::host_conversation_key(
+            &serde_json::json!({"openai/session":host_session}),
+        )
+        .unwrap();
         assert_eq!(
             lease.conversation_owner_hash.as_deref(),
             Some(expected_owner.as_str()),
@@ -739,6 +800,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             CallToolRequestParams::new("invoke").with_arguments(
                 serde_json::json!({
                     "lease": lease.clone(),
+                    "turn_id": runner.leases.get(&lease).unwrap().activity.current_turn_id().unwrap(),
                     "work_session": work_session.clone(),
                     "tool": "manage_execution",
                     "arguments": {
@@ -825,6 +887,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 CallToolRequestParams::new("invoke").with_arguments(
                     serde_json::json!({
                         "lease": lease,
+                        "turn_id": runner.leases.get(&lease).unwrap().activity.current_turn_id().unwrap(),
                         "work_session": work_session,
                         "tool": "manage_execution",
                         "arguments": {
@@ -965,6 +1028,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "read_log_item",
                 "open_ephemeral_workspace",
                 "invoke",
+                "finalize_turn",
                 "close_repository"
             ]
         );

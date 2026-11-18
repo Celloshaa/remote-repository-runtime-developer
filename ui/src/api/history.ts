@@ -22,6 +22,7 @@ export interface OwnerRepositoryHistorySnapshot {
 }
 
 export interface OwnerRepositoryHistoryOptions {
+  view?: 'conversations' | 'prompt' | 'logs' | 'artifacts' | 'final_state';
   conversationId?: string;
   cursor?: string;
   turnId?: string;
@@ -55,6 +56,7 @@ export async function readRepositoryHistory(
 ): Promise<OwnerRepositoryHistorySnapshot> {
   const params = new URLSearchParams({ project });
   const values: Array<[string, string | number | undefined]> = [
+    ['view', options.view],
     ['conversation_id', options.conversationId],
     ['cursor', options.cursor],
     ['turn_id', options.turnId],
@@ -75,6 +77,17 @@ export async function readRepositoryHistory(
     cache: 'no-store',
   });
   return responseJson<OwnerRepositoryHistorySnapshot>(response, 'Repository history is unavailable.');
+}
+
+export async function readRepositoryConversations(
+  runner: string, project: string, cursor?: string,
+): Promise<{ conversations: OpenRepositoryOutputConversation[]; has_more: boolean; next_cursor?: string }> {
+  const params = new URLSearchParams({ project, view: 'conversations' });
+  if (cursor) params.set('cursor', cursor);
+  const response = await fetch(`${managedPath(runner)}/history?${params}`, {
+    credentials: 'same-origin', cache: 'no-store',
+  });
+  return responseJson(response, 'Repository conversations are unavailable.');
 }
 
 export async function readRepositoryLogItem(

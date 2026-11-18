@@ -787,15 +787,102 @@ fn browser_startup_lock(profile: &Path) -> Result<crate::platform::ExclusiveFile
     )
 }
 
-fn browser_chrome_arguments(profile: &Path) -> Vec<String> {
-    vec![
+fn browser_chrome_arguments(
+    profile: &Path,
+    proxy: Option<&crate::network::BrowserProxyPolicy>,
+) -> Result<Vec<String>> {
+    let state_path = profile.join("Local State");
+    let state: serde_json::Value = match fs::read(&state_path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .context("BROWSER_PROFILE_INVALID: invalid Chrome Local State")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(error) => {
+            return Err(error)
+                .context("BROWSER_PROFILE_UNAVAILABLE: cannot read Chrome Local State");
+        }
+    };
+    let directory = state
+        .pointer("/profile/last_used")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Default");
+    if directory.is_empty()
+        || directory == "."
+        || directory == ".."
+        || directory
+            .chars()
+            .any(|value| value.is_control() || matches!(value, '/' | '\\' | ':'))
+    {
+        anyhow::bail!(
+            "BROWSER_PROFILE_INVALID: Chrome selected profile is not a profile directory name"
+        );
+    }
+    let mut arguments = vec![
         format!("--user-data-dir={}", profile.display()),
+        format!("--profile-directory={directory}"),
         format!("--remote-debugging-port={BROWSER_DEVTOOLS_PORT}"),
         "--remote-debugging-address=127.0.0.1".into(),
-        "--no-proxy-server".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
-    ]
+    ];
+    match proxy {
+        Some(proxy) => {
+            arguments.push(format!("--proxy-server={}", proxy.server));
+            arguments.push(format!("--proxy-bypass-list={}", proxy.bypass));
+        }
+        None => arguments.push("--no-proxy-server".into()),
+    }
+    Ok(arguments)
+}
+
+/// Check the existing process, rather than assuming a healthy CDP socket uses our profile/proxy.
+pub(crate) fn verify_browser_configuration(config_dir: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let profile = crate::resource_resolver::Resolver::new(config_dir)
+        .browser_profile()?
+        .path;
+    let settings = crate::execution_target::InstanceSettings::load(config_dir)?;
+    let proxy = if settings.network.mode == crate::network::NetworkMode::Manual {
+        Some(crate::network::browser_proxy_policy(config_dir)?)
+    } else {
+        None
+    };
+    let expected = browser_chrome_arguments(&profile, proxy.as_ref())?;
+    let output = StdCommand::new("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", r#"
+$ErrorActionPreference='Stop'
+$expected = $env:DEVELOPER_BROWSER_ARGUMENTS | ConvertFrom-Json
+function HasArgument($line, $argument) {
+    $plain = $line.Replace('"','')
+    return $plain -match ('(?:^|\s)' + [regex]::Escape($argument) + '(?=\s+--|$)')
+}
+$owned = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object {
+    $_.CommandLine -and (HasArgument $_.CommandLine $expected[0]) -and $_.CommandLine -notmatch '(?:^|\s)--type='
+})
+$matchingBrowsers = @($owned | Where-Object {
+    $line=$_.CommandLine
+    @($expected | Where-Object { -not (HasArgument $line $_) }).Count -eq 0
+})
+@{owned=($owned.Count -gt 0); matches=($matchingBrowsers.Count -gt 0)} | ConvertTo-Json -Compress
+"#])
+        .env("DEVELOPER_BROWSER_ARGUMENTS", serde_json::to_string(&expected)?)
+        .creation_flags(0x0800_0000)
+        .output().context("BROWSER_CONFIGURATION_UNKNOWN: cannot inspect managed Chrome")?;
+    if !output.status.success() {
+        anyhow::bail!("BROWSER_CONFIGURATION_UNKNOWN: managed Chrome process inspection failed");
+    }
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .context("BROWSER_CONFIGURATION_UNKNOWN: invalid managed Chrome inspection")?;
+    if result["owned"] != true {
+        anyhow::bail!(
+            "BROWSER_CDP_COLLISION: active Chrome does not use the Developer-owned profile"
+        );
+    }
+    if result["matches"] != true {
+        anyhow::bail!(
+            "BROWSER_RESTART_REQUIRED: restart the Developer-managed Browser to apply the selected persistent profile and Runner network configuration; no direct fallback was used"
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1023,7 +1110,10 @@ fn launch_browser(config_dir: &Path, profile: &Path) -> Result<String> {
     let _lock = browser_startup_lock(profile)?;
 
     match browser_devtools_url() {
-        BrowserDevtoolsProbe::Healthy(url) => return Ok(url),
+        BrowserDevtoolsProbe::Healthy(url) => {
+            verify_browser_configuration(config_dir)?;
+            return Ok(url);
+        }
         BrowserDevtoolsProbe::Unavailable => {}
         BrowserDevtoolsProbe::Invalid(reason) => {
             anyhow::bail!(
@@ -1040,8 +1130,14 @@ fn launch_browser(config_dir: &Path, profile: &Path) -> Result<String> {
     }
 
     let chrome = chrome_stable_path(config_dir)?;
+    let settings = crate::execution_target::InstanceSettings::load(config_dir)?;
+    let proxy = if settings.network.mode == crate::network::NetworkMode::Manual {
+        Some(crate::network::browser_proxy_policy(config_dir)?)
+    } else {
+        None
+    };
     let mut child = StdCommand::new(&chrome)
-        .args(browser_chrome_arguments(profile))
+        .args(browser_chrome_arguments(profile, proxy.as_ref())?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1148,7 +1244,7 @@ pub(crate) fn parse_logical_command(command: &str) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn packaged_skill_path(config_dir: &Path, alias: &str) -> Option<PathBuf> {
-    if alias != "chrome-devtools" {
+    if !matches!(alias, "chrome-devtools" | "developer-workflow") {
         return None;
     }
     let path = crate::resource_resolver::Resolver::new(config_dir)
@@ -1508,9 +1604,49 @@ mod tests {
         assert!(!running.contains("32990"));
     }
     #[test]
+    fn browser_uses_selected_profile_and_configured_proxy_without_exposing_credentials() {
+        let profile = std::env::temp_dir().join(format!(
+            "developer-browser-profile-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(
+            profile.join("Local State"),
+            br#"{"profile":{"last_used":"Profile 2"}}"#,
+        )
+        .unwrap();
+        let proxy = crate::network::BrowserProxyPolicy {
+            server: "http://127.0.0.1:10809".into(),
+            bypass: "localhost,127.0.0.1,::1".into(),
+            username: Some("private-user".into()),
+            password: Some("private-password".into()),
+        };
+        let arguments = browser_chrome_arguments(&profile, Some(&proxy)).unwrap();
+        assert!(
+            arguments
+                .iter()
+                .any(|arg| arg == "--profile-directory=Profile 2")
+        );
+        assert!(
+            arguments
+                .iter()
+                .any(|arg| arg == "--proxy-server=http://127.0.0.1:10809")
+        );
+        assert!(!arguments.iter().any(|arg| arg == "--no-proxy-server"));
+        assert!(!arguments.join(" ").contains("private-"));
+        fs::write(
+            profile.join("Local State"),
+            br#"{"profile":{"last_used":"../other-profile"}}"#,
+        )
+        .unwrap();
+        assert!(browser_chrome_arguments(&profile, Some(&proxy)).is_err());
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
     fn browser_uses_persistent_profile_with_loopback_devtools_endpoint() {
         let profile = Path::new(r"C:\Developer\browser\chrome-profile");
-        let chrome_args = browser_chrome_arguments(profile);
+        let chrome_args = browser_chrome_arguments(profile, None).unwrap();
         assert!(
             chrome_args
                 .iter()

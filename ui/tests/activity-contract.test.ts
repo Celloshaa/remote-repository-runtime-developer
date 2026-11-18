@@ -80,3 +80,17 @@ test('Desktop owner change bridge remains push-only with explicit subscribe/unsu
   assert.match(bridge, /Last-Event-ID/);
   assert.doesNotMatch(bridge, /PeriodicTimer|setInterval/);
 });
+
+test('Turn sections request only selected evidence and live refresh never hydrates other sections', () => {
+  const source = readFileSync('ui/src/app/store.ts', 'utf8');
+  const load = source.slice(source.indexOf('  async function loadRepositoryTurn('), source.indexOf('  async function refreshRepositoryTurn('));
+  assert.match(load, /view: 'prompt' \| 'logs' \| 'artifacts' \| 'final_state' = 'prompt'/);
+  assert.match(load, /turnId,\s+view,/);
+  const refresh = source.slice(source.indexOf('  async function refreshRepositoryTurn('), source.indexOf('  async function reloadRepositoryHistoryAfterMutation('));
+  assert.match(refresh, /view: 'logs'/);
+  assert.match(refresh, /existing.log_items === undefined/);
+  const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  assert.match(panel, /Loading requested evidence/);
+  assert.match(panel, /aria-label="Turn evidence"/);
+  assert.doesNotMatch(panel, /open\(\) && turn.hydrated/);
+});

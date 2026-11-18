@@ -117,6 +117,12 @@ Revision-based resume must not duplicate snapshots/events.
 
 Recovery may repair only provably incomplete trailing journal records. Interior corruption remains visible/detectable.
 
+Repository history is authoritative in the existing repository-scoped SQLite store. Each repository has independent Conversations containing ordered Turns and lazy evidence. ChatGPT request metadata (`openai/session`, subject and organization), partitioned by the verified Edge subject when present, resolves a durable Conversation binding. Raw correlation identifiers are not stored. These hints confer no authorization. Generic hosts explicitly resume by `conversation_id`; omission creates a new Conversation.
+
+Lease/work execution ownership is temporary. Closing a lease or finalizing a Turn never rotates the durable Conversation. The model supplies the exact current user prompt at `open_repository`; an interaction ID identifies retries, never a Conversation, and prompt similarity is never an identity rule. `invoke` requires the active `turn_id`. `finalize_turn` records immutable semantic final state without releasing the lease; `close_repository` releases ownership and may finalize unfinished work. New turns atomically classify unfinished predecessors. Only invoked requests can be recorded: MCP supplies neither every chat message nor an automatic final-answer callback.
+
+Conversation lists and Turn headers are paginated descriptors. Prompt, logs, artifacts and final state can be selected independently. Header metadata contains counts and a bounded prompt preview, never full evidence. The UI reads this authority and retains no durable history of its own. An explicitly supplied Handoff hash suppresses only an exactly matching body already held by that client.
+
 ## 9. Planning and learning authority
 
 Shrimp is the sole persisted implementation-plan authority.
@@ -159,6 +165,8 @@ Browser is an optional Windows-product capability.
 
 Developer owns only the narrow browser launch/attach/resource boundary. The browser profile is persistent and separate from the user's ordinary browser profile.
 
+Normal managed pages use the selected persistent profile and Runner-configured manual proxy. Explicit owner-requested direct pages use isolated direct contexts. Attaching verifies the existing Chrome process's profile and launch/network arguments; a mismatch requires a managed Browser restart before navigation, without a direct fallback. Page handles remain Work-Session owned. Chrome/CDP availability, page loss/crash and navigation failures are distinct from Runner health; reattachment invalidates stale raw handles explicitly. Authentication completion still requires real managed-browser acceptance.
+
 When WSLg is selected, Browser resources/processes may be inside the selected WSL environment while remaining a Windows Developer capability. This does not create a Linux product/runtime authority.
 
 ## 13. Desktop and UI architecture
@@ -194,3 +202,7 @@ A candidate is staged side-by-side and validated before cutover.
 Relocation tests independently vary Developer-managed roots to prove no stale physical-path authority.
 
 Final deployment is a minimal atomic switch with prevalidated rollback. Source verification, package verification and live/production acceptance are separate claims.
+
+Repository history is accessible through bounded keyset pages across all Conversations with `query_history(scope=repository)`. An explicit `view` selects prompts, logs, artifacts or final states; each Turn retains its Conversation ID, date and evidence continuation cursors. Header reads project only the existing 240-character prompt preview in SQLite, and selected evidence queries omit unrelated prompt/metadata bodies. Finalization retains the existing bounded Git status/diff-stat representation before and after work; full diffs stay explicit file/Git retrievals. Handoff remains the single repository snapshot, while documents and artifact bodies remain in their existing file/artifact authorities.
+
+The owner Console starts with Turn headers and fetches only the selected evidence tab, with a loading indicator. Loaded evidence is retained during header refreshes. Live log observation is attached only while the current Turn's logs tab is open. MCP, Skill/plugin packages and optional component membership remain Runner-global; repository execution binding controls where a provider executes, never where it is installed or enabled. Existing leases retain their immutable global capability snapshot.

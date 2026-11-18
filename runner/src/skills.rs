@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 const ORIGIN: &str = ".developer-origin.json";
 const CURRENT: &str = ".developer-current.json";
 const SYSTEM: &[&str] = &[];
-const CORE: &[&str] = &["chrome-devtools"];
+const CORE: &[&str] = &["chrome-devtools", "developer-workflow"];
 
 fn name(value: &str) -> Result<()> {
     if value.is_empty()
@@ -1044,6 +1044,6 @@ mod tests {
     #[test]
     fn release_skill_catalog_is_tool_only() {
         assert!(SYSTEM.is_empty());
-        assert_eq!(CORE, ["chrome-devtools"]);
+        assert_eq!(CORE, ["chrome-devtools", "developer-workflow"]);
     }
 }
