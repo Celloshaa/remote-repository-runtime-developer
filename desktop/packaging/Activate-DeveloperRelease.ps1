@@ -298,7 +298,12 @@ try {
     ) {
       $previousDesktopHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $previousDesktop).Hash
       $candidateDesktopHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $desktop).Hash
-      $preserveExistingIdentity = $previousDesktopHash -eq $candidateDesktopHash
+      $previousDesktopPath = [IO.Path]::GetFullPath($previousDesktop)
+      $candidateDesktopPath = [IO.Path]::GetFullPath($desktop)
+      $preserveExistingIdentity = (
+        $previousDesktopPath -eq $candidateDesktopPath -and
+        $previousDesktopHash -eq $candidateDesktopHash
+      )
     }
   } catch {
     $preserveExistingIdentity = $false

@@ -277,6 +277,7 @@ try {
   Check ($activationText -match 'Get-AppxPackage -Name \$PackageName') "Same-version identity preservation must require an existing registered package"
   Check ($activationText -match 'Get-FileHash -Algorithm SHA256 -LiteralPath \$previousDesktop') "Same-version identity preservation must verify the previous Desktop bytes"
   Check ($activationText -match 'Get-FileHash -Algorithm SHA256 -LiteralPath \$desktop') "Same-version identity preservation must verify the candidate Desktop bytes"
+  Check ($activationText -match '\$previousDesktopPath\s*-eq\s*\$candidateDesktopPath') "Sparse identity preservation must require the existing registration to already target the candidate Desktop path"
 
   $drainPath=Join-Path $PSScriptRoot "Drain-DeveloperForUpdate.ps1"
   $drainTokens=$null; $drainErrors=$null
