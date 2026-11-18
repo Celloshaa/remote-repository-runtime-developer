@@ -471,6 +471,10 @@ async function routeOwnerSimple(
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
+  for (const name of ['Accept', 'Last-Event-ID']) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
 
   let body: Uint8Array | undefined;
   if (!['GET', 'HEAD'].includes(request.method)) {
