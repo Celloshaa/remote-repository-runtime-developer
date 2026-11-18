@@ -539,10 +539,24 @@ fn migrate_runtime_schema_v804(config_dir: &Path) -> Result<()> {
 }
 
 pub(crate) fn reconcile(config_dir: &Path) -> Result<()> {
+    reconcile_with_startup(config_dir, false)
+}
+
+pub(crate) fn reconcile_registered_release(config_dir: &Path) -> Result<()> {
+    reconcile_with_startup(config_dir, true)
+}
+
+fn reconcile_with_startup(config_dir: &Path, registered_release: bool) -> Result<()> {
     let resolver = crate::resource_resolver::Resolver::new(config_dir);
-    resolver.startup("core.runner")?;
-    resolver.startup("core.channel")?;
-    resolver.startup("core.component-catalog")?;
+    if registered_release {
+        resolver.startup_registered_release("core.runner")?;
+        resolver.startup_registered_release("core.channel")?;
+        resolver.startup_registered_release("core.component-catalog")?;
+    } else {
+        resolver.startup("core.runner")?;
+        resolver.startup("core.channel")?;
+        resolver.startup("core.component-catalog")?;
+    }
 
     migrate_runtime_schema_v804(config_dir)?;
     let mut config = match RuntimeConfig::load_or_default(config_dir) {

@@ -281,9 +281,12 @@ async fn serve_internal(
     crate::platform::validate_runner_host()?;
     crate::remote_access::recover(&config_dir)
         .context("cannot recover interrupted remote-access state before generation host startup")?;
-    crate::windows_release::reconcile(&config_dir).context(
-        "cannot reconcile packaged Developer capabilities before generation host startup",
-    )?;
+    if adopt_registered_release {
+        crate::windows_release::reconcile_registered_release(&config_dir)
+    } else {
+        crate::windows_release::reconcile(&config_dir)
+    }
+    .context("cannot reconcile packaged Developer capabilities before generation host startup")?;
 
     let runner = Arc::new(Runner::load(config_dir.clone())?);
     let resolver = crate::resource_resolver::Resolver::new(&config_dir);

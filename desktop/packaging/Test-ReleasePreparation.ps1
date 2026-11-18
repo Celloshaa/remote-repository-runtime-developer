@@ -255,6 +255,7 @@ try {
   $generationHostText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../runner/src/generation_host.rs"))
   Check ($generationHostText -match 'contract_prepare_mode:\s*"private_identity"') "V2 generation status must advertise private candidate preparation capability"
   Check ($generationHostText -match 'generation-host-bridge') "Runner must expose the internal one-time generation host bridge command"
+  Check ($generationHostText -match 'reconcile_registered_release') "Bridge host startup must reconcile packaged capabilities against the startup registry release"
   $resolverText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../runner/src/resource_resolver.rs"))
   Check ($resolverText -match 'startup_registered_release') "Bridge startup must resolve the previous active core through verified startup registry authority"
   Check ($activationText -match '\$preserveExistingIdentity') "Same-version activation must explicitly track the byte-identical sparse identity preservation decision"
