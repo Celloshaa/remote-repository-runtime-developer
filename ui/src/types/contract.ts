@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: dac74b5f02a0cb25b995a79a0990a77dedf9f31b4a8e85753487732342bbeb4d
+// sha256: 1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,12 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "dac74b5f02a0cb25b995a79a0990a77dedf9f31b4a8e85753487732342bbeb4d";
-export const RELEASE_VERSION = "8.2.0";
+export const CONTRACT_SHA256 = "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3";
+export const RELEASE_VERSION = "8.4.0";
 export const MCP_REVISION = "2026-07-28";
+export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
+export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"8.2.0"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"8.4.0"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -31,6 +33,10 @@ export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
 export const EDGE_PUBLIC_TOOL_ORDER = ["capabilities","manage_runners","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","read_log_item","open_ephemeral_workspace","get_logs","invoke","close_repository"] as const;
 export type EdgePublicToolName = (typeof EDGE_PUBLIC_TOOL_ORDER)[number];
 export const TRANSPORT_ERRORS = {
+  "ContractGenerationMismatch": {
+    "http": 409,
+    "jsonRpcCode": -32000
+  },
   "HeaderMismatch": {
     "http": 400,
     "jsonRpcCode": -32020
@@ -125,12 +131,19 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.2.0"
+      "version": "8.4.0"
     }
   },
   "cacheScope": "private",
   "capabilities": {
     "events": {},
+    "extensions": {
+      "ir.7x0.developer/contractGeneration": {
+        "contract_sha256": "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3",
+        "mcp_revision": "2026-07-28",
+        "release_version": "8.4.0"
+      }
+    },
     "tools": {}
   },
   "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
@@ -579,7 +592,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Runner Memory is verified operational memory owned by one persistent Runner/machine. Before machine-specific discovery or trial-and-error, search this Runner first. search returns only bounded snippets and metadata; get returns one full record by id. Before recording, search for an existing record and update it when applicable. Record only verified stable machine-specific facts/procedures that prevent future rediscovery; never store transient output, noisy observations, credentials or secrets. Automatic/global memory does not exist: model writes are locked to the selected Runner.",
+    "description": "Runner Memory is verified MACHINE-OPERATION memory owned by one persistent Runner/machine and is strictly independent of repository, project and task state. Before machine-specific discovery or trial-and-error, search this Runner first. Allowed content is stable machine facts/procedures such as executable/tool locations, machine-specific Browser/Chrome/ADB/terminal procedures, machine limitations, and repeatable machine procedures that prevent rediscovery. Repository/project/task names or paths, phases, benchmarks, audits, decisions/findings, commits/branches, task progress and project-specific continuation guidance are forbidden and are rejected server-side. search returns only bounded snippets and metadata from the valid machine-only corpus; get returns one full valid record by id. Before recording, search for an existing record and update it when applicable. Never store transient output, noisy observations, credentials or secrets.",
     "inputSchema": {
       "oneOf": [
         {
@@ -1655,7 +1668,13 @@ export const PUBLIC_TOOLS = [
                 "changed": {
                   "type": "boolean"
                 },
+                "components_ready": {
+                  "type": "boolean"
+                },
                 "config_valid": {
+                  "type": "boolean"
+                },
+                "host_files_configured": {
                   "type": "boolean"
                 },
                 "issues": {
@@ -1670,6 +1689,9 @@ export const PUBLIC_TOOLS = [
                 "kind": {
                   "const": "recovery_report"
                 },
+                "model_work_ready": {
+                  "type": "boolean"
+                },
                 "runtime_exists": {
                   "type": "boolean"
                 }
@@ -1681,7 +1703,10 @@ export const PUBLIC_TOOLS = [
                 "json_valid",
                 "config_valid",
                 "issues",
-                "changed"
+                "changed",
+                "host_files_configured",
+                "components_ready",
+                "model_work_ready"
               ],
               "type": "object"
             },
@@ -3439,7 +3464,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner. open_repository itself creates no semantic Turn. It returns the current RHS-1 snapshot when present, latest 20 compact repository TurnBundles newest-first, and only non-empty live execution awareness. A Developer-issued opaque session_id is used for repository history; raw host conversation identifiers are never stored or exposed. turn_id remains absent until the first semantic work-producing invoke. Repeated opens from the same identifiable host conversation reuse its live lease.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Raw host conversation identifiers are never stored or exposed.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3449,6 +3474,11 @@ export const PUBLIC_TOOLS = [
         "runner": {
           "minLength": 1,
           "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+          "type": "string"
+        },
+        "user_prompt": {
+          "maxLength": 120000,
+          "minLength": 1,
           "type": "string"
         },
         "work_objective": {
@@ -3463,7 +3493,8 @@ export const PUBLIC_TOOLS = [
         }
       },
       "required": [
-        "repository"
+        "repository",
+        "user_prompt"
       ],
       "type": "object"
     },
@@ -3473,6 +3504,87 @@ export const PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "conversation": {
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "created_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "current_turn_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object"
+                },
+                "turn_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "updated_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "conversation_id",
+                "created_at",
+                "updated_at",
+                "turn_count"
+              ],
+              "type": "object"
+            },
+            "git": {
+              "additionalProperties": false,
+              "description": "Bounded current Git state for model orientation. Never contains full diff content.",
+              "properties": {
+                "branch": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "changed_file_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "changed_files": {
+                  "items": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "changed_files_has_more": {
+                  "type": "boolean"
+                },
+                "diff_stat": {
+                  "maxLength": 2001,
+                  "type": "string"
+                },
+                "dirty": {
+                  "type": "boolean"
+                },
+                "head": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "dirty",
+                "changed_file_count",
+                "changed_files",
+                "changed_files_has_more"
+              ],
+              "type": "object"
+            },
             "handoff": {
               "additionalProperties": false,
               "properties": {
@@ -3567,6 +3679,13 @@ export const PUBLIC_TOOLS = [
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "artifact_has_more": {
+                        "type": "boolean"
+                      },
+                      "artifact_next_cursor": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "artifacts": {
                         "items": {
                           "additionalProperties": false,
@@ -3608,7 +3727,22 @@ export const PUBLIC_TOOLS = [
                           ],
                           "type": "object"
                         },
+                        "maxItems": 20,
                         "type": "array"
+                      },
+                      "completed_at": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "conversation_id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "hydrated": {
+                        "type": "boolean"
+                      },
+                      "log_has_more": {
+                        "type": "boolean"
                       },
                       "log_items": {
                         "items": {
@@ -3633,10 +3767,20 @@ export const PUBLIC_TOOLS = [
                               "minimum": 0,
                               "type": "integer"
                             },
+                            "request_preview": {
+                              "type": "string"
+                            },
+                            "result_preview": {
+                              "type": "string"
+                            },
                             "status": {
                               "type": "string"
                             },
                             "summary": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "tool": {
                               "minLength": 1,
                               "type": "string"
                             }
@@ -3653,13 +3797,24 @@ export const PUBLIC_TOOLS = [
                         },
                         "type": "array"
                       },
-                      "session_id": {
+                      "log_next_cursor": {
                         "minLength": 1,
                         "type": "string"
+                      },
+                      "metadata": {
+                        "type": "object"
+                      },
+                      "ordinal": {
+                        "minimum": 0,
+                        "type": "integer"
                       },
                       "started_at": {
                         "minimum": 0,
                         "type": "integer"
+                      },
+                      "status": {
+                        "minLength": 1,
+                        "type": "string"
                       },
                       "title": {
                         "type": "string"
@@ -3674,10 +3829,11 @@ export const PUBLIC_TOOLS = [
                     },
                     "required": [
                       "turn_id",
-                      "session_id",
+                      "conversation_id",
+                      "ordinal",
                       "started_at",
-                      "log_items",
-                      "artifacts"
+                      "status",
+                      "hydrated"
                     ],
                     "type": "object"
                   },
@@ -3770,7 +3926,7 @@ export const PUBLIC_TOOLS = [
               "type": "array"
             },
             "turn_id": {
-              "description": "Developer-issued opaque identity of the current Turn when one exists. It remains absent until semantic work creates or resumes a Turn.",
+              "description": "Developer-issued opaque identity of the Turn created by this open_repository interaction.",
               "type": "string"
             },
             "work_objective": {
@@ -3800,6 +3956,9 @@ export const PUBLIC_TOOLS = [
             "tools",
             "session_id",
             "work_session",
+            "turn_id",
+            "conversation",
+            "git",
             "history"
           ],
           "type": "object"
@@ -3853,11 +4012,25 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read the single compact repository TurnBundle stream newest-first. Initial open_repository already returns the latest 20; pass next_cursor to load older pages. This tool never returns full per-item invocation/result payloads; expand exactly one row with read_log_item. Optional repository is an exact assertion, never a selector.",
+    "description": "Read current-Conversation repository history. Without turn_id, return newest-first Turn headers in pages of at most 10 with no inactive Turn bodies. With turn_id, hydrate exactly that Turn with its prompt, a compact log page of at most 20 using log_cursor and optional tool/kind/status filters, plus an Artifact descriptor page of at most 20 using artifact_cursor. Expand exactly one full log row with read_log_item. Optional repository is an exact assertion, never a selector.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "artifact_cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "artifact_limit": {
+          "default": 20,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
         "cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
           "minLength": 1,
           "type": "string"
         },
@@ -3866,12 +4039,34 @@ export const PUBLIC_TOOLS = [
           "x-mcp-header": "Lease"
         },
         "limit": {
+          "default": 10,
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "log_cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "log_limit": {
           "default": 20,
-          "maximum": 50,
+          "maximum": 20,
           "minimum": 1,
           "type": "integer"
         },
         "repository": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "tool": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "turn_id": {
           "minLength": 1,
           "type": "string"
         }
@@ -3887,6 +4082,41 @@ export const PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "conversation": {
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "created_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "current_turn_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object"
+                },
+                "turn_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "updated_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "conversation_id",
+                "created_at",
+                "updated_at",
+                "turn_count"
+              ],
+              "type": "object"
+            },
             "has_more": {
               "type": "boolean"
             },
@@ -3901,6 +4131,13 @@ export const PUBLIC_TOOLS = [
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "artifact_has_more": {
+                    "type": "boolean"
+                  },
+                  "artifact_next_cursor": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "artifacts": {
                     "items": {
                       "additionalProperties": false,
@@ -3942,7 +4179,22 @@ export const PUBLIC_TOOLS = [
                       ],
                       "type": "object"
                     },
+                    "maxItems": 20,
                     "type": "array"
+                  },
+                  "completed_at": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "conversation_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "hydrated": {
+                    "type": "boolean"
+                  },
+                  "log_has_more": {
+                    "type": "boolean"
                   },
                   "log_items": {
                     "items": {
@@ -3967,10 +4219,20 @@ export const PUBLIC_TOOLS = [
                           "minimum": 0,
                           "type": "integer"
                         },
+                        "request_preview": {
+                          "type": "string"
+                        },
+                        "result_preview": {
+                          "type": "string"
+                        },
                         "status": {
                           "type": "string"
                         },
                         "summary": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "tool": {
                           "minLength": 1,
                           "type": "string"
                         }
@@ -3987,13 +4249,24 @@ export const PUBLIC_TOOLS = [
                     },
                     "type": "array"
                   },
-                  "session_id": {
+                  "log_next_cursor": {
                     "minLength": 1,
                     "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "ordinal": {
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   "started_at": {
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "status": {
+                    "minLength": 1,
+                    "type": "string"
                   },
                   "title": {
                     "type": "string"
@@ -4008,10 +4281,11 @@ export const PUBLIC_TOOLS = [
                 },
                 "required": [
                   "turn_id",
-                  "session_id",
+                  "conversation_id",
+                  "ordinal",
                   "started_at",
-                  "log_items",
-                  "artifacts"
+                  "status",
+                  "hydrated"
                 ],
                 "type": "object"
               },
@@ -4020,6 +4294,7 @@ export const PUBLIC_TOOLS = [
           },
           "required": [
             "kind",
+            "conversation",
             "turns",
             "has_more"
           ],
@@ -4304,16 +4579,16 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Every call carries the complete Repository Handoff Snapshot v1 (RHS-1) reflecting all known results through the previous tool result. The Runner atomically replaces the repository singleton only when snapshot content changes. Do not paste chronological tool activity into RHS-1; TurnBundle log_items are the action-by-action audit authority. Optional work_session selects the Work Session returned by open_repository.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
           "type": "object"
         },
-        "handoff": {
+        "handoff_delta": {
           "additionalProperties": false,
-          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
+          "description": "Bounded update to the one canonical current repository Handoff. Only fields that changed are sent; the Runner atomically merges them into the singleton document.",
           "properties": {
             "blockers": {
               "items": {
@@ -4380,21 +4655,85 @@ export const PUBLIC_TOOLS = [
               "type": "array"
             }
           },
-          "required": [
-            "goal",
-            "current_state",
-            "completed",
-            "next_actions",
-            "blockers",
-            "verification",
-            "changed_areas",
-            "relevant_artifacts"
-          ],
           "type": "object"
         },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
+        },
+        "next_action": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
+        },
+        "review": {
+          "additionalProperties": false,
+          "description": "Independent answers for the previous linked tool result. Required by runtime when review_of is required; omit both before the first linked result. Empty semantic strings mean no update for that category.",
+          "properties": {
+            "blocker": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "continuation": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "decision": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "finding": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "handoff_update": {
+              "enum": [
+                "changed",
+                "unchanged"
+              ],
+              "type": "string"
+            },
+            "milestone": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "runner_memory": {
+              "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
+              "enum": [
+                "none",
+                "handled"
+              ],
+              "type": "string"
+            },
+            "turn_finalization": {
+              "enum": [
+                "continue",
+                "close"
+              ],
+              "type": "string"
+            },
+            "verification": {
+              "maxLength": 480,
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "decision",
+            "milestone",
+            "verification",
+            "blocker",
+            "continuation",
+            "handoff_update",
+            "turn_finalization",
+            "runner_memory"
+          ],
+          "type": "object"
+        },
+        "review_of": {
+          "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
         },
         "tool": {
           "type": "string"
@@ -4408,7 +4747,8 @@ export const PUBLIC_TOOLS = [
         "lease",
         "tool",
         "arguments",
-        "handoff"
+        "handoff_delta",
+        "next_action"
       ],
       "type": "object"
     },
@@ -4421,13 +4761,13 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. Every close carries the complete final Repository Handoff Snapshot v1 (RHS-1), reflecting all known results through the last tool result. RHS-1 is a replaceable current-state snapshot, not a chronological log. Closing does not imply workflow success unless outcome says so.",
+    "description": "Finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "handoff": {
+        "handoff_delta": {
           "additionalProperties": false,
-          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
+          "description": "Bounded update to the one canonical current repository Handoff. Only fields that changed are sent; the Runner atomically merges them into the singleton document.",
           "properties": {
             "blockers": {
               "items": {
@@ -4494,21 +4834,16 @@ export const PUBLIC_TOOLS = [
               "type": "array"
             }
           },
-          "required": [
-            "goal",
-            "current_state",
-            "completed",
-            "next_actions",
-            "blockers",
-            "verification",
-            "changed_areas",
-            "relevant_artifacts"
-          ],
           "type": "object"
         },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
+        },
+        "next_action": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
         },
         "outcome": {
           "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
@@ -4521,6 +4856,75 @@ export const PUBLIC_TOOLS = [
           ],
           "type": "string"
         },
+        "review": {
+          "additionalProperties": false,
+          "description": "Independent answers for the previous linked tool result. Required by runtime when review_of is required; omit both before the first linked result. Empty semantic strings mean no update for that category.",
+          "properties": {
+            "blocker": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "continuation": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "decision": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "finding": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "handoff_update": {
+              "enum": [
+                "changed",
+                "unchanged"
+              ],
+              "type": "string"
+            },
+            "milestone": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "runner_memory": {
+              "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
+              "enum": [
+                "none",
+                "handled"
+              ],
+              "type": "string"
+            },
+            "turn_finalization": {
+              "enum": [
+                "continue",
+                "close"
+              ],
+              "type": "string"
+            },
+            "verification": {
+              "maxLength": 480,
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "decision",
+            "milestone",
+            "verification",
+            "blocker",
+            "continuation",
+            "handoff_update",
+            "turn_finalization",
+            "runner_memory"
+          ],
+          "type": "object"
+        },
+        "review_of": {
+          "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
+        },
         "work_session": {
           "minLength": 1,
           "type": "string"
@@ -4528,7 +4932,8 @@ export const PUBLIC_TOOLS = [
       },
       "required": [
         "lease",
-        "handoff"
+        "handoff_delta",
+        "next_action"
       ],
       "type": "object"
     },
@@ -4968,7 +5373,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Runner Memory is verified operational memory owned by one persistent Runner/machine. Before machine-specific discovery or trial-and-error, search this Runner first. search returns only bounded snippets and metadata; get returns one full record by id. Before recording, search for an existing record and update it when applicable. Record only verified stable machine-specific facts/procedures that prevent future rediscovery; never store transient output, noisy observations, credentials or secrets. Automatic/global memory does not exist: model writes are locked to the selected Runner.",
+    "description": "Runner Memory is verified MACHINE-OPERATION memory owned by one persistent Runner/machine and is strictly independent of repository, project and task state. Before machine-specific discovery or trial-and-error, search this Runner first. Allowed content is stable machine facts/procedures such as executable/tool locations, machine-specific Browser/Chrome/ADB/terminal procedures, machine limitations, and repeatable machine procedures that prevent rediscovery. Repository/project/task names or paths, phases, benchmarks, audits, decisions/findings, commits/branches, task progress and project-specific continuation guidance are forbidden and are rejected server-side. search returns only bounded snippets and metadata from the valid machine-only corpus; get returns one full valid record by id. Before recording, search for an existing record and update it when applicable. Never store transient output, noisy observations, credentials or secrets.",
     "inputSchema": {
       "oneOf": [
         {
@@ -6084,7 +6489,13 @@ export const EDGE_PUBLIC_TOOLS = [
                 "changed": {
                   "type": "boolean"
                 },
+                "components_ready": {
+                  "type": "boolean"
+                },
                 "config_valid": {
+                  "type": "boolean"
+                },
+                "host_files_configured": {
                   "type": "boolean"
                 },
                 "issues": {
@@ -6099,6 +6510,9 @@ export const EDGE_PUBLIC_TOOLS = [
                 "kind": {
                   "const": "recovery_report"
                 },
+                "model_work_ready": {
+                  "type": "boolean"
+                },
                 "runtime_exists": {
                   "type": "boolean"
                 }
@@ -6110,7 +6524,10 @@ export const EDGE_PUBLIC_TOOLS = [
                 "json_valid",
                 "config_valid",
                 "issues",
-                "changed"
+                "changed",
+                "host_files_configured",
+                "components_ready",
+                "model_work_ready"
               ],
               "type": "object"
             },
@@ -7906,7 +8323,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner. open_repository itself creates no semantic Turn. It returns the current RHS-1 snapshot when present, latest 20 compact repository TurnBundles newest-first, and only non-empty live execution awareness. A Developer-issued opaque session_id is used for repository history; raw host conversation identifiers are never stored or exposed. turn_id remains absent until the first semantic work-producing invoke. Repeated opens from the same identifiable host conversation reuse its live lease.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Raw host conversation identifiers are never stored or exposed.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7918,6 +8335,11 @@ export const EDGE_PUBLIC_TOOLS = [
           "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string",
           "x-mcp-header": "Runner"
+        },
+        "user_prompt": {
+          "maxLength": 120000,
+          "minLength": 1,
+          "type": "string"
         },
         "work_objective": {
           "maxLength": 480,
@@ -7932,6 +8354,7 @@ export const EDGE_PUBLIC_TOOLS = [
       },
       "required": [
         "repository",
+        "user_prompt",
         "runner"
       ],
       "type": "object"
@@ -7942,6 +8365,87 @@ export const EDGE_PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "conversation": {
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "created_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "current_turn_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object"
+                },
+                "turn_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "updated_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "conversation_id",
+                "created_at",
+                "updated_at",
+                "turn_count"
+              ],
+              "type": "object"
+            },
+            "git": {
+              "additionalProperties": false,
+              "description": "Bounded current Git state for model orientation. Never contains full diff content.",
+              "properties": {
+                "branch": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "changed_file_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "changed_files": {
+                  "items": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "changed_files_has_more": {
+                  "type": "boolean"
+                },
+                "diff_stat": {
+                  "maxLength": 2001,
+                  "type": "string"
+                },
+                "dirty": {
+                  "type": "boolean"
+                },
+                "head": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "dirty",
+                "changed_file_count",
+                "changed_files",
+                "changed_files_has_more"
+              ],
+              "type": "object"
+            },
             "handoff": {
               "additionalProperties": false,
               "properties": {
@@ -8036,6 +8540,13 @@ export const EDGE_PUBLIC_TOOLS = [
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "artifact_has_more": {
+                        "type": "boolean"
+                      },
+                      "artifact_next_cursor": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "artifacts": {
                         "items": {
                           "additionalProperties": false,
@@ -8077,7 +8588,22 @@ export const EDGE_PUBLIC_TOOLS = [
                           ],
                           "type": "object"
                         },
+                        "maxItems": 20,
                         "type": "array"
+                      },
+                      "completed_at": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "conversation_id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "hydrated": {
+                        "type": "boolean"
+                      },
+                      "log_has_more": {
+                        "type": "boolean"
                       },
                       "log_items": {
                         "items": {
@@ -8102,10 +8628,20 @@ export const EDGE_PUBLIC_TOOLS = [
                               "minimum": 0,
                               "type": "integer"
                             },
+                            "request_preview": {
+                              "type": "string"
+                            },
+                            "result_preview": {
+                              "type": "string"
+                            },
                             "status": {
                               "type": "string"
                             },
                             "summary": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "tool": {
                               "minLength": 1,
                               "type": "string"
                             }
@@ -8122,13 +8658,24 @@ export const EDGE_PUBLIC_TOOLS = [
                         },
                         "type": "array"
                       },
-                      "session_id": {
+                      "log_next_cursor": {
                         "minLength": 1,
                         "type": "string"
+                      },
+                      "metadata": {
+                        "type": "object"
+                      },
+                      "ordinal": {
+                        "minimum": 0,
+                        "type": "integer"
                       },
                       "started_at": {
                         "minimum": 0,
                         "type": "integer"
+                      },
+                      "status": {
+                        "minLength": 1,
+                        "type": "string"
                       },
                       "title": {
                         "type": "string"
@@ -8143,10 +8690,11 @@ export const EDGE_PUBLIC_TOOLS = [
                     },
                     "required": [
                       "turn_id",
-                      "session_id",
+                      "conversation_id",
+                      "ordinal",
                       "started_at",
-                      "log_items",
-                      "artifacts"
+                      "status",
+                      "hydrated"
                     ],
                     "type": "object"
                   },
@@ -8239,7 +8787,7 @@ export const EDGE_PUBLIC_TOOLS = [
               "type": "array"
             },
             "turn_id": {
-              "description": "Developer-issued opaque identity of the current Turn when one exists. It remains absent until semantic work creates or resumes a Turn.",
+              "description": "Developer-issued opaque identity of the Turn created by this open_repository interaction.",
               "type": "string"
             },
             "work_objective": {
@@ -8269,6 +8817,9 @@ export const EDGE_PUBLIC_TOOLS = [
             "tools",
             "session_id",
             "work_session",
+            "turn_id",
+            "conversation",
+            "git",
             "history"
           ],
           "type": "object"
@@ -8322,11 +8873,25 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read the single compact repository TurnBundle stream newest-first. Initial open_repository already returns the latest 20; pass next_cursor to load older pages. This tool never returns full per-item invocation/result payloads; expand exactly one row with read_log_item. Optional repository is an exact assertion, never a selector.",
+    "description": "Read current-Conversation repository history. Without turn_id, return newest-first Turn headers in pages of at most 10 with no inactive Turn bodies. With turn_id, hydrate exactly that Turn with its prompt, a compact log page of at most 20 using log_cursor and optional tool/kind/status filters, plus an Artifact descriptor page of at most 20 using artifact_cursor. Expand exactly one full log row with read_log_item. Optional repository is an exact assertion, never a selector.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "artifact_cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "artifact_limit": {
+          "default": 20,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
         "cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
           "minLength": 1,
           "type": "string"
         },
@@ -8335,12 +8900,34 @@ export const EDGE_PUBLIC_TOOLS = [
           "x-mcp-header": "Lease"
         },
         "limit": {
+          "default": 10,
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "log_cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "log_limit": {
           "default": 20,
-          "maximum": 50,
+          "maximum": 20,
           "minimum": 1,
           "type": "integer"
         },
         "repository": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "tool": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "turn_id": {
           "minLength": 1,
           "type": "string"
         }
@@ -8356,6 +8943,41 @@ export const EDGE_PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "conversation": {
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "created_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "current_turn_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object"
+                },
+                "turn_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "updated_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "conversation_id",
+                "created_at",
+                "updated_at",
+                "turn_count"
+              ],
+              "type": "object"
+            },
             "has_more": {
               "type": "boolean"
             },
@@ -8370,6 +8992,13 @@ export const EDGE_PUBLIC_TOOLS = [
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "artifact_has_more": {
+                    "type": "boolean"
+                  },
+                  "artifact_next_cursor": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "artifacts": {
                     "items": {
                       "additionalProperties": false,
@@ -8411,7 +9040,22 @@ export const EDGE_PUBLIC_TOOLS = [
                       ],
                       "type": "object"
                     },
+                    "maxItems": 20,
                     "type": "array"
+                  },
+                  "completed_at": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "conversation_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "hydrated": {
+                    "type": "boolean"
+                  },
+                  "log_has_more": {
+                    "type": "boolean"
                   },
                   "log_items": {
                     "items": {
@@ -8436,10 +9080,20 @@ export const EDGE_PUBLIC_TOOLS = [
                           "minimum": 0,
                           "type": "integer"
                         },
+                        "request_preview": {
+                          "type": "string"
+                        },
+                        "result_preview": {
+                          "type": "string"
+                        },
                         "status": {
                           "type": "string"
                         },
                         "summary": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "tool": {
                           "minLength": 1,
                           "type": "string"
                         }
@@ -8456,13 +9110,24 @@ export const EDGE_PUBLIC_TOOLS = [
                     },
                     "type": "array"
                   },
-                  "session_id": {
+                  "log_next_cursor": {
                     "minLength": 1,
                     "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "ordinal": {
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   "started_at": {
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "status": {
+                    "minLength": 1,
+                    "type": "string"
                   },
                   "title": {
                     "type": "string"
@@ -8477,10 +9142,11 @@ export const EDGE_PUBLIC_TOOLS = [
                 },
                 "required": [
                   "turn_id",
-                  "session_id",
+                  "conversation_id",
+                  "ordinal",
                   "started_at",
-                  "log_items",
-                  "artifacts"
+                  "status",
+                  "hydrated"
                 ],
                 "type": "object"
               },
@@ -8489,6 +9155,7 @@ export const EDGE_PUBLIC_TOOLS = [
           },
           "required": [
             "kind",
+            "conversation",
             "turns",
             "has_more"
           ],
@@ -8884,16 +9551,16 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Every call carries the complete Repository Handoff Snapshot v1 (RHS-1) reflecting all known results through the previous tool result. The Runner atomically replaces the repository singleton only when snapshot content changes. Do not paste chronological tool activity into RHS-1; TurnBundle log_items are the action-by-action audit authority. Optional work_session selects the Work Session returned by open_repository.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
           "type": "object"
         },
-        "handoff": {
+        "handoff_delta": {
           "additionalProperties": false,
-          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
+          "description": "Bounded update to the one canonical current repository Handoff. Only fields that changed are sent; the Runner atomically merges them into the singleton document.",
           "properties": {
             "blockers": {
               "items": {
@@ -8960,21 +9627,85 @@ export const EDGE_PUBLIC_TOOLS = [
               "type": "array"
             }
           },
-          "required": [
-            "goal",
-            "current_state",
-            "completed",
-            "next_actions",
-            "blockers",
-            "verification",
-            "changed_areas",
-            "relevant_artifacts"
-          ],
           "type": "object"
         },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
+        },
+        "next_action": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
+        },
+        "review": {
+          "additionalProperties": false,
+          "description": "Independent answers for the previous linked tool result. Required by runtime when review_of is required; omit both before the first linked result. Empty semantic strings mean no update for that category.",
+          "properties": {
+            "blocker": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "continuation": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "decision": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "finding": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "handoff_update": {
+              "enum": [
+                "changed",
+                "unchanged"
+              ],
+              "type": "string"
+            },
+            "milestone": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "runner_memory": {
+              "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
+              "enum": [
+                "none",
+                "handled"
+              ],
+              "type": "string"
+            },
+            "turn_finalization": {
+              "enum": [
+                "continue",
+                "close"
+              ],
+              "type": "string"
+            },
+            "verification": {
+              "maxLength": 480,
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "decision",
+            "milestone",
+            "verification",
+            "blocker",
+            "continuation",
+            "handoff_update",
+            "turn_finalization",
+            "runner_memory"
+          ],
+          "type": "object"
+        },
+        "review_of": {
+          "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
         },
         "tool": {
           "type": "string"
@@ -8988,7 +9719,8 @@ export const EDGE_PUBLIC_TOOLS = [
         "lease",
         "tool",
         "arguments",
-        "handoff"
+        "handoff_delta",
+        "next_action"
       ],
       "type": "object"
     },
@@ -9001,13 +9733,13 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. Every close carries the complete final Repository Handoff Snapshot v1 (RHS-1), reflecting all known results through the last tool result. RHS-1 is a replaceable current-state snapshot, not a chronological log. Closing does not imply workflow success unless outcome says so.",
+    "description": "Finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "handoff": {
+        "handoff_delta": {
           "additionalProperties": false,
-          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
+          "description": "Bounded update to the one canonical current repository Handoff. Only fields that changed are sent; the Runner atomically merges them into the singleton document.",
           "properties": {
             "blockers": {
               "items": {
@@ -9074,21 +9806,16 @@ export const EDGE_PUBLIC_TOOLS = [
               "type": "array"
             }
           },
-          "required": [
-            "goal",
-            "current_state",
-            "completed",
-            "next_actions",
-            "blockers",
-            "verification",
-            "changed_areas",
-            "relevant_artifacts"
-          ],
           "type": "object"
         },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
+        },
+        "next_action": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
         },
         "outcome": {
           "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
@@ -9101,6 +9828,75 @@ export const EDGE_PUBLIC_TOOLS = [
           ],
           "type": "string"
         },
+        "review": {
+          "additionalProperties": false,
+          "description": "Independent answers for the previous linked tool result. Required by runtime when review_of is required; omit both before the first linked result. Empty semantic strings mean no update for that category.",
+          "properties": {
+            "blocker": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "continuation": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "decision": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "finding": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "handoff_update": {
+              "enum": [
+                "changed",
+                "unchanged"
+              ],
+              "type": "string"
+            },
+            "milestone": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "runner_memory": {
+              "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
+              "enum": [
+                "none",
+                "handled"
+              ],
+              "type": "string"
+            },
+            "turn_finalization": {
+              "enum": [
+                "continue",
+                "close"
+              ],
+              "type": "string"
+            },
+            "verification": {
+              "maxLength": 480,
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "decision",
+            "milestone",
+            "verification",
+            "blocker",
+            "continuation",
+            "handoff_update",
+            "turn_finalization",
+            "runner_memory"
+          ],
+          "type": "object"
+        },
+        "review_of": {
+          "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
+        },
         "work_session": {
           "minLength": 1,
           "type": "string"
@@ -9108,7 +9904,8 @@ export const EDGE_PUBLIC_TOOLS = [
       },
       "required": [
         "lease",
-        "handoff"
+        "handoff_delta",
+        "next_action"
       ],
       "type": "object"
     },
@@ -9187,23 +9984,44 @@ export interface CapabilitiesOutput {
   "kind": CapabilitiesOutputKind;
 }
 
-export interface CloseRepositoryInputHandoff {
-  "blockers": Array<string>;
-  "changed_areas": Array<string>;
-  "completed": Array<string>;
-  "current_state": string;
-  "goal": string;
-  "next_actions": Array<string>;
-  "relevant_artifacts": Array<string>;
-  "verification": Array<string>;
+export interface CloseRepositoryInputHandoffDelta {
+  "blockers"?: Array<string>;
+  "changed_areas"?: Array<string>;
+  "completed"?: Array<string>;
+  "current_state"?: string;
+  "goal"?: string;
+  "next_actions"?: Array<string>;
+  "relevant_artifacts"?: Array<string>;
+  "verification"?: Array<string>;
 }
 
 export type CloseRepositoryInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
 
+export type CloseRepositoryInputReviewHandoffUpdate = "changed" | "unchanged";
+
+export type CloseRepositoryInputReviewRunnerMemory = "none" | "handled";
+
+export type CloseRepositoryInputReviewTurnFinalization = "continue" | "close";
+
+export interface CloseRepositoryInputReview {
+  "blocker": string;
+  "continuation": string;
+  "decision": string;
+  "finding": string;
+  "handoff_update": CloseRepositoryInputReviewHandoffUpdate;
+  "milestone": string;
+  "runner_memory": CloseRepositoryInputReviewRunnerMemory;
+  "turn_finalization": CloseRepositoryInputReviewTurnFinalization;
+  "verification": string;
+}
+
 export interface CloseRepositoryInput {
-  "handoff": CloseRepositoryInputHandoff;
+  "handoff_delta": CloseRepositoryInputHandoffDelta;
   "lease": string;
+  "next_action": string;
   "outcome"?: CloseRepositoryInputOutcome;
+  "review"?: CloseRepositoryInputReview;
+  "review_of"?: string;
   "work_session"?: string;
 }
 
@@ -9223,21 +10041,42 @@ export interface GetLogsOutput {
   "worker_events": Array<JsonObject>;
 }
 
-export interface InvokeInputHandoff {
-  "blockers": Array<string>;
-  "changed_areas": Array<string>;
-  "completed": Array<string>;
-  "current_state": string;
-  "goal": string;
-  "next_actions": Array<string>;
-  "relevant_artifacts": Array<string>;
-  "verification": Array<string>;
+export interface InvokeInputHandoffDelta {
+  "blockers"?: Array<string>;
+  "changed_areas"?: Array<string>;
+  "completed"?: Array<string>;
+  "current_state"?: string;
+  "goal"?: string;
+  "next_actions"?: Array<string>;
+  "relevant_artifacts"?: Array<string>;
+  "verification"?: Array<string>;
+}
+
+export type InvokeInputReviewHandoffUpdate = "changed" | "unchanged";
+
+export type InvokeInputReviewRunnerMemory = "none" | "handled";
+
+export type InvokeInputReviewTurnFinalization = "continue" | "close";
+
+export interface InvokeInputReview {
+  "blocker": string;
+  "continuation": string;
+  "decision": string;
+  "finding": string;
+  "handoff_update": InvokeInputReviewHandoffUpdate;
+  "milestone": string;
+  "runner_memory": InvokeInputReviewRunnerMemory;
+  "turn_finalization": InvokeInputReviewTurnFinalization;
+  "verification": string;
 }
 
 export interface InvokeInput {
   "arguments": JsonObject;
-  "handoff": InvokeInputHandoff;
+  "handoff_delta": InvokeInputHandoffDelta;
   "lease": string;
+  "next_action": string;
+  "review"?: InvokeInputReview;
+  "review_of"?: string;
   "tool": string;
   "work_session"?: string;
 }
@@ -9862,10 +10701,13 @@ export interface ManageProjectsOutputRecoveryReport {
   "backup"?: string;
   "bom": boolean;
   "changed": boolean;
+  "components_ready": boolean;
   "config_valid": boolean;
+  "host_files_configured": boolean;
   "issues": Array<string>;
   "json_valid": boolean;
   "kind": ManageProjectsOutputRecoveryReportKind;
+  "model_work_ready": boolean;
   "runtime_exists": boolean;
 }
 
@@ -10069,8 +10911,28 @@ export interface OpenEphemeralWorkspaceOutput {
 export interface OpenRepositoryInput {
   "repository": string;
   "runner"?: string;
+  "user_prompt": string;
   "work_objective"?: string;
   "work_title"?: string;
+}
+
+export interface OpenRepositoryOutputConversation {
+  "conversation_id": string;
+  "created_at": number;
+  "current_turn_id"?: string;
+  "metadata"?: JsonObject;
+  "turn_count": number;
+  "updated_at": number;
+}
+
+export interface OpenRepositoryOutputGit {
+  "branch"?: string;
+  "changed_file_count": number;
+  "changed_files": Array<string>;
+  "changed_files_has_more": boolean;
+  "diff_stat"?: string;
+  "dirty": boolean;
+  "head"?: string;
 }
 
 export interface OpenRepositoryOutputHandoff {
@@ -10100,15 +10962,27 @@ export interface OpenRepositoryOutputHistoryTurnsItemLogItemsItem {
   "kind": string;
   "occurred_at": number;
   "ordinal": number;
+  "request_preview"?: string;
+  "result_preview"?: string;
   "status"?: string;
   "summary": string;
+  "tool"?: string;
 }
 
 export interface OpenRepositoryOutputHistoryTurnsItem {
-  "artifacts": Array<OpenRepositoryOutputHistoryTurnsItemArtifactsItem>;
-  "log_items": Array<OpenRepositoryOutputHistoryTurnsItemLogItemsItem>;
-  "session_id": string;
+  "artifact_has_more"?: boolean;
+  "artifact_next_cursor"?: string;
+  "artifacts"?: Array<OpenRepositoryOutputHistoryTurnsItemArtifactsItem>;
+  "completed_at"?: number;
+  "conversation_id": string;
+  "hydrated": boolean;
+  "log_has_more"?: boolean;
+  "log_items"?: Array<OpenRepositoryOutputHistoryTurnsItemLogItemsItem>;
+  "log_next_cursor"?: string;
+  "metadata"?: JsonObject;
+  "ordinal": number;
   "started_at": number;
+  "status": string;
   "title"?: string;
   "turn_id": string;
   "user_prompt"?: string;
@@ -10139,6 +11013,8 @@ export interface OpenRepositoryOutputToolsItem {
 export type OpenRepositoryOutputWorkspaceKind = "repository";
 
 export interface OpenRepositoryOutput {
+  "conversation": OpenRepositoryOutputConversation;
+  "git": OpenRepositoryOutputGit;
   "handoff"?: OpenRepositoryOutputHandoff;
   "history": OpenRepositoryOutputHistory;
   "instructions": string;
@@ -10149,7 +11025,7 @@ export interface OpenRepositoryOutput {
   "session_id": string;
   "skills": Array<OpenRepositoryOutputSkillsItem>;
   "tools": Array<OpenRepositoryOutputToolsItem>;
-  "turn_id"?: string;
+  "turn_id": string;
   "work_objective"?: string;
   "work_session": string;
   "work_title"?: string;
@@ -10158,10 +11034,27 @@ export interface OpenRepositoryOutput {
 }
 
 export interface QueryHistoryInput {
+  "artifact_cursor"?: string;
+  "artifact_limit"?: number;
   "cursor"?: string;
+  "kind"?: string;
   "lease": string;
   "limit"?: number;
+  "log_cursor"?: string;
+  "log_limit"?: number;
   "repository"?: string;
+  "status"?: string;
+  "tool"?: string;
+  "turn_id"?: string;
+}
+
+export interface QueryHistoryOutputConversation {
+  "conversation_id": string;
+  "created_at": number;
+  "current_turn_id"?: string;
+  "metadata"?: JsonObject;
+  "turn_count": number;
+  "updated_at": number;
 }
 
 export type QueryHistoryOutputKind = "turn_bundles";
@@ -10182,21 +11075,34 @@ export interface QueryHistoryOutputTurnsItemLogItemsItem {
   "kind": string;
   "occurred_at": number;
   "ordinal": number;
+  "request_preview"?: string;
+  "result_preview"?: string;
   "status"?: string;
   "summary": string;
+  "tool"?: string;
 }
 
 export interface QueryHistoryOutputTurnsItem {
-  "artifacts": Array<QueryHistoryOutputTurnsItemArtifactsItem>;
-  "log_items": Array<QueryHistoryOutputTurnsItemLogItemsItem>;
-  "session_id": string;
+  "artifact_has_more"?: boolean;
+  "artifact_next_cursor"?: string;
+  "artifacts"?: Array<QueryHistoryOutputTurnsItemArtifactsItem>;
+  "completed_at"?: number;
+  "conversation_id": string;
+  "hydrated": boolean;
+  "log_has_more"?: boolean;
+  "log_items"?: Array<QueryHistoryOutputTurnsItemLogItemsItem>;
+  "log_next_cursor"?: string;
+  "metadata"?: JsonObject;
+  "ordinal": number;
   "started_at": number;
+  "status": string;
   "title"?: string;
   "turn_id": string;
   "user_prompt"?: string;
 }
 
 export interface QueryHistoryOutput {
+  "conversation": QueryHistoryOutputConversation;
   "has_more": boolean;
   "kind": QueryHistoryOutputKind;
   "next_cursor"?: string;
@@ -10921,7 +11827,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "8.2.0";
+export type VersionResponseReleaseVersion = "8.4.0";
 
 export interface VersionResponse {
   "contract_sha256": string;

@@ -650,6 +650,7 @@ fn bindings(
     let text =
         |name: &str, value: &str| json!({ "type": "plain_text", "name": name, "text": value });
     let mut bindings = vec![
+        json!({ "type": "version_metadata", "name": "CF_VERSION_METADATA" }),
         json!({ "type": "assets", "name": "ASSETS" }),
         text("ACCESS_TEAM_DOMAIN", &access.team_domain),
         text("ACCESS_AUD_BROWSER", &access.browser_aud),

@@ -24,17 +24,17 @@ export function HandoffPanel(props: { store: AppStore }): JSX.Element {
         <div>
           <p class="observability-eyebrow">Current repository state</p>
           <h2 id="handoff-heading">Handoff</h2>
-          <p>One replaceable RHS-1 snapshot. This is current state, not a history feed.</p>
+          <p>One continuously updated structured document. This is current state, not a history feed.</p>
         </div>
         <Show when={snapshot()}><Badge tone="ok">Current</Badge></Show>
       </header>
 
       <Show
         when={snapshot()}
-        fallback={<div class="observability-empty">No current repository Handoff snapshot exists yet.</div>}
+        fallback={<div class="observability-empty">No current repository Handoff exists yet.</div>}
       >
         {value => (
-          <article class="handoff-summary handoff-summary--rhs" aria-label="Current Handoff snapshot">
+          <article class="handoff-summary handoff-summary--current" aria-label="Current Handoff document">
             <section class="handoff-summary__hero">
               <span>Goal</span>
               <h3>{value().goal}</h3>

@@ -127,6 +127,96 @@ fn load(config_dir: &Path, runner: &str) -> Result<Vec<RunnerMemory>> {
     Ok(memories)
 }
 
+fn scope_violation(config_dir: &Path, content: &str, tags: &[String]) -> Result<Option<String>> {
+    let combined = format!(" {} {} ", content, tags.join(" ")).to_lowercase();
+    let forbidden_markers = [
+        " repository",
+        " repo ",
+        " project",
+        " task",
+        " phase",
+        " benchmark",
+        " audit",
+        " commit",
+        " branch",
+        " shrimp",
+        " worktree",
+        " pull request",
+        " issue #",
+        " perf-r",
+        " u1",
+        " u2",
+        " u3",
+        " u4",
+        " u5",
+    ];
+    if let Some(marker) = forbidden_markers
+        .iter()
+        .find(|marker| combined.contains(**marker))
+    {
+        return Ok(Some(format!(
+            "Runner Memory is machine-operation-only; repository/project/task semantic marker {marker:?} is forbidden"
+        )));
+    }
+
+    let config = crate::core::runtime_config::RuntimeConfig::load_or_default(config_dir)?;
+    for (project_name, project) in config.projects {
+        let project_name = project_name.trim().to_lowercase();
+        if project_name.len() >= 3 && combined.contains(&project_name) {
+            return Ok(Some(format!(
+                "Runner Memory cannot contain registered project identity {project_name:?}"
+            )));
+        }
+        let repository = project.repository.trim().to_lowercase();
+        if !repository.is_empty() && combined.contains(&repository) {
+            return Ok(Some(
+                "Runner Memory cannot contain a registered repository path".to_owned(),
+            ));
+        }
+        if let Some(name) = Path::new(&repository)
+            .file_name()
+            .and_then(|name| name.to_str())
+        {
+            let name = name.trim().to_lowercase();
+            if name.len() >= 3 && combined.contains(&name) {
+                return Ok(Some(format!(
+                    "Runner Memory cannot contain registered repository identity {name:?}"
+                )));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn validate_machine_scope(
+    config_dir: &Path,
+    content: &str,
+    tags: &[String],
+) -> std::result::Result<(), Failure> {
+    if let Some(message) = scope_violation(config_dir, content, tags)? {
+        return Err(Failure::Invalid(message));
+    }
+    Ok(())
+}
+
+fn load_valid(config_dir: &Path, runner: &str) -> Result<Vec<RunnerMemory>> {
+    let memories = load(config_dir, runner)?;
+    if memories.is_empty() {
+        return Ok(memories);
+    }
+    let original_len = memories.len();
+    let mut valid = Vec::with_capacity(original_len);
+    for memory in memories {
+        if scope_violation(config_dir, &memory.content, &memory.tags)?.is_none() {
+            valid.push(memory);
+        }
+    }
+    if valid.len() != original_len {
+        save(config_dir, &valid)?;
+    }
+    Ok(valid)
+}
+
 fn save(config_dir: &Path, memories: &[RunnerMemory]) -> Result<()> {
     ensure_private_dir(config_dir)?;
     let temporary = config_dir.join(format!(
@@ -284,10 +374,11 @@ fn record_or_update(
 ) -> std::result::Result<Value, Failure> {
     let content = string(arguments, "content")?;
     let tags = tags(arguments)?;
+    validate_machine_scope(config_dir, &content, &tags)?;
     let requested_id = optional_string(arguments, "id")?;
     let hash = content_hash(&content);
     let _guard = lock(config_dir)?;
-    let mut memories = load(config_dir, runner)?;
+    let mut memories = load_valid(config_dir, runner)?;
     let timestamp = now_millis();
 
     let index = if let Some(id) = requested_id {
@@ -329,7 +420,7 @@ fn forget(
 ) -> std::result::Result<Value, Failure> {
     let id = string(arguments, "id")?;
     let _guard = lock(config_dir)?;
-    let mut memories = load(config_dir, runner)?;
+    let mut memories = load_valid(config_dir, runner)?;
     let before = memories.len();
     memories.retain(|memory| memory.id != id);
     if memories.len() == before {
@@ -348,7 +439,7 @@ pub fn manage(
     match action.as_str() {
         "list" => {
             let _guard = lock(config_dir)?;
-            let mut memories = load(config_dir, runner)?;
+            let mut memories = load_valid(config_dir, runner)?;
             memories.sort_by_key(|memory| std::cmp::Reverse(memory.updated_at));
             Ok(json!({
                 "kind":"runner_memory_list",
@@ -359,7 +450,7 @@ pub fn manage(
         "get" => {
             let id = string(arguments, "id")?;
             let _guard = lock(config_dir)?;
-            let memories = load(config_dir, runner)?;
+            let memories = load_valid(config_dir, runner)?;
             let memory = memories
                 .iter()
                 .find(|memory| memory.id == id)
@@ -393,7 +484,7 @@ pub async fn search(
     let query_terms = tokenize(&query);
     let memories = {
         let _guard = lock(config_dir)?;
-        load(config_dir, runner)?
+        load_valid(config_dir, runner)?
     };
     if memories.is_empty() {
         return Ok(json!({
@@ -521,7 +612,7 @@ pub fn owner_manage(
     match action.as_str() {
         "list" => {
             let _guard = lock(config_dir)?;
-            let mut memories = load(config_dir, runner)?;
+            let mut memories = load_valid(config_dir, runner)?;
             memories.sort_by_key(|memory| std::cmp::Reverse(memory.updated_at));
             Ok(json!({
                 "kind":"runner_memory_list",
@@ -584,6 +675,79 @@ mod tests {
         assert_eq!(value["kind"], "runner_memory_search");
         assert_eq!(value["runner"], "runner-a");
         assert_eq!(value["total"], 0);
+        std::fs::remove_dir_all(root).unwrap_or(());
+    }
+
+    #[test]
+    fn project_task_semantics_are_rejected_at_write_boundary() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-runner-memory-scope-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let error = manage(
+            &root,
+            "runner-a",
+            json!({
+                "action":"record-or-update",
+                "content":"p3b-v7 phase audit benchmark completed; do not repeat this project task.",
+                "tags":["project","task"]
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Failure::Invalid(_)));
+        assert!(load(&root, "runner-a").unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap_or(());
+    }
+
+    #[tokio::test]
+    async fn contaminated_legacy_records_are_scrubbed_before_list_or_search() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-runner-memory-scrub-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let contaminated = memory(
+            "bad".into(),
+            "runner-a",
+            "Do not repeat this repository audit for phase U1.".into(),
+            vec!["p3b-v7".into(), "project".into()],
+            1,
+        );
+        let machine = memory(
+            "good".into(),
+            "runner-a",
+            "Open PlayerX from C:\\Tools\\PlayerX.exe".into(),
+            vec!["player".into(), "windows".into()],
+            2,
+        );
+        save(&root, &[contaminated, machine]).unwrap();
+
+        let list = manage(
+            &root,
+            "runner-a",
+            json!({"action":"list"}).as_object().unwrap(),
+        )
+        .unwrap();
+        let rows = list["memories"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "good");
+
+        let search_result = search(
+            &root,
+            "runner-a",
+            json!({"query":"PlayerX"}).as_object().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            search_result["memories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["id"] != "bad")
+        );
+        assert_eq!(load(&root, "runner-a").unwrap().len(), 1);
         std::fs::remove_dir_all(root).unwrap_or(());
     }
 }

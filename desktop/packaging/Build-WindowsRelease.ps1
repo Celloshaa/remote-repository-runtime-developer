@@ -9,7 +9,9 @@ param(
   [ValidatePattern("^https://")][string]$ComponentBaseUri,
   [string]$TerminalComponentBundle=$env:DEVELOPER_TERMINAL_COMPONENT_BUNDLE,
   [string]$PublisherDisplayName="Developer",
-  [string]$BuildRoot=$env:DEVELOPER_BUILD_ROOT
+  [string]$BuildRoot=$env:DEVELOPER_BUILD_ROOT,
+  [string]$UpdateFromInstallRoot,
+  [string]$UpdateFromMediaRoot
 )
 
 $ErrorActionPreference="Stop"
@@ -703,7 +705,8 @@ $pnpm=Require "pnpm"
 $tar=Require "tar.exe"
 $makeappx=Sdk-Tool "makeappx.exe" $WindowsSdkBuildToolsVersion
 $signtool=Sdk-Tool "signtool.exe" $WindowsSdkBuildToolsVersion
-$iscc=Inno-Compiler $InnoSetupVersion $InnoSetupX64Sha
+$coreUpdate = -not [string]::IsNullOrWhiteSpace($UpdateFromInstallRoot)
+$iscc=if($coreUpdate){$null}else{Inno-Compiler $InnoSetupVersion $InnoSetupX64Sha}
 
 if($Architectures.Count -ne 1 -or $Architectures[0] -ne "x64"){
   throw "Commercial DeveloperSetup.exe currently ships one x64-compatible Windows payload; request x64 only."
@@ -750,8 +753,28 @@ Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Work,$Dist,$MsbuildRoot|Out-Null
 Run $pnpm @("--dir",(Join-Path $Root "ui"),"exec","tsc","-p","tsconfig.json","--noEmit")
 
+if($coreUpdate -ne (-not [string]::IsNullOrWhiteSpace($UpdateFromMediaRoot))){
+  throw "Core update requires both UpdateFromInstallRoot and UpdateFromMediaRoot."
+}
+if($coreUpdate){
+  $UpdateFromInstallRoot=(Resolve-Path -LiteralPath $UpdateFromInstallRoot).ProviderPath
+  $UpdateFromMediaRoot=(Resolve-Path -LiteralPath $UpdateFromMediaRoot).ProviderPath
+  $existingCatalog=Join-Path $UpdateFromInstallRoot "component-catalog.json"
+  if((Sha $existingCatalog) -ne (Sha (Join-Path $UpdateFromMediaRoot "component-catalog.json"))){
+    throw "Installed component catalog differs from the supplied existing media."
+  }
+  $envelope=Get-Content -Raw -LiteralPath $existingCatalog | ConvertFrom-Json
+  $catalog=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($envelope.payload)) | ConvertFrom-Json
+  if([version]$Version -lt [version]$catalog.core_min -or [version]$Version -ge [version]$catalog.core_max_exclusive){
+    throw "Existing components are incompatible with core release $Version."
+  }
+}
 $webview=Join-Path $Work "MicrosoftEdgeWebview2Setup.exe"
-Download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" $webview
+if($coreUpdate){
+  Copy-Item -LiteralPath (Join-Path $UpdateFromInstallRoot "MicrosoftEdgeWebview2Setup.exe") -Destination $webview
+} else {
+  Download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" $webview
+}
 Assert-Signer $webview "Microsoft"
 
 $rows=@(
@@ -823,6 +846,7 @@ foreach($row in $rows){
   if(-not(Test-Path $setup)){throw "Onboarding helper build is missing for $rustTarget"}
   Copy-Item $setup (Join-Path $stage "repository-setup.exe") -Force
 
+  if(-not $coreUpdate){
   $cloudflared=Join-Path $stage "cloudflared.exe"
   Run $cargo @(
     "run","--quiet","-p","xtask","--bin","cloudflared-package","--",
@@ -932,6 +956,8 @@ foreach($row in $rows){
   }
   Mcpls $McplsVersion $mcplsWindowsAsset (Join-Path $stage "runtime/mcpls.exe")
 
+  }
+  if($coreUpdate){Copy-Item -LiteralPath $webview -Destination (Join-Path $stage "MicrosoftEdgeWebview2Setup.exe")}
   $skillsStage=Join-Path $stage "skills"
   New-Item -ItemType Directory -Force $skillsStage|Out-Null
   Copy-Item (Join-Path $Root "skills/chrome-devtools") (Join-Path $skillsStage "chrome-devtools") -Recurse -Force
@@ -952,6 +978,17 @@ foreach($row in $rows){
   # Freeze only the core product in the commercial Setup stage. Secondary runtimes are
   # emitted as independently versioned, SHA-verified component bundles; the signed catalog and
   # trust root stay with the core payload while sparse MSIX carries identity only.
+  if($coreUpdate){
+    Copy-Item -LiteralPath $existingCatalog -Destination (Join-Path $stage "component-catalog.json")
+    $existingChannel=Get-Content -Raw (Join-Path $UpdateFromInstallRoot "channel.json")|ConvertFrom-Json
+    $candidateChannel=Get-Content -Raw (Join-Path $stage "channel.json")|ConvertFrom-Json
+    foreach($field in @('component_catalog_public_key','component_catalog_uri')){
+      $value=[string]$existingChannel.$field
+      if([string]::IsNullOrWhiteSpace($value)){throw "Existing component catalog authority is missing $field"}
+      $candidateChannel|Add-Member -NotePropertyName $field -NotePropertyValue $value -Force
+    }
+    [IO.File]::WriteAllText((Join-Path $stage "channel.json"),($candidateChannel|ConvertTo-Json),(New-Object Text.UTF8Encoding($false)))
+  } else {
   Run "powershell.exe" @(
     "-NoProfile",
     "-ExecutionPolicy","Bypass",
@@ -967,6 +1004,7 @@ foreach($row in $rows){
     "-Dotnet",$dotnet,
     "-Tar",$tar
   )
+  }
 
   $assets=Join-Path $stage "Assets"
   New-Item -ItemType Directory -Force $assets|Out-Null
@@ -1041,6 +1079,21 @@ foreach($row in $rows){
 
 if(-not $setupStage -or -not $identityPackage){
   throw "Windows release did not prepare the commercial Setup payload"
+}
+
+if($coreUpdate){
+  $update=[ordered]@{
+    schema=1; release=$Version; channel=$Channel; mode="existing-instance-core-update"
+    source_commit=$commit; source_tree=$tree; source_branch=$branch
+    candidate_root=$setupStage; media_root=$UpdateFromMediaRoot
+    component_catalog_sha256=(Sha $existingCatalog); ui_surface_sha256=$uiSurfaceSha
+  }
+  $updatePath=Join-Path $Dist ("Developer-"+$Version+"-"+$Channel+"-update.json")
+  [IO.File]::WriteAllText($updatePath,($update|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+  Write-Host "Signed core update complete: $updatePath"
+  if($releaseMutexAcquired){$releaseMutex.ReleaseMutex()}
+  $releaseMutex.Dispose()
+  return
 }
 
 $setupTemplate=Get-Content -Raw (Join-Path $Root "desktop/packaging/DeveloperSetup.iss.in")

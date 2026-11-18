@@ -306,20 +306,23 @@ test('R7C repository navigation exposes only Console and current Handoff observa
   assert.doesNotMatch(manage, /Active finding/);
 
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(consoleSource, /aria-label="Repository TurnBundle stream"/);
-  assert.match(consoleSource, /User Prompt/);
-  assert.match(consoleSource, /Chronological log/);
-  assert.match(consoleSource, /Produced Artifacts/);
+  assert.match(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
+  assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
+  assert.match(consoleSource, /User prompt/);
+  assert.match(consoleSource, /Execution log/);
+  assert.match(consoleSource, /Artifacts ·/);
+  assert.match(consoleSource, /TurnBundle history · newest first/);
+  assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /loadRepositoryLogItem/);
   assert.match(consoleSource, /Show more/);
-  assert.match(consoleSource, /console-log-row--finding/);
   assert.match(consoleSource, /loadOlderRepositoryHistory/);
-  assert.match(consoleSource, /top \+ timeline\.scrollHeight - height/);
+  assert.match(consoleSource, /window\.scrollHeight - oldHeight/);
+  assert.match(consoleSource, /Prompt → Log → Metadata \(collapsed\) → Artifacts/);
   assert.doesNotMatch(consoleSource, /Console event stream/);
 
   const handoffSource = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
-  assert.match(handoffSource, /Current Handoff snapshot/);
-  assert.match(handoffSource, /One replaceable RHS-1 snapshot/);
+  assert.match(handoffSource, /Current repository state/);
+  assert.match(handoffSource, /One continuously updated structured document/);
   assert.match(handoffSource, /Next actions/);
   assert.match(handoffSource, /Relevant artifacts/);
   assert.doesNotMatch(handoffSource, /Meaningful history/);

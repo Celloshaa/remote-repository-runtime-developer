@@ -4,8 +4,8 @@ use std::sync::Arc;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
-    Implementation, ListToolsResult, MetaObject, PaginatedRequestParams, ProtocolVersion,
-    ResultType, ServerCapabilities, ServerConfig, Tool,
+    DiscoverResult, Implementation, ListToolsResult, MetaObject, PaginatedRequestParams,
+    ProtocolVersion, ResultType, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 
@@ -104,7 +104,7 @@ impl DeveloperServer {
     ) -> String {
         let correlation = Self::post_tool_review_correlation(runner_slug, tool, correlation, None);
         format!(
-            "Post-tool review: inspect this actual result before the next Developer call. If a work-producing call creates or revises repository/project semantic state, carry exactly one concise next handoff as continuation, finding, decision, milestone, verification, blocker, or handoff; access/read-only calls do not create semantic repository history. If the result reveals a verified stable machine-specific fact/procedure, use Runner Memory instead. Also decide whether the CURRENT TURN/INTERACTION is finished: if no further Developer call or durable-job observation is needed in this turn, close_repository before the final response. Repository/project/Shrimp work may remain unfinished for a later turn. Correlation: {}.",
+            "Post-tool review: inspect this actual result and answer each question independently before the next Developer call: finding? decision? milestone? verification? blocker? continuation? Did the structured Handoff change? Should this Turn continue or close? Did this reveal verified machine-operation knowledge for Runner Memory? Repository/project/task knowledge is forbidden in Runner Memory. Carry the structured review + exact review_of + bounded Handoff delta + next_action in the next invoke/close; never make an acknowledgement-only call. Correlation: {}.",
             serde_json::to_string(&correlation).unwrap_or_else(|_| "{}".to_owned())
         )
     }
@@ -119,18 +119,18 @@ impl DeveloperServer {
             Self::post_tool_review_correlation(runner_slug, tool, correlation, result);
         serde_json::json!({
             "correlation": correlation,
-            "semantic_kinds": [
-                "continuation",
-                "finding",
-                "decision",
-                "milestone",
-                "verification",
-                "blocker",
-                "handoff"
-            ],
-            "repository_action": "Review the actual result. Persist repository/project semantic state only for work-producing calls through the normal invoke/close handoff boundary; access/read-only calls stay semantically quiet.",
-            "turn_close_action": "Decide whether the current turn/interaction is finished. If no further Developer call or durable-job observation is needed in this turn, close_repository before the final response. Project/repository/Shrimp work may remain unfinished for later turns; closing the lease is turn hygiene, not project completion.",
-            "runner_memory_action": "If the result reveals or revises a verified stable machine-specific fact/procedure, search Runner Memory on this Runner and record-or-update it. Do not copy transient repository findings into Runner Memory.",
+            "questions": {
+                "finding": "What new finding, if any, does this result establish?",
+                "decision": "What decision, if any, follows from this result?",
+                "milestone": "What milestone, if any, was reached?",
+                "verification": "What was verified, if anything?",
+                "blocker": "What blocker, if any, is established?",
+                "continuation": "What concise continuation state, if any, should be recorded?",
+                "handoff_update": "Did the one structured current Handoff change? Answer changed or unchanged and send only changed fields.",
+                "turn_finalization": "Should the current user interaction continue or close?",
+                "runner_memory": "Did this result reveal verified stable machine-operation knowledge that prevents future machine rediscovery? Repository/project/task knowledge is forbidden. Answer none or handled; if handled, search and record/update runner_memory independently before continuing."
+            },
+            "transport": "Carry review answers with the exact prior linked_event_id as review_of plus bounded handoff_delta and next_action in the next invoke/close. Never make an acknowledgement-only call.",
             "finding_history": "Finding corrections and resolutions are append-only; supersede or resolve a prior finding instead of deleting history."
         })
     }
@@ -181,68 +181,13 @@ impl DeveloperServer {
         error
     }
 
-    fn runner_memory_review_text(runner_slug: &str) -> String {
-        format!(
-            "Runner Memory review [{runner_slug}]: Did this call reveal or revise a verified stable machine-specific fact or procedure that would prevent future rediscovery or trial-and-error? If yes, search runner_memory on this Runner for an existing record, then record-or-update it. If no, do nothing."
-        )
-    }
-    fn runner_memory_review_value(runner_slug: &str) -> serde_json::Value {
-        serde_json::json!({
-            "runner": runner_slug,
-            "scope": "runner_only",
-            "text": Self::runner_memory_review_text(runner_slug),
-            "question": "Did this call reveal or revise a verified stable machine-specific fact or procedure that would prevent future rediscovery or trial-and-error?",
-            "action": "If yes, search runner_memory on this Runner for an existing record, then record-or-update it. If no, do nothing.",
-            "record_only": "verified stable machine-specific facts/procedures; never transient output, noise, credentials or secrets"
-        })
-    }
-
-    fn stamp_runner_memory_review(mut result: CallToolResult, runner_slug: &str) -> CallToolResult {
-        let review = Self::runner_memory_review_value(runner_slug);
-        let mut meta = result
-            .meta
-            .take()
-            .unwrap_or_else(|| MetaObject(Default::default()));
-        meta.0.insert("developer/runnerMemoryReview".into(), review);
-        result.meta = Some(meta);
-        result
-            .content
-            .push(ContentBlock::text(Self::runner_memory_review_text(
-                runner_slug,
-            )));
-        result
-    }
-    fn stamp_runner_memory_review_error(
-        mut error: rmcp::ErrorData,
-        runner_slug: &str,
-    ) -> rmcp::ErrorData {
-        let review = Self::runner_memory_review_value(runner_slug);
-        error.data = Some(match error.data.take() {
-            Some(serde_json::Value::Object(mut data)) => {
-                data.insert("developer/runnerMemoryReview".into(), review);
-                serde_json::Value::Object(data)
-            }
-            Some(details) => serde_json::json!({
-                "details": details,
-                "developer/runnerMemoryReview": review
-            }),
-            None => serde_json::json!({
-                "developer/runnerMemoryReview": review
-            }),
-        });
-        error
-    }
-
     fn stamp_reviews(
         result: CallToolResult,
         runner_slug: &str,
         tool: &str,
         correlation: Option<&serde_json::Value>,
     ) -> CallToolResult {
-        Self::stamp_runner_memory_review(
-            Self::stamp_post_tool_review(result, runner_slug, tool, correlation),
-            runner_slug,
-        )
+        Self::stamp_post_tool_review(result, runner_slug, tool, correlation)
     }
 
     fn stamp_reviews_error(
@@ -251,10 +196,7 @@ impl DeveloperServer {
         tool: &str,
         correlation: Option<&serde_json::Value>,
     ) -> rmcp::ErrorData {
-        Self::stamp_runner_memory_review_error(
-            Self::stamp_post_tool_review_error(error, runner_slug, tool, correlation),
-            runner_slug,
-        )
+        Self::stamp_post_tool_review_error(error, runner_slug, tool, correlation)
     }
 
     fn stamp_reviews_object(
@@ -316,6 +258,17 @@ impl ServerHandler for DeveloperServer {
         Cow::Borrowed(ProtocolVersion::KNOWN_VERSIONS)
     }
 
+    fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = Result<DiscoverResult, rmcp::ErrorData>> + Send + '_
+    {
+        std::future::ready(
+            serde_json::from_str(crate::contract::SERVER_DISCOVER_RESULT_JSON)
+                .map_err(|error| rmcp::ErrorData::internal_error(error.to_string(), None)),
+        )
+    }
+
     fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
@@ -329,6 +282,10 @@ impl ServerHandler for DeveloperServer {
         Self::public_tools()
             .ok()?
             .into_iter()
+            .chain(
+                serde_json::from_str::<Vec<Tool>>(crate::contract::RUNNER_CONTROL_TOOLS_JSON)
+                    .ok()?,
+            )
             .find(|tool| tool.name == name)
     }
 
@@ -416,16 +373,20 @@ mod tests {
 
     use super::*;
     #[test]
-    fn runner_memory_review_is_stamped_on_error_data_without_losing_details() {
+    fn post_tool_review_error_has_one_independent_runner_memory_question() {
         let error = rmcp::ErrorData::invalid_params(
             "synthetic failure",
             Some(serde_json::json!({"original":true})),
         );
-        let stamped = DeveloperServer::stamp_runner_memory_review_error(error, "runner-a");
+        let stamped = DeveloperServer::stamp_reviews_error(error, "runner-a", "invoke", None);
         let data = stamped.data.expect("review data");
         assert_eq!(data["original"], true);
-        assert_eq!(data["developer/runnerMemoryReview"]["runner"], "runner-a");
-        assert_eq!(data["developer/runnerMemoryReview"]["scope"], "runner_only");
+        assert!(
+            data["developer/postToolReview"]["questions"]["runner_memory"]
+                .as_str()
+                .is_some()
+        );
+        assert!(data.get("developer/runnerMemoryReview").is_none());
     }
 
     #[test]
@@ -460,15 +421,12 @@ mod tests {
             review["correlation"]["linked_event_id"],
             "33333333-3333-4333-8333-333333333333"
         );
-        assert!(meta.contains_key("developer/runnerMemoryReview"));
+        assert!(!meta.contains_key("developer/runnerMemoryReview"));
         assert!(
-            review["turn_close_action"]
+            review["questions"]["turn_finalization"]
                 .as_str()
-                .is_some_and(|text| text.contains("current turn/interaction is finished"))
+                .is_some_and(|text| text.contains("current user interaction continue or close"))
         );
-        assert!(review["turn_close_action"].as_str().is_some_and(|text| {
-            text.contains("Project/repository/Shrimp work may remain unfinished")
-        }));
         assert!(encoded["content"].as_array().unwrap().iter().any(|item| {
             item["text"]
                 .as_str()
@@ -520,7 +478,10 @@ mod tests {
             data["developer/postToolReview"]["correlation"]["turn_id"],
             serde_json::Value::Null
         );
-        assert_eq!(data["developer/runnerMemoryReview"]["runner"], "runner-a");
+        assert_eq!(
+            data["developer/postToolReview"]["correlation"]["runner"],
+            "runner-a"
+        );
     }
 
     #[cfg(windows)]
@@ -530,6 +491,14 @@ mod tests {
         let repository = root.join("repository");
         std::fs::create_dir_all(&repository).unwrap();
         let repository = std::fs::canonicalize(repository).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "--quiet"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
         std::fs::write(
             root.join("install.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -624,7 +593,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 name: "open_repository".to_string(),
                 arguments: serde_json::json!({
                     "repository":"Fixture",
-                    "runner":"fixture"
+                    "runner":"fixture",
+                    "user_prompt":"Exercise the OpenAI-standard managed execution lifecycle."
                 })
                 .as_object()
                 .unwrap()
@@ -639,6 +609,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let Outcome::Tool(value) = outcome else {
             panic!("open_repository fixture was unexpectedly cancelled");
         };
+        assert_ne!(value["isError"], true, "open_repository failed: {value:?}");
         let content = value["structuredContent"].as_object().unwrap();
         (
             content["lease"].as_str().unwrap().to_string(),
@@ -693,7 +664,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 serde_json::json!({
                     "repository":"Fixture",
                     "runner":"fixture",
-                    "work_title":"Capture propagation"
+                    "work_title":"Capture propagation",
+                    "user_prompt":"Capture propagation"
                 })
                 .as_object()
                 .unwrap()
@@ -774,7 +746,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                         "command": "Write-Output non-tasks-ok",
                         "idempotency_key": "non-tasks-can-start"
                     },
-                    "handoff": {
+                    "next_action":"Start the durable managed execution job.",
+                    "handoff_delta": {
                         "goal":"Exercise the OpenAI-standard managed execution lifecycle.",
                         "current_state":"The durable managed execution job is starting.",
                         "completed":[],
@@ -802,6 +775,16 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let response =
             response.expect("standard MCP clients should receive a durable managed job result");
 
+        let review_of = match &response {
+            CallToolResponse::Complete(result) => result
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.0.get("developer/postToolReview"))
+                .and_then(|review| review["correlation"]["linked_event_id"].as_str())
+                .expect("the managed result must carry its review correlation")
+                .to_owned(),
+            other => panic!("expected complete durable job result, got {other:?}"),
+        };
         let job_id = match response {
             CallToolResponse::Complete(result) => {
                 let structured = result
@@ -849,7 +832,14 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                             "operation_ref": format!("job:{job_id}"),
                             "timeout_secs": 10
                         },
-                        "handoff": {
+                        "next_action":"Observe the same durable job to terminal state.",
+                        "review_of":review_of,
+                        "review":{
+                            "finding":"", "decision":"", "milestone":"Started the durable managed execution job.",
+                            "verification":"", "blocker":"", "continuation":"Observe the same job.",
+                            "handoff_update":"changed", "turn_finalization":"continue", "runner_memory":"none"
+                        },
+                        "handoff_delta": {
                             "goal":"Exercise the OpenAI-standard managed execution lifecycle.",
                             "current_state":"The durable managed execution job is being observed.",
                             "completed":["Started the durable managed execution job."],
@@ -984,5 +974,24 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 assert_eq!(tool["annotations"][hint], false);
             }
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn edge_restart_delegate_is_resolvable_but_not_a_runner_inventory_authority() {
+        let (config, _repository, runner) = zero_poll_runner_fixture();
+        let server = DeveloperServer::new(runner, false);
+        let tool = server
+            .get_tool("manage_runners")
+            .expect("Edge restart must reach Runner dispatch");
+        assert_eq!(tool.name, "manage_runners");
+        assert!(
+            !DeveloperServer::public_tools()
+                .unwrap()
+                .iter()
+                .any(|tool| tool.name == "manage_runners")
+        );
+        drop(server);
+        std::fs::remove_dir_all(config).unwrap();
     }
 }

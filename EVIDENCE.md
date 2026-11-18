@@ -959,3 +959,76 @@ The current owner requirement supersedes the earlier offline-only component corr
 Source implementation now restores a channel-declared HTTPS catalog URI and catalog-declared HTTPS release assets using the existing application HTTP/proxy authority. The default official Developer distribution origin is the versioned GitHub Release for `Celloshaa/remote-repository-runtime-developer`; component metadata separately records the official upstream origins used to assemble each workload. Remote HTTP MCP catalog entries can register their official HTTPS endpoint without downloading a local binary. Exact local bundles remain accepted as fallback through the same hash verification.
 
 Provider configuration remains in `runtime.json`: release-managed endpoints/commands/bindings stay catalog-owned, while supported arguments/environment/Vault references/tool exposure are owner-configurable. Octofs/Terminal tool allowlists remain release-owned only where they protect the single file/command authority boundary. LSP is split into `lsp-core` plus installable Python/Rust language packs; native Rust uses a managed rust-analyzer materialized from the exact official Rust toolchain so a clean Windows machine does not rely on PATH. Consolidated native Windows marketplace acceptance remains P3B and is not claimed by this source phase.
+
+
+## R7F canonical contract generation correction - 2026-11-17
+
+```engineering-evidence
+{
+    "alternatives":  [
+                         {
+                             "approach":  "Accept old/new input schemas indefinitely or reactivate the stale candidate.",
+                             "evidence":  "Owner explicitly rejects compatibility hacks and stale preR7 candidate reuse.",
+                             "tradeoff":  "Conceals version drift and preserves independently evolving schemas."
+                         },
+                         {
+                             "approach":  "Introduce a separate schema registry, metadata database, or custom MCP discovery implementation.",
+                             "evidence":  "Existing generated SHA256, SDK extensions, machine endpoint, and PERF-R4 host already provide the required mechanisms.",
+                             "tradeoff":  "Adds another authority or duplicates SDK protocol behavior without necessity."
+                         }
+                     ],
+    "provider_reconnaissance":  "Inspected source-current Runner/native dispatch, generated catalogs, generation prepare/commit/rollback, signed activation and pinned SDK behavior. SDK HTTP entry replaces custom discovery handlers, so Edge publishes identity through capability extensions. Cloudflare version_metadata supplies immutable deployed Worker build identity; Runner /version supplies cached executable SHA256 and generation-host headers.",
+    "selection":  "Retain canonical exact user_prompt ingress required by active TurnBundle plan; generate Edge and Runner from the same definitions. RuntimeOperations and openRepositoryResult are references only and generation rejects duplicate semantic schemas. Reuse one normalized CONTRACT.json digest implementation across codegen/packaging. Edge authenticates /version before forwarding and pins digest in an internal header; Runner rejects mismatches before body parsing. Candidate CLI checks live Edge identity, generation host checks prepare/commit/rollback, activation checks before authority update and commit. Hidden Runner control catalog resolves Edge restart delegation from the same canonical definition.",
+    "quality_attributes":  [
+                               "correctness",
+                               "maintainability",
+                               "interoperability",
+                               "rollback safety",
+                               "operability",
+                               "low iteration cost"
+                           ],
+    "constraints":  [
+                        {
+                            "subject":  "Contract identity",
+                            "necessity":  "One deterministic identity across existing release infrastructure without a second digest authority.",
+                            "provenance":  "SECURITY_OR_CORRECTNESS_INVARIANT",
+                            "evidence":  "Existing codegen and release payload digest pipeline; owner compatibility invariant",
+                            "value":  "SHA256 of compact CONTRACT.json JSON with sorted keys; release and MCP revision must also match"
+                        },
+                        {
+                            "subject":  "Runtime checks",
+                            "necessity":  "Avoid unproven staleness windows; internal digest pin also protects cutover between readiness and dispatch.",
+                            "provenance":  "EXPLICIT_PRODUCT_REQUIREMENT",
+                            "evidence":  "Repository policy and owner low-cost/simple architecture requirements",
+                            "value":  "No new cache TTL, timeout, retry budget, or fallback"
+                        }
+                    ],
+    "requirements":  [
+                         {
+                             "evidence":  "Owner Developer D8 takeover instruction, 2026-11-17; Shrimp R7F e5bc9c7f-c59b-4629-86b6-7511f11a66b8 prerequisite of R7E.",
+                             "statement":  "CONTRACT.json is the single build-time contract authority; Edge may project routing fields only; mismatches must fail before repository work or candidate cutover.",
+                             "kind":  "EXPLICIT_PRODUCT_REQUIREMENT"
+                         },
+                         {
+                             "evidence":  "Existing PERF-R4 generation host/activation transaction and reproduced catalog/user_prompt/hidden restart inconsistencies.",
+                             "statement":  "Public dispatch must target a compatible immutable generation, and failed preparation/commit/rollback must preserve serving authority.",
+                             "kind":  "SECURITY_OR_CORRECTNESS_INVARIANT"
+                         },
+                         {
+                             "evidence":  "Official MCP 2026-07-28 discover/transports specifications; pinned TypeScript SDK 2.4.0 installModernOnlyHandlers and rmcp 3.10.0 ServerHandler; official Cloudflare version_metadata binding documentation.",
+                             "statement":  "MCP discovery and transport remain SDK-owned; version identity uses supported namespaced discovery extensions and the existing authenticated machine endpoint.",
+                             "kind":  "STANDARD_REQUIREMENT"
+                         }
+                     ],
+    "decision":  "Collapse duplicate runtime schemas into references to the canonical Runner-consumed publicTools definitions and enforce contract generation compatibility before dispatch and transactional cutover.",
+    "disconfirming_evidence":  "Source/focused evidence only at this phase. No claim that old deployed Edge or staged candidate matches current source. Fresh canonical build, actual deployment/activation and public/local MCP plus managed browser acceptance remain R7E/P7 obligations. Existing SDK protocol test had stale pre-prompt and public Tasks-extension expectations; corrected against active contract/plan.",
+    "claim":  "source",
+    "verification":  {
+                         "source":  "Generator tests 4/4, Edge protocol/compatibility tests 12/12, Runner pre-deserialization mismatch test, Edge typecheck, and zero-build release-preparation checks passed. Focused Runner contract tests 6/6 passed; source boundary, architecture, model-comprehension and incremental static gates passed with managed Node 24.18.1; 8.4.0 regenerated source verified: Runner 337/337, Setup 32/32 and xtask 11/11 pass in target/release-8.4-workspace-final.log; Edge 12/12 passes. Canonical Windows packaging now supports an existing-instance core update: unchanged signed component catalog/media are reused only within their declared core compatibility range; no secondary-runtime acquisition or installer build is performed in that mode. Owner requires model-supplied user_prompt, preserved repositories/providers/components and post-acceptance activity cleanup. Installed/online acceptance remains pending."
+                     }
+}
+```
+
+R7E installed-upgrade proof (2026-11-17): the signed 8.4 candidate was refused before cutover because startup_registry applied the serving release check to shared state directories. State-directory resolution now preserves one explicit relocatable instance authority across prepared/draining generations, while executable and asset lookups retain exact-release and SHA-256 checks. Focused resource-resolver tests pass 8/8, including acceptance of shared state and rejection of another release's core. Only Runner requires rebuilding; existing 8.4 Desktop/UI/Worker/setup bytes are retained. Public Worker identity is verified at release 8.4.0, digest 1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3. No installed-readiness claim until activation/online acceptance completes.
+
+Live 8.4 preparation correction: the tunnel exposes MCP /r/arsha rather than /version; Edge compatibility now uses the pinned SDK discover handshake. Focused Edge tests: 12 passed. Stable-host commit now validates startup resources against the prepared candidate release, preserving SHA-256 checks; resolver regression tests: 8 passed. The already-running 8.2 host requires one bounded migration restart; installed acceptance remains pending.

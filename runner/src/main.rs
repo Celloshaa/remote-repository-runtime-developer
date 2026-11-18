@@ -90,6 +90,26 @@ fn run() -> Result<()> {
     let mut raw = std::env::args();
     let _program = raw.next();
     let mut arguments = raw.collect::<Vec<_>>();
+    if arguments.first().map(String::as_str) == Some("contract-readiness") {
+        if arguments.len() != 3 || arguments[1] != "--config-dir" {
+            bail!("usage: repository-runner contract-readiness --config-dir <dir>");
+        }
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
+            .map_err(|_| anyhow::anyhow!("Rustls crypto provider is already installed"))?;
+        tokio::runtime::Runtime::new()?.block_on(observability::verify_contract_generation(
+            PathBuf::from(&arguments[2]).as_path(),
+            contract::RELEASE_VERSION,
+            contract::CONTRACT_SHA256,
+            contract::MCP_REVISION,
+        ))?;
+        println!(
+            "{}",
+            serde_json::json!({"release_version":contract::RELEASE_VERSION,
+            "contract_sha256":contract::CONTRACT_SHA256,"mcp_revision":contract::MCP_REVISION})
+        );
+        return Ok(());
+    }
     #[cfg(windows)]
     if generation_host::is_cli(&arguments) {
         return generation_host::run_cli(arguments);

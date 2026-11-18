@@ -183,7 +183,11 @@ fn manage_runners(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                 ),
             ));
         }
-        crate::agent_lifecycle::request_desktop_restart(&runner.config_dir)?;
+        // The transport owns restart after this response; starting it here races
+        // the reply and duplicates the generation-host/legacy restart path.
+        if runner.generation_token().is_none() {
+            crate::resource_resolver::Resolver::new(&runner.config_dir).startup("core.desktop")?;
+        }
         let output = ManageRunnersOutput::RunnerRestartRequested(
             ManageRunnersOutputRunnerRestartRequested {
                 accepted: LiteralTrue,
@@ -772,30 +776,125 @@ fn repository_history(
     Ok(history)
 }
 
-fn turn_bundle_value(bundle: crate::repository_history::TurnBundleRecord) -> Result<Value> {
-    let user_prompt = bundle
-        .turn
+fn conversation_value(
+    history: &crate::repository_history::RepositoryHistory,
+    conversation_id: &str,
+) -> Result<Value> {
+    let conversation = history
+        .conversation(conversation_id)?
+        .context("repository history Conversation is unavailable")?;
+    Ok(json!({
+        "conversation_id": conversation.conversation_id,
+        "created_at": conversation.created_at,
+        "updated_at": conversation.updated_at,
+        "turn_count": conversation.turn_count,
+        "current_turn_id": conversation.current_turn_id,
+        "metadata": conversation.metadata,
+    }))
+}
+
+fn turn_metadata_value(
+    history: &crate::repository_history::RepositoryHistory,
+    turn: &crate::repository_history::TurnRecord,
+) -> Result<Value> {
+    let (log_count, artifact_count) = history.turn_counts(&turn.turn_id)?;
+    let mut metadata = turn.metadata.clone().unwrap_or_else(|| json!({}));
+    let object = metadata
+        .as_object_mut()
+        .context("Turn metadata must be an object")?;
+    object.insert("log_count".into(), json!(log_count));
+    object.insert("artifact_count".into(), json!(artifact_count));
+    if let Some(prompt_bytes) = turn.prompt_bytes.as_ref() {
+        let prompt = String::from_utf8_lossy(prompt_bytes);
+        let preview = prompt.chars().take(240).collect::<String>();
+        object.insert("prompt_preview".into(), json!(preview));
+    }
+    Ok(metadata)
+}
+
+fn turn_header_value(
+    history: &crate::repository_history::RepositoryHistory,
+    turn: &crate::repository_history::TurnRecord,
+) -> Result<Value> {
+    Ok(json!({
+        "turn_id": turn.turn_id,
+        "conversation_id": turn.conversation_id,
+        "ordinal": turn.ordinal,
+        "started_at": turn.started_at,
+        "completed_at": turn.completed_at,
+        "status": turn.status,
+        "hydrated": false,
+        "title": turn.title,
+        "metadata": turn_metadata_value(history, turn)?,
+    }))
+}
+
+fn compact_log_value(item: crate::repository_history::LogItemRecord) -> Value {
+    json!({
+        "item_id": item.item_id,
+        "ordinal": item.ordinal,
+        "occurred_at": item.occurred_at,
+        "kind": item.kind,
+        "tool": item.tool,
+        "summary": item.summary,
+        "status": item.status,
+        "request_preview": item.request_preview,
+        "result_preview": item.result_preview,
+        "detail_available": item.detail_sha256.is_some(),
+    })
+}
+
+struct TurnHydrationQuery<'a> {
+    log_cursor: Option<&'a str>,
+    log_limit: usize,
+    artifact_cursor: Option<&'a str>,
+    artifact_limit: usize,
+    tool: Option<&'a str>,
+    kind: Option<&'a str>,
+    status: Option<&'a str>,
+}
+
+fn hydrated_turn_value(
+    history: &crate::repository_history::RepositoryHistory,
+    turn: crate::repository_history::TurnRecord,
+    query: TurnHydrationQuery<'_>,
+) -> Result<Value> {
+    let cursor = query
+        .log_cursor
+        .map(crate::repository_history::decode_log_cursor)
+        .transpose()?;
+    let (log_items, next) = history.log_page(
+        &turn.turn_id,
+        cursor.as_ref(),
+        query.log_limit,
+        query.tool,
+        query.kind,
+        query.status,
+    )?;
+    let next_cursor = next
+        .as_ref()
+        .map(crate::repository_history::encode_log_cursor)
+        .transpose()?;
+    let artifact_cursor = query
+        .artifact_cursor
+        .map(crate::repository_history::decode_artifact_cursor)
+        .transpose()?;
+    let (artifacts, artifact_next) = history.artifact_page(
+        &turn.turn_id,
+        artifact_cursor.as_ref(),
+        query.artifact_limit,
+    )?;
+    let artifact_next_cursor = artifact_next
+        .as_ref()
+        .map(crate::repository_history::encode_artifact_cursor)
+        .transpose()?;
+    let metadata = turn_metadata_value(history, &turn)?;
+    let user_prompt = turn
         .prompt_bytes
         .map(String::from_utf8)
         .transpose()
         .context("repository history prompt bytes are not UTF-8")?;
-    let log_items = bundle
-        .log_items
-        .into_iter()
-        .map(|item| {
-            json!({
-                "item_id": item.item_id,
-                "ordinal": item.ordinal,
-                "occurred_at": item.occurred_at,
-                "kind": item.kind,
-                "summary": item.summary,
-                "status": item.status,
-                "detail_available": item.detail_sha256.is_some(),
-            })
-        })
-        .collect::<Vec<_>>();
-    let artifacts = bundle
-        .artifacts
+    let artifacts = artifacts
         .into_iter()
         .map(|artifact| {
             json!({
@@ -810,38 +909,47 @@ fn turn_bundle_value(bundle: crate::repository_history::TurnBundleRecord) -> Res
         })
         .collect::<Vec<_>>();
     Ok(json!({
-        "turn_id": bundle.turn.turn_id,
-        "session_id": bundle.turn.conversation_id,
-        "started_at": bundle.turn.started_at,
+        "turn_id": turn.turn_id,
+        "conversation_id": turn.conversation_id,
+        "ordinal": turn.ordinal,
+        "started_at": turn.started_at,
+        "completed_at": turn.completed_at,
+        "status": turn.status,
+        "hydrated": true,
         "user_prompt": user_prompt,
-        "title": bundle.turn.title,
-        "log_items": log_items,
+        "title": turn.title,
+        "metadata": metadata,
+        "log_items": log_items.into_iter().map(compact_log_value).collect::<Vec<_>>(),
+        "log_next_cursor": next_cursor,
+        "log_has_more": next.is_some(),
+        "artifact_next_cursor": artifact_next_cursor,
+        "artifact_has_more": artifact_next.is_some(),
         "artifacts": artifacts,
     }))
 }
 
-fn turn_bundle_page_value(
+fn turn_header_page_value(
     history: &crate::repository_history::RepositoryHistory,
+    conversation_id: &str,
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<Value> {
     let cursor = cursor
         .map(crate::repository_history::decode_turn_cursor)
         .transpose()?;
-    let (bundles, next) = history.turn_bundle_page(cursor.as_ref(), limit)?;
-    let turns = bundles
-        .into_iter()
-        .map(turn_bundle_value)
-        .collect::<Result<Vec<_>>>()?;
+    let (turns, next) = history.turn_page(conversation_id, cursor.as_ref(), limit)?;
     let next_cursor = next
         .as_ref()
         .map(crate::repository_history::encode_turn_cursor)
         .transpose()?;
+    let turns = turns
+        .iter()
+        .map(|turn| turn_header_value(history, turn))
+        .collect::<Result<Vec<_>>>()?;
     Ok(json!({
-        "kind": "turn_bundles",
         "turns": turns,
         "next_cursor": next_cursor,
-        "has_more": next_cursor.is_some(),
+        "has_more": next.is_some(),
     }))
 }
 
@@ -866,20 +974,96 @@ fn query_history(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     if let Err(outcome) = history_repository_assertion(&lease, input.repository.as_deref()) {
         return Ok(outcome);
     }
-    let limit = match history_limit(input.limit, 20, 50, "query_history limit") {
-        Ok(limit) => limit,
-        Err(outcome) => return Ok(outcome),
-    };
+    let session = current_work_session(&lease);
     let history = match repository_history(runner, &lease) {
         Ok(history) => history,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
-    let value = match turn_bundle_page_value(&history, input.cursor.as_deref(), limit) {
+    let conversation = match conversation_value(&history, &session.id) {
         Ok(value) => value,
-        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        Err(error) => return Ok(history_error(error)),
     };
-    let output: QueryHistoryOutput = serde_json::from_value(value)
-        .context("failed to construct query_history TurnBundle output")?;
+
+    let value = if let Some(turn_id) = input.turn_id.as_deref() {
+        if input.cursor.is_some() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "query_history cursor cannot be combined with turn_id",
+            ));
+        }
+        let log_limit = match history_limit(input.log_limit, 20, 20, "query_history log_limit") {
+            Ok(limit) => limit,
+            Err(outcome) => return Ok(outcome),
+        };
+        let artifact_limit =
+            match history_limit(input.artifact_limit, 20, 20, "query_history artifact_limit") {
+                Ok(limit) => limit,
+                Err(outcome) => return Ok(outcome),
+            };
+        let turn = match history.turn(&session.id, turn_id) {
+            Ok(Some(turn)) => turn,
+            Ok(None) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "query_history turn_id is unavailable in the current Conversation",
+                ));
+            }
+            Err(error) => return Ok(history_error(error)),
+        };
+        let turn = match hydrated_turn_value(
+            &history,
+            turn,
+            TurnHydrationQuery {
+                log_cursor: input.log_cursor.as_deref(),
+                log_limit,
+                artifact_cursor: input.artifact_cursor.as_deref(),
+                artifact_limit,
+                tool: input.tool.as_deref(),
+                kind: input.kind.as_deref(),
+                status: input.status.as_deref(),
+            },
+        ) {
+            Ok(turn) => turn,
+            Err(error) => return Ok(history_error(error)),
+        };
+        json!({
+            "kind": "turn_bundles",
+            "conversation": conversation,
+            "turns": [turn],
+            "has_more": false,
+        })
+    } else {
+        if input.log_cursor.is_some()
+            || input.log_limit.is_some()
+            || input.artifact_cursor.is_some()
+            || input.artifact_limit.is_some()
+            || input.tool.is_some()
+            || input.kind.is_some()
+            || input.status.is_some()
+        {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "query_history log_cursor/log_limit/artifact_cursor/artifact_limit/tool/kind/status require turn_id",
+            ));
+        }
+        let limit = match history_limit(input.limit, 10, 10, "query_history limit") {
+            Ok(limit) => limit,
+            Err(outcome) => return Ok(outcome),
+        };
+        let mut page =
+            match turn_header_page_value(&history, &session.id, input.cursor.as_deref(), limit) {
+                Ok(value) => value,
+                Err(error) => return Ok(history_error(error)),
+            };
+        let object = page
+            .as_object_mut()
+            .context("query_history page is not an object")?;
+        object.insert("kind".into(), json!("turn_bundles"));
+        object.insert("conversation".into(), conversation);
+        page
+    };
+    let output: QueryHistoryOutput =
+        serde_json::from_value(value).context("failed to construct query_history output")?;
     structured(output)
 }
 
@@ -998,6 +1182,7 @@ async fn open_repository(
             existing,
             input.work_title.as_deref(),
             input.work_objective.as_deref(),
+            &input.user_prompt,
         );
     }
 
@@ -1022,12 +1207,28 @@ async fn open_repository(
             "open_repository was cancelled by the client",
         ));
     }
+    let restored_activity = match conversation_owner_hash.as_deref() {
+        Some(host_session_hash) => match crate::activity::resumable_host_session(
+            &runner.config_dir,
+            &snapshot.canonical_repository,
+            host_session_hash,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                drop(project_read);
+                built.runtime.close().await;
+                return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+            }
+        },
+        None => None,
+    };
     let token = lease::mint(&runner.lease_owner);
-    let entry = Arc::new(Lease::new(
+    let entry = Arc::new(Lease::new_with_activity(
         token,
         workspace,
         built.runtime,
         conversation_owner_hash.clone(),
+        restored_activity,
     ));
     match runner.leases.insert_repository(Arc::clone(&entry)) {
         RepositoryInsert::Inserted => {}
@@ -1039,6 +1240,7 @@ async fn open_repository(
                 existing,
                 input.work_title.as_deref(),
                 input.work_objective.as_deref(),
+                &input.user_prompt,
             );
         }
     }
@@ -1049,6 +1251,7 @@ async fn open_repository(
         entry,
         input.work_title.as_deref(),
         input.work_objective.as_deref(),
+        &input.user_prompt,
     )
 }
 
@@ -1156,7 +1359,6 @@ fn resolve_work_session(
 fn open_access_session(
     lease: &Arc<Lease>,
     title: Option<&str>,
-    objective: Option<&str>,
 ) -> Result<Arc<crate::activity::Session>> {
     let title = title.map(str::trim);
     if title.is_some_and(|title| title.is_empty() || title.chars().any(char::is_control)) {
@@ -1195,54 +1397,7 @@ fn open_access_session(
         session
     };
 
-    lease.set_pending_turn(title.map(str::to_owned), objective.map(str::to_owned));
     Ok(session)
-}
-
-fn activate_work_session(
-    runner: &Runner,
-    lease: &Arc<Lease>,
-    session: &Arc<crate::activity::Session>,
-    ingress: Option<&crate::activity::transport::TurnIngress>,
-) -> Result<()> {
-    let history = repository_history(runner, lease)?;
-    history.ensure_conversation(&session.id, session.started_at, "host")?;
-
-    let pending = lease.take_pending_turn();
-    let (title, objective) = pending
-        .as_ref()
-        .map(|(title, objective)| (title.as_deref(), objective.as_deref()))
-        .unwrap_or((None, None));
-
-    let turn = if let Some(ingress) = ingress {
-        Some(
-            history
-                .ensure_turn(
-                    &session.id,
-                    Some(&ingress.host_turn_hash),
-                    ingress.prompt_bytes.as_deref(),
-                    crate::activity::now(),
-                    title,
-                )?
-                .0,
-        )
-    } else if pending.is_some() || session.current_turn_id().is_none() {
-        Some(
-            history
-                .ensure_turn(&session.id, None, None, crate::activity::now(), title)?
-                .0,
-        )
-    } else {
-        None
-    };
-
-    if let Some(turn) = turn
-        && (session.current_turn_id().as_deref() != Some(turn.turn_id.as_str())
-            || objective.is_some())
-    {
-        session.resume_turn(turn.turn_id, objective.map(str::to_owned))?;
-    }
-    Ok(())
 }
 
 fn open_repository_output(
@@ -1250,12 +1405,13 @@ fn open_repository_output(
     lease: Arc<Lease>,
     work_title: Option<&str>,
     work_objective: Option<&str>,
+    user_prompt: &str,
 ) -> Result<Outcome> {
     let tools = match lease.runtime.catalog_output() {
         Ok(tools) => tools,
         Err(failure) => return core_failure(failure),
     };
-    let session = match open_access_session(&lease, work_title, work_objective) {
+    let session = match open_access_session(&lease, work_title) {
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
@@ -1266,23 +1422,91 @@ fn open_repository_output(
     if let Err(error) = history.ensure_conversation(&session.id, session.started_at, "host") {
         return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
     }
+    let turn_ingress = match crate::activity::transport::current_turn_ingress() {
+        Ok(value) => value,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    let host_turn_hash = turn_ingress
+        .as_ref()
+        .map(|value| value.host_turn_hash.as_str());
+    let turn = match history.ensure_turn(
+        &session.id,
+        host_turn_hash,
+        Some(user_prompt.as_bytes()),
+        crate::activity::now(),
+        work_title,
+    ) {
+        Ok((turn, _)) => turn,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    if let Err(error) = session.resume_turn(turn.turn_id.clone(), work_objective.map(str::to_owned))
+    {
+        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+    }
     let handoff = match history.handoff() {
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
-    let mut history_value = match turn_bundle_page_value(&history, None, 20) {
+    let mut history_value = match turn_header_page_value(&history, &session.id, None, 10) {
         Ok(value) => value,
-        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        Err(error) => return Ok(history_error(error)),
     };
-    if let Some(history_object) = history_value.as_object_mut() {
-        history_object.remove("kind");
-    }
+    let active_turn = match hydrated_turn_value(
+        &history,
+        turn.clone(),
+        TurnHydrationQuery {
+            log_cursor: None,
+            log_limit: 20,
+            artifact_cursor: None,
+            artifact_limit: 20,
+            tool: None,
+            kind: None,
+            status: None,
+        },
+    ) {
+        Ok(value) => value,
+        Err(error) => return Ok(history_error(error)),
+    };
+    let Some(turns) = history_value
+        .as_object_mut()
+        .and_then(|object| object.get_mut("turns"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "open_repository history page is invalid"
+        ))));
+    };
+    let Some(active) = turns
+        .iter_mut()
+        .find(|value| value.get("turn_id").and_then(Value::as_str) == Some(turn.turn_id.as_str()))
+    else {
+        return Ok(Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "open_repository active Turn is absent from newest history page"
+        ))));
+    };
+    *active = active_turn;
+    let conversation = match conversation_value(&history, &session.id) {
+        Ok(value) => value,
+        Err(error) => return Ok(history_error(error)),
+    };
+    let git = match crate::core::projects::compact_git_context(
+        &runner.config_dir,
+        &lease.canonical_repository,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &format!("compact Git context is unavailable: {error:?}"),
+            ));
+        }
+    };
     let live_execution = match live_execution_awareness(&lease) {
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
     let instructions = format!(
-        "{}\n\n{}.\n\nLease capabilities: {}. Access Session: {}. open_repository itself creates no semantic Turn. Repository history is the compact TurnBundle stream returned here and paged with query_history; use read_log_item only to expand one row's real redacted detail. Every invoke and close_repository must carry the complete current Repository Handoff Snapshot v1 (RHS-1): goal, current_state, completed, next_actions, blockers, verification, changed_areas, and relevant_artifacts. RHS-1 replaces the current snapshot; never paste the chronological tool log into it. Exact user prompt bytes are persisted only when the host supplies explicit turn ingress metadata and are never reconstructed. When this current interaction is finished and no further call or durable-job observation is needed, close_repository before the final response even if repository work remains pending for a later turn.",
+        "{}\n\n{}.\n\nLease capabilities: {}. Access Session: {}. This open_repository call created the current Turn and persisted the exact user_prompt before tool work. The current Conversation is repository-scoped; all Developer calls for this interaction append to the same Turn. The response includes the full current Handoff once, bounded compact Git state with no full diff content, newest 10 Turn headers, and only the active Turn hydrated to its latest 20 compact log rows plus latest 20 Artifact descriptors. Use query_history with Turn/log/Artifact cursors for older bounded pages or filtered targeted hydration and read_log_item for one full redacted log row. After a tool result exists, the next invoke or close_repository must carry review_of equal to that exact linked_event_id, the independent structured review answers, only the bounded Handoff fields that changed, and next_action in the same call; omit review/review_of before the first result and never make acknowledgement-only calls. close_repository finalizes this Turn while the Conversation and Handoff persist.",
         crate::engineering::bootstrap_instructions(&lease.project_instructions),
         lease.runtime.execution_instruction(),
         lease.runtime.capability_summary(),
@@ -1290,6 +1514,8 @@ fn open_repository_output(
     );
 
     let value = json!({
+        "conversation": conversation,
+        "git": git,
         "handoff": handoff,
         "history": history_value,
         "instructions": instructions,
@@ -1300,7 +1526,7 @@ fn open_repository_output(
         "session_id": session.id,
         "skills": [],
         "tools": tools,
-        "turn_id": Value::Null,
+        "turn_id": turn.turn_id,
         "work_objective": work_objective,
         "work_session": session.id,
         "work_title": work_title.map(str::to_owned).or_else(|| session.title.clone()),
@@ -1312,20 +1538,53 @@ fn open_repository_output(
     structured(output)
 }
 
-fn replace_repository_handoff<T: Serialize>(
+fn apply_repository_handoff_delta<T: Serialize>(
     runner: &Runner,
     lease: &Lease,
-    handoff: &T,
+    delta: &T,
 ) -> std::result::Result<(), Outcome> {
     let history = repository_history(runner, lease)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
-    let value = serde_json::to_value(handoff).map_err(|error| {
+    let delta = serde_json::to_value(delta).map_err(|error| {
         Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
-            "failed to serialize RHS-1 handoff: {error}"
+            "failed to serialize Handoff delta: {error}"
         )))
     })?;
+    let mut current = history
+        .handoff()
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+        .unwrap_or_else(|| json!({}));
+    let current_object = current.as_object_mut().ok_or_else(|| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "repository Handoff is not an object"
+        )))
+    })?;
+    let delta_object = delta.as_object().ok_or_else(|| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "Handoff delta is not an object"
+        )))
+    })?;
+    for (key, value) in delta_object {
+        current_object.insert(key.clone(), value.clone());
+    }
+    for required in [
+        "goal",
+        "current_state",
+        "completed",
+        "next_actions",
+        "blockers",
+        "verification",
+        "changed_areas",
+        "relevant_artifacts",
+    ] {
+        if !current_object.contains_key(required) {
+            return Err(Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+                "initial Handoff delta must establish {required}"
+            ))));
+        }
+    }
     history
-        .replace_handoff(&value, crate::activity::now())
+        .replace_handoff(&current, crate::activity::now())
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     lease.activity.changed.notify_waiters();
     Ok(())
@@ -1336,7 +1595,7 @@ fn apply_invoke_handoff(
     lease: &Lease,
     input: &InvokeInput,
 ) -> std::result::Result<(), Outcome> {
-    replace_repository_handoff(runner, lease, &input.handoff)
+    apply_repository_handoff_delta(runner, lease, &input.handoff_delta)
 }
 
 fn apply_close_handoff(
@@ -1344,7 +1603,205 @@ fn apply_close_handoff(
     lease: &Lease,
     input: &CloseRepositoryInput,
 ) -> std::result::Result<(), Outcome> {
-    replace_repository_handoff(runner, lease, &input.handoff)
+    apply_repository_handoff_delta(runner, lease, &input.handoff_delta)
+}
+
+fn validate_review<T: Serialize, D: Serialize>(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    review_of: Option<&str>,
+    review: Option<&T>,
+    handoff_delta: &D,
+    expected_finalization: &str,
+) -> std::result::Result<Option<Value>, Outcome> {
+    let Some(turn_id) = session.current_turn_id() else {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "current Work Session has no active Turn",
+        ));
+    };
+    let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    let expected = history
+        .latest_log_item_id(&turn_id)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+
+    let review_value = match (expected.as_deref(), review_of, review) {
+        (None, None, None) => return Ok(None),
+        (None, _, _) => {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "review and review_of must be omitted before the current Turn has a linked tool result",
+            ));
+        }
+        (Some(expected), Some(actual), Some(review)) if expected == actual => {
+            serde_json::to_value(review).map_err(|error| {
+                Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+                    "failed to serialize post-tool review: {error}"
+                )))
+            })?
+        }
+        (Some(_), None, _) | (Some(_), _, None) => {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "review and review_of are both required after the current Turn has a linked tool result",
+            ));
+        }
+        (Some(_), Some(_), Some(_)) => {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "review_of does not match the latest linked_event_id for the current Turn",
+            ));
+        }
+    };
+
+    if review_value
+        .get("turn_finalization")
+        .and_then(Value::as_str)
+        != Some(expected_finalization)
+    {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &format!(
+                "review.turn_finalization must be {expected_finalization:?} for this operation"
+            ),
+        ));
+    }
+
+    for field in [
+        "finding",
+        "decision",
+        "milestone",
+        "verification",
+        "blocker",
+        "continuation",
+    ] {
+        let Some(text) = review_value.get(field).and_then(Value::as_str) else {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &format!("review.{field} must be a string"),
+            ));
+        };
+        if text.chars().count() > 480 {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &format!("review.{field} exceeds 480 characters"),
+            ));
+        }
+    }
+
+    let delta = serde_json::to_value(handoff_delta).map_err(|error| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "failed to serialize Handoff delta for review validation: {error}"
+        )))
+    })?;
+    let delta_changed = delta.as_object().is_some_and(|object| !object.is_empty());
+    let reported_changed =
+        review_value.get("handoff_update").and_then(Value::as_str) == Some("changed");
+    if delta_changed != reported_changed {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "review.handoff_update must match whether handoff_delta contains changed fields",
+        ));
+    }
+
+    Ok(Some(review_value))
+}
+
+fn persist_semantic_review(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    review_of: &str,
+    review: &Value,
+) -> std::result::Result<(), Outcome> {
+    let Some(turn_id) = session.current_turn_id() else {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "current Work Session has no active Turn",
+        ));
+    };
+    let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    for field in [
+        "finding",
+        "decision",
+        "milestone",
+        "verification",
+        "blocker",
+        "continuation",
+    ] {
+        let Some(text) = review.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let item_id = format!("review:{review_of}:{field}");
+        if history
+            .log_item_detail(&item_id)
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+            .is_some()
+        {
+            continue;
+        }
+        let detail = json!({
+            "review_of": review_of,
+            "kind": field,
+            "text": text,
+        });
+        history
+            .append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+                item_id: &item_id,
+                turn_id: &turn_id,
+                occurred_at: crate::activity::now(),
+                kind: field,
+                tool: None,
+                summary: text,
+                status: Some("success"),
+                request_preview: None,
+                result_preview: None,
+                detail: Some(&detail),
+            })
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    }
+    session.changed.notify_waiters();
+    Ok(())
+}
+
+fn bounded_preview(text: String) -> String {
+    const MAX_CHARS: usize = 480;
+    if text.chars().count() <= MAX_CHARS {
+        return text;
+    }
+    let mut preview = text.chars().take(MAX_CHARS).collect::<String>();
+    preview.push('…');
+    preview
+}
+
+fn preview_value(value: &Value) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    let text = match value {
+        Value::String(value) => value.clone(),
+        _ => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
+    };
+    Some(bounded_preview(text))
+}
+
+fn history_request_preview(detail: &Value) -> Option<String> {
+    let arguments = detail.get("arguments")?;
+    if let Some(command) = arguments.get("command").and_then(Value::as_str) {
+        return Some(bounded_preview(command.to_owned()));
+    }
+    preview_value(arguments)
+}
+
+fn history_result_preview(detail: &Value) -> Option<String> {
+    preview_value(detail.get("result")?)
 }
 
 fn history_log_kind(tool: &str) -> &'static str {
@@ -1403,14 +1860,19 @@ fn append_history_log(
     };
     let kind = history_log_kind(&input.tool);
     let detail = history_log_detail(input, result);
+    let request_preview = history_request_preview(&detail);
+    let result_preview = history_result_preview(&detail);
     let write = repository_history(runner, lease).and_then(|history| {
         history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
             item_id: linked_event_id,
             turn_id: &turn_id,
             occurred_at: crate::activity::now(),
             kind,
+            tool: Some(&input.tool),
             summary: &format!("{} · {kind}", input.tool),
             status: Some(status),
+            request_preview: request_preview.as_deref(),
+            result_preview: result_preview.as_deref(),
             detail: Some(&detail),
         })
     });
@@ -1449,10 +1911,23 @@ async fn invoke(
         Err(outcome) => return Ok(outcome),
     };
 
-    let turn_ingress = match crate::activity::transport::current_turn_ingress() {
-        Ok(ingress) => ingress,
-        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    let review = match validate_review(
+        runner,
+        &lease,
+        &session,
+        input.review_of.as_deref(),
+        input.review.as_ref(),
+        &input.handoff_delta,
+        "continue",
+    ) {
+        Ok(review) => review,
+        Err(outcome) => return Ok(outcome),
     };
+    if let (Some(review_of), Some(review)) = (input.review_of.as_deref(), review.as_ref())
+        && let Err(outcome) = persist_semantic_review(runner, &lease, &session, review_of, review)
+    {
+        return Ok(outcome);
+    }
     if let Err(outcome) = apply_invoke_handoff(runner, &lease, &input) {
         return Ok(outcome);
     }
@@ -1469,9 +1944,6 @@ async fn invoke(
         Err(failure) => return core_failure(failure),
     };
     if read_only {
-        if let Err(error) = activate_work_session(runner, &lease, &session, turn_ingress.as_ref()) {
-            return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
-        }
         let linked_event_id = Uuid::new_v4().to_string();
         publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
         return crate::activity::ACTIVE_SESSION
@@ -1515,9 +1987,6 @@ async fn invoke(
             ));
         }
     };
-    if let Err(error) = activate_work_session(runner, &lease, &session, turn_ingress.as_ref()) {
-        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
-    }
     let linked_event_id = Uuid::new_v4().to_string();
     publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
     crate::activity::ACTIVE_SESSION
@@ -2274,13 +2743,44 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             "repository lease belongs to another host conversation",
         ));
     }
-    if let Err(outcome) = resolve_work_session(&lease, input.work_session.as_deref()) {
+    let session = match resolve_work_session(&lease, input.work_session.as_deref()) {
+        Ok(session) => session,
+        Err(outcome) => return Ok(outcome),
+    };
+    let review = match validate_review(
+        runner,
+        &lease,
+        &session,
+        input.review_of.as_deref(),
+        input.review.as_ref(),
+        &input.handoff_delta,
+        "close",
+    ) {
+        Ok(review) => review,
+        Err(outcome) => return Ok(outcome),
+    };
+    if let (Some(review_of), Some(review)) = (input.review_of.as_deref(), review.as_ref())
+        && let Err(outcome) = persist_semantic_review(runner, &lease, &session, review_of, review)
+    {
         return Ok(outcome);
     }
     if let Err(outcome) = apply_close_handoff(runner, &lease, &input) {
         return Ok(outcome);
     }
 
+    let Some(turn_id) = session.current_turn_id() else {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "close_repository requires an active Turn",
+        ));
+    };
+    let status = match input.outcome.as_ref() {
+        Some(outcome) => serde_json::to_value(outcome)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "closed".to_owned()),
+        None => "closed".to_owned(),
+    };
     let transition = match lease.execution.begin_repository_transition() {
         Ok(permit) => permit,
         Err(conflict) => return Ok(execution_conflict(conflict, "close_repository")),
@@ -2300,6 +2800,12 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             ToolErrorContentCode::ExecutionInProgress,
             "this repository work claim still owns an active call",
         ));
+    }
+
+    if let Err(error) = repository_history(runner, &lease).and_then(|history| {
+        history.finalize_turn(&session.id, &turn_id, crate::activity::now(), &status)
+    }) {
+        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
     }
 
     let final_owner = transition.release_owner();
@@ -2322,57 +2828,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
 }
 
 fn invoke_input(call: &ToolCall) -> std::result::Result<InvokeInput, String> {
-    match input(call) {
-        Ok(input) => Ok(input),
-        Err(current_error) => {
-            let Some(handoff) = call.arguments.get("handoff").and_then(Value::as_object) else {
-                return Err(current_error);
-            };
-            if handoff.len() != 2 {
-                return Err(current_error);
-            }
-            let Some(kind) = handoff.get("kind").and_then(Value::as_str) else {
-                return Err(current_error);
-            };
-            let Some(text) = handoff.get("text").and_then(Value::as_str) else {
-                return Err(current_error);
-            };
-            if !matches!(
-                kind,
-                "continuation"
-                    | "finding"
-                    | "decision"
-                    | "milestone"
-                    | "verification"
-                    | "blocker"
-                    | "handoff"
-            ) || text.chars().count() < 1
-                || text.chars().count() > 480
-            {
-                return Err(current_error);
-            }
-
-            // A host conversation can retain the pre-RHS-1 invoke schema across an in-place
-            // Runner upgrade. Accept only that exact stale {kind,text} envelope, but normalize it
-            // immediately into the current singleton snapshot. New discovery remains RHS-1-only;
-            // no legacy append-only handoff authority is restored.
-            let mut arguments = call.arguments.clone();
-            arguments.insert(
-                "handoff".into(),
-                json!({
-                    "goal": "Continue repository work from a host session opened before RHS-1.",
-                    "current_state": format!("Legacy host update ({kind}): {text}"),
-                    "completed": [],
-                    "next_actions": [],
-                    "blockers": [],
-                    "verification": [],
-                    "changed_areas": [],
-                    "relevant_artifacts": []
-                }),
-            );
-            serde_json::from_value(Value::Object(arguments)).map_err(|_| current_error)
-        }
-    }
+    input(call)
 }
 
 fn input<T: DeserializeOwned>(call: &ToolCall) -> std::result::Result<T, String> {
@@ -2421,52 +2877,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invoke_input_normalizes_exact_pre_rhs1_handoff() {
-        let call = ToolCall {
-            name: INVOKE.into(),
-            arguments: json!({
-                "lease": "fixture-lease",
-                "tool": "shell",
-                "arguments": {"command": "git status"},
-                "handoff": {"kind": "continuation", "text": "Continue the already-open release turn."}
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-        };
-
-        let parsed = invoke_input(&call).expect("legacy live-host invoke must normalize to RHS-1");
-        assert_eq!(
-            parsed.handoff.goal,
-            "Continue repository work from a host session opened before RHS-1."
-        );
-        assert_eq!(
-            parsed.handoff.current_state,
-            "Legacy host update (continuation): Continue the already-open release turn."
-        );
-        assert!(parsed.handoff.completed.is_empty());
-        assert!(parsed.handoff.next_actions.is_empty());
-    }
-
-    #[test]
-    fn invoke_input_rejects_noncanonical_legacy_handoff_shape() {
-        let call = ToolCall {
-            name: INVOKE.into(),
-            arguments: json!({
-                "lease": "fixture-lease",
-                "tool": "shell",
-                "arguments": {},
-                "handoff": {"kind": "continuation", "text": "continue", "extra": true}
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-        };
-
-        assert!(invoke_input(&call).is_err());
-    }
-
-    #[test]
     fn managed_execution_run_accepts_a_stable_caller_idempotency_key() {
         let input = serde_json::json!({
             "action":"run", "command":"echo once", "idempotency_key":"required-build"
@@ -2513,6 +2923,32 @@ mod tests {
         let repository = root.join("repository");
         std::fs::create_dir_all(&repository).unwrap();
         let repository = std::fs::canonicalize(repository).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "--quiet", "--initial-branch=main"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Developer Fixture",
+                    "-c",
+                    "user.email=fixture@localhost",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "Fixture",
+                ])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
         std::fs::write(
             root.join("install.json"),
             serde_json::to_vec(&json!({
@@ -2601,14 +3037,20 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
     #[cfg(windows)]
     async fn dispatch_fixture(runner: &Runner, name: &str, mut arguments: Value) -> Value {
+        if name == OPEN_REPOSITORY
+            && let Some(object) = arguments.as_object_mut()
+            && !object.contains_key("user_prompt")
+        {
+            object.insert("user_prompt".into(), json!("fixture prompt"));
+        }
         if matches!(name, INVOKE | CLOSE_REPOSITORY)
             && let Some(object) = arguments.as_object_mut()
-            && !object.contains_key("handoff")
+            && !object.contains_key("handoff_delta")
         {
             object.insert(
-                "handoff".into(),
+                "handoff_delta".into(),
                 json!({
-                    "goal": "Exercise native R7 lifecycle regression fixtures.",
+                    "goal": "Exercise native lifecycle regression fixtures.",
                     "current_state": "The fixture reached the requested operation.",
                     "completed": [],
                     "next_actions": [],
@@ -2618,6 +3060,31 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                     "relevant_artifacts": []
                 }),
             );
+            object.insert("next_action".into(), json!("Continue fixture lifecycle."));
+            if let Some(lease) = object["lease"]
+                .as_str()
+                .and_then(|token| runner.leases.get(token))
+                && let Ok(session) =
+                    resolve_work_session(&lease, object.get("work_session").and_then(Value::as_str))
+                && let Some(turn) = session.current_turn_id()
+                && let Some(link) = repository_history(runner, &lease)
+                    .unwrap()
+                    .latest_log_item_id(&turn)
+                    .unwrap()
+            {
+                object.insert("review_of".into(), json!(link));
+                object.insert(
+                    "review".into(),
+                    json!({
+                        "finding":"Fixture result inspected.",
+                        "decision":"Continue the lifecycle regression.",
+                        "blocker":"", "verification":"Previous fixture result checked.",
+                        "milestone":"", "continuation":"Run the next fixture action.",
+                    "handoff_update":"changed", "runner_memory":"none",
+                        "turn_finalization":if name == CLOSE_REPOSITORY {"close"} else {"continue"}
+                    }),
+                );
+            }
         }
         outcome_value(
             dispatch_native(
@@ -2738,7 +3205,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let handoff = history.handoff().unwrap().unwrap();
         assert_eq!(
             handoff["goal"],
-            "Exercise native R7 lifecycle regression fixtures."
+            "Exercise native lifecycle regression fixtures."
         );
         assert_eq!(
             handoff["current_state"],
@@ -2747,17 +3214,19 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert!(handoff.get("kind").is_none());
         assert!(handoff.get("text").is_none());
 
-        let (bundles, next) = history.turn_bundle_page(None, 20).unwrap();
+        let (turns, next) = history.turn_page(&session, None, 20).unwrap();
         assert!(next.is_none());
-        assert_eq!(bundles.len(), 2);
-        assert_eq!(bundles[0].turn.title.as_deref(), Some("Second turn"));
-        assert_eq!(bundles[1].turn.title.as_deref(), Some("First turn"));
-        assert_eq!(bundles[0].turn.conversation_id, session);
-        assert_eq!(bundles[1].turn.conversation_id, session);
-        assert_ne!(bundles[0].turn.turn_id, bundles[1].turn.turn_id);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].title.as_deref(), Some("Second turn"));
+        assert_eq!(turns[1].title.as_deref(), Some("First turn"));
+        assert_eq!(turns[0].conversation_id, session);
+        assert_eq!(turns[1].conversation_id, session);
+        assert_ne!(turns[0].turn_id, turns[1].turn_id);
         assert!(
-            bundles.iter().all(|bundle| !bundle.log_items.is_empty()),
-            "each invoke TurnBundle must contain its real tool log item"
+            turns
+                .iter()
+                .all(|turn| !history.log_items(&turn.turn_id).unwrap().is_empty()),
+            "each invoked Turn must contain its real tool log item"
         );
 
         let closed = dispatch_fixture_with_host_session(
@@ -2873,11 +3342,26 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             reopened_session, session,
             "Runner reload must create a fresh ephemeral Access Session"
         );
-        assert!(reopened["turn_id"].is_null());
+        assert!(reopened["turn_id"].as_str().is_some());
         let bootstrap_turns = reopened["history"]["turns"].as_array().unwrap();
         assert_eq!(bootstrap_turns.len(), 1);
-        assert_eq!(bootstrap_turns[0]["session_id"], session);
-        assert_eq!(bootstrap_turns[0]["title"], "Before restart");
+        assert_eq!(bootstrap_turns[0]["conversation_id"], reopened_session);
+        assert_eq!(bootstrap_turns[0]["title"], "After restart");
+        let persisted = repository_history(
+            &restarted,
+            &restarted
+                .leases
+                .get(reopened["lease"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let (previous_turns, _) = persisted.turn_page(&session, None, 10).unwrap();
+        assert_eq!(
+            previous_turns.len(),
+            1,
+            "previous Conversation survives restart"
+        );
+        assert_eq!(previous_turns[0].title.as_deref(), Some("Before restart"));
 
         let reopened_lease = reopened["lease"].as_str().unwrap().to_owned();
         let after_restart = dispatch_fixture_with_host_session(
@@ -2915,11 +3399,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
         let history = structured_content(&history);
         let turns = history["turns"].as_array().unwrap();
-        assert_eq!(turns.len(), 2);
+        assert_eq!(turns.len(), 1);
         assert_eq!(turns[0]["title"], "After restart");
-        assert_eq!(turns[0]["session_id"], reopened_session);
-        assert_eq!(turns[1]["title"], "Before restart");
-        assert_eq!(turns[1]["session_id"], session);
+        assert_eq!(turns[0]["conversation_id"], reopened_session);
 
         let closed = dispatch_fixture_with_host_session(
             &restarted,
@@ -2956,7 +3438,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let first = structured_content(&first);
         let first_lease = first["lease"].as_str().unwrap().to_owned();
         let first_session = first["session_id"].as_str().unwrap().to_owned();
-        assert!(first["turn_id"].is_null());
+        assert!(first["turn_id"].as_str().is_some());
 
         let first_work = dispatch_fixture_with_host_session(
             &runner,
@@ -3017,7 +3499,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let second_lease = second["lease"].as_str().unwrap().to_owned();
         let second_session = second["session_id"].as_str().unwrap().to_owned();
         assert_ne!(second_session, first_session);
-        assert!(second["turn_id"].is_null());
+        assert!(second["turn_id"].as_str().is_some());
 
         let successor_work = dispatch_fixture_with_host_session(
             &runner,
@@ -3068,7 +3550,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let follow_up = structured_content(&follow_up);
         assert_eq!(follow_up["lease"], second_lease);
         assert_eq!(follow_up["session_id"], second_session);
-        assert!(follow_up["turn_id"].is_null());
+        assert!(follow_up["turn_id"].as_str().is_some());
 
         let follow_up_work = dispatch_fixture_with_host_session(
             &runner,
@@ -3120,7 +3602,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert_eq!(page_one["kind"], "turn_bundles");
         assert_eq!(page_one["turns"].as_array().unwrap().len(), 1);
         assert_eq!(page_one["turns"][0]["turn_id"], follow_up_turn);
-        assert_eq!(page_one["turns"][0]["session_id"], second_session);
+        assert_eq!(page_one["turns"][0]["conversation_id"], second_session);
         assert_eq!(page_one["has_more"], true);
         let cursor_one = page_one["next_cursor"].as_str().unwrap().to_owned();
 
@@ -3139,27 +3621,13 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert_eq!(page_two["kind"], "turn_bundles");
         assert_eq!(page_two["turns"].as_array().unwrap().len(), 1);
         assert_eq!(page_two["turns"][0]["turn_id"], successor_turn);
-        assert_eq!(page_two["turns"][0]["session_id"], second_session);
-        assert_eq!(page_two["has_more"], true);
-        let cursor_two = page_two["next_cursor"].as_str().unwrap().to_owned();
-
-        let page_three = dispatch_fixture_with_host_session(
-            &runner,
-            QUERY_HISTORY,
-            json!({
-                "lease":second_lease,
-                "cursor":cursor_two,
-                "limit":1
-            }),
-            "chat-context",
-        )
-        .await;
-        let page_three = structured_content(&page_three);
-        assert_eq!(page_three["kind"], "turn_bundles");
-        assert_eq!(page_three["turns"].as_array().unwrap().len(), 1);
-        assert_eq!(page_three["turns"][0]["turn_id"], first_turn);
-        assert_eq!(page_three["turns"][0]["session_id"], first_session);
-        assert_eq!(page_three["has_more"], false);
+        assert_eq!(page_two["turns"][0]["conversation_id"], second_session);
+        assert_eq!(page_two["has_more"], false);
+        let prior =
+            repository_history(&runner, &runner.leases.get(&second_lease).unwrap()).unwrap();
+        let (prior_turns, _) = prior.turn_page(&first_session, None, 10).unwrap();
+        assert_eq!(prior_turns.len(), 1);
+        assert_eq!(prior_turns[0].turn_id, first_turn);
         let cleanup = dispatch_fixture_with_host_session(
             &runner,
             CLOSE_REPOSITORY,
@@ -3205,17 +3673,16 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
         assert_ne!(first_lease, second_lease);
         assert_ne!(first_session, second_session);
-        assert!(first["turn_id"].is_null());
-        assert!(second["turn_id"].is_null());
+        assert!(first["turn_id"].as_str().is_some());
+        assert!(second["turn_id"].as_str().is_some());
         assert_eq!(runner.leases.leases_by_repository(&repository).len(), 2);
 
         let history =
             repository_history(&runner, &runner.leases.get(&first_lease).unwrap()).unwrap();
-        let (turns, _) = history.turn_bundle_page(None, 20).unwrap();
-        assert!(
-            turns.is_empty(),
-            "open_repository must not create semantic TurnBundle history"
-        );
+        let (first_turns, _) = history.turn_page(&first_session, None, 20).unwrap();
+        let (second_turns, _) = history.turn_page(&second_session, None, 20).unwrap();
+        assert_eq!(first_turns.len(), 1);
+        assert_eq!(second_turns.len(), 1);
 
         let read_only = dispatch_fixture_with_host_session(
             &runner,
@@ -3234,9 +3701,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             Some(&Value::Bool(true)),
             "{read_only}"
         );
-        let (turns, _) = history.turn_bundle_page(None, 20).unwrap();
-        assert_eq!(turns.len(), 1);
-        assert_eq!(turns[0].turn.conversation_id, first_session);
+        let (first_turns, _) = history.turn_page(&first_session, None, 20).unwrap();
+        assert_eq!(first_turns.len(), 1);
+        assert_eq!(first_turns[0].conversation_id, first_session);
 
         let first_live = runner.leases.get(&first_lease).unwrap();
         let active = runner
@@ -3281,13 +3748,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
         assert!(!runner.leases.repository_has_active_work(&repository));
 
-        let (turns, _) = history.turn_bundle_page(None, 20).unwrap();
-        assert_eq!(turns.len(), 2);
-        assert!(
-            turns
-                .iter()
-                .any(|bundle| bundle.turn.conversation_id == second_session)
-        );
+        let (second_turns, _) = history.turn_page(&second_session, None, 20).unwrap();
+        assert_eq!(second_turns.len(), 1);
+        assert_eq!(second_turns[0].conversation_id, second_session);
 
         let stale = dispatch_fixture_with_host_session(
             &runner,
@@ -3557,11 +4020,13 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             bootstrap.get("continuity").is_none(),
             "legacy continuity must stay retired from the R7 open_repository bootstrap"
         );
+        let turns = bootstrap["history"]["turns"]
+            .as_array()
+            .expect("open must return TurnBundles");
+        assert_eq!(turns.len(), 1, "open must create exactly one current Turn");
         assert!(
-            bootstrap["history"]["turns"]
-                .as_array()
-                .is_some_and(Vec::is_empty),
-            "terminal execution history must not be projected into repository TurnBundles"
+            turns[0]["log_items"].as_array().is_some_and(Vec::is_empty),
+            "terminal execution history must not be replayed into the new Turn"
         );
         assert_eq!(
             crate::host_job::statuses(&root, &repository)

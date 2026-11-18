@@ -103,6 +103,13 @@ fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// One digest implementation for generated wire contracts and packaged Edge payloads.
+/// serde_json's sorted maps and compact encoding make it independent of checkout EOLs.
+pub(crate) fn contract_digest(bytes: &[u8]) -> Result<String> {
+    let contract: Value = serde_json::from_slice(bytes).context("CONTRACT.json is invalid")?;
+    Ok(sha256(&serde_json::to_vec(&contract)?))
+}
+
 fn pascal(text: &str) -> String {
     text.split(|ch: char| !ch.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
@@ -606,11 +613,29 @@ fn banner(path: &str, digest: &str) -> String {
     )
 }
 
+fn discover_result(contract: &Value, digest: &str) -> Result<Value> {
+    let mut result = path(contract, "/serverDiscover/result")?.clone();
+    result["capabilities"]["extensions"] = json!({"ir.7x0.developer/contractGeneration": {
+        "release_version": path(contract, "/version")?,
+        "contract_sha256": digest,
+        "mcp_revision": path(contract, "/mcpRevision")?,
+    }});
+    Ok(result)
+}
+
 fn make_model(contract: &Value) -> Result<Model> {
     let mut model = Model::default();
     let public_tools = object(path(contract, "/publicTools")?, "publicTools")?;
-    let runtime_operations = object(path(contract, "/runtimeOperations")?, "runtimeOperations")?;
-    for (tool, definition) in public_tools.iter().chain(runtime_operations.iter()) {
+    // Runner consumes these canonical definitions; Edge only projects routing metadata.
+    // Runtime operation aliases must never carry a second semantic schema.
+    for (tool, alias) in object(path(contract, "/runtimeOperations")?, "runtimeOperations")? {
+        if alias != &json!({"$ref": format!("#/publicTools/{tool}")})
+            || !public_tools.contains_key(tool)
+        {
+            bail!("runtimeOperations.{tool} must reference its canonical publicTools definition");
+        }
+    }
+    for (tool, definition) in public_tools {
         let input = definition
             .get("inputSchema")
             .context("public tool missing inputSchema")?;
@@ -622,10 +647,10 @@ fn make_model(contract: &Value) -> Result<Model> {
             root_type(&mut model, &format!("{}Output", pascal(tool)), output)?;
         }
     }
-    if path(contract, "/runtimeOperations/open_repository/outputSchema")?
-        != path(contract, "/openRepositoryResult")?
+    if path(contract, "/openRepositoryResult")?
+        != &json!({"$ref":"#/publicTools/open_repository/outputSchema"})
     {
-        bail!("CONTRACT.json openRepositoryResult and private runtime outputSchema differ");
+        bail!("openRepositoryResult must reference the canonical Runner outputSchema");
     }
     root_type(
         &mut model,
@@ -892,6 +917,8 @@ fn render_ts(
         "export const MCP_REVISION = {};",
         q(path(contract, "/mcpRevision")?)?
     ));
+    lines.push("export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;".into());
+    lines.push("export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';".into());
     if output_path.starts_with("edge/") {
         lines.push(format!(
             "export const GITNEXUS_ACCEPTANCE_RELEASE = {};",
@@ -960,7 +987,7 @@ fn render_ts(
     ));
     lines.push(format!(
         "export const SERVER_DISCOVER_RESULT = {} as const;",
-        serde_json::to_string_pretty(path(contract, "/serverDiscover/result")?)?
+        serde_json::to_string_pretty(&discover_result(contract, digest)?)?
     ));
     lines.push(format!(
         "export const MCP_EVENT_DEFINITIONS = {} as const;",
@@ -1107,6 +1134,7 @@ fn render_rust(
         "pub const MCP_REVISION: &str = {};",
         q(path(contract, "/mcpRevision")?)?
     ));
+    lines.push("pub const CONTRACT_HEADER: &str = \"x-developer-contract-sha256\";".into());
     lines.push(format!(
         "pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = {};",
         serde_json::to_string(&pins.gitnexus_acceptance_release)?
@@ -1193,7 +1221,7 @@ fn render_rust(
     ));
     lines.push(format!(
         "pub const SERVER_DISCOVER_RESULT_JSON: &str = {};",
-        rust_raw(path(contract, "/serverDiscover/result")?)?
+        rust_raw(&discover_result(contract, digest)?)?
     ));
     lines.push(format!(
         "pub const MCP_EVENT_DEFINITIONS_JSON: &str = {};",
@@ -1210,6 +1238,15 @@ fn render_rust(
         )?)?
     ));
     lines.push(String::new());
+    lines.push(format!(
+        "pub const RUNNER_CONTROL_TOOLS_JSON: &str = {};",
+        rust_raw(&tool_descriptors(
+            contract,
+            "/toolsList/runnerControlOrder",
+            "toolsList.runnerControlOrder",
+            false
+        )?)?
+    ));
     for decl in rust_decls(model)? {
         lines.push(decl);
         lines.push(String::new());
@@ -1234,7 +1271,7 @@ pub fn sync(root: &Path, pins: &Pins, write: bool) -> Result<String> {
     let contract_path = root.join("CONTRACT.json");
     let bytes = fs::read(&contract_path)?;
     let contract: Value = serde_json::from_slice(&bytes).context("CONTRACT.json is invalid")?;
-    let digest = sha256(&bytes);
+    let digest = contract_digest(&bytes)?;
     let model = make_model(&contract)?;
     let edition = workspace_edition(root)?;
     let artifacts = [
@@ -1295,6 +1332,57 @@ pub fn sync(root: &Path, pins: &Pins, write: bool) -> Result<String> {
 
 #[cfg(test)]
 mod naming_tests {
+    #[test]
+    fn contract_identity_is_independent_of_checkout_formatting_but_changes_with_semantics() {
+        assert_eq!(
+            super::contract_digest(b"{\r\n \"b\":2, \"a\":1\r\n}").unwrap(),
+            super::contract_digest(br#"{"a":1,"b":2}"#).unwrap()
+        );
+        assert_ne!(
+            super::contract_digest(br#"{"a":1}"#).unwrap(),
+            super::contract_digest(br#"{"a":2}"#).unwrap()
+        );
+    }
+    #[test]
+    fn runtime_aliases_cannot_reintroduce_independent_semantic_schemas() {
+        let mut contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../CONTRACT.json")).unwrap();
+        super::make_model(&contract).unwrap();
+        contract["runtimeOperations"]["open_repository"] =
+            contract["publicTools"]["open_repository"].clone();
+        let error = super::make_model(&contract)
+            .err()
+            .expect("duplicate semantic authority must fail generation");
+        assert!(error.to_string().contains("must reference"));
+    }
+
+    #[test]
+    fn edge_projection_preserves_all_canonical_repository_semantics() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../CONTRACT.json")).unwrap();
+        let definition = contract["publicTools"]["open_repository"]
+            .as_object()
+            .unwrap();
+        let canonical = super::descriptor_input_schema(definition, false).unwrap();
+        let mut projected = super::descriptor_input_schema(definition, true).unwrap();
+        projected["properties"]["runner"]
+            .as_object_mut()
+            .unwrap()
+            .remove("x-mcp-header");
+        projected["required"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|field| field != "runner");
+        assert_eq!(projected, canonical);
+        assert!(
+            canonical["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field == "user_prompt")
+        );
+    }
+
     #[test]
     fn wire_enum_names_preserve_wire_values_and_use_rust_identifiers() {
         assert_eq!(super::variant_ident("OWNER_BOUND"), "OwnerBound");

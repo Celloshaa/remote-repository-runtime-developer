@@ -3,6 +3,9 @@
 // byte-for-byte to Runner/rmcp; this module never parses Runner-bound JSON-RPC.
 
 import {
+  CONTRACT_HEADER,
+  CONTRACT_IDENTITY,
+  CONTRACT_SHA256,
   HEADER_ACCEPT,
   HEADER_CONTENT_TYPE,
   HEADER_MCP_METHOD,
@@ -15,6 +18,7 @@ import {
   type PublicToolName,
   type TransportErrorName,
 } from './contract';
+import { ContractGenerationMismatch, verifyRunnerContract } from './contract-generation';
 import {
   isSlug,
   isLeaseOwner,
@@ -54,6 +58,7 @@ const LEASE_TOOLS: readonly PublicToolName[] = ['invoke', 'close_repository'];
 export interface PublicMcpAuthContext extends ControlAuthContext {}
 
 export interface RoutingEnvironment extends RunnerEnvironment, ObservabilityEnvironment {
+  CF_VERSION_METADATA?: { id: string };
   RUNNER_ACCESS_CLIENT_ID: string;
   RUNNER_ACCESS_CLIENT_SECRET: string;
 }
@@ -191,6 +196,7 @@ async function forward(
   }
   headers.set('CF-Access-Client-Id', env.RUNNER_ACCESS_CLIENT_ID);
   headers.set('CF-Access-Client-Secret', env.RUNNER_ACCESS_CLIENT_SECRET);
+  headers.set(CONTRACT_HEADER, CONTRACT_SHA256);
   headers.set(ACTIVITY_EDGE_HEADER, JSON.stringify({
     received_at: receivedAt,
     forwarded_at: Date.now(),
@@ -205,6 +211,7 @@ async function forward(
   });
 
   try {
+    await verifyRunnerContract(env, slug, request.signal);
     const downstream = await fetch(`${origin}/r/${slug}`, {
       method: 'POST',
       headers,
@@ -257,6 +264,11 @@ async function forward(
       headers: responseHeaders,
     });
   } catch (error) {
+    if (error instanceof ContractGenerationMismatch) {
+      return routingFailure('ContractGenerationMismatch', 409, {
+        runner: slug, expected: CONTRACT_IDENTITY, actual: error.actual,
+      });
+    }
     const name = error instanceof Error ? error.name : '';
     const timedOut = name === 'TimeoutError' || name === 'AbortError';
     if (timedOut) {
@@ -378,6 +390,9 @@ export async function routeMachineConnection(
   }
   if (request.headers.get('Authorization') !== `Bearer ${env.CLOUDFLARE_API_TOKEN}`) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
+  }
+  if (new URL(request.url).searchParams.get('contract') === 'identity') {
+    return Response.json({ ...CONTRACT_IDENTITY, build_id: env.CF_VERSION_METADATA?.id }, { headers: { 'Cache-Control': 'no-store' } });
   }
   return routeOwnerConnection(request, env, slug, true);
 }

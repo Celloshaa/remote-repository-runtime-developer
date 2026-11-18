@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  CONTRACT_IDENTITY,
   EDGE_PUBLIC_TOOLS,
   MCP_REVISION,
   PUBLIC_TOOLS,
   REQUEST_META_KEYS,
+  SERVER_DISCOVER_RESULT,
 } from '../src/contract';
 import { routePublicMcp, type RoutingEnvironment } from '../src/routing';
 
@@ -53,8 +55,8 @@ function request(
 test('contract exposes SDK-valid top-level public Runner-header projections without mutating Runner-local schemas', () => {
   const publicOpen = PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
   const edgeOpen = EDGE_PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
-  assert.deepEqual(publicOpen.inputSchema.required, ['repository']);
-  assert.deepEqual(edgeOpen.inputSchema.required, ['repository', 'runner']);
+  assert.deepEqual(publicOpen.inputSchema.required, ['repository', 'user_prompt']);
+  assert.deepEqual(edgeOpen.inputSchema.required, ['repository', 'user_prompt', 'runner']);
   assert.equal(
     (edgeOpen.inputSchema.properties.runner as { 'x-mcp-header'?: string })['x-mcp-header'],
     'Runner',
@@ -82,6 +84,7 @@ test('Thin Router forwards public pre-lease Runner calls byte-for-byte from Mcp-
   const body = '{ "jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"open_repository","arguments":{"runner":"runner","repository":"repo"},"_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}} }';
   let seen = false;
   globalThis.fetch = async (input, options) => {
+    if (new Headers(options?.headers).get('Mcp-Method') === 'server/discover') return Response.json({jsonrpc:'2.0',id:JSON.parse(String(options?.body)).id,result:SERVER_DISCOVER_RESULT});
     seen = true;
     assert.equal(String(input), 'https://runner.example.test/r/runner');
     assert.equal(await new Response(options?.body).text(), body);
@@ -112,6 +115,7 @@ test('Thin Router selects by headers without parsing malformed Runner-bound JSON
   const original = globalThis.fetch;
   let seenBody = '';
   globalThis.fetch = async (_input, options) => {
+    if (new Headers(options?.headers).get('Mcp-Method') === 'server/discover') return Response.json({jsonrpc:'2.0',id:JSON.parse(String(options?.body)).id,result:SERVER_DISCOVER_RESULT});
     seenBody = await new Response(options?.body).text();
     return new Response('runner-response', { status: 200 });
   };
@@ -149,7 +153,8 @@ test('missing public Runner header fails at routing layer without body interpret
 test('lease-bound and task calls route only from standard mirrored headers', async () => {
   const original = globalThis.fetch;
   const urls: string[] = [];
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, options) => {
+    if (new Headers(options?.headers).get('Mcp-Method') === 'server/discover') return Response.json({jsonrpc:'2.0',id:JSON.parse(String(options?.body)).id,result:SERVER_DISCOVER_RESULT});
     urls.push(String(input));
     return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
   };
@@ -184,15 +189,13 @@ test('SDK-backed Control MCP owns discovery and generated catalog', async () => 
         events?: Record<string, unknown>;
         extensions?: Record<string, unknown>;
       };
+      _meta?: Record<string, unknown>;
     };
   };
   assert.ok(discovered.result?.supportedVersions?.includes(MCP_REVISION));
   assert.deepEqual(discovered.result?.capabilities?.tools, {});
   assert.deepEqual(discovered.result?.capabilities?.events, {});
-  assert.deepEqual(
-    discovered.result?.capabilities?.extensions?.['io.modelcontextprotocol/tasks'],
-    {},
-  );
+  assert.deepEqual(discovered.result?.capabilities?.extensions?.['ir.7x0.developer/contractGeneration'], CONTRACT_IDENTITY);
 
   const listed = await routePublicMcp(
     request('tools/list', payload('tools/list', 'list')),

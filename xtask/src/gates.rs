@@ -1600,17 +1600,24 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         .get("required")
         .and_then(Value::as_array)
         .context("invoke required fields missing")?;
-    let handoff = invoke_props
-        .get("handoff")
-        .context("invoke.handoff schema missing")?;
-    let handoff_props = handoff
+    let handoff_delta = invoke_props
+        .get("handoff_delta")
+        .context("invoke.handoff_delta schema missing")?;
+    let handoff_props = handoff_delta
         .get("properties")
         .and_then(Value::as_object)
-        .context("invoke.handoff properties missing")?;
-    let handoff_required = handoff
+        .context("invoke.handoff_delta properties missing")?;
+    let review = invoke_props
+        .get("review")
+        .context("invoke.review schema missing")?;
+    let review_props = review
+        .get("properties")
+        .and_then(Value::as_object)
+        .context("invoke.review properties missing")?;
+    let review_required = review
         .get("required")
         .and_then(Value::as_array)
-        .context("invoke.handoff required fields missing")?;
+        .context("invoke.review required fields missing")?;
     let expected_fields = [
         "goal",
         "current_state",
@@ -1621,18 +1628,77 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         "changed_areas",
         "relevant_artifacts",
     ];
-    if !invoke_required.iter().any(|value| value == "handoff")
-        || expected_fields
-            .iter()
-            .any(|expected| !handoff_required.iter().any(|value| value == expected))
+    let expected_review_fields = [
+        "finding",
+        "decision",
+        "milestone",
+        "verification",
+        "blocker",
+        "continuation",
+        "handoff_update",
+        "turn_finalization",
+        "runner_memory",
+    ];
+    let conditionally_required = invoke_required
+        .iter()
+        .any(|value| value == "review" || value == "review_of");
+    if !["handoff_delta", "next_action"]
+        .iter()
+        .all(|field| invoke_required.iter().any(|value| value == *field))
+        || !invoke_props.contains_key("review_of")
+        || conditionally_required
         || expected_fields
             .iter()
             .any(|expected| !handoff_props.contains_key(*expected))
+        || expected_review_fields
+            .iter()
+            .any(|expected| !review_props.contains_key(*expected))
+        || expected_review_fields
+            .iter()
+            .any(|expected| !review_required.iter().any(|value| value == *expected))
         || handoff_props.contains_key("kind")
         || handoff_props.contains_key("text")
     {
         failures.push(
-            "invoke.handoff must remain required as the complete RHS-1 repository snapshot schema"
+            "invoke must require bounded handoff_delta + next_action while review/review_of stay conditional and review exposes all independent questions"
+                .into(),
+        );
+    }
+
+    let close = contract
+        .pointer("/publicTools/close_repository")
+        .context("publicTools.close_repository missing")?;
+    let close_input = close
+        .get("inputSchema")
+        .context("publicTools.close_repository.inputSchema missing")?;
+    let close_props = close_input
+        .get("properties")
+        .and_then(Value::as_object)
+        .context("close_repository input properties missing")?;
+    let close_required = close_input
+        .get("required")
+        .and_then(Value::as_array)
+        .context("close_repository required fields missing")?;
+    let close_review = close_props
+        .get("review")
+        .context("close_repository.review schema missing")?;
+    let close_review_required = close_review
+        .get("required")
+        .and_then(Value::as_array)
+        .context("close_repository.review required fields missing")?;
+    if !["lease", "handoff_delta", "next_action"]
+        .iter()
+        .all(|field| close_required.iter().any(|value| value == *field))
+        || !close_props.contains_key("review_of")
+        || close_required
+            .iter()
+            .any(|value| value == "review" || value == "review_of")
+        || expected_review_fields
+            .iter()
+            .any(|expected| !close_review_required.iter().any(|value| value == *expected))
+    {
+        failures.push(
+            "close_repository must keep review/review_of conditional while preserving the full independent review envelope"
                 .into(),
         );
     }
@@ -1661,16 +1727,21 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
             ));
         }
     }
-    if runner_memory_contract.contains("\"scope\"")
-        || runner_memory_contract.contains("\"global\"")
-        || runner_memory_contract.contains("\"project\"")
+    let runner_memory_source = read(root, "runner/src/runner_memory.rs")?;
+    if contains_json_key(runner_memory, "scope")
+        || contains_json_key(runner_memory, "global")
+        || contains_json_key(runner_memory, "project")
         || !runner_memory_contract.contains("\"snippet\"")
         || !runner_memory_contract.contains("\"runner\"")
         || !runner_memory_contract.contains("\"maximum\":10")
         || !runner_memory_contract.contains("\"maximum\":800")
+        || !runner_memory_source.contains("validate_machine_scope(")
+        || !runner_memory_source.contains("load_valid(")
+        || !runner_memory_source.contains("registered project identity")
+        || !runner_memory_source.contains("machine-operation-only")
     {
         failures.push(
-            "runner_memory must be Runner-only with bounded snippet retrieval and no model-created global/project scope"
+            "runner_memory must be Runner-only machine-operation memory, reject repository/project/task semantics at write time, and scrub invalid legacy corpus before retrieval"
                 .into(),
         );
     }
@@ -1790,13 +1861,19 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
     let store = read(root, "ui/src/app/store.ts")?;
     let console_panel = read(root, "ui/src/features/activity/ConsolePanel.tsx")?;
     if !manage_page.contains("<ConsolePanel store={props.store} />")
-        || !console_panel.contains("class=\"console-stream turn-bundle-stream\"")
-        || !console_panel.contains("state.historyLoading ? 'Refreshing' : 'Live'")
-        || !console_panel.contains("No repository turns are recorded yet.")
-        || !console_panel.contains("observability-empty")
+        || !console_panel.contains("class=\"console-oracle\"")
+        || !console_panel.contains("page() * 10")
+        || !console_panel.contains("slice(page() * 10, page() * 10 + 10)")
+        || !console_panel.contains("loadRepositoryTurn(turnId)")
+        || !console_panel.contains("loadOlderRepositoryTurnLogs(turnId)")
+        || !console_panel.contains("loadRepositoryLogItem(item.item_id)")
+        || !console_panel.contains("class=\"logwindow\"")
+        || !console_panel.contains("↑ Load 20 older · lazy")
+        || !console_panel.contains("Prompt → Log → Metadata (collapsed) → Artifacts")
+        || console_panel.contains("turn-bundle")
     {
         failures.push(
-            "Console must stay routed from ManagePage and always render the TurnBundle stream with refresh and empty states"
+            "Console must stay routed from ManagePage and implement the Oracle-v4 repository-scoped Conversation/Turn UI with exact 10-Turn paging, lazy inactive hydration, backend 20-log paging, targeted detail, and no legacy TurnBundle stream"
                 .into(),
         );
     }

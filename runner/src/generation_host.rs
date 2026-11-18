@@ -104,6 +104,7 @@ struct ManagementStatus {
 struct VersionPayload {
     release_version: String,
     contract_sha256: String,
+    mcp_revision: String,
 }
 
 struct RequestGuard {
@@ -433,6 +434,14 @@ async fn route(host: Arc<GenerationHost>, mut request: Request<Incoming>) -> Res
     guard.restart_after_response = parts.headers.remove(GENERATION_RESTART_HEADER).is_some();
 
     if path == "/version" {
+        parts.headers.insert(
+            "x-developer-generation",
+            HeaderValue::from_str(&generation.id.to_string()).expect("generation is numeric"),
+        );
+        parts.headers.insert(
+            "x-developer-build-sha256",
+            HeaderValue::from_str(&generation.sha256).expect("SHA-256 is ASCII"),
+        );
         parts
             .headers
             .insert(HOST_HEADER, HeaderValue::from_static("1"));
@@ -633,6 +642,10 @@ impl GenerationHost {
         }
         let id = self.next_generation.fetch_add(1, Ordering::AcqRel);
         let candidate = spawn_core(&self.config_dir, id, &executable).await?;
+        if let Err(error) = verify_candidate_contract(&self.config_dir, &candidate).await {
+            stop_core(candidate).await;
+            return Err(error);
+        }
         let concurrent = {
             let mut state = self
                 .state
@@ -665,7 +678,7 @@ impl GenerationHost {
                 .context("no candidate generation is prepared")?
         };
         let startup = crate::resource_resolver::Resolver::new(&self.config_dir)
-            .startup("core.runner")
+            .startup_for_release("core.runner", &candidate.release)
             .context("candidate startup authority is not valid")?;
         let startup_path = std::fs::canonicalize(&startup.path)
             .with_context(|| format!("cannot canonicalize {}", startup.path.display()))?;
@@ -683,6 +696,7 @@ impl GenerationHost {
         if startup.version.as_deref() != Some(candidate.release.as_str()) {
             bail!("prepared candidate version no longer matches startup authority");
         }
+        verify_candidate_contract(&self.config_dir, &candidate).await?;
 
         {
             let mut state = self
@@ -719,6 +733,15 @@ impl GenerationHost {
     }
 
     async fn rollback(self: &Arc<Self>) -> Result<()> {
+        let prior = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .draining
+            .last()
+            .cloned()
+            .context("no prior generation is available for rollback")?;
+        verify_candidate_contract(&self.config_dir, &prior).await?;
         let failed = {
             let mut state = self
                 .state
@@ -729,10 +752,6 @@ impl GenerationHost {
                     "rollback refused after the candidate generation accepted work; preserve both generations for explicit recovery"
                 );
             }
-            let old = state
-                .draining
-                .pop()
-                .context("no prior generation is available for rollback")?;
             if state
                 .affinities
                 .values()
@@ -740,6 +759,10 @@ impl GenerationHost {
             {
                 bail!("rollback refused because candidate affinities exist");
             }
+            if state.draining.last().map(|old| old.id) != Some(prior.id) {
+                bail!("rollback generation changed during readiness validation");
+            }
+            let old = state.draining.pop().expect("validated rollback generation");
             std::mem::replace(&mut state.active, old)
         };
         stop_core(failed).await;
@@ -1007,6 +1030,20 @@ async fn wait_ready(core: &CoreGeneration) -> Result<VersionPayload> {
         tokio::time::sleep(READY_DELAY).await;
     }
     bail!("generation core did not become ready: {last}")
+}
+
+async fn verify_candidate_contract(config_dir: &Path, core: &CoreGeneration) -> Result<()> {
+    let version = wait_ready(core).await?;
+    if version.release_version != core.release || version.contract_sha256 != core.contract {
+        bail!("ContractGenerationMismatch: prepared candidate identity changed");
+    }
+    crate::observability::verify_contract_generation(
+        config_dir,
+        &version.release_version,
+        &version.contract_sha256,
+        &version.mcp_revision,
+    )
+    .await
 }
 
 async fn stop_core(core: Arc<CoreGeneration>) {

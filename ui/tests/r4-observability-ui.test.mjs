@@ -15,24 +15,27 @@ test('R7C repository surface taxonomy keeps Console and Handoff only', () => {
   assert.match(manage, /latestRepositoryTurn/);
 });
 
-test('R7C Console is a TurnBundle stream with lazy detail and inline findings', () => {
+test('R7C Console matches the repo-scoped Visual Oracle v4 contract', () => {
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(consoleSource, /aria-label="Repository TurnBundle stream"/);
-  assert.match(consoleSource, /User Prompt/);
-  assert.match(consoleSource, /Chronological log/);
-  assert.match(consoleSource, /Produced Artifacts/);
+  assert.match(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
+  assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
+  assert.match(consoleSource, /User prompt/);
+  assert.match(consoleSource, /Execution log/);
+  assert.match(consoleSource, /Artifacts ·/);
+  assert.match(consoleSource, /TurnBundle history · newest first/);
+  assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /loadRepositoryLogItem/);
   assert.match(consoleSource, /Show more/);
-  assert.match(consoleSource, /console-log-row--finding/);
   assert.match(consoleSource, /loadOlderRepositoryHistory/);
-  assert.match(consoleSource, /top \+ timeline\.scrollHeight - height/);
+  assert.match(consoleSource, /window\.scrollHeight - oldHeight/);
+  assert.match(consoleSource, /Prompt → Log → Metadata \(collapsed\) → Artifacts/);
   assert.doesNotMatch(consoleSource, /HistoryDiagnosticsPanel/);
 });
 
-test('R7C Handoff is one current RHS-1 snapshot with no feed', () => {
+test('R7C Handoff is one current structured document with no feed', () => {
   const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
-  assert.match(handoff, /Current Handoff snapshot/);
-  assert.match(handoff, /One replaceable RHS-1 snapshot/);
+  assert.match(handoff, /Current repository state/);
+  assert.match(handoff, /One continuously updated structured document/);
   assert.match(handoff, /Next actions/);
   assert.match(handoff, /Completed/);
   assert.match(handoff, /Verification/);
@@ -52,8 +55,9 @@ test('R7C turn filters and responsive CSS cover the unified history layout', () 
   const css = readFileSync('ui/src/features/activity/observability.css', 'utf8');
   assert.match(css, /@media\(max-width:650px\)/);
   assert.match(css, /:focus-visible/);
-  assert.match(css, /\.turn-bundle/);
-  assert.match(css, /\.console-log-row--finding/);
+  assert.match(css, /\.console-oracle \.turn/);
+  assert.match(css, /\.console-oracle \.entry/);
+  assert.match(css, /\.handoff-summary--current/);
   assert.match(css, /\.handoff-summary__hero/);
 });
 

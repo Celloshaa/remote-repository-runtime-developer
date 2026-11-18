@@ -82,8 +82,16 @@ function Assert-StartupCoreHashes {
 }
 
 function Test-GenerationHost {
-  & $runner windows-generation --config-dir $config status *> $null
-  return $LASTEXITCODE -eq 0
+  $previousPreference = $ErrorActionPreference
+  try {
+    # An absent host is expected for first activation and a stopped legacy host.
+    # Windows PowerShell 5 treats native stderr as an error before LASTEXITCODE.
+    $ErrorActionPreference = 'SilentlyContinue'
+    & $runner windows-generation --config-dir $config status *> $null
+    return $LASTEXITCODE -eq 0
+  } finally {
+    $ErrorActionPreference = $previousPreference
+  }
 }
 
 function Invoke-Generation([string]$Action,[string]$Candidate='') {
@@ -105,21 +113,27 @@ function Restore-StartupAuthority {
   }
 
   $temporary = Join-Path $config ('.startup.rollback.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+  $rollbackBackup = Join-Path $config ('.startup.rollback.backup.' + [Guid]::NewGuid().ToString('N') + '.tmp')
   [IO.File]::WriteAllBytes($temporary,$previousStartup)
   try {
     if (Test-Path -LiteralPath $startup -PathType Leaf) {
-      [IO.File]::Replace($temporary,$startup,$null,$true)
+      [IO.File]::Replace($temporary,$startup,$rollbackBackup,$true)
     } else {
       [IO.File]::Move($temporary,$startup)
     }
   } finally {
     Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $rollbackBackup -Force -ErrorAction SilentlyContinue
   }
 }
 
 try {
   Assert-SignedCore
   Invoke-SetupStep 'desktop-readiness'
+  # Validate compiled candidate identity against the live Edge before changing authority.
+  # This also protects upgrades from hosts predating the generation compatibility gate.
+  & $runner contract-readiness --config-dir $config
+  if ($LASTEXITCODE -ne 0) { throw 'ContractGenerationMismatch: candidate/public contract readiness failed before cutover.' }
 
   # A generation-capable serving host keeps the current core untouched while the candidate
   # starts privately and proves /version readiness. Legacy direct Runner upgrades skip this
@@ -136,14 +150,39 @@ try {
   $cutoverCommitted = $true
   Assert-StartupCoreHashes
 
-  & $register -PackagePath $identity -ExternalLocation $candidate -PackageName $PackageName
-  if ($LASTEXITCODE -ne 0) {
-    throw "Developer sparse identity activation failed with exit code $LASTEXITCODE."
+  $preserveExistingIdentity = $false
+  try {
+    $previousStartupJson = [Text.Encoding]::UTF8.GetString($previousStartup) | ConvertFrom-Json
+    $previousDesktop = [string]$previousStartupJson.resources.'core.desktop'.path
+    $existingIdentity = Get-AppxPackage -Name $PackageName -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (
+      $existingIdentity -and
+      -not [string]::IsNullOrWhiteSpace($previousDesktop) -and
+      (Test-Path -LiteralPath $previousDesktop -PathType Leaf) -and
+      (Test-Path -LiteralPath $desktop -PathType Leaf)
+    ) {
+      $previousDesktopHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $previousDesktop).Hash
+      $candidateDesktopHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $desktop).Hash
+      $preserveExistingIdentity = $previousDesktopHash -eq $candidateDesktopHash
+    }
+  } catch {
+    $preserveExistingIdentity = $false
+  }
+
+  if ($preserveExistingIdentity) {
+    Write-Output 'Sparse package identity already resolves to a byte-identical Desktop binary; preserving the existing same-version registration.'
+  } else {
+    & $register -PackagePath $identity -ExternalLocation $candidate -PackageName $PackageName
+    if ($LASTEXITCODE -ne 0) {
+      throw "Developer sparse identity activation failed with exit code $LASTEXITCODE."
+    }
   }
 
   # This is intentionally the final failure-producing cutover step. After commit, new work may
   # enter the candidate and automatic rollback is no longer safe.
   if ($generationHostAvailable) {
+    & $runner contract-readiness --config-dir $config
+    if ($LASTEXITCODE -ne 0) { throw 'ContractGenerationMismatch: public contract changed before generation commit.' }
     Invoke-Generation 'commit'
     $generationCommitted = $true
   }

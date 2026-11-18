@@ -209,9 +209,6 @@ pub struct Lease {
     /// Last repository work-claim generation owned by this lease. Zero persistent state:
     /// it exists only to reject a superseded lease if it later attempts more work.
     work_generation: Mutex<Option<u64>>,
-    /// open_repository is access/bootstrap only. Title/objective become a Turn lazily
-    /// when this lease first performs real repository work after an open.
-    pending_turn: Mutex<Option<(Option<String>, Option<String>)>>,
     /// Ephemeral execution handles only. Terminal lifecycle/result authority is Activity.
     /// A Runner restart intentionally drops these handles so persisted running records
     /// become explicit interrupted/unknown operations rather than being replayed.
@@ -221,17 +218,35 @@ pub struct Lease {
 }
 
 impl Lease {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         token: String,
         workspace: crate::workspace::Workspace,
         runtime: CoreRuntime,
         conversation_owner_hash: Option<String>,
     ) -> Self {
+        Self::new_with_activity(token, workspace, runtime, conversation_owner_hash, None)
+    }
+
+    pub(crate) fn new_with_activity(
+        token: String,
+        workspace: crate::workspace::Workspace,
+        runtime: CoreRuntime,
+        conversation_owner_hash: Option<String>,
+        restored_activity: Option<crate::activity::Session>,
+    ) -> Self {
         let canonical_repository = workspace.root.clone();
         let project_name = workspace.project.clone().unwrap_or_default();
         let project_source_identity = workspace.source_identity.clone().unwrap_or_default();
         let project_instructions = workspace.instructions.clone();
+        let is_restored = restored_activity.is_some();
+        let activity = Arc::new(restored_activity.unwrap_or_else(crate::activity::Session::new));
+        let mut sessions = HashMap::new();
+        let current_session = if is_restored {
+            sessions.insert(activity.id.clone(), Arc::clone(&activity));
+            Some(activity.id.clone())
+        } else {
+            None
+        };
         Self {
             token,
             workspace,
@@ -241,11 +256,10 @@ impl Lease {
             project_instructions,
             execution: Arc::new(ExecutionState::default()),
             conversation_owner_hash,
-            activity: Arc::new(crate::activity::Session::new()),
-            sessions: Mutex::new(HashMap::new()),
-            current_session: Mutex::new(None),
+            activity,
+            sessions: Mutex::new(sessions),
+            current_session: Mutex::new(current_session),
             work_generation: Mutex::new(None),
-            pending_turn: Mutex::new(None),
             operations: Mutex::new(HashMap::new()),
             runtime,
         }
@@ -266,20 +280,6 @@ impl Lease {
             (self.conversation_owner_hash.as_deref(), incoming),
             (Some(owner), Some(candidate)) if owner != candidate
         )
-    }
-
-    pub(crate) fn set_pending_turn(&self, title: Option<String>, objective: Option<String>) {
-        *self
-            .pending_turn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((title, objective));
-    }
-
-    pub(crate) fn take_pending_turn(&self) -> Option<(Option<String>, Option<String>)> {
-        self.pending_turn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
     }
 
     fn operations(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<ActiveOperation>>> {

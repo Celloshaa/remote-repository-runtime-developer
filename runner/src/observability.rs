@@ -71,6 +71,42 @@ pub fn install(config_dir: &Path) -> Result<Install> {
     .with_context(|| format!("{} is not valid installation metadata", metadata.display()))
 }
 
+/// Verify against the live Control MCP generation using the existing authenticated
+/// machine channel. Local-only installations have no remote compatibility boundary.
+pub(crate) async fn verify_contract_generation(
+    config_dir: &Path,
+    release: &str,
+    digest: &str,
+    protocol: &str,
+) -> Result<()> {
+    let install = install(config_dir)?;
+    let Some(origin) = install.public_origin.as_deref() else {
+        return Ok(());
+    };
+    let response = crate::network::client_builder(config_dir)?
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .get(format!(
+            "{}/r/{}/connection-machine?contract=identity",
+            origin.trim_end_matches('/'),
+            install.slug
+        ))
+        .bearer_auth(read_token(config_dir)?)
+        .send()
+        .await?
+        .error_for_status()?;
+    let actual: serde_json::Value = response.json().await?;
+    if actual["release_version"] != release
+        || actual["contract_sha256"] != digest
+        || actual["mcp_revision"] != protocol
+    {
+        bail!(
+            "ContractGenerationMismatch: candidate release={release} contract={digest} protocol={protocol}; live Edge identity={actual}"
+        );
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ApiQuota {
     pub used: u64,
@@ -405,6 +441,63 @@ pub async fn github_git_credential(config_dir: &Path, request: &str) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn contract_readiness_checks_live_edge_identity_over_machine_channel() {
+        use std::io::{Read, Write};
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let root = std::env::temp_dir().join(format!(
+            "developer-contract-readiness-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("cloudflare.token"), "fixture-token").unwrap();
+        for (digest, expected_ok) in [(crate::contract::CONTRACT_SHA256, true), ("stale", false)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            std::fs::write(
+                root.join("install.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "slug":"fixture","lease_owner":"fixture","listen":"127.0.0.1:1",
+                    "public_origin":format!("http://{}", listener.local_addr().unwrap()),
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let body = serde_json::json!({"release_version":crate::contract::RELEASE_VERSION,
+                "contract_sha256":digest,"mcp_revision":crate::contract::MCP_REVISION})
+            .to_string();
+            let responder = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut bytes = [0; 4096];
+                let count = stream.read(&mut bytes).unwrap();
+                let request = String::from_utf8_lossy(&bytes[..count]).to_lowercase();
+                assert!(
+                    request.starts_with("get /r/fixture/connection-machine?contract=identity ")
+                );
+                assert!(request.contains("authorization: bearer fixture-token"));
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            });
+            let result = verify_contract_generation(
+                &root,
+                crate::contract::RELEASE_VERSION,
+                crate::contract::CONTRACT_SHA256,
+                crate::contract::MCP_REVISION,
+            )
+            .await;
+            responder.join().unwrap();
+            if expected_ok {
+                result.unwrap();
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("ContractGenerationMismatch")
+                );
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn parses_cloudflare_rate_limit_headers() {

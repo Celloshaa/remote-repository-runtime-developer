@@ -1097,12 +1097,25 @@ fn restart_requested_by_response(bytes: &[u8]) -> bool {
 }
 
 fn version() -> Response<HttpBody> {
+    static BUILD_SHA256: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let build = BUILD_SHA256.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|path| crate::resource_resolver::sha256_file(&path).ok())
+    });
+    let Some(build) = build else {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error":"BuildIdentityUnavailable"}),
+        );
+    };
     json_response(
         StatusCode::OK,
         &json!({
             "release_version": RELEASE_VERSION,
             "mcp_revision": MCP_REVISION,
             "contract_sha256": CONTRACT_SHA256,
+            "build_sha256": build,
         }),
     )
 }
@@ -1129,6 +1142,20 @@ async fn mcp_post(
         return forbidden();
     }
     let (mut parts, body) = request.into_parts();
+    if parts
+        .headers
+        .get(crate::contract::CONTRACT_HEADER)
+        .is_some_and(|digest| digest.as_bytes() != CONTRACT_SHA256.as_bytes())
+    {
+        return json_response(
+            StatusCode::CONFLICT,
+            &json!({
+                "error": "ContractGenerationMismatch",
+                "expected": CONTRACT_SHA256,
+                "received": parts.headers.get(crate::contract::CONTRACT_HEADER).and_then(|v| v.to_str().ok()),
+            }),
+        );
+    }
     #[cfg(windows)]
     let generation_method = parts
         .headers
@@ -3269,6 +3296,22 @@ mod tests {
             assert_eq!(value["error"]["code"], code);
             assert_eq!(value.get("id").and_then(Value::as_i64), id);
         }
+    }
+
+    #[tokio::test]
+    async fn incompatible_contract_is_rejected_before_json_deserialization() {
+        let mut request = protocol_request(Bytes::from_static(b"not even JSON"));
+        request.headers_mut().insert(
+            crate::contract::CONTRACT_HEADER,
+            hyper::header::HeaderValue::from_static("stale-generation"),
+        );
+        let response = mcp_post(protocol_test_runner(), request, &CancellationToken::new()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let value: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(value["error"], "ContractGenerationMismatch");
+        assert_eq!(value["expected"], CONTRACT_SHA256);
     }
 
     #[tokio::test]

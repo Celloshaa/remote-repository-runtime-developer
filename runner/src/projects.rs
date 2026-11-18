@@ -597,6 +597,67 @@ fn owner_repository_busy(
         || leases.repository_has_active_work(repository))
 }
 
+pub(crate) fn compact_git_context(
+    config_dir: &Path,
+    repository: &Path,
+) -> Result<serde_json::Value, ProjectFailure> {
+    const MAX_CHANGED_FILES: usize = 50;
+    const MAX_DIFF_STAT_CHARS: usize = 2_000;
+
+    let head =
+        product_git_output_optional(config_dir, repository, &["rev-parse", "--short=12", "HEAD"])?
+            .filter(|value| !value.is_empty());
+    let branch = product_git_output_optional(
+        config_dir,
+        repository,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )?
+    .filter(|value| !value.is_empty());
+    let status = product_git_output(
+        config_dir,
+        repository,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+        ],
+        "compact model Git status",
+    )?;
+    let all_changes = status
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    let changed_file_count = all_changes.len();
+    let changed_files = all_changes
+        .iter()
+        .take(MAX_CHANGED_FILES)
+        .map(|line| line.get(3..).unwrap_or(line).trim().to_owned())
+        .collect::<Vec<_>>();
+    let diff_stat = product_git_output_optional(
+        config_dir,
+        repository,
+        &["diff", "--stat", "--compact-summary", "HEAD", "--"],
+    )?
+    .filter(|value| !value.is_empty())
+    .map(|value| {
+        let mut bounded = value.chars().take(MAX_DIFF_STAT_CHARS).collect::<String>();
+        if value.chars().count() > MAX_DIFF_STAT_CHARS {
+            bounded.push('…');
+        }
+        bounded
+    });
+
+    Ok(serde_json::json!({
+        "head": head,
+        "branch": branch,
+        "dirty": changed_file_count > 0,
+        "changed_file_count": changed_file_count,
+        "changed_files": changed_files,
+        "changed_files_has_more": changed_file_count > MAX_CHANGED_FILES,
+        "diff_stat": diff_stat
+    }))
+}
 fn owner_repository_status(
     config_dir: &Path,
     project: &str,
@@ -3425,5 +3486,26 @@ mod tests {
         );
         assert!(canonical_github_remote("Celloshaa/repo.git").is_err());
         assert!(exact_sha("0123456789abcdef0123456789abcdef01234567"));
+    }
+
+    #[test]
+    fn doctor_report_roundtrips_through_the_canonical_output_contract() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-doctor-contract-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let report = super::super::runtime_recovery::doctor(&root).unwrap();
+        let output: ManageProjectsOutput = serde_json::from_value(report.clone())
+            .expect("Runner doctor output must match its generated public schema");
+        assert_eq!(serde_json::to_value(output).unwrap(), report);
+        for field in [
+            "host_files_configured",
+            "components_ready",
+            "model_work_ready",
+        ] {
+            assert!(report[field].is_boolean());
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

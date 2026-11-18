@@ -182,22 +182,32 @@ impl<'a> Resolver<'a> {
         if registry.schema != 1 {
             bail!("Developer startup authority schema is unsupported");
         }
-        if registry.release != crate::contract::RELEASE_VERSION {
-            bail!(
-                "Developer startup authority release {} does not match Runner release {}",
-                registry.release,
-                crate::contract::RELEASE_VERSION
-            );
-        }
         Ok(registry)
     }
 
     pub(crate) fn startup(&self, logical_id: &str) -> Result<ResolvedResource> {
+        self.startup_for_release(logical_id, crate::contract::RELEASE_VERSION)
+    }
+
+    pub(crate) fn startup_for_release(
+        &self,
+        logical_id: &str,
+        expected_release: &str,
+    ) -> Result<ResolvedResource> {
         let registry = self.startup_registry()?;
         let record = registry
             .resources
             .get(logical_id)
             .with_context(|| format!("Developer startup authority does not define {logical_id}"))?;
+        // Relocatable instance state is shared across prepared and draining generations.
+        // A committing host validates the prepared candidate's release, not its own.
+        if record.kind != "state-directory" && registry.release != expected_release {
+            bail!(
+                "Developer startup authority release {} does not match Runner release {}",
+                registry.release,
+                expected_release
+            );
+        }
         let management = match record.management.as_str() {
             "developer" => ResourceManagement::DeveloperManaged,
             "system" => ResourceManagement::SystemManaged,
@@ -413,6 +423,49 @@ mod tests {
         assert_eq!(git.authority, "system-search-path");
         assert!(git.version.is_none());
         assert!(git.integrity_sha256.is_none());
+    }
+
+    #[test]
+    fn prepared_generation_shares_state_but_cannot_resolve_another_releases_core() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-generation-state-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let jobs = root.join("relocated-jobs");
+        fs::create_dir_all(&jobs).unwrap();
+        let core = root.join("old-runner.exe");
+        fs::write(&core, b"verified candidate").unwrap();
+        let digest = sha256_file(&core).unwrap();
+        fs::write(root.join("startup.json"), serde_json::to_vec(&serde_json::json!({
+            "schema":1,"release":"0.0.0",
+            "resources":{
+                "state.jobs":{"management":"developer","kind":"state-directory","path":jobs},
+                "core.runner":{"management":"developer","kind":"file","path":core,"version":"0.0.0","sha256":digest}
+            }
+        })).unwrap()).unwrap();
+        let resolver = Resolver::new(&root);
+        assert_eq!(resolver.jobs_state().unwrap().path, jobs);
+        assert!(
+            resolver
+                .startup("core.runner")
+                .unwrap_err()
+                .to_string()
+                .contains("does not match Runner release")
+        );
+        assert_eq!(
+            resolver
+                .startup_for_release("core.runner", "0.0.0")
+                .unwrap()
+                .path,
+            core
+        );
+        fs::write(&core, b"tampered candidate").unwrap();
+        assert!(
+            resolver
+                .startup_for_release("core.runner", "0.0.0")
+                .is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

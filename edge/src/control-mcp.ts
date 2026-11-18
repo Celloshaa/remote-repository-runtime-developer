@@ -3,6 +3,8 @@ import { Server, createMcpHandler, type ListToolsResult } from '@modelcontextpro
 import { z } from 'zod';
 
 import {
+  CONTRACT_HEADER,
+  CONTRACT_SHA256,
   DEVELOPER_CAPABILITY_TAXONOMY,
   EDGE_PUBLIC_TOOLS,
   MCP_EVENT_DEFINITIONS,
@@ -12,6 +14,7 @@ import {
   SERVER_INFO,
   type ManageRunnersOutputRunnerDiagnosis,
 } from './contract';
+import { verifyRunnerContract } from './contract-generation';
 import {
   isSlug,
   runnerMappings,
@@ -29,6 +32,7 @@ const EVENT_PRINCIPAL_HEADER = 'X-Developer-Event-Principal';
 const EVENT_AUTH_EXPIRES_HEADER = 'X-Developer-Event-Auth-Expires';
 
 export interface ControlEnvironment extends RunnerEnvironment, ObservabilityEnvironment {
+  CF_VERSION_METADATA?: { id: string };
   RUNNER_ACCESS_CLIENT_ID: string;
   RUNNER_ACCESS_CLIENT_SECRET: string;
 }
@@ -129,6 +133,7 @@ export async function probeRunner(
   });
 
   try {
+    await verifyRunnerContract(env, slug);
     await client.connect(transport);
     const discovery = client.getDiscoverResult() ?? await client.discover();
     const supported = Array.isArray(discovery.supportedVersions)
@@ -173,6 +178,7 @@ async function restartRunner(env: ControlEnvironment, slug: string) {
   const transport = new StreamableHTTPClientTransport(new URL(`${origin}/r/${slug}`), {
     requestInit: {
       headers: {
+        [CONTRACT_HEADER]: CONTRACT_SHA256,
         'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
         'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
       },
@@ -180,6 +186,7 @@ async function restartRunner(env: ControlEnvironment, slug: string) {
     },
   });
   try {
+    await verifyRunnerContract(env, slug);
     await client.connect(transport);
     return await client.callTool({ name: 'manage_runners', arguments: { action: 'restart_runner', runner: slug } });
   } finally {
@@ -390,7 +397,14 @@ function createControlServer(
   const server = new Server(
     SERVER_INFO,
     {
-      capabilities: SERVER_DISCOVER_RESULT.capabilities,
+      capabilities: { ...SERVER_DISCOVER_RESULT.capabilities,
+        extensions: { ...SERVER_DISCOVER_RESULT.capabilities.extensions,
+          'ir.7x0.developer/contractGeneration': {
+            ...SERVER_DISCOVER_RESULT.capabilities.extensions['ir.7x0.developer/contractGeneration'],
+            ...(env.CF_VERSION_METADATA ? { build_id: env.CF_VERSION_METADATA.id } : {}),
+          },
+        },
+      },
       instructions: SERVER_DISCOVER_RESULT.instructions,
     },
   );

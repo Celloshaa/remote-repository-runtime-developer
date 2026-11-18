@@ -21,22 +21,35 @@ use uuid::Uuid;
 
 const HISTORY_ROOT: &str = "repository-history";
 const DATABASE_FILE: &str = "history.sqlite3";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Clone, Debug)]
 pub(crate) struct RepositoryHistory {
     path: PathBuf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ConversationRecord {
+    pub conversation_id: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub turn_count: u64,
+    pub current_turn_id: Option<String>,
+    pub metadata: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TurnRecord {
     pub turn_id: String,
     pub conversation_id: String,
     pub ordinal: u64,
     pub started_at: u64,
+    pub completed_at: Option<u64>,
+    pub status: String,
     pub prompt_bytes: Option<Vec<u8>>,
     pub prompt_sha256: Option<String>,
     pub title: Option<String>,
+    pub metadata: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +59,20 @@ pub(crate) struct TurnPageCursor {
     pub turn_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LogPageCursor {
+    pub ordinal: u64,
+    pub item_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArtifactPageCursor {
+    pub ordinal: u64,
+    pub artifact_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LogItemRecord {
     pub item_id: String,
@@ -53,8 +80,11 @@ pub(crate) struct LogItemRecord {
     pub ordinal: u64,
     pub occurred_at: u64,
     pub kind: String,
+    pub tool: Option<String>,
     pub summary: String,
     pub status: Option<String>,
+    pub request_preview: Option<String>,
+    pub result_preview: Option<String>,
     pub detail_sha256: Option<String>,
 }
 
@@ -68,13 +98,6 @@ pub(crate) struct ArtifactRecord {
     pub uri: String,
     pub stale: bool,
     pub metadata: Option<Value>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TurnBundleRecord {
-    pub turn: TurnRecord,
-    pub log_items: Vec<LogItemRecord>,
-    pub artifacts: Vec<ArtifactRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,8 +122,11 @@ pub(crate) struct LogItemWrite<'a> {
     pub ordinal: u64,
     pub occurred_at: u64,
     pub kind: &'a str,
+    pub tool: Option<&'a str>,
     pub summary: &'a str,
     pub status: Option<&'a str>,
+    pub request_preview: Option<&'a str>,
+    pub result_preview: Option<&'a str>,
     pub detail: Option<&'a Value>,
 }
 
@@ -109,8 +135,11 @@ pub(crate) struct AutoLogItemWrite<'a> {
     pub turn_id: &'a str,
     pub occurred_at: u64,
     pub kind: &'a str,
+    pub tool: Option<&'a str>,
     pub summary: &'a str,
     pub status: Option<&'a str>,
+    pub request_preview: Option<&'a str>,
+    pub result_preview: Option<&'a str>,
     pub detail: Option<&'a Value>,
 }
 
@@ -173,8 +202,9 @@ impl RepositoryHistory {
         }
         let connection = self.connection()?;
         connection.execute(
-            "INSERT INTO conversations(conversation_id, created_at, source)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO conversations(
+                conversation_id, created_at, updated_at, turn_count, current_turn_id, metadata_json, source
+             ) VALUES (?1, ?2, ?2, 0, NULL, NULL, ?3)
              ON CONFLICT(conversation_id) DO NOTHING",
             params![conversation_id, sql_i64(created_at)?, source],
         )?;
@@ -187,6 +217,29 @@ impl RepositoryHistory {
             bail!("repository history conversation source does not match existing authority");
         }
         Ok(())
+    }
+
+    pub(crate) fn conversation(&self, conversation_id: &str) -> Result<Option<ConversationRecord>> {
+        validate_identity("conversation", conversation_id)?;
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT conversation_id, created_at, updated_at, turn_count, current_turn_id, metadata_json
+                 FROM conversations WHERE conversation_id = ?1",
+                [conversation_id],
+                |row| {
+                    Ok(ConversationRecord {
+                        conversation_id: row.get(0)?,
+                        created_at: sql_u64(row.get::<_, i64>(1)?)?,
+                        updated_at: sql_u64(row.get::<_, i64>(2)?)?,
+                        turn_count: sql_u64(row.get::<_, i64>(3)?)?,
+                        current_turn_id: row.get(4)?,
+                        metadata: decode_optional_json(row.get(5)?)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     pub(crate) fn is_empty(&self) -> Result<bool> {
@@ -219,7 +272,7 @@ impl RepositoryHistory {
             let existing = {
                 let mut statement = transaction.prepare(
                     "SELECT turn_id, conversation_id, ordinal, started_at,
-                            prompt_bytes, prompt_sha256, title
+                            completed_at, status, prompt_bytes, prompt_sha256, title, metadata_json
                      FROM turns
                      WHERE conversation_id = ?1 AND host_turn_hash = ?2",
                 )?;
@@ -259,9 +312,9 @@ impl RepositoryHistory {
         let turn_id = Uuid::new_v4().to_string();
         transaction.execute(
             "INSERT INTO turns(
-                turn_id, conversation_id, ordinal, started_at,
-                prompt_bytes, prompt_sha256, host_turn_hash, title
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                turn_id, conversation_id, ordinal, started_at, completed_at, status,
+                prompt_bytes, prompt_sha256, host_turn_hash, title, metadata_json
+             ) VALUES (?1, ?2, ?3, ?4, NULL, 'active', ?5, ?6, ?7, ?8, NULL)",
             params![
                 turn_id,
                 conversation_id,
@@ -278,10 +331,21 @@ impl RepositoryHistory {
             conversation_id: conversation_id.to_owned(),
             ordinal: sql_u64(ordinal)?,
             started_at,
+            completed_at: None,
+            status: "active".to_owned(),
             prompt_bytes: prompt_bytes.map(ToOwned::to_owned),
             prompt_sha256,
             title: title.map(str::to_owned),
+            metadata: None,
         };
+        transaction.execute(
+            "UPDATE conversations
+             SET updated_at = ?2,
+                 turn_count = turn_count + 1,
+                 current_turn_id = ?3
+             WHERE conversation_id = ?1",
+            params![conversation_id, sql_i64(started_at)?, turn.turn_id],
+        )?;
         transaction.commit()?;
         Ok((turn, true))
     }
@@ -293,9 +357,9 @@ impl RepositoryHistory {
         let connection = self.connection()?;
         connection.execute(
             "INSERT INTO turns(
-                turn_id, conversation_id, ordinal, started_at,
-                prompt_bytes, prompt_sha256, host_turn_hash, title
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                turn_id, conversation_id, ordinal, started_at, completed_at, status,
+                prompt_bytes, prompt_sha256, host_turn_hash, title, metadata_json
+             ) VALUES (?1, ?2, ?3, ?4, ?4, 'completed', ?5, ?6, ?7, ?8, NULL)",
             params![
                 turn.turn_id,
                 turn.conversation_id,
@@ -344,8 +408,11 @@ impl RepositoryHistory {
             ordinal: sql_u64(ordinal)?,
             occurred_at: item.occurred_at,
             kind: item.kind,
+            tool: item.tool,
             summary: item.summary,
             status: item.status,
+            request_preview: item.request_preview,
+            result_preview: item.result_preview,
             detail: None,
         };
         insert_log_item(
@@ -413,15 +480,71 @@ impl RepositoryHistory {
         Ok(changed != 0)
     }
 
-    pub(crate) fn latest_turns(&self, limit: usize) -> Result<Vec<TurnRecord>> {
-        self.turn_page(None, limit).map(|(turns, _)| turns)
+    pub(crate) fn latest_turns(
+        &self,
+        conversation_id: &str,
+        limit: usize,
+    ) -> Result<Vec<TurnRecord>> {
+        self.turn_page(conversation_id, None, limit)
+            .map(|(turns, _)| turns)
+    }
+
+    pub(crate) fn turn(&self, conversation_id: &str, turn_id: &str) -> Result<Option<TurnRecord>> {
+        validate_identity("conversation", conversation_id)?;
+        validate_identity("turn", turn_id)?;
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT turn_id, conversation_id, ordinal, started_at,
+                        completed_at, status, prompt_bytes, prompt_sha256, title, metadata_json
+                 FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+                params![conversation_id, turn_id],
+                turn_record,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn finalize_turn(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        completed_at: u64,
+        status: &str,
+    ) -> Result<()> {
+        validate_identity("conversation", conversation_id)?;
+        validate_identity("turn", turn_id)?;
+        if status.trim().is_empty() {
+            bail!("repository history turn status is empty");
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE turns
+             SET completed_at = COALESCE(completed_at, ?3), status = ?4
+             WHERE conversation_id = ?1 AND turn_id = ?2",
+            params![conversation_id, turn_id, sql_i64(completed_at)?, status],
+        )?;
+        if changed != 1 {
+            bail!("repository history turn is unavailable");
+        }
+        transaction.execute(
+            "UPDATE conversations
+             SET updated_at = MAX(updated_at, ?2), current_turn_id = ?3
+             WHERE conversation_id = ?1",
+            params![conversation_id, sql_i64(completed_at)?, turn_id],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub(crate) fn turn_page(
         &self,
+        conversation_id: &str,
         before: Option<&TurnPageCursor>,
         limit: usize,
     ) -> Result<(Vec<TurnRecord>, Option<TurnPageCursor>)> {
+        validate_identity("conversation", conversation_id)?;
         let limit_i64 = bounded_limit(limit)?;
         let query_limit = limit_i64
             .checked_add(1)
@@ -431,27 +554,33 @@ impl RepositoryHistory {
             validate_identity("turn cursor", &before.turn_id)?;
             let mut statement = connection.prepare(
                 "SELECT turn_id, conversation_id, ordinal, started_at,
-                        prompt_bytes, prompt_sha256, title
+                        completed_at, status, prompt_bytes, prompt_sha256, title, metadata_json
                  FROM turns
-                 WHERE started_at < ?1
-                    OR (started_at = ?1 AND turn_id < ?2)
+                 WHERE conversation_id = ?1
+                   AND (started_at < ?2 OR (started_at = ?2 AND turn_id < ?3))
                  ORDER BY started_at DESC, turn_id DESC
-                 LIMIT ?3",
+                 LIMIT ?4",
             )?;
             let rows = statement.query_map(
-                params![sql_i64(before.started_at)?, before.turn_id, query_limit],
+                params![
+                    conversation_id,
+                    sql_i64(before.started_at)?,
+                    before.turn_id,
+                    query_limit
+                ],
                 turn_record,
             )?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         } else {
             let mut statement = connection.prepare(
                 "SELECT turn_id, conversation_id, ordinal, started_at,
-                        prompt_bytes, prompt_sha256, title
+                        completed_at, status, prompt_bytes, prompt_sha256, title, metadata_json
                  FROM turns
+                 WHERE conversation_id = ?1
                  ORDER BY started_at DESC, turn_id DESC
-                 LIMIT ?1",
+                 LIMIT ?2",
             )?;
-            let rows = statement.query_map([query_limit], turn_record)?;
+            let rows = statement.query_map(params![conversation_id, query_limit], turn_record)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let has_more = turns.len() > limit;
@@ -470,10 +599,106 @@ impl RepositoryHistory {
         Ok((turns, next))
     }
 
+    pub(crate) fn latest_log_item_id(&self, turn_id: &str) -> Result<Option<String>> {
+        validate_identity("turn", turn_id)?;
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                "SELECT item_id FROM log_items
+                 WHERE turn_id = ?1 AND tool IS NOT NULL
+                 ORDER BY ordinal DESC, item_id DESC
+                 LIMIT 1",
+                [turn_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn log_page(
+        &self,
+        turn_id: &str,
+        before: Option<&LogPageCursor>,
+        limit: usize,
+        tool: Option<&str>,
+        kind: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<(Vec<LogItemRecord>, Option<LogPageCursor>)> {
+        validate_identity("turn", turn_id)?;
+        if let Some(before) = before {
+            validate_identity("log cursor", &before.item_id)?;
+        }
+        let limit_i64 = bounded_limit(limit)?;
+        let query_limit = limit_i64
+            .checked_add(1)
+            .context("repository log page limit overflow")?;
+        let before_ordinal = before.map(|value| sql_i64(value.ordinal)).transpose()?;
+        let before_item = before.map(|value| value.item_id.as_str());
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT item_id, turn_id, ordinal, occurred_at, kind, tool, summary, status,
+                    request_preview, result_preview, detail_sha256
+             FROM log_items
+             WHERE turn_id = ?1
+               AND (?2 IS NULL OR tool = ?2)
+               AND (?3 IS NULL OR kind = ?3)
+               AND (?4 IS NULL OR status = ?4)
+               AND (
+                    ?5 IS NULL
+                    OR ordinal < ?5
+                    OR (ordinal = ?5 AND item_id < ?6)
+               )
+             ORDER BY ordinal DESC, item_id DESC
+             LIMIT ?7",
+        )?;
+        let rows = statement.query_map(
+            params![
+                turn_id,
+                tool,
+                kind,
+                status,
+                before_ordinal,
+                before_item,
+                query_limit
+            ],
+            log_item_record,
+        )?;
+        let mut items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let has_more = items.len() > limit;
+        if has_more {
+            items.truncate(limit);
+        }
+        let next = has_more.then(|| {
+            let oldest = items.last().expect("positive repository log page limit");
+            LogPageCursor {
+                ordinal: oldest.ordinal,
+                item_id: oldest.item_id.clone(),
+            }
+        });
+        items.reverse();
+        Ok((items, next))
+    }
+
     pub(crate) fn log_items(&self, turn_id: &str) -> Result<Vec<LogItemRecord>> {
         validate_identity("turn", turn_id)?;
         let connection = self.connection()?;
         log_items_with_connection(&connection, turn_id)
+    }
+
+    pub(crate) fn turn_counts(&self, turn_id: &str) -> Result<(u64, u64)> {
+        validate_identity("turn", turn_id)?;
+        let connection = self.connection()?;
+        let log_count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM log_items WHERE turn_id = ?1",
+            [turn_id],
+            |row| row.get(0),
+        )?;
+        let artifact_count: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM artifacts WHERE turn_id = ?1",
+            [turn_id],
+            |row| row.get(0),
+        )?;
+        Ok((sql_u64(log_count)?, sql_u64(artifact_count)?))
     }
 
     pub(crate) fn log_item_detail(&self, item_id: &str) -> Result<Option<LogItemDetailRecord>> {
@@ -481,24 +706,15 @@ impl RepositoryHistory {
         let connection = self.connection()?;
         connection
             .query_row(
-                "SELECT item_id, turn_id, ordinal, occurred_at, kind, summary, status,
-                        detail_sha256, detail_json
+                "SELECT item_id, turn_id, ordinal, occurred_at, kind, tool, summary, status,
+                        request_preview, result_preview, detail_sha256, detail_json
                  FROM log_items WHERE item_id = ?1",
                 [item_id],
                 |row| {
-                    let detail_bytes: Option<Vec<u8>> = row.get(8)?;
+                    let detail_bytes: Option<Vec<u8>> = row.get(11)?;
                     let detail = decode_optional_json(detail_bytes)?;
                     Ok(LogItemDetailRecord {
-                        item: LogItemRecord {
-                            item_id: row.get(0)?,
-                            turn_id: row.get(1)?,
-                            ordinal: sql_u64(row.get::<_, i64>(2)?)?,
-                            occurred_at: sql_u64(row.get::<_, i64>(3)?)?,
-                            kind: row.get(4)?,
-                            summary: row.get(5)?,
-                            status: row.get(6)?,
-                            detail_sha256: row.get(7)?,
-                        },
+                        item: log_item_record(row)?,
                         detail,
                     })
                 },
@@ -513,30 +729,55 @@ impl RepositoryHistory {
             .and_then(|record| record.detail))
     }
 
-    pub(crate) fn artifacts(&self, turn_id: &str) -> Result<Vec<ArtifactRecord>> {
-        validate_identity("turn", turn_id)?;
-        let connection = self.connection()?;
-        artifacts_with_connection(&connection, turn_id)
-    }
-
-    pub(crate) fn turn_bundle_page(
+    pub(crate) fn artifact_page(
         &self,
-        before: Option<&TurnPageCursor>,
+        turn_id: &str,
+        before: Option<&ArtifactPageCursor>,
         limit: usize,
-    ) -> Result<(Vec<TurnBundleRecord>, Option<TurnPageCursor>)> {
-        let (turns, next) = self.turn_page(before, limit)?;
-        let connection = self.connection()?;
-        let mut bundles = Vec::with_capacity(turns.len());
-        for turn in turns {
-            let log_items = log_items_with_connection(&connection, &turn.turn_id)?;
-            let artifacts = artifacts_with_connection(&connection, &turn.turn_id)?;
-            bundles.push(TurnBundleRecord {
-                turn,
-                log_items,
-                artifacts,
-            });
+    ) -> Result<(Vec<ArtifactRecord>, Option<ArtifactPageCursor>)> {
+        validate_identity("turn", turn_id)?;
+        if let Some(before) = before {
+            validate_identity("artifact cursor", &before.artifact_id)?;
         }
-        Ok((bundles, next))
+        let limit_i64 = bounded_limit(limit)?;
+        let query_limit = limit_i64
+            .checked_add(1)
+            .context("repository artifact page limit overflow")?;
+        let before_ordinal = before.map(|value| sql_i64(value.ordinal)).transpose()?;
+        let before_artifact = before.map(|value| value.artifact_id.as_str());
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT artifact_id, turn_id, ordinal, created_at, label, uri, stale, metadata_json
+             FROM artifacts
+             WHERE turn_id = ?1
+               AND (
+                    ?2 IS NULL
+                    OR ordinal < ?2
+                    OR (ordinal = ?2 AND artifact_id < ?3)
+               )
+             ORDER BY ordinal DESC, artifact_id DESC
+             LIMIT ?4",
+        )?;
+        let rows = statement.query_map(
+            params![turn_id, before_ordinal, before_artifact, query_limit],
+            artifact_record,
+        )?;
+        let mut items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let has_more = items.len() > limit;
+        if has_more {
+            items.truncate(limit);
+        }
+        let next = has_more.then(|| {
+            let oldest = items
+                .last()
+                .expect("positive repository artifact page limit");
+            ArtifactPageCursor {
+                ordinal: oldest.ordinal,
+                artifact_id: oldest.artifact_id.clone(),
+            }
+        });
+        items.reverse();
+        Ok((items, next))
     }
 
     pub(crate) fn handoff(&self) -> Result<Option<Value>> {
@@ -592,6 +833,56 @@ pub(crate) fn decode_turn_cursor(value: &str) -> Result<TurnPageCursor> {
     Ok(cursor)
 }
 
+pub(crate) fn encode_log_cursor(cursor: &LogPageCursor) -> Result<String> {
+    let bytes = serde_json::to_vec(cursor)?;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut encoded, "{byte:02x}")?;
+    }
+    Ok(encoded)
+}
+
+pub(crate) fn decode_log_cursor(value: &str) -> Result<LogPageCursor> {
+    if value.is_empty() || value.len() > 2048 || !value.len().is_multiple_of(2) {
+        bail!("invalid repository log cursor");
+    }
+    let mut bytes = Vec::with_capacity(value.len() / 2);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let pair = std::str::from_utf8(pair).context("invalid repository log cursor")?;
+        bytes.push(u8::from_str_radix(pair, 16).context("invalid repository log cursor")?);
+    }
+    let cursor: LogPageCursor =
+        serde_json::from_slice(&bytes).context("invalid repository log cursor")?;
+    validate_identity("log cursor", &cursor.item_id)?;
+    Ok(cursor)
+}
+
+pub(crate) fn encode_artifact_cursor(cursor: &ArtifactPageCursor) -> Result<String> {
+    let bytes = serde_json::to_vec(cursor)?;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut encoded, "{byte:02x}")?;
+    }
+    Ok(encoded)
+}
+
+pub(crate) fn decode_artifact_cursor(value: &str) -> Result<ArtifactPageCursor> {
+    if value.is_empty() || value.len() > 2048 || !value.len().is_multiple_of(2) {
+        bail!("invalid repository artifact cursor");
+    }
+    let mut bytes = Vec::with_capacity(value.len() / 2);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let pair = std::str::from_utf8(pair).context("invalid repository artifact cursor")?;
+        bytes.push(u8::from_str_radix(pair, 16).context("invalid repository artifact cursor")?);
+    }
+    let cursor: ArtifactPageCursor =
+        serde_json::from_slice(&bytes).context("invalid repository artifact cursor")?;
+    validate_identity("artifact cursor", &cursor.artifact_id)?;
+    Ok(cursor)
+}
+
 fn validate_log_item(item: &LogItemWrite<'_>) -> Result<()> {
     validate_identity("log item", item.item_id)?;
     validate_identity("turn", item.turn_id)?;
@@ -609,17 +900,20 @@ fn insert_log_item(
 ) -> Result<()> {
     connection.execute(
         "INSERT INTO log_items(
-            item_id, turn_id, ordinal, occurred_at, kind, summary, status,
-            detail_json, detail_sha256
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            item_id, turn_id, ordinal, occurred_at, kind, tool, summary, status,
+            request_preview, result_preview, detail_json, detail_sha256
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             item.item_id,
             item.turn_id,
             sql_i64(item.ordinal)?,
             sql_i64(item.occurred_at)?,
             item.kind,
+            item.tool,
             item.summary,
             item.status,
+            item.request_preview,
+            item.result_preview,
             detail_json,
             detail_sha256
         ],
@@ -627,53 +921,46 @@ fn insert_log_item(
     Ok(())
 }
 
+fn log_item_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogItemRecord> {
+    Ok(LogItemRecord {
+        item_id: row.get(0)?,
+        turn_id: row.get(1)?,
+        ordinal: sql_u64(row.get::<_, i64>(2)?)?,
+        occurred_at: sql_u64(row.get::<_, i64>(3)?)?,
+        kind: row.get(4)?,
+        tool: row.get(5)?,
+        summary: row.get(6)?,
+        status: row.get(7)?,
+        request_preview: row.get(8)?,
+        result_preview: row.get(9)?,
+        detail_sha256: row.get(10)?,
+    })
+}
+
 fn log_items_with_connection(connection: &Connection, turn_id: &str) -> Result<Vec<LogItemRecord>> {
     let mut statement = connection.prepare(
-        "SELECT item_id, turn_id, ordinal, occurred_at, kind, summary, status, detail_sha256
+        "SELECT item_id, turn_id, ordinal, occurred_at, kind, tool, summary, status,
+                request_preview, result_preview, detail_sha256
          FROM log_items
          WHERE turn_id = ?1
          ORDER BY ordinal ASC, item_id ASC",
     )?;
-    let rows = statement.query_map([turn_id], |row| {
-        Ok(LogItemRecord {
-            item_id: row.get(0)?,
-            turn_id: row.get(1)?,
-            ordinal: sql_u64(row.get::<_, i64>(2)?)?,
-            occurred_at: sql_u64(row.get::<_, i64>(3)?)?,
-            kind: row.get(4)?,
-            summary: row.get(5)?,
-            status: row.get(6)?,
-            detail_sha256: row.get(7)?,
-        })
-    })?;
+    let rows = statement.query_map([turn_id], log_item_record)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
 }
 
-fn artifacts_with_connection(
-    connection: &Connection,
-    turn_id: &str,
-) -> Result<Vec<ArtifactRecord>> {
-    let mut statement = connection.prepare(
-        "SELECT artifact_id, turn_id, ordinal, created_at, label, uri, stale, metadata_json
-         FROM artifacts
-         WHERE turn_id = ?1
-         ORDER BY ordinal ASC, artifact_id ASC",
-    )?;
-    let rows = statement.query_map([turn_id], |row| {
-        Ok(ArtifactRecord {
-            artifact_id: row.get(0)?,
-            turn_id: row.get(1)?,
-            ordinal: sql_u64(row.get::<_, i64>(2)?)?,
-            created_at: sql_u64(row.get::<_, i64>(3)?)?,
-            label: row.get(4)?,
-            uri: row.get(5)?,
-            stale: row.get::<_, i64>(6)? != 0,
-            metadata: decode_optional_json(row.get(7)?)?,
-        })
-    })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+fn artifact_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactRecord> {
+    Ok(ArtifactRecord {
+        artifact_id: row.get(0)?,
+        turn_id: row.get(1)?,
+        ordinal: sql_u64(row.get::<_, i64>(2)?)?,
+        created_at: sql_u64(row.get::<_, i64>(3)?)?,
+        label: row.get(4)?,
+        uri: row.get(5)?,
+        stale: row.get::<_, i64>(6)? != 0,
+        metadata: decode_optional_json(row.get(7)?)?,
+    })
 }
 
 fn decode_optional_json(bytes: Option<Vec<u8>>) -> rusqlite::Result<Option<Value>> {
@@ -705,10 +992,51 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
     if existing_version == 1 {
         connection.execute_batch("ALTER TABLE turns ADD COLUMN host_turn_hash TEXT;")?;
     }
+    if matches!(existing_version, 1 | 2) {
+        connection.execute_batch(
+            "ALTER TABLE conversations ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE conversations ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE conversations ADD COLUMN current_turn_id TEXT;
+             ALTER TABLE conversations ADD COLUMN metadata_json BLOB;
+             ALTER TABLE turns ADD COLUMN completed_at INTEGER;
+             ALTER TABLE turns ADD COLUMN status TEXT NOT NULL DEFAULT 'completed';
+             ALTER TABLE turns ADD COLUMN metadata_json BLOB;
+             ALTER TABLE log_items ADD COLUMN tool TEXT;
+             ALTER TABLE log_items ADD COLUMN request_preview TEXT;
+             ALTER TABLE log_items ADD COLUMN result_preview TEXT;
+             UPDATE turns SET completed_at = started_at, status = 'completed';
+             UPDATE conversations
+             SET updated_at = MAX(
+                    created_at,
+                    COALESCE(
+                      (SELECT MAX(turns.started_at)
+                       FROM turns
+                       WHERE turns.conversation_id = conversations.conversation_id),
+                      created_at
+                    )
+                 ),
+                 turn_count = (
+                    SELECT COUNT(*)
+                    FROM turns
+                    WHERE turns.conversation_id = conversations.conversation_id
+                 ),
+                 current_turn_id = (
+                    SELECT turn_id
+                    FROM turns
+                    WHERE turns.conversation_id = conversations.conversation_id
+                    ORDER BY ordinal DESC
+                    LIMIT 1
+                 );",
+        )?;
+    }
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS conversations(
             conversation_id TEXT PRIMARY KEY NOT NULL,
             created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            turn_count INTEGER NOT NULL DEFAULT 0 CHECK(turn_count >= 0),
+            current_turn_id TEXT,
+            metadata_json BLOB,
             source TEXT NOT NULL,
             legacy_source_sha256 TEXT
          );
@@ -721,10 +1049,13 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
             conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
             ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
             started_at INTEGER NOT NULL,
+            completed_at INTEGER,
+            status TEXT NOT NULL,
             prompt_bytes BLOB,
             prompt_sha256 TEXT,
             host_turn_hash TEXT,
             title TEXT,
+            metadata_json BLOB,
             UNIQUE(conversation_id, ordinal),
             CHECK(
               (prompt_bytes IS NULL AND prompt_sha256 IS NULL)
@@ -745,8 +1076,11 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
             ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
             occurred_at INTEGER NOT NULL,
             kind TEXT NOT NULL,
+            tool TEXT,
             summary TEXT NOT NULL,
             status TEXT,
+            request_preview TEXT,
+            result_preview TEXT,
             detail_json BLOB,
             detail_sha256 TEXT,
             UNIQUE(turn_id, ordinal),
@@ -780,8 +1114,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );",
     )?;
     match existing_version {
-        0 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
-        1 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
+        0..=2 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
         SCHEMA_VERSION => {}
         _ => bail!("unsupported repository history schema version {existing_version}"),
     }
@@ -813,8 +1146,9 @@ fn import_legacy_session(
         None => {
             transaction.execute(
                 "INSERT INTO conversations(
-                    conversation_id, created_at, source, legacy_source_sha256
-                 ) VALUES (?1, ?2, 'legacy_activity', ?3)",
+                    conversation_id, created_at, updated_at, turn_count, current_turn_id,
+                    metadata_json, source, legacy_source_sha256
+                 ) VALUES (?1, ?2, ?2, 0, NULL, NULL, 'legacy_activity', ?3)",
                 params![
                     session.session_id,
                     sql_i64(session.started_at)?,
@@ -852,9 +1186,9 @@ fn import_legacy_session(
         )?;
         transaction.execute(
             "INSERT INTO turns(
-                turn_id, conversation_id, ordinal, started_at,
-                prompt_bytes, prompt_sha256, host_turn_hash, title
-             ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, NULL, ?5)",
+                turn_id, conversation_id, ordinal, started_at, completed_at, status,
+                prompt_bytes, prompt_sha256, host_turn_hash, title, metadata_json
+             ) VALUES (?1, ?2, ?3, ?4, ?4, 'completed', NULL, NULL, NULL, ?5, NULL)",
             params![
                 turn.turn_id,
                 session.session_id,
@@ -924,9 +1258,9 @@ fn import_legacy_session(
         let detail_sha256 = hash(&detail);
         transaction.execute(
             "INSERT INTO log_items(
-                item_id, turn_id, ordinal, occurred_at, kind, summary, status,
-                detail_json, detail_sha256
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                item_id, turn_id, ordinal, occurred_at, kind, tool, summary, status,
+                request_preview, result_preview, detail_json, detail_sha256
+             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, NULL, NULL, ?8, ?9)",
             params![
                 item_id,
                 turn_id,
@@ -944,7 +1278,21 @@ fn import_legacy_session(
 
     transaction.execute(
         "UPDATE conversations
-         SET legacy_source_sha256 = ?2
+         SET legacy_source_sha256 = ?2,
+             updated_at = MAX(
+                created_at,
+                COALESCE(
+                    (SELECT MAX(started_at) FROM turns WHERE conversation_id = ?1),
+                    created_at
+                )
+             ),
+             turn_count = (SELECT COUNT(*) FROM turns WHERE conversation_id = ?1),
+             current_turn_id = (
+                SELECT turn_id FROM turns
+                WHERE conversation_id = ?1
+                ORDER BY ordinal DESC
+                LIMIT 1
+             )
          WHERE conversation_id = ?1",
         params![session.session_id, session.source_sha256],
     )?;
@@ -970,9 +1318,12 @@ fn turn_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnRecord> {
         conversation_id: row.get(1)?,
         ordinal: sql_u64(row.get::<_, i64>(2)?)?,
         started_at: sql_u64(row.get::<_, i64>(3)?)?,
-        prompt_bytes: row.get(4)?,
-        prompt_sha256: row.get(5)?,
-        title: row.get(6)?,
+        completed_at: row.get::<_, Option<i64>>(4)?.map(sql_u64).transpose()?,
+        status: row.get(5)?,
+        prompt_bytes: row.get(6)?,
+        prompt_sha256: row.get(7)?,
+        title: row.get(8)?,
+        metadata: decode_optional_json(row.get(9)?)?,
     })
 }
 
@@ -1103,7 +1454,7 @@ mod tests {
             })
             .unwrap();
 
-        let turns = history.latest_turns(20).unwrap();
+        let turns = history.latest_turns("conversation-1", 20).unwrap();
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].prompt_bytes.as_deref(), Some(prompt.as_slice()));
         assert_eq!(
@@ -1141,7 +1492,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let (first_page, next) = history.turn_page(None, 2).unwrap();
+        let (first_page, next) = history.turn_page("conversation-1", None, 2).unwrap();
         assert_eq!(
             first_page
                 .iter()
@@ -1150,7 +1501,7 @@ mod tests {
             vec!["turn-c", "turn-b"]
         );
         let next = next.expect("three turns require a second page");
-        let (second_page, exhausted) = history.turn_page(Some(&next), 2).unwrap();
+        let (second_page, exhausted) = history.turn_page("conversation-1", Some(&next), 2).unwrap();
         assert_eq!(
             second_page
                 .iter()
@@ -1167,8 +1518,11 @@ mod tests {
                 ordinal: 2,
                 occurred_at: 302,
                 kind: "verified",
+                tool: Some("shell"),
                 summary: "second",
                 status: Some("success"),
+                request_preview: Some("cargo test"),
+                result_preview: Some("ok"),
                 detail: Some(&json!({"command":"cargo test","output":"ok"})),
             })
             .unwrap();
@@ -1179,8 +1533,11 @@ mod tests {
                 ordinal: 1,
                 occurred_at: 301,
                 kind: "ran",
+                tool: Some("shell"),
                 summary: "first",
                 status: Some("success"),
+                request_preview: Some("cargo check"),
+                result_preview: None,
                 detail: Some(&json!({"command":"cargo check"})),
             })
             .unwrap();
@@ -1217,7 +1574,8 @@ mod tests {
             })
             .unwrap();
         history.mark_artifact_stale("artifact-1", true).unwrap();
-        let artifacts = history.artifacts("turn-1").unwrap();
+        let (artifacts, next) = history.artifact_page("turn-1", None, 20).unwrap();
+        assert!(next.is_none());
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].artifact_id, "artifact-1");
         assert_eq!(artifacts[0].uri, "file:///tmp/report.html");
@@ -1229,7 +1587,7 @@ mod tests {
     }
 
     #[test]
-    fn handoff_is_one_replaceable_repository_singleton() {
+    fn handoff_is_one_current_repository_singleton() {
         let (root, history) = fixture();
         history
             .replace_handoff(&json!({"goal":"first","next_actions":["one"]}), 1)
@@ -1440,6 +1798,18 @@ mod tests {
                       OR (prompt_bytes IS NOT NULL AND prompt_sha256 IS NOT NULL)
                     )
                  );
+                 CREATE TABLE log_items(
+                    item_id TEXT PRIMARY KEY NOT NULL,
+                    turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL,
+                    occurred_at INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    status TEXT,
+                    detail_json BLOB,
+                    detail_sha256 TEXT,
+                    UNIQUE(turn_id, ordinal)
+                 );
                  INSERT INTO conversations(conversation_id, created_at, source)
                    VALUES ('legacy-conversation', 1, 'legacy_activity');
                  INSERT INTO turns(
@@ -1455,7 +1825,7 @@ mod tests {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let host_turn_column: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'host_turn_hash'",
@@ -1465,7 +1835,7 @@ mod tests {
             .unwrap();
         assert_eq!(host_turn_column, 1);
         drop(connection);
-        let turns = history.latest_turns(20).unwrap();
+        let turns = history.latest_turns("legacy-conversation", 20).unwrap();
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].turn_id, "legacy-turn");
 

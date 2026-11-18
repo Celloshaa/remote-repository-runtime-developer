@@ -242,7 +242,8 @@ pub fn build_edge_only(root: &Path, pins: &Pins, target: Option<&str>) -> Result
     if !worker_file.is_file() {
         bail!("edge/dist/worker.js is missing after Windows Worker build");
     }
-    let contract_digest = sha256_file(&root.join("CONTRACT.json"))?;
+    let contract_digest =
+        contract_codegen::contract_digest(&fs::read(root.join("CONTRACT.json"))?)?;
     let mut worker = fs::read(&worker_file)?;
     worker.extend_from_slice(
         format!("\nvoid {};\n", serde_json::to_string(&contract_digest)?).as_bytes(),

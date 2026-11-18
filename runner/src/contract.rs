@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: dac74b5f02a0cb25b995a79a0990a77dedf9f31b4a8e85753487732342bbeb4d
+// sha256: 1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,9 +52,10 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "dac74b5f02a0cb25b995a79a0990a77dedf9f31b4a8e85753487732342bbeb4d";
-pub const RELEASE_VERSION: &str = "8.2.0";
+    "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3";
+pub const RELEASE_VERSION: &str = "8.4.0";
 pub const MCP_REVISION: &str = "2026-07-28";
+pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
 pub const NODE_BUILD_VERSION: &str = "24.18.1";
 pub const RUST_BUILD_VERSION: &str = "1.96.1";
@@ -112,7 +113,12 @@ pub struct TransportError {
     pub json_rpc_code: i32,
 }
 
-pub const TRANSPORT_ERRORS: [TransportError; 4] = [
+pub const TRANSPORT_ERRORS: [TransportError; 5] = [
+    TransportError {
+        name: "ContractGenerationMismatch",
+        http: 409,
+        json_rpc_code: -32000,
+    },
     TransportError {
         name: "HeaderMismatch",
         http: 400,
@@ -207,12 +213,19 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.2.0"
+      "version": "8.4.0"
     }
   },
   "cacheScope": "private",
   "capabilities": {
     "events": {},
+    "extensions": {
+      "ir.7x0.developer/contractGeneration": {
+        "contract_sha256": "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3",
+        "mcp_revision": "2026-07-28",
+        "release_version": "8.4.0"
+      }
+    },
     "tools": {}
   },
   "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
@@ -661,7 +674,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Runner Memory is verified operational memory owned by one persistent Runner/machine. Before machine-specific discovery or trial-and-error, search this Runner first. search returns only bounded snippets and metadata; get returns one full record by id. Before recording, search for an existing record and update it when applicable. Record only verified stable machine-specific facts/procedures that prevent future rediscovery; never store transient output, noisy observations, credentials or secrets. Automatic/global memory does not exist: model writes are locked to the selected Runner.",
+    "description": "Runner Memory is verified MACHINE-OPERATION memory owned by one persistent Runner/machine and is strictly independent of repository, project and task state. Before machine-specific discovery or trial-and-error, search this Runner first. Allowed content is stable machine facts/procedures such as executable/tool locations, machine-specific Browser/Chrome/ADB/terminal procedures, machine limitations, and repeatable machine procedures that prevent rediscovery. Repository/project/task names or paths, phases, benchmarks, audits, decisions/findings, commits/branches, task progress and project-specific continuation guidance are forbidden and are rejected server-side. search returns only bounded snippets and metadata from the valid machine-only corpus; get returns one full valid record by id. Before recording, search for an existing record and update it when applicable. Never store transient output, noisy observations, credentials or secrets.",
     "inputSchema": {
       "oneOf": [
         {
@@ -1737,7 +1750,13 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "changed": {
                   "type": "boolean"
                 },
+                "components_ready": {
+                  "type": "boolean"
+                },
                 "config_valid": {
+                  "type": "boolean"
+                },
+                "host_files_configured": {
                   "type": "boolean"
                 },
                 "issues": {
@@ -1752,6 +1771,9 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "kind": {
                   "const": "recovery_report"
                 },
+                "model_work_ready": {
+                  "type": "boolean"
+                },
                 "runtime_exists": {
                   "type": "boolean"
                 }
@@ -1763,7 +1785,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "json_valid",
                 "config_valid",
                 "issues",
-                "changed"
+                "changed",
+                "host_files_configured",
+                "components_ready",
+                "model_work_ready"
               ],
               "type": "object"
             },
@@ -3521,7 +3546,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner. open_repository itself creates no semantic Turn. It returns the current RHS-1 snapshot when present, latest 20 compact repository TurnBundles newest-first, and only non-empty live execution awareness. A Developer-issued opaque session_id is used for repository history; raw host conversation identifiers are never stored or exposed. turn_id remains absent until the first semantic work-producing invoke. Repeated opens from the same identifiable host conversation reuse its live lease.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Raw host conversation identifiers are never stored or exposed.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -3531,6 +3556,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         "runner": {
           "minLength": 1,
           "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+          "type": "string"
+        },
+        "user_prompt": {
+          "maxLength": 120000,
+          "minLength": 1,
           "type": "string"
         },
         "work_objective": {
@@ -3545,7 +3575,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         }
       },
       "required": [
-        "repository"
+        "repository",
+        "user_prompt"
       ],
       "type": "object"
     },
@@ -3555,6 +3586,87 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         {
           "additionalProperties": false,
           "properties": {
+            "conversation": {
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "created_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "current_turn_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object"
+                },
+                "turn_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "updated_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "conversation_id",
+                "created_at",
+                "updated_at",
+                "turn_count"
+              ],
+              "type": "object"
+            },
+            "git": {
+              "additionalProperties": false,
+              "description": "Bounded current Git state for model orientation. Never contains full diff content.",
+              "properties": {
+                "branch": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "changed_file_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "changed_files": {
+                  "items": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "changed_files_has_more": {
+                  "type": "boolean"
+                },
+                "diff_stat": {
+                  "maxLength": 2001,
+                  "type": "string"
+                },
+                "dirty": {
+                  "type": "boolean"
+                },
+                "head": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "dirty",
+                "changed_file_count",
+                "changed_files",
+                "changed_files_has_more"
+              ],
+              "type": "object"
+            },
             "handoff": {
               "additionalProperties": false,
               "properties": {
@@ -3649,6 +3761,13 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "artifact_has_more": {
+                        "type": "boolean"
+                      },
+                      "artifact_next_cursor": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
                       "artifacts": {
                         "items": {
                           "additionalProperties": false,
@@ -3690,7 +3809,22 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                           ],
                           "type": "object"
                         },
+                        "maxItems": 20,
                         "type": "array"
+                      },
+                      "completed_at": {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "conversation_id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "hydrated": {
+                        "type": "boolean"
+                      },
+                      "log_has_more": {
+                        "type": "boolean"
                       },
                       "log_items": {
                         "items": {
@@ -3715,10 +3849,20 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                               "minimum": 0,
                               "type": "integer"
                             },
+                            "request_preview": {
+                              "type": "string"
+                            },
+                            "result_preview": {
+                              "type": "string"
+                            },
                             "status": {
                               "type": "string"
                             },
                             "summary": {
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "tool": {
                               "minLength": 1,
                               "type": "string"
                             }
@@ -3735,13 +3879,24 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                         },
                         "type": "array"
                       },
-                      "session_id": {
+                      "log_next_cursor": {
                         "minLength": 1,
                         "type": "string"
+                      },
+                      "metadata": {
+                        "type": "object"
+                      },
+                      "ordinal": {
+                        "minimum": 0,
+                        "type": "integer"
                       },
                       "started_at": {
                         "minimum": 0,
                         "type": "integer"
+                      },
+                      "status": {
+                        "minLength": 1,
+                        "type": "string"
                       },
                       "title": {
                         "type": "string"
@@ -3756,10 +3911,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                     },
                     "required": [
                       "turn_id",
-                      "session_id",
+                      "conversation_id",
+                      "ordinal",
                       "started_at",
-                      "log_items",
-                      "artifacts"
+                      "status",
+                      "hydrated"
                     ],
                     "type": "object"
                   },
@@ -3852,7 +4008,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "array"
             },
             "turn_id": {
-              "description": "Developer-issued opaque identity of the current Turn when one exists. It remains absent until semantic work creates or resumes a Turn.",
+              "description": "Developer-issued opaque identity of the Turn created by this open_repository interaction.",
               "type": "string"
             },
             "work_objective": {
@@ -3882,6 +4038,9 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "tools",
             "session_id",
             "work_session",
+            "turn_id",
+            "conversation",
+            "git",
             "history"
           ],
           "type": "object"
@@ -3935,11 +4094,25 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read the single compact repository TurnBundle stream newest-first. Initial open_repository already returns the latest 20; pass next_cursor to load older pages. This tool never returns full per-item invocation/result payloads; expand exactly one row with read_log_item. Optional repository is an exact assertion, never a selector.",
+    "description": "Read current-Conversation repository history. Without turn_id, return newest-first Turn headers in pages of at most 10 with no inactive Turn bodies. With turn_id, hydrate exactly that Turn with its prompt, a compact log page of at most 20 using log_cursor and optional tool/kind/status filters, plus an Artifact descriptor page of at most 20 using artifact_cursor. Expand exactly one full log row with read_log_item. Optional repository is an exact assertion, never a selector.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "artifact_cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "artifact_limit": {
+          "default": 20,
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
         "cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
           "minLength": 1,
           "type": "string"
         },
@@ -3948,12 +4121,34 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "x-mcp-header": "Lease"
         },
         "limit": {
+          "default": 10,
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "log_cursor": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "log_limit": {
           "default": 20,
-          "maximum": 50,
+          "maximum": 20,
           "minimum": 1,
           "type": "integer"
         },
         "repository": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "tool": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "turn_id": {
           "minLength": 1,
           "type": "string"
         }
@@ -3969,6 +4164,41 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         {
           "additionalProperties": false,
           "properties": {
+            "conversation": {
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "created_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "current_turn_id": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object"
+                },
+                "turn_count": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "updated_at": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "conversation_id",
+                "created_at",
+                "updated_at",
+                "turn_count"
+              ],
+              "type": "object"
+            },
             "has_more": {
               "type": "boolean"
             },
@@ -3983,6 +4213,13 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "artifact_has_more": {
+                    "type": "boolean"
+                  },
+                  "artifact_next_cursor": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "artifacts": {
                     "items": {
                       "additionalProperties": false,
@@ -4024,7 +4261,22 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                       ],
                       "type": "object"
                     },
+                    "maxItems": 20,
                     "type": "array"
+                  },
+                  "completed_at": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "conversation_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "hydrated": {
+                    "type": "boolean"
+                  },
+                  "log_has_more": {
+                    "type": "boolean"
                   },
                   "log_items": {
                     "items": {
@@ -4049,10 +4301,20 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                           "minimum": 0,
                           "type": "integer"
                         },
+                        "request_preview": {
+                          "type": "string"
+                        },
+                        "result_preview": {
+                          "type": "string"
+                        },
                         "status": {
                           "type": "string"
                         },
                         "summary": {
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "tool": {
                           "minLength": 1,
                           "type": "string"
                         }
@@ -4069,13 +4331,24 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                     },
                     "type": "array"
                   },
-                  "session_id": {
+                  "log_next_cursor": {
                     "minLength": 1,
                     "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "ordinal": {
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   "started_at": {
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "status": {
+                    "minLength": 1,
+                    "type": "string"
                   },
                   "title": {
                     "type": "string"
@@ -4090,10 +4363,11 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 },
                 "required": [
                   "turn_id",
-                  "session_id",
+                  "conversation_id",
+                  "ordinal",
                   "started_at",
-                  "log_items",
-                  "artifacts"
+                  "status",
+                  "hydrated"
                 ],
                 "type": "object"
               },
@@ -4102,6 +4376,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           },
           "required": [
             "kind",
+            "conversation",
             "turns",
             "has_more"
           ],
@@ -4386,16 +4661,16 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. Every call carries the complete Repository Handoff Snapshot v1 (RHS-1) reflecting all known results through the previous tool result. The Runner atomically replaces the repository singleton only when snapshot content changes. Do not paste chronological tool activity into RHS-1; TurnBundle log_items are the action-by-action audit authority. Optional work_session selects the Work Session returned by open_repository.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "arguments": {
           "type": "object"
         },
-        "handoff": {
+        "handoff_delta": {
           "additionalProperties": false,
-          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
+          "description": "Bounded update to the one canonical current repository Handoff. Only fields that changed are sent; the Runner atomically merges them into the singleton document.",
           "properties": {
             "blockers": {
               "items": {
@@ -4462,21 +4737,85 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "array"
             }
           },
-          "required": [
-            "goal",
-            "current_state",
-            "completed",
-            "next_actions",
-            "blockers",
-            "verification",
-            "changed_areas",
-            "relevant_artifacts"
-          ],
           "type": "object"
         },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
+        },
+        "next_action": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
+        },
+        "review": {
+          "additionalProperties": false,
+          "description": "Independent answers for the previous linked tool result. Required by runtime when review_of is required; omit both before the first linked result. Empty semantic strings mean no update for that category.",
+          "properties": {
+            "blocker": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "continuation": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "decision": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "finding": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "handoff_update": {
+              "enum": [
+                "changed",
+                "unchanged"
+              ],
+              "type": "string"
+            },
+            "milestone": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "runner_memory": {
+              "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
+              "enum": [
+                "none",
+                "handled"
+              ],
+              "type": "string"
+            },
+            "turn_finalization": {
+              "enum": [
+                "continue",
+                "close"
+              ],
+              "type": "string"
+            },
+            "verification": {
+              "maxLength": 480,
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "decision",
+            "milestone",
+            "verification",
+            "blocker",
+            "continuation",
+            "handoff_update",
+            "turn_finalization",
+            "runner_memory"
+          ],
+          "type": "object"
+        },
+        "review_of": {
+          "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
         },
         "tool": {
           "type": "string"
@@ -4490,7 +4829,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         "lease",
         "tool",
         "arguments",
-        "handoff"
+        "handoff_delta",
+        "next_action"
       ],
       "type": "object"
     },
@@ -4503,13 +4843,13 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Close only the referenced repository lease ownership. Every close carries the complete final Repository Handoff Snapshot v1 (RHS-1), reflecting all known results through the last tool result. RHS-1 is a replaceable current-state snapshot, not a chronological log. Closing does not imply workflow success unless outcome says so.",
+    "description": "Finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success unless outcome says so.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
-        "handoff": {
+        "handoff_delta": {
           "additionalProperties": false,
-          "description": "Repository Handoff Snapshot v1 (RHS-1). Send the complete current repository state on every invoke/close. This object replaces the prior snapshot only when content changes; it is never an incremental diary or chronological tool log.",
+          "description": "Bounded update to the one canonical current repository Handoff. Only fields that changed are sent; the Runner atomically merges them into the singleton document.",
           "properties": {
             "blockers": {
               "items": {
@@ -4576,21 +4916,16 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "array"
             }
           },
-          "required": [
-            "goal",
-            "current_state",
-            "completed",
-            "next_actions",
-            "blockers",
-            "verification",
-            "changed_areas",
-            "relevant_artifacts"
-          ],
           "type": "object"
         },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
+        },
+        "next_action": {
+          "maxLength": 480,
+          "minLength": 1,
+          "type": "string"
         },
         "outcome": {
           "description": "Explicit agent-reported work outcome. Omit when only releasing a lease; closing alone does not prove task completion.",
@@ -4603,6 +4938,75 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           ],
           "type": "string"
         },
+        "review": {
+          "additionalProperties": false,
+          "description": "Independent answers for the previous linked tool result. Required by runtime when review_of is required; omit both before the first linked result. Empty semantic strings mean no update for that category.",
+          "properties": {
+            "blocker": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "continuation": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "decision": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "finding": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "handoff_update": {
+              "enum": [
+                "changed",
+                "unchanged"
+              ],
+              "type": "string"
+            },
+            "milestone": {
+              "maxLength": 480,
+              "type": "string"
+            },
+            "runner_memory": {
+              "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
+              "enum": [
+                "none",
+                "handled"
+              ],
+              "type": "string"
+            },
+            "turn_finalization": {
+              "enum": [
+                "continue",
+                "close"
+              ],
+              "type": "string"
+            },
+            "verification": {
+              "maxLength": 480,
+              "type": "string"
+            }
+          },
+          "required": [
+            "finding",
+            "decision",
+            "milestone",
+            "verification",
+            "blocker",
+            "continuation",
+            "handoff_update",
+            "turn_finalization",
+            "runner_memory"
+          ],
+          "type": "object"
+        },
+        "review_of": {
+          "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
+        },
         "work_session": {
           "minLength": 1,
           "type": "string"
@@ -4610,7 +5014,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       },
       "required": [
         "lease",
-        "handoff"
+        "handoff_delta",
+        "next_action"
       ],
       "type": "object"
     },
@@ -4673,6 +5078,280 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
   }
 ]"#;
 
+pub const RUNNER_CONTROL_TOOLS_JSON: &str = r#"[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "List setup-owned registered Runners, diagnose one Runner from the stateless Edge, or request one safe graceful restart through that Runner's existing Desktop lifecycle authority. This tool never selects a global active Runner.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "diagnose_runner"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "restart_runner"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_runners",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "runners": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "origin": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "slug": {
+                        "minLength": 1,
+                        "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "slug",
+                      "origin"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "runners"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "connections": {
+                  "description": "Sanitized current Cloudflare Tunnel client diagnostics; client/session identifiers and IP details are omitted.",
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "failure_layer": {
+                  "enum": [
+                    "none",
+                    "transport",
+                    "runner_process"
+                  ],
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "runner_diagnosis"
+                },
+                "probe": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cause": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "http_status": {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "http_status",
+                    "cause"
+                  ],
+                  "type": "object"
+                },
+                "reachable": {
+                  "type": "boolean"
+                },
+                "recovery_commands": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "windows": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "windows"
+                  ],
+                  "type": "object"
+                },
+                "runner": {
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                  "type": "string"
+                },
+                "summary": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "tunnel": {
+                  "description": "Sanitized current Cloudflare Tunnel diagnostics for this Runner; embedded client/session identifiers and IP details are omitted.",
+                  "type": "object"
+                }
+              },
+              "required": [
+                "kind",
+                "runner",
+                "summary",
+                "reachable",
+                "probe",
+                "tunnel",
+                "connections",
+                "recovery_commands",
+                "failure_layer"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "accepted": {
+                  "const": true
+                },
+                "kind": {
+                  "const": "runner_restart_requested"
+                },
+                "message": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runner": {
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "runner",
+                "accepted",
+                "message"
+              ],
+              "type": "object"
+            }
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  }
+]"#;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilitiesInput {}
@@ -4702,68 +5381,92 @@ pub struct CapabilitiesOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CloseRepositoryInputHandoff {
-    pub blockers: Vec<String>,
-    pub changed_areas: Vec<String>,
-    pub completed: Vec<String>,
-    pub current_state: String,
-    pub goal: String,
-    pub next_actions: Vec<String>,
-    pub relevant_artifacts: Vec<String>,
-    pub verification: Vec<String>,
+pub struct CloseRepositoryInputHandoffDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blockers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_areas: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_actions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relevant_artifacts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Vec<String>>,
 }
 
-impl CloseRepositoryInputHandoff {
+impl CloseRepositoryInputHandoffDelta {
     pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.blockers.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!("{} must have at least 1 character(s)", "blockers"));
+        if let Some(value0) = self.blockers.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "blockers"));
+                }
             }
         }
-        for item0 in self.changed_areas.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "changed_areas"
-                ));
+        if let Some(value0) = self.changed_areas.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "changed_areas"
+                    ));
+                }
             }
         }
-        for item0 in self.completed.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!("{} must have at least 1 character(s)", "completed"));
+        if let Some(value0) = self.completed.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "completed"));
+                }
             }
         }
-        if self.current_state.chars().count() < 1 {
+        if let Some(value0) = self.current_state.as_ref()
+            && value0.chars().count() < 1
+        {
             return Err(format!(
                 "{} must have at least 1 character(s)",
                 "current_state"
             ));
         }
-        if self.goal.chars().count() < 1 {
+        if let Some(value0) = self.goal.as_ref()
+            && value0.chars().count() < 1
+        {
             return Err(format!("{} must have at least 1 character(s)", "goal"));
         }
-        for item0 in self.next_actions.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "next_actions"
-                ));
+        if let Some(value0) = self.next_actions.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "next_actions"
+                    ));
+                }
             }
         }
-        for item0 in self.relevant_artifacts.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "relevant_artifacts"
-                ));
+        if let Some(value0) = self.relevant_artifacts.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "relevant_artifacts"
+                    ));
+                }
             }
         }
-        for item0 in self.verification.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "verification"
-                ));
+        if let Some(value0) = self.verification.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "verification"
+                    ));
+                }
             }
         }
         Ok(())
@@ -4785,20 +5488,77 @@ pub enum CloseRepositoryInputOutcome {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseRepositoryInputReviewHandoffUpdate {
+    #[default]
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseRepositoryInputReviewRunnerMemory {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "handled")]
+    Handled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseRepositoryInputReviewTurnFinalization {
+    #[default]
+    #[serde(rename = "continue")]
+    Continue,
+    #[serde(rename = "close")]
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseRepositoryInputReview {
+    pub blocker: String,
+    pub continuation: String,
+    pub decision: String,
+    pub finding: String,
+    pub handoff_update: CloseRepositoryInputReviewHandoffUpdate,
+    pub milestone: String,
+    pub runner_memory: CloseRepositoryInputReviewRunnerMemory,
+    pub turn_finalization: CloseRepositoryInputReviewTurnFinalization,
+    pub verification: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseRepositoryInput {
-    pub handoff: CloseRepositoryInputHandoff,
+    pub handoff_delta: CloseRepositoryInputHandoffDelta,
     pub lease: String,
+    pub next_action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<CloseRepositoryInputOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<CloseRepositoryInputReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
 }
 
 impl CloseRepositoryInput {
     pub fn validate(&self) -> Result<(), String> {
-        self.handoff.validate()?;
+        self.handoff_delta.validate()?;
+        if self.next_action.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "next_action"
+            ));
+        }
+        if let Some(value0) = self.review_of.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "review_of"));
+        }
         if let Some(value0) = self.work_session.as_ref()
             && value0.chars().count() < 1
         {
@@ -4849,80 +5609,150 @@ pub struct GetLogsOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct InvokeInputHandoff {
-    pub blockers: Vec<String>,
-    pub changed_areas: Vec<String>,
-    pub completed: Vec<String>,
-    pub current_state: String,
-    pub goal: String,
-    pub next_actions: Vec<String>,
-    pub relevant_artifacts: Vec<String>,
-    pub verification: Vec<String>,
+pub struct InvokeInputHandoffDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blockers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_areas: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_actions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relevant_artifacts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Vec<String>>,
 }
 
-impl InvokeInputHandoff {
+impl InvokeInputHandoffDelta {
     pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.blockers.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!("{} must have at least 1 character(s)", "blockers"));
+        if let Some(value0) = self.blockers.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "blockers"));
+                }
             }
         }
-        for item0 in self.changed_areas.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "changed_areas"
-                ));
+        if let Some(value0) = self.changed_areas.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "changed_areas"
+                    ));
+                }
             }
         }
-        for item0 in self.completed.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!("{} must have at least 1 character(s)", "completed"));
+        if let Some(value0) = self.completed.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!("{} must have at least 1 character(s)", "completed"));
+                }
             }
         }
-        if self.current_state.chars().count() < 1 {
+        if let Some(value0) = self.current_state.as_ref()
+            && value0.chars().count() < 1
+        {
             return Err(format!(
                 "{} must have at least 1 character(s)",
                 "current_state"
             ));
         }
-        if self.goal.chars().count() < 1 {
+        if let Some(value0) = self.goal.as_ref()
+            && value0.chars().count() < 1
+        {
             return Err(format!("{} must have at least 1 character(s)", "goal"));
         }
-        for item0 in self.next_actions.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "next_actions"
-                ));
+        if let Some(value0) = self.next_actions.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "next_actions"
+                    ));
+                }
             }
         }
-        for item0 in self.relevant_artifacts.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "relevant_artifacts"
-                ));
+        if let Some(value0) = self.relevant_artifacts.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "relevant_artifacts"
+                    ));
+                }
             }
         }
-        for item0 in self.verification.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!(
-                    "{} must have at least 1 character(s)",
-                    "verification"
-                ));
+        if let Some(value0) = self.verification.as_ref() {
+            for item1 in value0.iter() {
+                if item1.chars().count() < 1 {
+                    return Err(format!(
+                        "{} must have at least 1 character(s)",
+                        "verification"
+                    ));
+                }
             }
         }
         Ok(())
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InvokeInputReviewHandoffUpdate {
+    #[default]
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InvokeInputReviewRunnerMemory {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "handled")]
+    Handled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InvokeInputReviewTurnFinalization {
+    #[default]
+    #[serde(rename = "continue")]
+    Continue,
+    #[serde(rename = "close")]
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeInputReview {
+    pub blocker: String,
+    pub continuation: String,
+    pub decision: String,
+    pub finding: String,
+    pub handoff_update: InvokeInputReviewHandoffUpdate,
+    pub milestone: String,
+    pub runner_memory: InvokeInputReviewRunnerMemory,
+    pub turn_finalization: InvokeInputReviewTurnFinalization,
+    pub verification: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvokeInput {
     pub arguments: JsonObject,
-    pub handoff: InvokeInputHandoff,
+    pub handoff_delta: InvokeInputHandoffDelta,
     pub lease: String,
+    pub next_action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<InvokeInputReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<String>,
     pub tool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
@@ -4930,7 +5760,18 @@ pub struct InvokeInput {
 
 impl InvokeInput {
     pub fn validate(&self) -> Result<(), String> {
-        self.handoff.validate()?;
+        self.handoff_delta.validate()?;
+        if self.next_action.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "next_action"
+            ));
+        }
+        if let Some(value0) = self.review_of.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "review_of"));
+        }
         if let Some(value0) = self.work_session.as_ref()
             && value0.chars().count() < 1
         {
@@ -7129,10 +7970,13 @@ pub struct ManageProjectsOutputRecoveryReport {
     pub backup: Option<String>,
     pub bom: bool,
     pub changed: bool,
+    pub components_ready: bool,
     pub config_valid: bool,
+    pub host_files_configured: bool,
     pub issues: Vec<String>,
     pub json_valid: bool,
     pub kind: ManageProjectsOutputRecoveryReportKind,
+    pub model_work_ready: bool,
     pub runtime_exists: bool,
 }
 
@@ -7679,6 +8523,7 @@ pub struct OpenRepositoryInput {
     pub repository: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    pub user_prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_objective: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7691,6 +8536,12 @@ impl OpenRepositoryInput {
             && value0.chars().count() < 1
         {
             return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if self.user_prompt.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "user_prompt"
+            ));
         }
         if let Some(value0) = self.work_objective.as_ref()
             && value0.chars().count() < 1
@@ -7707,6 +8558,78 @@ impl OpenRepositoryInput {
                 "{} must have at least 1 character(s)",
                 "work_title"
             ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRepositoryOutputConversation {
+    pub conversation_id: String,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<JsonObject>,
+    pub turn_count: i64,
+    pub updated_at: i64,
+}
+
+impl OpenRepositoryOutputConversation {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.conversation_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "conversation_id"
+            ));
+        }
+        if let Some(value0) = self.current_turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "current_turn_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRepositoryOutputGit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub changed_file_count: i64,
+    pub changed_files: Vec<String>,
+    pub changed_files_has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_stat: Option<String>,
+    pub dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+impl OpenRepositoryOutputGit {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.branch.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "branch"));
+        }
+        for item0 in self.changed_files.iter() {
+            if item0.chars().count() < 1 {
+                return Err(format!(
+                    "{} must have at least 1 character(s)",
+                    "changed_files"
+                ));
+            }
+        }
+        if let Some(value0) = self.head.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "head"));
         }
         Ok(())
     }
@@ -7822,8 +8745,14 @@ pub struct OpenRepositoryOutputHistoryTurnsItemLogItemsItem {
     pub occurred_at: i64,
     pub ordinal: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
 }
 
 impl OpenRepositoryOutputHistoryTurnsItemLogItemsItem {
@@ -7837,6 +8766,11 @@ impl OpenRepositoryOutputHistoryTurnsItemLogItemsItem {
         if self.summary.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "summary"));
         }
+        if let Some(value0) = self.tool.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "tool"));
+        }
         Ok(())
     }
 }
@@ -7844,10 +8778,27 @@ impl OpenRepositoryOutputHistoryTurnsItemLogItemsItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryOutputHistoryTurnsItem {
-    pub artifacts: Vec<OpenRepositoryOutputHistoryTurnsItemArtifactsItem>,
-    pub log_items: Vec<OpenRepositoryOutputHistoryTurnsItemLogItemsItem>,
-    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_has_more: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifacts: Option<Vec<OpenRepositoryOutputHistoryTurnsItemArtifactsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
+    pub conversation_id: String,
+    pub hydrated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_has_more: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_items: Option<Vec<OpenRepositoryOutputHistoryTurnsItemLogItemsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<JsonObject>,
+    pub ordinal: i64,
     pub started_at: i64,
+    pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub turn_id: String,
@@ -7857,17 +8808,40 @@ pub struct OpenRepositoryOutputHistoryTurnsItem {
 
 impl OpenRepositoryOutputHistoryTurnsItem {
     pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.artifacts.iter() {
-            item0.validate()?;
-        }
-        for item0 in self.log_items.iter() {
-            item0.validate()?;
-        }
-        if self.session_id.chars().count() < 1 {
+        if let Some(value0) = self.artifact_next_cursor.as_ref()
+            && value0.chars().count() < 1
+        {
             return Err(format!(
                 "{} must have at least 1 character(s)",
-                "session_id"
+                "artifact_next_cursor"
             ));
+        }
+        if let Some(value0) = self.artifacts.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if self.conversation_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "conversation_id"
+            ));
+        }
+        if let Some(value0) = self.log_items.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.log_next_cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "log_next_cursor"
+            ));
+        }
+        if self.status.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "status"));
         }
         if self.turn_id.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "turn_id"));
@@ -7942,6 +8916,8 @@ pub enum OpenRepositoryOutputWorkspaceKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryOutput {
+    pub conversation: OpenRepositoryOutputConversation,
+    pub git: OpenRepositoryOutputGit,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<OpenRepositoryOutputHandoff>,
     pub history: OpenRepositoryOutputHistory,
@@ -7954,8 +8930,7 @@ pub struct OpenRepositoryOutput {
     pub session_id: String,
     pub skills: Vec<OpenRepositoryOutputSkillsItem>,
     pub tools: Vec<OpenRepositoryOutputToolsItem>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
+    pub turn_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_objective: Option<String>,
     pub work_session: String,
@@ -7967,6 +8942,8 @@ pub struct OpenRepositoryOutput {
 
 impl OpenRepositoryOutput {
     pub fn validate(&self) -> Result<(), String> {
+        self.conversation.validate()?;
+        self.git.validate()?;
         if let Some(value0) = self.handoff.as_ref() {
             value0.validate()?;
         }
@@ -7979,20 +8956,57 @@ impl OpenRepositoryOutput {
 #[serde(deny_unknown_fields)]
 pub struct QueryHistoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub lease: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 impl QueryHistoryInput {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.artifact_cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "artifact_cursor"
+            ));
+        }
         if let Some(value0) = self.cursor.as_ref()
             && value0.chars().count() < 1
         {
             return Err(format!("{} must have at least 1 character(s)", "cursor"));
+        }
+        if let Some(value0) = self.kind.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "kind"));
+        }
+        if let Some(value0) = self.log_cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "log_cursor"
+            ));
         }
         if let Some(value0) = self.repository.as_ref()
             && value0.chars().count() < 1
@@ -8000,6 +9014,54 @@ impl QueryHistoryInput {
             return Err(format!(
                 "{} must have at least 1 character(s)",
                 "repository"
+            ));
+        }
+        if let Some(value0) = self.status.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "status"));
+        }
+        if let Some(value0) = self.tool.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "tool"));
+        }
+        if let Some(value0) = self.turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "turn_id"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueryHistoryOutputConversation {
+    pub conversation_id: String,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<JsonObject>,
+    pub turn_count: i64,
+    pub updated_at: i64,
+}
+
+impl QueryHistoryOutputConversation {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.conversation_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "conversation_id"
+            ));
+        }
+        if let Some(value0) = self.current_turn_id.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "current_turn_id"
             ));
         }
         Ok(())
@@ -8053,8 +9115,14 @@ pub struct QueryHistoryOutputTurnsItemLogItemsItem {
     pub occurred_at: i64,
     pub ordinal: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
 }
 
 impl QueryHistoryOutputTurnsItemLogItemsItem {
@@ -8068,6 +9136,11 @@ impl QueryHistoryOutputTurnsItemLogItemsItem {
         if self.summary.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "summary"));
         }
+        if let Some(value0) = self.tool.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "tool"));
+        }
         Ok(())
     }
 }
@@ -8075,10 +9148,27 @@ impl QueryHistoryOutputTurnsItemLogItemsItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryHistoryOutputTurnsItem {
-    pub artifacts: Vec<QueryHistoryOutputTurnsItemArtifactsItem>,
-    pub log_items: Vec<QueryHistoryOutputTurnsItemLogItemsItem>,
-    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_has_more: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifacts: Option<Vec<QueryHistoryOutputTurnsItemArtifactsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
+    pub conversation_id: String,
+    pub hydrated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_has_more: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_items: Option<Vec<QueryHistoryOutputTurnsItemLogItemsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<JsonObject>,
+    pub ordinal: i64,
     pub started_at: i64,
+    pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub turn_id: String,
@@ -8088,17 +9178,40 @@ pub struct QueryHistoryOutputTurnsItem {
 
 impl QueryHistoryOutputTurnsItem {
     pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.artifacts.iter() {
-            item0.validate()?;
-        }
-        for item0 in self.log_items.iter() {
-            item0.validate()?;
-        }
-        if self.session_id.chars().count() < 1 {
+        if let Some(value0) = self.artifact_next_cursor.as_ref()
+            && value0.chars().count() < 1
+        {
             return Err(format!(
                 "{} must have at least 1 character(s)",
-                "session_id"
+                "artifact_next_cursor"
             ));
+        }
+        if let Some(value0) = self.artifacts.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if self.conversation_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "conversation_id"
+            ));
+        }
+        if let Some(value0) = self.log_items.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.log_next_cursor.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "log_next_cursor"
+            ));
+        }
+        if self.status.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "status"));
         }
         if self.turn_id.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "turn_id"));
@@ -8110,6 +9223,7 @@ impl QueryHistoryOutputTurnsItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QueryHistoryOutput {
+    pub conversation: QueryHistoryOutputConversation,
     pub has_more: bool,
     pub kind: QueryHistoryOutputKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8119,6 +9233,7 @@ pub struct QueryHistoryOutput {
 
 impl QueryHistoryOutput {
     pub fn validate(&self) -> Result<(), String> {
+        self.conversation.validate()?;
         if let Some(value0) = self.next_cursor.as_ref()
             && value0.chars().count() < 1
         {
@@ -10527,8 +11642,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "8.2.0")]
-    V820,
+    #[serde(rename = "8.4.0")]
+    V840,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
