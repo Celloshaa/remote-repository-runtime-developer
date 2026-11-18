@@ -180,6 +180,9 @@ try {
   Check ($scriptText -match '\$WorkIdentity="\$SourceSnapshotName-r\$PackageRevision"') "Every package revision, including revision 0, must use a deterministic revision-specific staging identity"
   Check ($scriptText -match '\("windows-release/"\+\$WorkIdentity\)') "Windows release staging must use the revision-specific Work identity"
   Check ($scriptText -match '\("windows-release-msbuild/"\+\$WorkIdentity\)') "Windows MSBuild staging must use the revision-specific Work identity"
+  Check ($scriptText -match '\$PackageVersion=\$pins\["release\.package_version"\]') "Windows packaging must read the monotonic package version from release.toml"
+  Check ($scriptText -match '\$MsixVersion="\$PackageVersion\.\$PackageRevision"') "MSIX identity must derive from release.package_version, not the public product version"
+  Check ($scriptText -match 'package_version=\$MsixVersion') "Signed release metadata must carry the resolved package version"
   $issText=Get-Content -Raw (Join-Path $PSScriptRoot "DeveloperSetup.iss.in")
   Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
   Check ($issText -match 'OutputBaseFilename=__OUTPUT_BASE_FILENAME__') "Installer template must use channel-specific output artifact name"

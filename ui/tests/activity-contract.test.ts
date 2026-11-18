@@ -11,7 +11,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.doesNotMatch(manage, /<ReportsPanel/);
 
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
+  assert.doesNotMatch(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
@@ -59,11 +59,13 @@ test('Runner and Edge expose owner repository history while semantic Activity hi
   const routing = readFileSync('edge/src/routing.ts', 'utf8');
   assert.match(server, /path == format!\("\{mcp_path\}\/history"\)/);
   assert.match(server, /path == format!\("\{mcp_path\}\/history\/log"\)/);
+  assert.match(server, /path == format!\("\{mcp_path\}\/history\/observe"\)/);
   assert.match(server, /RepositoryHistoryMoved/);
-  assert.match(worker, /history\(\?:\\\/log\)\?/);
+  assert.match(worker, /history.*log\|observe/);
   assert.match(worker, /routeOwnerHistory\(request, env, slug\)/);
   assert.match(routing, /'\/history': 'proxied'/);
   assert.match(routing, /'\/history\/log': 'proxied'/);
+  assert.match(routing, /'\/history\/observe': 'proxied'/);
 });
 
 test('Desktop owner change bridge remains push-only with explicit subscribe/unsubscribe lifecycle', () => {

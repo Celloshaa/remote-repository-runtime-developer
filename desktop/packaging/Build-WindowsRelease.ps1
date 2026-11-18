@@ -669,6 +669,7 @@ function Logo([string]$Path,[int]$Width,[int]$Height) {
 
 $pins=Read-Pins (Join-Path $Root "release.toml")
 $Version=$pins["release.version"]
+$PackageVersion=$pins["release.package_version"]
 if(-not $ComponentBaseUri) {
   $ComponentBaseUri="https://github.com/Celloshaa/remote-repository-runtime-developer/releases/download/v$Version"
 }
@@ -693,15 +694,15 @@ $TerminalComponentX64Sha=$pins["windows.terminal_component_x64_sha256"]
 $InnoSetupVersion=$pins["windows.inno_setup"]
 $InnoSetupX64Sha=$pins["windows.inno_setup_x64_sha256"]
 $NodePtyVersion=$pins["upstream.node_pty_release"]
-if(-not $Version -or -not $NodeVersion -or -not $RustToolchainVersion -or -not $McplsVersion -or -not $WindowsSdkBuildToolsVersion -or -not $GitForWindowsVersion -or -not $GitForWindowsX64Sha -or -not $GitForWindowsArm64Sha -or -not $OctofsVersion -or -not $OctofsWindowsX64Sha -or -not $OctofsWindowsArm64Sha -or -not $McpShellVersion -or -not $McpShellSha -or -not $TerminalComponentX64Sha -or -not $InnoSetupVersion -or -not $InnoSetupX64Sha -or -not $NodePtyVersion){throw "release.toml Windows pins are incomplete"}
-$versionParts=$Version -split '\.'
-if($versionParts.Count -eq 3){
-  $MsixVersion="$Version.$PackageRevision"
-} elseif($versionParts.Count -eq 4) {
-  if($PackageRevision -ne 0){throw "PackageRevision can only be used with a three-part release.version"}
-  $MsixVersion=$Version
+if(-not $Version -or -not $PackageVersion -or -not $NodeVersion -or -not $RustToolchainVersion -or -not $McplsVersion -or -not $WindowsSdkBuildToolsVersion -or -not $GitForWindowsVersion -or -not $GitForWindowsX64Sha -or -not $GitForWindowsArm64Sha -or -not $OctofsVersion -or -not $OctofsWindowsX64Sha -or -not $OctofsWindowsArm64Sha -or -not $McpShellVersion -or -not $McpShellSha -or -not $TerminalComponentX64Sha -or -not $InnoSetupVersion -or -not $InnoSetupX64Sha -or -not $NodePtyVersion){throw "release.toml Windows pins are incomplete"}
+$packageVersionParts=$PackageVersion -split '\.'
+if($packageVersionParts.Count -eq 3){
+  $MsixVersion="$PackageVersion.$PackageRevision"
+} elseif($packageVersionParts.Count -eq 4) {
+  if($PackageRevision -ne 0){throw "PackageRevision can only be used with a three-part release.package_version"}
+  $MsixVersion=$PackageVersion
 } else {
-  throw "release.version must have three or four numeric components"
+  throw "release.package_version must have three or four numeric components"
 }
 
 $dotnet=Require "dotnet"
@@ -1140,6 +1141,7 @@ $release=[ordered]@{
   product="Developer"
   channel=$Channel
   version=$Version
+  package_version=$MsixVersion
   package_name=$packageName
   publisher=$Publisher
   source_commit=$commit
@@ -1155,6 +1157,7 @@ $release=[ordered]@{
   }
   identity=[ordered]@{
     file=[IO.Path]::GetFileName($identityPackage)
+    package_version=$MsixVersion
     sha256=Sha $identityPackage
     mode="sparse-external-location"
     runtime_behavior="win32App"

@@ -105,6 +105,17 @@ fn fail(failures: &mut Vec<String>, gate: &str, detail: impl Into<String>) {
 
 pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
     let mut failures = Vec::new();
+    let package_version_pattern = Regex::new(r"^\d+\.\d+\.\d+$").expect("constant regex");
+    if !package_version_pattern.is_match(&pins.package_version) {
+        fail(
+            &mut failures,
+            "release identity",
+            format!(
+                "release.package_version must be exact numeric X.Y.Z, found {:?}",
+                pins.package_version
+            ),
+        );
+    }
     let chrome_skill_commit = read(root, "skills/chrome-devtools/UPSTREAM_COMMIT")?
         .trim()
         .to_string();
@@ -398,8 +409,9 @@ pub fn verify_pins(root: &Path, pins: &Pins) -> Result<()> {
         );
     }
     println!(
-        "pins ok release={} mcp={} node={} pnpm={} rust={} windows_target={}",
+        "pins ok release={} package={} mcp={} node={} pnpm={} rust={} windows_target={}",
         pins.version,
+        pins.package_version,
         pins.mcp_revision,
         pins.node_build,
         pins.pnpm_build,

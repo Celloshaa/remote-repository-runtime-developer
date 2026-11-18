@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 #[derive(Debug, Clone)]
 pub struct Pins {
     pub version: String,
+    pub package_version: String,
     pub mcp_revision: String,
     pub gitnexus_acceptance_release: String,
     pub chrome_devtools_mcp_commit: String,
@@ -142,6 +143,7 @@ pub fn load(root: &Path) -> Result<Pins> {
     let raw = parse_toml(&root.join("release.toml"))?;
     Ok(Pins {
         version: required(&raw, "release.version")?,
+        package_version: required(&raw, "release.package_version")?,
         mcp_revision: required(&raw, "release.mcp_revision")?,
         gitnexus_acceptance_release: required(&raw, "upstream.gitnexus_acceptance_release")?,
         chrome_devtools_mcp_commit: required(&raw, "upstream.chrome_devtools_mcp_commit")?,
