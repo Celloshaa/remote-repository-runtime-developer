@@ -175,6 +175,8 @@ try {
   Check ($scriptText -notmatch '"exec","vite","build"') "Windows release script must not run an independent second UI build"
   Check ($scriptText -match 'Local\\OpenAI\.Developer\.WindowsRelease') "Windows release staging must be protected by a global single-writer mutex"
   Check ($scriptText -match '\.WaitOne\(0\)') "Concurrent Windows release builds must fail fast before staging mutation"
+  Check ($scriptText -match 'finally\s*\{[\s\S]*ReleaseMutex\(\)[\s\S]*Dispose\(\)') "Windows release mutex must be released and disposed from a script-level finally block"
+  Check (([regex]::Matches($scriptText,'ReleaseMutex\(\)')).Count -eq 1) "Windows release mutex release must have one finally-owned authority"
   Check ($scriptText -match '\$WorkIdentity=if\(\$PackageRevision -gt 0\)\{"\$SourceSnapshotName-r\$PackageRevision"\}else\{\$SourceSnapshotName\}') "Same-release package revisions must use a deterministic revision-specific staging identity"
   Check ($scriptText -match '\("windows-release/"\+\$WorkIdentity\)') "Windows release staging must use the revision-specific Work identity"
   Check ($scriptText -match '\("windows-release-msbuild/"\+\$WorkIdentity\)') "Windows MSBuild staging must use the revision-specific Work identity"

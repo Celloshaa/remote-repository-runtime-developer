@@ -47,6 +47,8 @@ if(-not $releaseMutexAcquired) {
   throw "Another Developer Windows release build is already running; release staging is single-writer."
 }
 
+try {
+
 function Read-Pins([string]$Path) {
   $result=@{}; $section=""
   foreach($raw in Get-Content -LiteralPath $Path) {
@@ -1095,8 +1097,6 @@ if($coreUpdate){
   $updatePath=Join-Path $Dist ("Developer-"+$Version+"-"+$Channel+"-update.json")
   [IO.File]::WriteAllText($updatePath,($update|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
   Write-Host "Signed core update complete: $updatePath"
-  if($releaseMutexAcquired){$releaseMutex.ReleaseMutex()}
-  $releaseMutex.Dispose()
   return
 }
 
@@ -1202,7 +1202,11 @@ Write-Host "  $identityPackage"
 Write-Host "  $releasePath"
 Write-Host "  $mediaRoot"
 
-if($releaseMutexAcquired){$releaseMutex.ReleaseMutex()}
-$releaseMutex.Dispose()
+} finally {
+  if($releaseMutexAcquired) {
+    try { $releaseMutex.ReleaseMutex() } catch [ApplicationException] {}
+  }
+  $releaseMutex.Dispose()
+}
 
 
