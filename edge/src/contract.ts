@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 2ee8e5e962160b78e1e4c2434dbf24b5e06e787ab5bd47eed7933f9650ec8cee
+// sha256: 563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,8 +8,8 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "2ee8e5e962160b78e1e4c2434dbf24b5e06e787ab5bd47eed7933f9650ec8cee";
-export const RELEASE_VERSION = "2.1.0";
+export const CONTRACT_SHA256 = "563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd";
+export const RELEASE_VERSION = "2.2.0";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
@@ -17,7 +17,7 @@ export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.1.0"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.2.0"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -133,7 +133,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.1.0"
+      "version": "2.2.0"
     }
   },
   "cacheScope": "private",
@@ -141,14 +141,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "2ee8e5e962160b78e1e4c2434dbf24b5e06e787ab5bd47eed7933f9650ec8cee",
+        "contract_sha256": "563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.1.0"
+        "release_version": "2.2.0"
       }
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
+  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files. Before sending the final user-visible response for repository work, MUST call close_repository exactly once so the current Turn becomes terminal instead of remaining live.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -3471,7 +3471,7 @@ export const PUBLIC_TOOLS = [
       "additionalProperties": false,
       "properties": {
         "interaction_id": {
-          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
           "maxLength": 36,
           "minLength": 36,
           "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
@@ -3502,7 +3502,6 @@ export const PUBLIC_TOOLS = [
         }
       },
       "required": [
-        "interaction_id",
         "repository",
         "user_prompt"
       ],
@@ -4668,7 +4667,7 @@ export const PUBLIC_TOOLS = [
           "type": "object"
         },
         "interaction_id": {
-          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
           "maxLength": 36,
           "minLength": 36,
           "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
@@ -4767,7 +4766,6 @@ export const PUBLIC_TOOLS = [
         }
       },
       "required": [
-        "interaction_id",
         "lease",
         "tool",
         "arguments",
@@ -4786,7 +4784,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success unless outcome says so.",
+    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8353,7 +8351,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "additionalProperties": false,
       "properties": {
         "interaction_id": {
-          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
           "maxLength": 36,
           "minLength": 36,
           "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
@@ -8385,7 +8383,6 @@ export const EDGE_PUBLIC_TOOLS = [
         }
       },
       "required": [
-        "interaction_id",
         "repository",
         "user_prompt",
         "runner"
@@ -9663,7 +9660,7 @@ export const EDGE_PUBLIC_TOOLS = [
           "type": "object"
         },
         "interaction_id": {
-          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
           "maxLength": 36,
           "minLength": 36,
           "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
@@ -9762,7 +9759,6 @@ export const EDGE_PUBLIC_TOOLS = [
         }
       },
       "required": [
-        "interaction_id",
         "lease",
         "tool",
         "arguments",
@@ -9781,7 +9777,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success unless outcome says so.",
+    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -10121,7 +10117,7 @@ export interface InvokeInputReview {
 export interface InvokeInput {
   "arguments": JsonObject;
   "handoff_delta": InvokeInputHandoffDelta;
-  "interaction_id": string;
+  "interaction_id"?: string;
   "lease": string;
   "next_action": string;
   "review"?: InvokeInputReview;
@@ -10959,7 +10955,7 @@ export interface OpenEphemeralWorkspaceOutput {
 }
 
 export interface OpenRepositoryInput {
-  "interaction_id": string;
+  "interaction_id"?: string;
   "repository": string;
   "runner"?: string;
   "user_prompt": string;
@@ -11878,7 +11874,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.1.0";
+export type VersionResponseReleaseVersion = "2.2.0";
 
 export interface VersionResponse {
   "contract_sha256": string;

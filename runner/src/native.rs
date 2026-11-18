@@ -1346,7 +1346,7 @@ async fn open_repository(
             existing,
             input.work_title.as_deref(),
             input.work_objective.as_deref(),
-            &input.interaction_id,
+            input.interaction_id.as_deref(),
             &input.user_prompt,
         );
     }
@@ -1405,7 +1405,7 @@ async fn open_repository(
                 existing,
                 input.work_title.as_deref(),
                 input.work_objective.as_deref(),
-                &input.interaction_id,
+                input.interaction_id.as_deref(),
                 &input.user_prompt,
             );
         }
@@ -1417,7 +1417,7 @@ async fn open_repository(
         entry,
         input.work_title.as_deref(),
         input.work_objective.as_deref(),
-        &input.interaction_id,
+        input.interaction_id.as_deref(),
         &input.user_prompt,
     )
 }
@@ -1627,6 +1627,26 @@ fn ensure_request_turn(
             });
     }
 
+    if turn_identity_hash.is_none()
+        && let (Some(prompt_bytes), Some(current_turn_id)) =
+            (prompt_bytes.as_deref(), session.current_turn_id())
+    {
+        let current = history
+            .turn(&session.id, &current_turn_id)
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+        if let Some(current) = current
+            && current.status == "active"
+            && current.prompt_bytes.as_deref() == Some(prompt_bytes)
+        {
+            if objective.is_some() {
+                session
+                    .resume_turn(current.turn_id.clone(), objective.map(str::to_owned))
+                    .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+            }
+            return Ok(current);
+        }
+    }
+
     let now = crate::activity::now();
     let (turn, _) = history
         .ensure_turn(
@@ -1662,7 +1682,7 @@ fn open_repository_output(
     lease: Arc<Lease>,
     work_title: Option<&str>,
     work_objective: Option<&str>,
-    interaction_id: &str,
+    interaction_id: Option<&str>,
     user_prompt: &str,
 ) -> Result<Outcome> {
     let tools = match lease.runtime.catalog_output() {
@@ -1681,7 +1701,7 @@ fn open_repository_output(
         runner,
         &lease,
         &session,
-        Some(interaction_id),
+        interaction_id,
         Some(user_prompt),
         work_title,
         work_objective,
@@ -1752,7 +1772,7 @@ fn open_repository_output(
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
     let instructions = format!(
-        "{}\n\n{}.\n\nLease capabilities: {}. Access Session: {}. This open_repository call created the current Turn and persisted the exact user_prompt before tool work. The current Conversation is repository-scoped; all Developer calls for this interaction append to the same Turn. The response includes the full current Handoff once, bounded compact Git state with no full diff content, newest 10 Turn headers, and only the active Turn hydrated to its latest 20 compact log rows plus latest 20 Artifact descriptors. Use query_history with Turn/log/Artifact cursors for older bounded pages or filtered targeted hydration and read_log_item for one full redacted log row. After a tool result exists, the next invoke or close_repository must carry review_of equal to that exact linked_event_id, the independent structured review answers, only the bounded Handoff fields that changed, and next_action in the same call; omit review/review_of before the first result and never make acknowledgement-only calls. close_repository finalizes this Turn while the Conversation and Handoff persist.",
+        "{}\n\n{}.\n\nLease capabilities: {}. Access Session: {}. This open_repository call created the current Turn and persisted the exact user_prompt before tool work. The current Conversation is repository-scoped; all Developer calls for this interaction append to the same Turn. The response includes the full current Handoff once, bounded compact Git state with no full diff content, newest 10 Turn headers, and only the active Turn hydrated to its latest 20 compact log rows plus latest 20 Artifact descriptors. Use query_history with Turn/log/Artifact cursors for older bounded pages or filtered targeted hydration and read_log_item for one full redacted log row. After a tool result exists, the next invoke or close_repository must carry review_of equal to that exact linked_event_id, the independent structured review answers, only the bounded Handoff fields that changed, and next_action in the same call; omit review/review_of before the first result and never make acknowledgement-only calls. Before sending the final user-visible response for this repository work, you MUST call close_repository exactly once; that terminal call finalizes this Turn as completed by default while the Conversation and Handoff persist.",
         crate::engineering::bootstrap_instructions(&lease.project_instructions),
         lease.runtime.execution_instruction(),
         lease.runtime.capability_summary(),
@@ -2160,7 +2180,7 @@ async fn invoke(
         runner,
         &lease,
         &session,
-        Some(&input.interaction_id),
+        input.interaction_id.as_deref(),
         Some(&input.user_prompt),
         None,
         None,
@@ -3036,7 +3056,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             .ok()
             .and_then(|value| value.as_str().map(str::to_owned))
             .unwrap_or_else(|| "closed".to_owned()),
-        None => "closed".to_owned(),
+        None => "completed".to_owned(),
     };
     let transition = match lease.execution.begin_repository_transition() {
         Ok(permit) => permit,
@@ -3296,16 +3316,9 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     async fn dispatch_fixture(runner: &Runner, name: &str, mut arguments: Value) -> Value {
         if matches!(name, OPEN_REPOSITORY | INVOKE)
             && let Some(object) = arguments.as_object_mut()
+            && !object.contains_key("user_prompt")
         {
-            if !object.contains_key("interaction_id") {
-                object.insert(
-                    "interaction_id".into(),
-                    json!("11111111-1111-4111-8111-111111111111"),
-                );
-            }
-            if !object.contains_key("user_prompt") {
-                object.insert("user_prompt".into(), json!("fixture prompt"));
-            }
+            object.insert("user_prompt".into(), json!("fixture prompt"));
         }
         if matches!(name, INVOKE | CLOSE_REPOSITORY)
             && let Some(object) = arguments.as_object_mut()
@@ -3600,6 +3613,12 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         )
         .await;
         assert_eq!(structured_content(&closed)["closed"], true);
+        let finalized = history
+            .turn(&session, &turns[0].turn_id)
+            .unwrap()
+            .expect("closed Turn remains in repository history");
+        assert_eq!(finalized.status, "completed");
+        assert!(finalized.completed_at.is_some());
         std::fs::remove_dir_all(root).unwrap();
     }
 

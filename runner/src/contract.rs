@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 2ee8e5e962160b78e1e4c2434dbf24b5e06e787ab5bd47eed7933f9650ec8cee
+// sha256: 563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "2ee8e5e962160b78e1e4c2434dbf24b5e06e787ab5bd47eed7933f9650ec8cee";
-pub const RELEASE_VERSION: &str = "2.1.0";
+    "563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd";
+pub const RELEASE_VERSION: &str = "2.2.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -213,7 +213,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.1.0"
+      "version": "2.2.0"
     }
   },
   "cacheScope": "private",
@@ -221,14 +221,14 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "2ee8e5e962160b78e1e4c2434dbf24b5e06e787ab5bd47eed7933f9650ec8cee",
+        "contract_sha256": "563c2f64764fa18584f3f5392a959be095d1a41b433d2f7871034874aee880cd",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.1.0"
+        "release_version": "2.2.0"
       }
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files.",
+  "instructions": "Developer is local-first. Start with capabilities. Before machine-specific trial-and-error, search runner_memory on that Runner. Use manage_projects/open_repository, then discover_tools. Long work MUST use manage_execution and retain its operation_ref; manage_execution is the only public asynchronous lifecycle. Browser is Developer-owned: use only page-level chrome-devtools; never supply browser/profile/executable/CDP paths/ports or touch another Work Session's tabs. Windows consoles use manage_terminal; PTYs use terminal tools. Shrimp owns task state; Octofs owns files. Before sending the final user-visible response for repository work, MUST call close_repository exactly once so the current Turn becomes terminal instead of remaining live.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -3551,7 +3551,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "additionalProperties": false,
       "properties": {
         "interaction_id": {
-          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
           "maxLength": 36,
           "minLength": 36,
           "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
@@ -3582,7 +3582,6 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         }
       },
       "required": [
-        "interaction_id",
         "repository",
         "user_prompt"
       ],
@@ -4748,7 +4747,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "type": "object"
         },
         "interaction_id": {
-          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
           "maxLength": 36,
           "minLength": 36,
           "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
@@ -4847,7 +4846,6 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         }
       },
       "required": [
-        "interaction_id",
         "lease",
         "tool",
         "arguments",
@@ -4866,7 +4864,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success unless outcome says so.",
+    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5770,7 +5768,8 @@ pub struct InvokeInputReview {
 pub struct InvokeInput {
     pub arguments: JsonObject,
     pub handoff_delta: InvokeInputHandoffDelta,
-    pub interaction_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_id: Option<String>,
     pub lease: String,
     pub next_action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5786,7 +5785,9 @@ pub struct InvokeInput {
 impl InvokeInput {
     pub fn validate(&self) -> Result<(), String> {
         self.handoff_delta.validate()?;
-        if self.interaction_id.chars().count() < 36 {
+        if let Some(value0) = self.interaction_id.as_ref()
+            && value0.chars().count() < 36
+        {
             return Err(format!(
                 "{} must have at least 36 character(s)",
                 "interaction_id"
@@ -8557,7 +8558,8 @@ pub struct OpenEphemeralWorkspaceOutput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryInput {
-    pub interaction_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_id: Option<String>,
     pub repository: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
@@ -8570,7 +8572,9 @@ pub struct OpenRepositoryInput {
 
 impl OpenRepositoryInput {
     pub fn validate(&self) -> Result<(), String> {
-        if self.interaction_id.chars().count() < 36 {
+        if let Some(value0) = self.interaction_id.as_ref()
+            && value0.chars().count() < 36
+        {
             return Err(format!(
                 "{} must have at least 36 character(s)",
                 "interaction_id"
@@ -11686,8 +11690,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.1.0")]
-    V210,
+    #[serde(rename = "2.2.0")]
+    V220,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
