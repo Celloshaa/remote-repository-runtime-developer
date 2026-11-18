@@ -26,10 +26,14 @@ if(-not $BuildRoot) {
   $BuildRoot=if(Test-Path -LiteralPath "D:\") {"D:\DeveloperBuild"} else {Join-Path $env:LOCALAPPDATA "DeveloperBuild"}
 }
 $BuildRoot=[IO.Path]::GetFullPath($BuildRoot)
+# Shared caches remain BuildRoot-scoped, but mutable release staging must never overlap a
+# serving same-version sparse-package revision. PackageRevision therefore gets its own
+# deterministic Work/MSBuild leaf while revision 0 preserves the historical path.
+$WorkIdentity=if($PackageRevision -gt 0){"$SourceSnapshotName-r$PackageRevision"}else{$SourceSnapshotName}
 # xtask dependency packagers use this authority for their deterministic caches.
 $env:DEVELOPER_BUILD_ROOT=$BuildRoot
-$Work=Join-Path $BuildRoot ("windows-release/"+$SourceSnapshotName)
-$MsbuildRoot=Join-Path $BuildRoot ("windows-release-msbuild/"+$SourceSnapshotName)
+$Work=Join-Path $BuildRoot ("windows-release/"+$WorkIdentity)
+$MsbuildRoot=Join-Path $BuildRoot ("windows-release-msbuild/"+$WorkIdentity)
 
 $releaseMutex=[Threading.Mutex]::new($false,"Local\OpenAI.Developer.WindowsRelease")
 $releaseMutexAcquired=$false
