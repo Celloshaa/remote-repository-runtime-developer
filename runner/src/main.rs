@@ -57,8 +57,9 @@ use anyhow::{Context, Result, bail};
 
 const SERVE: &str = "serve";
 const GIT_CREDENTIAL: &str = "git-credential";
+const PURGE_HISTORY: &str = "purge-history";
 const CONFIG_DIR: &str = "--config-dir";
-const USAGE: &str = "usage: repository-runner serve --config-dir <instance-config-dir> | repository-runner git-credential --config-dir <instance-config-dir> <get|store|erase>";
+const USAGE: &str = "usage: repository-runner serve --config-dir <instance-config-dir> | repository-runner git-credential --config-dir <instance-config-dir> <get|store|erase> | repository-runner purge-history --config-dir <instance-config-dir> --repository <path> [--protect-session <id>]...";
 
 fn main() {
     if let Err(error) = run() {
@@ -90,6 +91,76 @@ fn run() -> Result<()> {
     let mut raw = std::env::args();
     let _program = raw.next();
     let mut arguments = raw.collect::<Vec<_>>();
+
+    if arguments.first().map(String::as_str) == Some(PURGE_HISTORY) {
+        arguments.remove(0);
+        let mut config_dir: Option<PathBuf> = None;
+        let mut repository: Option<PathBuf> = None;
+        let mut protected = std::collections::HashSet::<String>::new();
+        let mut index = 0usize;
+        while index < arguments.len() {
+            let flag = arguments[index].as_str();
+            index += 1;
+            let value = arguments.get(index).context(USAGE)?;
+            match flag {
+                CONFIG_DIR => config_dir = Some(PathBuf::from(value)),
+                "--repository" => repository = Some(PathBuf::from(value)),
+                "--protect-session" => {
+                    protected.insert(value.to_owned());
+                }
+                _ => bail!(USAGE),
+            }
+            index += 1;
+        }
+        let config_dir = config_dir.context(USAGE)?;
+        let repository = std::fs::canonicalize(repository.context(USAGE)?)
+            .context("purge-history repository is unavailable")?;
+        let leases = crate::lease::LeaseMap::default();
+        let sessions = crate::activity::history_export(&config_dir, &repository)?;
+        let total = sessions.len();
+        let mut deleted = 0usize;
+        let mut protected_existing = 0usize;
+        for session in sessions {
+            if protected.contains(&session.session_id) {
+                protected_existing += 1;
+                continue;
+            }
+            crate::activity::delete(&config_dir, &repository, &leases, &session.session_id)?;
+            deleted += 1;
+        }
+
+        let semantic_history =
+            crate::repository_history::RepositoryHistory::open(&config_dir, &repository)?;
+        let mut protected_semantic = Vec::<(String, Option<String>)>::new();
+        for session_id in &protected {
+            if let Some(conversation) = semantic_history.conversation(session_id)? {
+                protected_semantic
+                    .push((conversation.conversation_id, conversation.current_turn_id));
+            }
+        }
+        let (semantic_deleted_turns, semantic_deleted_conversations) = semantic_history
+            .purge_repository_except_live(&protected_semantic, crate::activity::now())?;
+
+        println!(
+            "{}",
+            serde_json::json!({
+                "repository": repository,
+                "legacy_deleted": deleted,
+                "legacy_protected": protected_existing,
+                "legacy_total": total,
+                "semantic_deleted_turns": semantic_deleted_turns,
+                "semantic_deleted_conversations": semantic_deleted_conversations,
+                "semantic_protected_conversation_id": protected_semantic
+                    .first()
+                    .map(|(conversation_id, _)| conversation_id),
+                "semantic_protected_turn_id": protected_semantic
+                    .first()
+                    .and_then(|(_, turn_id)| turn_id.as_deref()),
+            })
+        );
+        return Ok(());
+    }
+
     if arguments.first().map(String::as_str) == Some("contract-readiness") {
         if arguments.len() != 3 || arguments[1] != "--config-dir" {
             bail!("usage: repository-runner contract-readiness --config-dir <dir>");

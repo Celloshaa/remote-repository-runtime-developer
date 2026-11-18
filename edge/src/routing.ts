@@ -69,6 +69,7 @@ export const OWNER_ROUTE_MANIFEST = {
   '/projects': 'proxied',
   '/history': 'proxied',
   '/history/log': 'proxied',
+  '/history/observe': 'proxied',
   '/runs': 'proxied',
   '/execution': 'proxied',
   '/network': 'proxied',
@@ -511,7 +512,11 @@ export function routeOwnerHistory(
   slug: string,
 ): Promise<Response> {
   const url = new URL(request.url);
-  const suffix = url.pathname.endsWith('/history/log') ? '/history/log' : '/history';
+  const suffix = url.pathname.endsWith('/history/observe')
+    ? '/history/observe'
+    : url.pathname.endsWith('/history/log')
+      ? '/history/log'
+      : '/history';
   return routeOwnerSimple(request, env, slug, `${suffix}${url.search}`);
 }
 

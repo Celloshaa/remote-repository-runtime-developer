@@ -108,7 +108,6 @@ impl OwnerChangeRevisions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OwnerChangeKind {
     Configuration(OwnerConfigurationDomains),
-    Activity,
     Job,
 }
 
@@ -983,7 +982,7 @@ async fn route(
         return activity_receipt_route(&runner, request).await;
     }
 
-    if path == format!("{mcp_path}/history") || path == format!("{mcp_path}/history/log") {
+    if path == format!("{mcp_path}/history/observe") {
         if method != Method::GET {
             return not_allowed("GET");
         }
@@ -995,7 +994,44 @@ async fn route(
         ) {
             return forbidden();
         }
-        return owner_history_route(&runner, &request, path.ends_with("/log"));
+        if !accepts_event_stream(&request) {
+            return json_response(
+                StatusCode::NOT_ACCEPTABLE,
+                &json!({"error":"Accept must include text/event-stream"}),
+            );
+        }
+        return owner_history_stream_route(Arc::clone(&runner), &request, cancellation.clone());
+    }
+
+    if path == format!("{mcp_path}/history") {
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return match method {
+            Method::GET => owner_history_route(&runner, &request, false),
+            Method::DELETE => owner_history_delete_route(&runner, &request),
+            _ => not_allowed("GET, DELETE"),
+        };
+    }
+
+    if path == format!("{mcp_path}/history/log") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return owner_history_route(&runner, &request, true);
     }
 
     if path == format!("{mcp_path}/activity") {
@@ -2119,6 +2155,120 @@ fn owner_history_route(
     response
 }
 
+fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> Response<HttpBody> {
+    let result = (|| -> Result<Value> {
+        let values = owner_history_query(request)?;
+        let project = values
+            .get("project")
+            .filter(|value| !value.trim().is_empty())
+            .context("owner history project is required")?;
+        let action = values
+            .get("action")
+            .filter(|value| !value.trim().is_empty())
+            .context("owner history delete action is required")?;
+        let resolved = core::resolve_repository(&runner.config_dir, project)
+            .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
+        let history = crate::repository_history::RepositoryHistory::open(
+            &runner.config_dir,
+            &resolved.canonical_repository,
+        )?;
+        let conversation = match values.get("conversation_id") {
+            Some(conversation_id) => history
+                .conversation(conversation_id)?
+                .context("owner history Conversation is unavailable")?,
+            None => history
+                .latest_conversation()?
+                .context("owner history Conversation is unavailable")?,
+        };
+        let mut live_sessions = Vec::<(String, String)>::new();
+        for lease in runner
+            .leases
+            .live_leases()
+            .into_iter()
+            .filter(|lease| lease.canonical_repository == resolved.canonical_repository)
+        {
+            let sessions = lease
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (conversation_id, session) in sessions.iter() {
+                if let Some(turn_id) = session.current_turn_id() {
+                    live_sessions.push((conversation_id.clone(), turn_id));
+                }
+            }
+        }
+        live_sessions.sort();
+        live_sessions.dedup();
+        let deleted_at = crate::activity::now();
+
+        let deleted = match action.as_str() {
+            "delete_turn" => {
+                let turn_id = values
+                    .get("turn_id")
+                    .filter(|value| !value.trim().is_empty())
+                    .context("owner history turn_id is required")?;
+                if live_sessions
+                    .iter()
+                    .any(|(_, live_turn_id)| live_turn_id == turn_id)
+                {
+                    anyhow::bail!("owner history live Turn cannot be deleted");
+                }
+                history.delete_turn(&conversation.conversation_id, turn_id, deleted_at)?
+            }
+            "delete_all" => {
+                if values.get("confirm").map(String::as_str) != Some("DELETE") {
+                    anyhow::bail!("owner history delete_all requires confirm=DELETE");
+                }
+                let protected = live_sessions
+                    .iter()
+                    .map(|(conversation_id, turn_id)| {
+                        (conversation_id.clone(), Some(turn_id.clone()))
+                    })
+                    .collect::<Vec<_>>();
+                history
+                    .purge_repository_except_live(&protected, deleted_at)?
+                    .0
+            }
+            _ => anyhow::bail!("owner history delete action is unsupported"),
+        };
+        let protected_conversation_id = live_sessions
+            .first()
+            .map(|(conversation_id, _)| conversation_id.clone());
+        let protected_turn_id = live_sessions.first().map(|(_, turn_id)| turn_id.clone());
+
+        Ok(json!({
+            "kind":"repository_history_mutation",
+            "action": action,
+            "project": project,
+            "conversation_id": conversation.conversation_id,
+            "deleted": deleted,
+            "protected_conversation_id": protected_conversation_id,
+            "protected_turn_id": protected_turn_id,
+        }))
+    })();
+
+    let mut response = match result {
+        Ok(value) => json_response(StatusCode::OK, &value),
+        Err(error) => {
+            let message = error.to_string();
+            let status = if message.contains("live Turn cannot be deleted") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            json_response(
+                status,
+                &json!({"error":"RepositoryHistoryMutationRejected","message":message}),
+            )
+        }
+    };
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
 async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
     if request.method() == Method::GET {
         return match crate::core::owner_projects(&runner.config_dir, &runner.leases) {
@@ -2915,7 +3065,6 @@ async fn wait_for_owner_change(
         result = wait_for_owner_configuration_change(&runner.config_dir) => {
             result.map(OwnerChangeKind::Configuration)
         },
-        _ = any_owner_activity_changed(&runner.leases) => Ok(OwnerChangeKind::Activity),
         result = any_owner_job_changed(&runner.config_dir, &runner.leases) => {
             result.map(|_| OwnerChangeKind::Job)
         },
@@ -2927,9 +3076,6 @@ fn publish_owner_change(runner: &Runner, kind: OwnerChangeKind) {
     runner
         .owner_change_revision
         .send_modify(|current| match kind {
-            OwnerChangeKind::Activity => {
-                current.active_work = current.active_work.saturating_add(1);
-            }
             OwnerChangeKind::Job => {
                 current.active_work = current.active_work.saturating_add(1);
                 current.runs = current.runs.saturating_add(1);
@@ -3018,6 +3164,123 @@ fn owner_stream_route(runner: Arc<Runner>, cancellation: CancellationToken) -> R
         .expect("an owner event stream response is always constructible")
 }
 
+fn history_change_sse(project: &str, conversation_id: &str, turn_id: &str) -> Bytes {
+    let revision = uuid::Uuid::new_v4().to_string();
+    let data = json!({
+        "revision": revision,
+        "project": project,
+        "conversation_id": conversation_id,
+        "turn_id": turn_id,
+        "release_version": RELEASE_VERSION
+    });
+    Bytes::from(format!(
+        "id: {revision}\nevent: activity.changed\ndata: {}\n\n",
+        serde_json::to_string(&data).expect("history change payload is serializable")
+    ))
+}
+
+fn owner_history_stream_route(
+    runner: Arc<Runner>,
+    request: &Request<Incoming>,
+    cancellation: CancellationToken,
+) -> Response<HttpBody> {
+    let resolved = (|| -> Result<(Arc<crate::activity::Session>, String, String, String)> {
+        let values = owner_history_query(request)?;
+        let project = values
+            .get("project")
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+            .context("owner history project is required")?;
+        let conversation_id = values
+            .get("conversation_id")
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+            .context("owner history conversation_id is required")?;
+        let turn_id = values
+            .get("turn_id")
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+            .context("owner history turn_id is required")?;
+        let repository = core::resolve_repository(&runner.config_dir, &project)
+            .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?
+            .canonical_repository;
+
+        let session = runner
+            .leases
+            .live_leases()
+            .into_iter()
+            .filter(|lease| lease.canonical_repository == repository)
+            .find_map(|lease| {
+                lease
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .get(&conversation_id)
+                    .cloned()
+            })
+            .context("owner history Conversation is not live")?;
+
+        if session.current_turn_id().as_deref() != Some(turn_id.as_str()) {
+            anyhow::bail!("owner history Turn is not the current live Turn");
+        }
+        Ok((session, project, conversation_id, turn_id))
+    })();
+
+    let (session, project, conversation_id, turn_id) = match resolved {
+        Ok(value) => value,
+        Err(error) => {
+            return json_response(
+                StatusCode::CONFLICT,
+                &json!({"error":"RepositoryHistoryNotLive","message":error.to_string()}),
+            );
+        }
+    };
+
+    let stream = stream::unfold(
+        (
+            session,
+            true,
+            project,
+            conversation_id,
+            turn_id,
+            cancellation,
+        ),
+        |(session, initial, project, conversation_id, turn_id, cancellation)| async move {
+            if !initial {
+                let changed = tokio::select! {
+                    _ = session.changed.notified() => true,
+                    _ = cancellation.cancelled() => false,
+                };
+                if !changed || session.current_turn_id().as_deref() != Some(turn_id.as_str()) {
+                    return None;
+                }
+            }
+            let payload = history_change_sse(&project, &conversation_id, &turn_id);
+            Some((
+                Ok::<Frame<Bytes>, Infallible>(Frame::data(payload)),
+                (
+                    session,
+                    false,
+                    project,
+                    conversation_id,
+                    turn_id,
+                    cancellation,
+                ),
+            ))
+        },
+    );
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, EVENT_STREAM)
+        .header(
+            hyper::header::CACHE_CONTROL,
+            "no-store, no-cache, no-transform",
+        )
+        .body(StreamBody::new(stream).boxed_unsync())
+        .expect("a repository history event stream response is always constructible")
+}
+
 fn accepts_event_stream(request: &Request<Incoming>) -> bool {
     request
         .headers()
@@ -3064,7 +3327,7 @@ mod tests {
         let mut first = runner.owner_change_revision.subscribe();
         let mut second = runner.owner_change_revision.subscribe();
 
-        publish_owner_change(&runner, OwnerChangeKind::Activity);
+        publish_owner_change(&runner, OwnerChangeKind::Job);
 
         tokio::time::timeout(std::time::Duration::from_secs(1), first.changed())
             .await
@@ -3074,17 +3337,12 @@ mod tests {
             .await
             .expect("second owner subscriber must wake")
             .expect("owner publisher must remain live");
-        let activity = *first.borrow_and_update();
-        assert_eq!(
-            activity.changed_domains(OwnerChangeRevisions::default()),
-            vec!["active_work"]
-        );
-        assert_eq!(*second.borrow(), activity);
-
-        publish_owner_change(&runner, OwnerChangeKind::Job);
-        first.changed().await.expect("job update must wake");
         let job = *first.borrow_and_update();
-        assert_eq!(job.changed_domains(activity), vec!["active_work", "runs"]);
+        assert_eq!(
+            job.changed_domains(OwnerChangeRevisions::default()),
+            vec!["active_work", "runs"]
+        );
+        assert_eq!(*second.borrow(), job);
 
         publish_owner_change(
             &runner,

@@ -125,10 +125,15 @@ export default {
       return routeOwnerProjects(request, env, slug);
     }
 
-    const history = /^\/r\/([^/]+)\/history(?:\/log)?$/.exec(url.pathname);
+    const history = /^\/r\/([^/]+)\/history(?:\/(?:log|observe))?$/.exec(url.pathname);
     if (history) {
-      if (request.method !== 'GET') {
-        return new Response(null, { status: 405, headers: { Allow: 'GET' } });
+      const historySuffix = url.pathname.endsWith('/history/log') || url.pathname.endsWith('/history/observe');
+      const methodAllowed = request.method === 'GET' || (!historySuffix && request.method === 'DELETE');
+      if (!methodAllowed) {
+        return new Response(null, {
+          status: 405,
+          headers: { Allow: historySuffix ? 'GET' : 'GET, DELETE' },
+        });
       }
       if (!await verifyAccess(request, env)) return forbidden();
       const origin = request.headers.get('Origin');

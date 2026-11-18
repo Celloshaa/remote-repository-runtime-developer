@@ -1346,6 +1346,7 @@ async fn open_repository(
             existing,
             input.work_title.as_deref(),
             input.work_objective.as_deref(),
+            &input.interaction_id,
             &input.user_prompt,
         );
     }
@@ -1404,6 +1405,7 @@ async fn open_repository(
                 existing,
                 input.work_title.as_deref(),
                 input.work_objective.as_deref(),
+                &input.interaction_id,
                 &input.user_prompt,
             );
         }
@@ -1415,6 +1417,7 @@ async fn open_repository(
         entry,
         input.work_title.as_deref(),
         input.work_objective.as_deref(),
+        &input.interaction_id,
         &input.user_prompt,
     )
 }
@@ -1564,11 +1567,102 @@ fn open_access_session(
     Ok(session)
 }
 
+fn ensure_request_turn(
+    runner: &Runner,
+    lease: &Lease,
+    session: &Arc<crate::activity::Session>,
+    interaction_id: Option<&str>,
+    explicit_prompt: Option<&str>,
+    title: Option<&str>,
+    objective: Option<&str>,
+) -> std::result::Result<crate::repository_history::TurnRecord, Outcome> {
+    let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    history
+        .ensure_conversation(&session.id, session.started_at, "host")
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+
+    let ingress = crate::activity::transport::current_turn_ingress()
+        .map_err(|message| tool_error(ToolErrorContentCode::InvalidConfig, &message))?;
+    let host_prompt = ingress
+        .as_ref()
+        .and_then(|value| value.prompt_bytes.as_deref());
+    if let (Some(host_prompt), Some(explicit)) = (host_prompt, explicit_prompt)
+        && host_prompt != explicit.as_bytes()
+    {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "host user prompt metadata conflicts with explicit user_prompt",
+        ));
+    }
+    let prompt_bytes = explicit_prompt
+        .map(|value| value.as_bytes().to_vec())
+        .or_else(|| host_prompt.map(ToOwned::to_owned));
+    let turn_identity_hash = interaction_id
+        .map(|value| crate::activity::hash(value.as_bytes()))
+        .or_else(|| ingress.as_ref().map(|value| value.host_turn_hash.clone()));
+
+    if turn_identity_hash.is_some() && prompt_bytes.is_none() {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "user-message identity is present but exact user prompt is missing",
+        ));
+    }
+
+    if turn_identity_hash.is_none() && prompt_bytes.is_none() {
+        let Some(current_turn_id) = session.current_turn_id() else {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "current Work Session has no active Turn and no host prompt metadata",
+            ));
+        };
+        return history
+            .turn(&session.id, &current_turn_id)
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+            .ok_or_else(|| {
+                tool_error(
+                    ToolErrorContentCode::SessionMismatch,
+                    "current Turn is unavailable in repository history",
+                )
+            });
+    }
+
+    let now = crate::activity::now();
+    let (turn, _) = history
+        .ensure_turn(
+            &session.id,
+            turn_identity_hash.as_deref(),
+            prompt_bytes.as_deref(),
+            now,
+            title,
+        )
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+
+    let previous_turn = session.current_turn_id();
+    if previous_turn.as_deref() != Some(turn.turn_id.as_str()) {
+        if let Some(previous_turn) = previous_turn {
+            history
+                .finalize_turn(&session.id, &previous_turn, now, "continued")
+                .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+        }
+        session
+            .resume_turn(turn.turn_id.clone(), objective.map(str::to_owned))
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    } else if objective.is_some() {
+        session
+            .resume_turn(turn.turn_id.clone(), objective.map(str::to_owned))
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    }
+
+    Ok(turn)
+}
+
 fn open_repository_output(
     runner: &Runner,
     lease: Arc<Lease>,
     work_title: Option<&str>,
     work_objective: Option<&str>,
+    interaction_id: &str,
     user_prompt: &str,
 ) -> Result<Outcome> {
     let tools = match lease.runtime.catalog_output() {
@@ -1583,30 +1677,18 @@ fn open_repository_output(
         Ok(history) => history,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
-    if let Err(error) = history.ensure_conversation(&session.id, session.started_at, "host") {
-        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
-    }
-    let turn_ingress = match crate::activity::transport::current_turn_ingress() {
-        Ok(value) => value,
-        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
-    };
-    let host_turn_hash = turn_ingress
-        .as_ref()
-        .map(|value| value.host_turn_hash.as_str());
-    let turn = match history.ensure_turn(
-        &session.id,
-        host_turn_hash,
-        Some(user_prompt.as_bytes()),
-        crate::activity::now(),
+    let turn = match ensure_request_turn(
+        runner,
+        &lease,
+        &session,
+        Some(interaction_id),
+        Some(user_prompt),
         work_title,
+        work_objective,
     ) {
-        Ok((turn, _)) => turn,
-        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        Ok(turn) => turn,
+        Err(outcome) => return Ok(outcome),
     };
-    if let Err(error) = session.resume_turn(turn.turn_id.clone(), work_objective.map(str::to_owned))
-    {
-        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
-    }
     let handoff = match history.handoff() {
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
@@ -2074,6 +2156,17 @@ async fn invoke(
         Ok(session) => session,
         Err(outcome) => return Ok(outcome),
     };
+    if let Err(outcome) = ensure_request_turn(
+        runner,
+        &lease,
+        &session,
+        Some(&input.interaction_id),
+        Some(&input.user_prompt),
+        None,
+        None,
+    ) {
+        return Ok(outcome);
+    }
 
     let review = match validate_review(
         runner,
@@ -3201,11 +3294,18 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
     #[cfg(windows)]
     async fn dispatch_fixture(runner: &Runner, name: &str, mut arguments: Value) -> Value {
-        if name == OPEN_REPOSITORY
+        if matches!(name, OPEN_REPOSITORY | INVOKE)
             && let Some(object) = arguments.as_object_mut()
-            && !object.contains_key("user_prompt")
         {
-            object.insert("user_prompt".into(), json!("fixture prompt"));
+            if !object.contains_key("interaction_id") {
+                object.insert(
+                    "interaction_id".into(),
+                    json!("11111111-1111-4111-8111-111111111111"),
+                );
+            }
+            if !object.contains_key("user_prompt") {
+                object.insert("user_prompt".into(), json!("fixture prompt"));
+            }
         }
         if matches!(name, INVOKE | CLOSE_REPOSITORY)
             && let Some(object) = arguments.as_object_mut()
@@ -3430,8 +3530,10 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             &runner,
             OPEN_REPOSITORY,
             json!({
+                "interaction_id":"22222222-2222-4222-8222-222222222222",
                 "repository":"Fixture",
                 "runner":"fixture",
+                "user_prompt":"second fixture prompt",
                 "work_title":"Second turn",
                 "work_objective":"Continue the same chat without a new Work Session."
             }),
@@ -3446,9 +3548,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             &runner,
             INVOKE,
             json!({
+                "interaction_id":"22222222-2222-4222-8222-222222222222",
                 "lease":lease_token,
                 "work_session":session,
                 "tool":"shell",
+                "user_prompt":"second fixture prompt",
                 "arguments":{"command":"Write-Output second-turn","timeout_secs":5}
             }),
             "chat-a",
@@ -3496,6 +3600,110 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         )
         .await;
         assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn invoke_registers_next_user_prompt_without_reopening_repository() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Prompt ingress"
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let opened = structured_content(&opened);
+        let lease_token = opened["lease"].as_str().unwrap().to_owned();
+        let session = opened["work_session"].as_str().unwrap().to_owned();
+
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output first","timeout_secs":5}
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+
+        let same = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output same","timeout_secs":5}
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_ne!(same.get("isError"), Some(&Value::Bool(true)), "{same}");
+
+        let lease = runner.leases.get(&lease_token).unwrap();
+        let history = repository_history(&runner, &lease).unwrap();
+        let (before, _) = history.turn_page(&session, None, 20).unwrap();
+        assert_eq!(
+            before.len(),
+            1,
+            "tool continuations must reuse one interaction Turn"
+        );
+
+        let next = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "interaction_id":"33333333-3333-4333-8333-333333333333",
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "user_prompt":"next user prompt without reopen",
+                "arguments":{"command":"Write-Output next","timeout_secs":5},
+                "handoff_delta":{},
+                "next_action":"Start work for the next user interaction."
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_ne!(next.get("isError"), Some(&Value::Bool(true)), "{next}");
+
+        let (after, _) = history.turn_page(&session, None, 20).unwrap();
+        assert_eq!(after.len(), 2, "new interaction must create one new Turn");
+        assert_eq!(
+            after[0].prompt_bytes.as_deref(),
+            Some(b"next user prompt without reopen".as_slice())
+        );
+        assert_eq!(after[0].status, "active");
+        assert_eq!(after[1].status, "continued");
+
+        let conflict = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "interaction_id":"33333333-3333-4333-8333-333333333333",
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "user_prompt":"conflicting prompt bytes",
+                "arguments":{"command":"Write-Output conflict","timeout_secs":5}
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_eq!(conflict.get("isError"), Some(&Value::Bool(true)));
+
+        lease.runtime.close().await;
         std::fs::remove_dir_all(root).unwrap();
     }
 

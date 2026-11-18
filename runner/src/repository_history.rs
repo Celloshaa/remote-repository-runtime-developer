@@ -562,6 +562,192 @@ impl RepositoryHistory {
         Ok(())
     }
 
+    pub(crate) fn delete_turn(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        deleted_at: u64,
+    ) -> Result<u64> {
+        validate_identity("conversation", conversation_id)?;
+        validate_identity("turn", turn_id)?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let changed = transaction.execute(
+            "DELETE FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+            params![conversation_id, turn_id],
+        )?;
+        if changed != 1 {
+            bail!("repository history turn is unavailable");
+        }
+        transaction.execute(
+            "UPDATE conversations
+             SET updated_at = MAX(updated_at, ?2),
+                 turn_count = (
+                    SELECT COUNT(*) FROM turns WHERE conversation_id = ?1
+                 ),
+                 current_turn_id = (
+                    SELECT turn_id FROM turns
+                    WHERE conversation_id = ?1
+                    ORDER BY ordinal DESC
+                    LIMIT 1
+                 )
+             WHERE conversation_id = ?1",
+            params![conversation_id, sql_i64(deleted_at)?],
+        )?;
+        transaction.commit()?;
+        Ok(changed as u64)
+    }
+
+    pub(crate) fn delete_turns_except(
+        &self,
+        conversation_id: &str,
+        protected_turn_id: Option<&str>,
+        deleted_at: u64,
+    ) -> Result<u64> {
+        validate_identity("conversation", conversation_id)?;
+        if let Some(turn_id) = protected_turn_id {
+            validate_identity("turn", turn_id)?;
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let changed = match protected_turn_id {
+            Some(turn_id) => transaction.execute(
+                "DELETE FROM turns
+                 WHERE conversation_id = ?1 AND turn_id <> ?2",
+                params![conversation_id, turn_id],
+            )?,
+            None => transaction.execute(
+                "DELETE FROM turns WHERE conversation_id = ?1",
+                [conversation_id],
+            )?,
+        };
+        transaction.execute(
+            "UPDATE conversations
+             SET updated_at = MAX(updated_at, ?2),
+                 turn_count = (
+                    SELECT COUNT(*) FROM turns WHERE conversation_id = ?1
+                 ),
+                 current_turn_id = (
+                    SELECT turn_id FROM turns
+                    WHERE conversation_id = ?1
+                    ORDER BY ordinal DESC
+                    LIMIT 1
+                 )
+             WHERE conversation_id = ?1",
+            params![conversation_id, sql_i64(deleted_at)?],
+        )?;
+        transaction.commit()?;
+        Ok(changed as u64)
+    }
+
+    pub(crate) fn purge_repository_except_live(
+        &self,
+        protected: &[(String, Option<String>)],
+        deleted_at: u64,
+    ) -> Result<(u64, u64)> {
+        for (conversation_id, turn_id) in protected {
+            validate_identity("conversation", conversation_id)?;
+            if let Some(turn_id) = turn_id {
+                validate_identity("turn", turn_id)?;
+            }
+        }
+
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let before_turns: i64 =
+            transaction.query_row("SELECT COUNT(*) FROM turns", [], |row| row.get(0))?;
+        let before_conversations: i64 =
+            transaction.query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))?;
+
+        for (conversation_id, turn_id) in protected {
+            let conversation_exists: Option<i64> = transaction
+                .query_row(
+                    "SELECT 1 FROM conversations WHERE conversation_id = ?1",
+                    [conversation_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if conversation_exists.is_none() {
+                bail!("protected repository history Conversation is unavailable");
+            }
+            if let Some(turn_id) = turn_id {
+                let turn_exists: Option<i64> = transaction
+                    .query_row(
+                        "SELECT 1 FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+                        params![conversation_id, turn_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if turn_exists.is_none() {
+                    bail!("protected repository history Turn is unavailable");
+                }
+            }
+        }
+
+        let mut statement = transaction.prepare("SELECT conversation_id FROM conversations")?;
+        let conversation_ids = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(statement);
+
+        for conversation_id in conversation_ids {
+            match protected
+                .iter()
+                .find(|(candidate, _)| candidate == &conversation_id)
+            {
+                Some((_, protected_turn_id)) => {
+                    match protected_turn_id {
+                        Some(turn_id) => {
+                            transaction.execute(
+                                "DELETE FROM turns
+                                 WHERE conversation_id = ?1 AND turn_id <> ?2",
+                                params![conversation_id, turn_id],
+                            )?;
+                        }
+                        None => {
+                            transaction.execute(
+                                "DELETE FROM turns WHERE conversation_id = ?1",
+                                [conversation_id.as_str()],
+                            )?;
+                        }
+                    }
+                    transaction.execute(
+                        "UPDATE conversations
+                         SET updated_at = MAX(updated_at, ?2),
+                             turn_count = (
+                                SELECT COUNT(*) FROM turns WHERE conversation_id = ?1
+                             ),
+                             current_turn_id = (
+                                SELECT turn_id FROM turns
+                                WHERE conversation_id = ?1
+                                ORDER BY ordinal DESC
+                                LIMIT 1
+                             )
+                         WHERE conversation_id = ?1",
+                        params![conversation_id, sql_i64(deleted_at)?],
+                    )?;
+                }
+                None => {
+                    transaction.execute(
+                        "DELETE FROM conversations WHERE conversation_id = ?1",
+                        [conversation_id],
+                    )?;
+                }
+            }
+        }
+
+        let after_turns: i64 =
+            transaction.query_row("SELECT COUNT(*) FROM turns", [], |row| row.get(0))?;
+        let after_conversations: i64 =
+            transaction.query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))?;
+        transaction.commit()?;
+
+        Ok((
+            before_turns.saturating_sub(after_turns) as u64,
+            before_conversations.saturating_sub(after_conversations) as u64,
+        ))
+    }
+
     pub(crate) fn turn_page(
         &self,
         conversation_id: &str,
@@ -1491,6 +1677,212 @@ mod tests {
             .unwrap();
         assert_eq!(mode.to_ascii_lowercase(), "wal");
         drop(connection);
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_turns_cascades_payloads_and_repairs_conversation_state() {
+        let (root, history) = fixture();
+        history
+            .ensure_conversation("conversation-delete", 1, "host")
+            .unwrap();
+        let (first, _) = history
+            .ensure_turn(
+                "conversation-delete",
+                Some("interaction-1"),
+                Some(b"first prompt"),
+                10,
+                Some("First"),
+            )
+            .unwrap();
+        let (second, _) = history
+            .ensure_turn(
+                "conversation-delete",
+                Some("interaction-2"),
+                Some(b"second prompt"),
+                20,
+                Some("Second"),
+            )
+            .unwrap();
+        let (live, _) = history
+            .ensure_turn(
+                "conversation-delete",
+                Some("interaction-3"),
+                Some(b"live prompt"),
+                30,
+                Some("Live"),
+            )
+            .unwrap();
+
+        history
+            .append_log_item(LogItemWrite {
+                item_id: "delete-log-1",
+                turn_id: &first.turn_id,
+                ordinal: 0,
+                occurred_at: 11,
+                kind: "ran",
+                tool: Some("shell"),
+                summary: "first log",
+                status: Some("success"),
+                request_preview: Some("echo first"),
+                result_preview: Some("first"),
+                detail: Some(&json!({"command":"echo first","output":"first"})),
+            })
+            .unwrap();
+        history
+            .append_artifact(ArtifactWrite {
+                artifact_id: "delete-artifact-1",
+                turn_id: &first.turn_id,
+                ordinal: 0,
+                created_at: 12,
+                label: "First artifact",
+                uri: "file:///tmp/first.txt",
+                metadata: None,
+            })
+            .unwrap();
+
+        assert_eq!(
+            history
+                .delete_turn("conversation-delete", &first.turn_id, 40)
+                .unwrap(),
+            1
+        );
+        assert!(
+            history
+                .turn("conversation-delete", &first.turn_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(history.read_log_item("delete-log-1").unwrap().is_none());
+        assert!(
+            history
+                .artifact_page(&first.turn_id, None, 20)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+
+        let conversation = history
+            .conversation("conversation-delete")
+            .unwrap()
+            .unwrap();
+        assert_eq!(conversation.turn_count, 2);
+        assert_eq!(
+            conversation.current_turn_id.as_deref(),
+            Some(live.turn_id.as_str())
+        );
+
+        assert_eq!(
+            history
+                .delete_turns_except("conversation-delete", Some(&live.turn_id), 50)
+                .unwrap(),
+            1
+        );
+        assert!(
+            history
+                .turn("conversation-delete", &second.turn_id)
+                .unwrap()
+                .is_none()
+        );
+        let remaining = history.latest_turns("conversation-delete", 20).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].turn_id, live.turn_id);
+        let conversation = history
+            .conversation("conversation-delete")
+            .unwrap()
+            .unwrap();
+        assert_eq!(conversation.turn_count, 1);
+        assert_eq!(
+            conversation.current_turn_id.as_deref(),
+            Some(live.turn_id.as_str())
+        );
+
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repository_wide_purge_keeps_only_the_protected_live_turn() {
+        let (root, history) = fixture();
+
+        for (conversation_id, interaction, prompt, started_at) in [
+            ("old-conversation-a", "old-a", "old prompt a", 10_u64),
+            ("old-conversation-b", "old-b", "old prompt b", 20_u64),
+            ("live-conversation", "live", "live prompt", 30_u64),
+        ] {
+            history
+                .ensure_conversation(conversation_id, started_at, "host")
+                .unwrap();
+            history
+                .ensure_turn(
+                    conversation_id,
+                    Some(interaction),
+                    Some(prompt.as_bytes()),
+                    started_at,
+                    Some(prompt),
+                )
+                .unwrap();
+        }
+
+        let old_turn = history
+            .latest_turns("old-conversation-a", 1)
+            .unwrap()
+            .remove(0);
+        history
+            .append_log_item(LogItemWrite {
+                item_id: "purge-log-old",
+                turn_id: &old_turn.turn_id,
+                ordinal: 0,
+                occurred_at: 11,
+                kind: "ran",
+                tool: Some("shell"),
+                summary: "old payload",
+                status: Some("success"),
+                request_preview: None,
+                result_preview: Some("old"),
+                detail: None,
+            })
+            .unwrap();
+
+        let live_turn = history
+            .latest_turns("live-conversation", 1)
+            .unwrap()
+            .remove(0);
+        let protected = vec![(
+            "live-conversation".to_string(),
+            Some(live_turn.turn_id.clone()),
+        )];
+        let (deleted_turns, deleted_conversations) = history
+            .purge_repository_except_live(&protected, 40)
+            .unwrap();
+
+        assert_eq!(deleted_turns, 2);
+        assert_eq!(deleted_conversations, 2);
+        assert!(
+            history
+                .conversation("old-conversation-a")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            history
+                .conversation("old-conversation-b")
+                .unwrap()
+                .is_none()
+        );
+        assert!(history.read_log_item("purge-log-old").unwrap().is_none());
+
+        let live = history.conversation("live-conversation").unwrap().unwrap();
+        assert_eq!(live.turn_count, 1);
+        assert_eq!(
+            live.current_turn_id.as_deref(),
+            Some(live_turn.turn_id.as_str())
+        );
+        let turns = history.latest_turns("live-conversation", 20).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].turn_id, live_turn.turn_id);
+
         drop(history);
         fs::remove_dir_all(root).unwrap();
     }

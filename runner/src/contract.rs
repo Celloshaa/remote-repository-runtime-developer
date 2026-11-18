@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3
+// sha256: da7915d0f4382b69c44c2dc88b17037e345e206ca58cdfbeb430bdeafde66426
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3";
-pub const RELEASE_VERSION: &str = "8.4.0";
+    "da7915d0f4382b69c44c2dc88b17037e345e206ca58cdfbeb430bdeafde66426";
+pub const RELEASE_VERSION: &str = "8.5.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -213,7 +213,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.4.0"
+      "version": "8.5.0"
     }
   },
   "cacheScope": "private",
@@ -221,9 +221,9 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3",
+        "contract_sha256": "da7915d0f4382b69c44c2dc88b17037e345e206ca58cdfbeb430bdeafde66426",
         "mcp_revision": "2026-07-28",
-        "release_version": "8.4.0"
+        "release_version": "8.5.0"
       }
     },
     "tools": {}
@@ -3550,6 +3550,13 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "interaction_id": {
+          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "type": "string"
+        },
         "repository": {
           "type": "string"
         },
@@ -3575,6 +3582,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         }
       },
       "required": [
+        "interaction_id",
         "repository",
         "user_prompt"
       ],
@@ -4739,6 +4747,13 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           },
           "type": "object"
         },
+        "interaction_id": {
+          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "type": "string"
+        },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
@@ -4820,15 +4835,23 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         "tool": {
           "type": "string"
         },
+        "user_prompt": {
+          "description": "Exact current user message. It is persisted once for interaction_id before any child tool work and must be reused byte-for-byte across all Developer calls for that same interaction_id.",
+          "maxLength": 120000,
+          "minLength": 1,
+          "type": "string"
+        },
         "work_session": {
           "minLength": 1,
           "type": "string"
         }
       },
       "required": [
+        "interaction_id",
         "lease",
         "tool",
         "arguments",
+        "user_prompt",
         "handoff_delta",
         "next_action"
       ],
@@ -5747,6 +5770,7 @@ pub struct InvokeInputReview {
 pub struct InvokeInput {
     pub arguments: JsonObject,
     pub handoff_delta: InvokeInputHandoffDelta,
+    pub interaction_id: String,
     pub lease: String,
     pub next_action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5754,6 +5778,7 @@ pub struct InvokeInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
     pub tool: String,
+    pub user_prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
 }
@@ -5761,6 +5786,12 @@ pub struct InvokeInput {
 impl InvokeInput {
     pub fn validate(&self) -> Result<(), String> {
         self.handoff_delta.validate()?;
+        if self.interaction_id.chars().count() < 36 {
+            return Err(format!(
+                "{} must have at least 36 character(s)",
+                "interaction_id"
+            ));
+        }
         if self.next_action.chars().count() < 1 {
             return Err(format!(
                 "{} must have at least 1 character(s)",
@@ -5771,6 +5802,12 @@ impl InvokeInput {
             && value0.chars().count() < 1
         {
             return Err(format!("{} must have at least 1 character(s)", "review_of"));
+        }
+        if self.user_prompt.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "user_prompt"
+            ));
         }
         if let Some(value0) = self.work_session.as_ref()
             && value0.chars().count() < 1
@@ -8520,6 +8557,7 @@ pub struct OpenEphemeralWorkspaceOutput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryInput {
+    pub interaction_id: String,
     pub repository: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
@@ -8532,6 +8570,12 @@ pub struct OpenRepositoryInput {
 
 impl OpenRepositoryInput {
     pub fn validate(&self) -> Result<(), String> {
+        if self.interaction_id.chars().count() < 36 {
+            return Err(format!(
+                "{} must have at least 36 character(s)",
+                "interaction_id"
+            ));
+        }
         if let Some(value0) = self.runner.as_ref()
             && value0.chars().count() < 1
         {
@@ -11642,8 +11686,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "8.4.0")]
-    V840,
+    #[serde(rename = "8.5.0")]
+    V850,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

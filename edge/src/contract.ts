@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3
+// sha256: da7915d0f4382b69c44c2dc88b17037e345e206ca58cdfbeb430bdeafde66426
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,8 +8,8 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3";
-export const RELEASE_VERSION = "8.4.0";
+export const CONTRACT_SHA256 = "da7915d0f4382b69c44c2dc88b17037e345e206ca58cdfbeb430bdeafde66426";
+export const RELEASE_VERSION = "8.5.0";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
@@ -17,7 +17,7 @@ export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"8.4.0"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"8.5.0"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -133,7 +133,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "8.4.0"
+      "version": "8.5.0"
     }
   },
   "cacheScope": "private",
@@ -141,9 +141,9 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3",
+        "contract_sha256": "da7915d0f4382b69c44c2dc88b17037e345e206ca58cdfbeb430bdeafde66426",
         "mcp_revision": "2026-07-28",
-        "release_version": "8.4.0"
+        "release_version": "8.5.0"
       }
     },
     "tools": {}
@@ -3470,6 +3470,13 @@ export const PUBLIC_TOOLS = [
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "interaction_id": {
+          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "type": "string"
+        },
         "repository": {
           "type": "string"
         },
@@ -3495,6 +3502,7 @@ export const PUBLIC_TOOLS = [
         }
       },
       "required": [
+        "interaction_id",
         "repository",
         "user_prompt"
       ],
@@ -4659,6 +4667,13 @@ export const PUBLIC_TOOLS = [
           },
           "type": "object"
         },
+        "interaction_id": {
+          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "type": "string"
+        },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
@@ -4740,15 +4755,23 @@ export const PUBLIC_TOOLS = [
         "tool": {
           "type": "string"
         },
+        "user_prompt": {
+          "description": "Exact current user message. It is persisted once for interaction_id before any child tool work and must be reused byte-for-byte across all Developer calls for that same interaction_id.",
+          "maxLength": 120000,
+          "minLength": 1,
+          "type": "string"
+        },
         "work_session": {
           "minLength": 1,
           "type": "string"
         }
       },
       "required": [
+        "interaction_id",
         "lease",
         "tool",
         "arguments",
+        "user_prompt",
         "handoff_delta",
         "next_action"
       ],
@@ -8329,6 +8352,13 @@ export const EDGE_PUBLIC_TOOLS = [
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "interaction_id": {
+          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "type": "string"
+        },
         "repository": {
           "type": "string"
         },
@@ -8355,6 +8385,7 @@ export const EDGE_PUBLIC_TOOLS = [
         }
       },
       "required": [
+        "interaction_id",
         "repository",
         "user_prompt",
         "runner"
@@ -9631,6 +9662,13 @@ export const EDGE_PUBLIC_TOOLS = [
           },
           "type": "object"
         },
+        "interaction_id": {
+          "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "type": "string"
+        },
         "lease": {
           "type": "string",
           "x-mcp-header": "Lease"
@@ -9712,15 +9750,23 @@ export const EDGE_PUBLIC_TOOLS = [
         "tool": {
           "type": "string"
         },
+        "user_prompt": {
+          "description": "Exact current user message. It is persisted once for interaction_id before any child tool work and must be reused byte-for-byte across all Developer calls for that same interaction_id.",
+          "maxLength": 120000,
+          "minLength": 1,
+          "type": "string"
+        },
         "work_session": {
           "minLength": 1,
           "type": "string"
         }
       },
       "required": [
+        "interaction_id",
         "lease",
         "tool",
         "arguments",
+        "user_prompt",
         "handoff_delta",
         "next_action"
       ],
@@ -10075,11 +10121,13 @@ export interface InvokeInputReview {
 export interface InvokeInput {
   "arguments": JsonObject;
   "handoff_delta": InvokeInputHandoffDelta;
+  "interaction_id": string;
   "lease": string;
   "next_action": string;
   "review"?: InvokeInputReview;
   "review_of"?: string;
   "tool": string;
+  "user_prompt": string;
   "work_session"?: string;
 }
 
@@ -10911,6 +10959,7 @@ export interface OpenEphemeralWorkspaceOutput {
 }
 
 export interface OpenRepositoryInput {
+  "interaction_id": string;
   "repository": string;
   "runner"?: string;
   "user_prompt": string;
@@ -11829,7 +11878,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "8.4.0";
+export type VersionResponseReleaseVersion = "8.5.0";
 
 export interface VersionResponse {
   "contract_sha256": string;

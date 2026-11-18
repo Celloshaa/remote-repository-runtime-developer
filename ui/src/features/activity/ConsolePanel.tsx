@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { observeRepositoryTurn, type RepositoryTurnObserver } from '../../api/history';
 import type {
   JsonObject,
   OpenRepositoryOutputHistoryTurnsItem,
@@ -53,6 +54,20 @@ function exactTime(value: number): string {
   return `${parts.hour}:${parts.minute}:${parts.second}${parts.fractionalSecond ? `.${parts.fractionalSecond}` : ''} ${parts.timeZoneName ?? ''}`.trim();
 }
 
+function elapsedLabel(startedAt: number, now: number): string {
+  const total = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function nearBottom(element: HTMLElement, threshold = 56): boolean {
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold;
+}
+
 function isRtl(text: string): boolean {
   return /[\u0590-\u08ff]/.test(text);
 }
@@ -105,6 +120,14 @@ export function ConsolePanel(props: Props) {
   const [expandedItems, setExpandedItems] = createSignal<Record<string, boolean>>({});
   const logWindows = new Map<string, HTMLDivElement>();
   const initializedLogWindows = new Set<string>();
+  const [liveConnection, setLiveConnection] = createSignal<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
+  const [newActivity, setNewActivity] = createSignal<Record<string, number>>({});
+  const [deletingTurnId, setDeletingTurnId] = createSignal<string | null>(null);
+  const [clearingTurns, setClearingTurns] = createSignal(false);
+  const [clock, setClock] = createSignal(Date.now());
+  let liveObserver: RepositoryTurnObserver | undefined;
+  let liveObserverKey = '';
+  let liveObserverGeneration = 0;
   let conversationIdentity = '';
 
   const repository = () => state.historyRepository;
@@ -124,7 +147,115 @@ export function ConsolePanel(props: Props) {
     setPage(0);
     setOpenTurns(opened.turn_id ? { [opened.turn_id]: true } : {});
     setExpandedItems({});
+    setNewActivity({});
     initializedLogWindows.clear();
+  });
+
+  const clockTimer = typeof window !== 'undefined'
+    ? window.setInterval(() => setClock(Date.now()), 1000)
+    : undefined;
+
+  onCleanup(() => {
+    if (clockTimer !== undefined) window.clearInterval(clockTimer);
+    liveObserverGeneration += 1;
+    liveObserverKey = '';
+    liveObserver?.close();
+    liveObserver = undefined;
+  });
+
+  function clearNewActivity(turnId: string): void {
+    if (!newActivity()[turnId]) return;
+    setNewActivity(current => ({ ...current, [turnId]: 0 }));
+  }
+
+  function scrollToLatest(turnId: string): void {
+    const element = logWindows.get(turnId);
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
+    clearNewActivity(turnId);
+  }
+
+  function handleLogScroll(turnId: string): void {
+    const element = logWindows.get(turnId);
+    if (element && nearBottom(element)) clearNewActivity(turnId);
+  }
+
+  createEffect(() => {
+    const opened = repository();
+    const runner = state.selectedRunner;
+    const conversationId = opened?.conversation?.conversation_id ?? '';
+    const turnId = opened?.turn_id ?? '';
+    const expanded = Boolean(turnId && openTurns()[turnId]);
+    const key = runner && opened && conversationId && turnId && expanded
+      ? `${runner}\u0000${opened.project}\u0000${conversationId}\u0000${turnId}`
+      : '';
+
+    if (key === liveObserverKey) return;
+
+    liveObserverKey = key;
+    const generation = ++liveObserverGeneration;
+    liveObserver?.close();
+    liveObserver = undefined;
+    setLiveConnection('idle');
+
+    if (!key || !runner || !opened || !conversationId || !turnId) return;
+
+    let refreshing = false;
+    let pending = false;
+    setLiveConnection('connecting');
+
+    const current = (): boolean => generation === liveObserverGeneration && liveObserverKey === key;
+
+    const refresh = async (): Promise<void> => {
+      if (!current()) return;
+      if (refreshing) {
+        pending = true;
+        return;
+      }
+      refreshing = true;
+      try {
+        do {
+          pending = false;
+          const element = logWindows.get(turnId);
+          const follow = !element || !element.isConnected || nearBottom(element);
+          const count = await props.store.refreshRepositoryTurn(turnId);
+          if (!current() || count <= 0) continue;
+          requestAnimationFrame(() => {
+            if (!current()) return;
+            if (follow) {
+              scrollToLatest(turnId);
+            } else {
+              setNewActivity(currentCounts => ({
+                ...currentCounts,
+                [turnId]: (currentCounts[turnId] ?? 0) + count,
+              }));
+            }
+          });
+        } while (pending && current());
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    const observer = observeRepositoryTurn(
+      runner,
+      opened.project,
+      conversationId,
+      turnId,
+      {
+        onOpen: () => {
+          if (current()) setLiveConnection('live');
+        },
+        onChanged: () => void refresh(),
+        onReconnecting: () => {
+          if (current()) setLiveConnection('reconnecting');
+        },
+        onError: () => {
+          if (current()) setLiveConnection('reconnecting');
+        },
+      },
+    );
+    liveObserver = observer;
   });
 
   function registerLogWindow(turnId: string, element: HTMLDivElement): void {
@@ -139,6 +270,7 @@ export function ConsolePanel(props: Props) {
   async function toggleTurn(turn: OpenRepositoryOutputHistoryTurnsItem): Promise<void> {
     const turnId = turn.turn_id;
     if (openTurns()[turnId]) {
+      clearNewActivity(turnId);
       setOpenTurns(current => ({ ...current, [turnId]: false }));
       return;
     }
@@ -147,6 +279,7 @@ export function ConsolePanel(props: Props) {
       const hydrated = props.store.repositoryTurns().find(candidate => candidate.turn_id === turnId);
       if (!hydrated?.hydrated) return;
     }
+    clearNewActivity(turnId);
     setOpenTurns(current => ({ ...current, [turnId]: true }));
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const window = logWindows.get(turnId);
@@ -198,6 +331,48 @@ export function ConsolePanel(props: Props) {
     return turn.user_prompt ?? metaString(turn.metadata, 'prompt_preview') ?? turn.title ?? 'Prompt unavailable';
   }
 
+  async function deleteTurn(turnId: string): Promise<void> {
+    if (turnId === repository()?.turn_id || deletingTurnId() || clearingTurns()) return;
+    if (!window.confirm('Delete this Turn and all of its logs and artifacts? This cannot be undone.')) return;
+    setDeletingTurnId(turnId);
+    try {
+      await props.store.deleteRepositoryHistoryTurn(turnId);
+      setOpenTurns(current => {
+        const next = { ...current };
+        delete next[turnId];
+        return next;
+      });
+      setNewActivity(current => {
+        const next = { ...current };
+        delete next[turnId];
+        return next;
+      });
+      if (pageTurns().length === 0 && page() > 0) setPage(value => Math.max(0, value - 1));
+    } finally {
+      setDeletingTurnId(null);
+    }
+  }
+
+  async function clearTurns(): Promise<void> {
+    const opened = repository();
+    if (!opened || clearingTurns() || deletingTurnId()) return;
+    const hasLiveTurn = Boolean(opened.turn_id);
+    const message = hasLiveTurn
+      ? 'Delete every stored Turn for this repository except the current live Turn? All deleted logs and artifacts will be removed permanently.'
+      : 'Delete every stored Turn for this repository? All logs and artifacts will be removed permanently.';
+    if (!window.confirm(message)) return;
+    setClearingTurns(true);
+    try {
+      await props.store.clearRepositoryHistoryTurns();
+      setPage(0);
+      setExpandedItems({});
+      setNewActivity({});
+      setOpenTurns(opened.turn_id ? { [opened.turn_id]: true } : {});
+    } finally {
+      setClearingTurns(false);
+    }
+  }
+
   function pager() {
     return (
       <div class="pager">
@@ -213,19 +388,22 @@ export function ConsolePanel(props: Props) {
       <Show when={repository()} fallback={<div class="oracle"><b>CONSOLE</b> Open a repository to inspect its Conversation history.</div>}>
         {opened => (
           <>
-            <div class="oracle">
-              <b>CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE.</b>{' '}
-              Every displayed TurnBundle belongs to <b>{opened().project} only</b>. Switching repository invalidates the previous repository's turns, cursors and detail cache before rendering the new repository.
-              {' '}Ordering: <b>newest Turn above → older Turns below</b>; outer pagination = <b>10 TurnBundles</b>. Inactive Turns are collapsed and their body is not rendered until opened.
-              {' '}Inside an opened Turn: <b>oldest command above → newest below</b>; initial window = <b>20 newest log items</b>; scrolling upward reveals a <b>Load 20 older</b> bar. Prompt is RTL when Persian; terminal remains LTR monospace. Metadata is hidden by default. Artifacts are always last.
-            </div>
-
             <div class="bar">
               <div>
                 <h2 id="console-heading">Console</h2>
                 <span class="sub">{opened().project} TurnBundle history · newest first</span>
               </div>
-              {pager()}
+              <div class="console-actions">
+                <button
+                  class="danger-action"
+                  type="button"
+                  disabled={state.historyLoading || clearingTurns() || totalTurns() === 0}
+                  onClick={() => void clearTurns()}
+                >
+                  {clearingTurns() ? 'Clearing…' : 'Clear turns'}
+                </button>
+                {pager()}
+              </div>
             </div>
 
             <section class="turns" aria-label="Repository Conversation turns">
@@ -236,6 +414,13 @@ export function ConsolePanel(props: Props) {
                   const logs = () => [...(turn.log_items ?? [])].sort((left, right) => left.ordinal - right.ordinal);
                   const artifacts = () => [...(turn.artifacts ?? [])].sort((left, right) => left.ordinal - right.ordinal);
                   const position = () => page() * 10 + localIndex() + 1;
+                  const elapsed = () => elapsedLabel(turn.started_at, clock());
+                  const liveLabel = () => {
+                    if (!open()) return 'LIVE';
+                    if (liveConnection() === 'connecting') return 'CONNECTING';
+                    if (liveConnection() === 'reconnecting') return 'RECONNECTING';
+                    return 'LIVE';
+                  };
                   return (
                     <article
                       class="turn"
@@ -252,7 +437,19 @@ export function ConsolePanel(props: Props) {
                         <div>
                           <div class="titleline">
                             <strong>{active() ? 'CURRENT TURN' : `TURN ${position()}`}</strong>
-                            <span class="pill">{active() ? 'LIVE' : 'DONE'}</span>
+                            <Show
+                              when={active()}
+                              fallback={<span class="pill">DONE</span>}
+                            >
+                              <span
+                                class="pill livepill"
+                                data-connection={open() ? liveConnection() : 'paused'}
+                                title={open() ? 'Live log receiver active for this expanded Turn.' : 'Turn is live; expand it to receive live logs.'}
+                              >
+                                <span class="live-spinner" aria-hidden="true" />
+                                <span>{liveLabel()} · {elapsed()}</span>
+                              </span>
+                            </Show>
                           </div>
                           <div class="excerpt">{promptPreview(turn)}</div>
                         </div>
@@ -282,7 +479,11 @@ export function ConsolePanel(props: Props) {
                                 <div><strong>Execution log</strong> <span>{logs().length} loaded of {turnLogCount(turn)}</span></div>
                                 <span>oldest ↑ · newest ↓</span>
                               </div>
-                              <div class="logwindow" ref={element => registerLogWindow(turn.turn_id, element)}>
+                              <div
+                                class="logwindow"
+                                ref={element => registerLogWindow(turn.turn_id, element)}
+                                onScroll={() => handleLogScroll(turn.turn_id)}
+                              >
                                 <div class="loadolder">
                                   <Show
                                     when={turn.log_has_more}
@@ -342,6 +543,23 @@ export function ConsolePanel(props: Props) {
                                     }}
                                   </For>
                                 </div>
+                                <Show when={active()}>
+                                  <div class="live-tail" aria-live="polite">
+                                    <span class="live-dot" aria-hidden="true" />
+                                    <span>Latest · live · {elapsed()}</span>
+                                  </div>
+                                </Show>
+                                <Show when={active() && (newActivity()[turn.turn_id] ?? 0) > 0}>
+                                  <div class="newactivity-wrap">
+                                    <button
+                                      class="newactivity"
+                                      type="button"
+                                      onClick={() => scrollToLatest(turn.turn_id)}
+                                    >
+                                      ↓ {(newActivity()[turn.turn_id] ?? 0)} new {(newActivity()[turn.turn_id] ?? 0) === 1 ? 'event' : 'events'} · jump to latest
+                                    </button>
+                                  </div>
+                                </Show>
                               </div>
                             </section>
 
@@ -366,7 +584,19 @@ export function ConsolePanel(props: Props) {
 
                             <div class="turnfoot">
                               <span>Prompt → Log → Metadata (collapsed) → Artifacts</span>
-                              <span>repo: {opened().project}</span>
+                              <div class="turnfoot-actions">
+                                <span>repo: {opened().project}</span>
+                                <Show when={!active()}>
+                                  <button
+                                    class="danger-link"
+                                    type="button"
+                                    disabled={state.historyLoading || deletingTurnId() === turn.turn_id || clearingTurns()}
+                                    onClick={() => void deleteTurn(turn.turn_id)}
+                                  >
+                                    {deletingTurnId() === turn.turn_id ? 'Deleting…' : 'Delete turn'}
+                                  </button>
+                                </Show>
+                              </div>
                             </div>
                           </div>
                         </Show>

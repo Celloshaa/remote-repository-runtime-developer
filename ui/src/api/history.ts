@@ -1,3 +1,4 @@
+import { desktopAvailable, observeDesktopActivity } from '../app/desktop';
 import { managedPath } from '../app/environment';
 import type {
   OpenRepositoryOutputConversation,
@@ -87,4 +88,110 @@ export async function readRepositoryLogItem(
     cache: 'no-store',
   });
   return responseJson<ReadLogItemOutput>(response, 'Repository log detail is unavailable.');
+}
+
+export interface RepositoryHistoryMutation {
+  kind: 'repository_history_mutation';
+  action: 'delete_turn' | 'delete_all';
+  project: string;
+  conversation_id: string;
+  deleted: number;
+  protected_conversation_id: string | null;
+  protected_turn_id: string | null;
+}
+
+export async function deleteRepositoryTurn(
+  runner: string,
+  project: string,
+  conversationId: string,
+  turnId: string,
+): Promise<RepositoryHistoryMutation> {
+  const params = new URLSearchParams({
+    project,
+    conversation_id: conversationId,
+    action: 'delete_turn',
+    turn_id: turnId,
+  });
+  const response = await fetch(`${managedPath(runner)}/history?${params}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  return responseJson<RepositoryHistoryMutation>(response, 'Repository Turn could not be deleted.');
+}
+
+export async function deleteRepositoryTurns(
+  runner: string,
+  project: string,
+  conversationId: string,
+): Promise<RepositoryHistoryMutation> {
+  const params = new URLSearchParams({
+    project,
+    conversation_id: conversationId,
+    action: 'delete_all',
+    confirm: 'DELETE',
+  });
+  const response = await fetch(`${managedPath(runner)}/history?${params}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  return responseJson<RepositoryHistoryMutation>(response, 'Repository Turns could not be cleared.');
+}
+
+export interface RepositoryTurnObserverCallbacks {
+  onOpen(): void;
+  onChanged(): void;
+  onReconnecting(): void;
+  onError(error: Error): void;
+}
+
+export interface RepositoryTurnObserver {
+  close(): void;
+}
+
+export function observeRepositoryTurn(
+  runner: string,
+  project: string,
+  conversationId: string,
+  turnId: string,
+  callbacks: RepositoryTurnObserverCallbacks,
+): RepositoryTurnObserver {
+  if (desktopAvailable()) {
+    return observeDesktopActivity(
+      runner,
+      project,
+      conversationId,
+      '0',
+      {
+        onOpen: callbacks.onOpen,
+        onChanged: () => callbacks.onChanged(),
+        onReconnecting: callbacks.onReconnecting,
+        onError: callbacks.onError,
+      },
+      turnId,
+    );
+  }
+
+  const params = new URLSearchParams({
+    project,
+    conversation_id: conversationId,
+    turn_id: turnId,
+  });
+  const source = new EventSource(`${managedPath(runner)}/history/observe?${params}`, {
+    withCredentials: true,
+  });
+  let closed = false;
+  source.onopen = () => callbacks.onOpen();
+  source.onerror = () => {
+    if (!closed) callbacks.onReconnecting();
+  };
+  source.addEventListener('activity.changed', () => callbacks.onChanged());
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      source.close();
+    },
+  };
 }

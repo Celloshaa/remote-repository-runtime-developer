@@ -15,9 +15,9 @@ test('R7C repository surface taxonomy keeps Console and Handoff only', () => {
   assert.match(manage, /latestRepositoryTurn/);
 });
 
-test('R7C Console matches the repo-scoped Visual Oracle v4 contract', () => {
+test('8.5 Console preserves Oracle behavior without visible prose and adds live-first UX', () => {
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
+  assert.doesNotMatch(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
@@ -29,6 +29,12 @@ test('R7C Console matches the repo-scoped Visual Oracle v4 contract', () => {
   assert.match(consoleSource, /loadOlderRepositoryHistory/);
   assert.match(consoleSource, /window\.scrollHeight - oldHeight/);
   assert.match(consoleSource, /Prompt → Log → Metadata \(collapsed\) → Artifacts/);
+  assert.match(consoleSource, /observeRepositoryTurn/);
+  assert.match(consoleSource, /elapsedLabel/);
+  assert.match(consoleSource, /Latest · live/);
+  assert.match(consoleSource, /new .*event.*jump to latest/s);
+  assert.match(consoleSource, /Clear turns/);
+  assert.match(consoleSource, /Delete turn/);
   assert.doesNotMatch(consoleSource, /HistoryDiagnosticsPanel/);
 });
 
@@ -61,14 +67,19 @@ test('R7C turn filters and responsive CSS cover the unified history layout', () 
   assert.match(css, /\.handoff-summary__hero/);
 });
 
-test('R7D refreshes Runner TurnBundles through the generic owner observer only', () => {
+test('8.5 live Turn history is receiver-driven and not refreshed by the global owner observer', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
-  assert.match(store, /requested\.has\('active_work'\)/);
-  assert.match(store, /tasks\.push\(refreshRepositoryHistory\(\)\)/);
+  const historyApi = readFileSync('ui/src/api/history.ts', 'utf8');
+  const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  assert.doesNotMatch(store, /tasks\.push\(refreshRepositoryHistory\(\)\)/);
+  assert.match(store, /refreshRepositoryTurn\(/);
+  assert.match(historyApi, /\/history\/observe/);
+  assert.match(historyApi, /observeDesktopActivity/);
+  assert.match(consoleSource, /observeRepositoryTurn/);
+  assert.match(consoleSource, /liveObserver\?\.close\(\)/);
+  assert.match(consoleSource, /const expanded = Boolean\(turnId && openTurns\(\)\[turnId\]\)/);
   assert.match(store, /readRepositoryHistory\(/);
   assert.match(store, /readRepositoryLogItem\(/);
   assert.doesNotMatch(store, /'query_history'/);
   assert.doesNotMatch(store, /'read_log_item'/);
-  assert.doesNotMatch(store, /activityObserverLive/);
-  assert.doesNotMatch(store, /observeActivity/);
 });

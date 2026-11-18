@@ -24,7 +24,13 @@ import {
   type OnboardingState,
 } from '../api/onboarding';
 import { readOwnerProjects, writeProjectVisibility, type OwnerActiveSession } from '../api/projects';
-import { readRepositoryHistory, readRepositoryLogItem, type OwnerRepositoryHistorySnapshot } from '../api/history';
+import {
+  deleteRepositoryTurn,
+  deleteRepositoryTurns,
+  readRepositoryHistory,
+  readRepositoryLogItem,
+  type OwnerRepositoryHistorySnapshot,
+} from '../api/history';
 import { deleteRunnerMemory, readRunnerMemory, writeRunnerMemory } from '../api/memory';
 import {
   readExecutionEnvironment,
@@ -594,9 +600,6 @@ export function createAppStore() {
       if (all || requested.has('projects') || requested.has('active_work')) {
         tasks.push(listProjects());
       }
-      if (historyView(state.view) && state.repository && (all || requested.has('active_work'))) {
-        tasks.push(refreshRepositoryHistory());
-      }
       if (all || requested.has('connection')) {
         tasks.push(loadConnectionHealth(true));
       }
@@ -1070,6 +1073,127 @@ export function createAppStore() {
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turn could not be loaded.' });
       }
+    } finally {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
+    }
+  }
+
+  async function refreshRepositoryTurn(turnId: string): Promise<number> {
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    const existing = snapshot?.history.turns.find(turn => turn.turn_id === turnId);
+    if (!snapshot || !runner || !repositoryPath || !existing) return 0;
+
+    const knownLogIds = new Set((existing.log_items ?? []).map(item => item.item_id));
+    try {
+      const page = await readRepositoryHistory(runner, snapshot.project, {
+        conversationId: snapshot.conversation?.conversation_id,
+        turnId,
+        logLimit: 20,
+        artifactLimit: 20,
+      });
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return 0;
+      const fresh = page.history.turns[0];
+      if (!fresh || fresh.turn_id !== turnId || fresh.conversation_id !== snapshot.conversation?.conversation_id) {
+        throw new Error('Live Turn refresh returned inconsistent Conversation/Turn identity.');
+      }
+      const newLogCount = (fresh.log_items ?? []).filter(item => !knownLogIds.has(item.item_id)).length;
+      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, currentTurn => {
+        const logSeen = new Set<string>();
+        const logItems = [...(currentTurn.log_items ?? []), ...(fresh.log_items ?? [])]
+          .filter(item => !logSeen.has(item.item_id) && Boolean(logSeen.add(item.item_id)))
+          .sort((left, right) => left.ordinal - right.ordinal);
+        const artifactSeen = new Set<string>();
+        const artifacts = [...(currentTurn.artifacts ?? []), ...(fresh.artifacts ?? [])]
+          .filter(item => !artifactSeen.has(item.artifact_id) && Boolean(artifactSeen.add(item.artifact_id)))
+          .sort((left, right) => left.ordinal - right.ordinal);
+        const preserveOlderLogs = (currentTurn.log_items?.length ?? 0) > (fresh.log_items?.length ?? 0);
+        const preserveOlderArtifacts = (currentTurn.artifacts?.length ?? 0) > (fresh.artifacts?.length ?? 0);
+        return {
+          ...fresh,
+          log_items: logItems,
+          log_has_more: preserveOlderLogs ? currentTurn.log_has_more : fresh.log_has_more,
+          log_next_cursor: preserveOlderLogs ? currentTurn.log_next_cursor : fresh.log_next_cursor,
+          artifacts,
+          artifact_has_more: preserveOlderArtifacts ? currentTurn.artifact_has_more : fresh.artifact_has_more,
+          artifact_next_cursor: preserveOlderArtifacts ? currentTurn.artifact_next_cursor : fresh.artifact_next_cursor,
+        };
+      });
+      return newLogCount;
+    } catch (cause) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Live Turn refresh failed.' });
+      }
+      return 0;
+    }
+  }
+
+  async function reloadRepositoryHistoryAfterMutation(
+    snapshot: OwnerRepositoryHistorySnapshot,
+    runner: string,
+    repositoryPath: string,
+  ): Promise<void> {
+    const page = await readRepositoryHistory(runner, snapshot.project, {
+      conversationId: snapshot.conversation?.conversation_id,
+      limit: 10,
+    });
+    if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
+    const selectedTurn = state.historyTurn;
+    const selectedStillExists = Boolean(
+      selectedTurn && page.history.turns.some(turn => turn.turn_id === selectedTurn),
+    );
+    setState({
+      historyRepository: page,
+      historyDetails: {},
+      historyDetailLoading: [],
+      historyTurn: selectedStillExists ? selectedTurn : null,
+      historyError: null,
+    });
+  }
+
+  async function deleteRepositoryHistoryTurn(turnId: string): Promise<number> {
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    const conversationId = snapshot?.conversation?.conversation_id;
+    if (!snapshot || !runner || !repositoryPath || !conversationId || state.historyLoading) return 0;
+    if (snapshot.turn_id === turnId) {
+      throw new Error('The current live Turn cannot be deleted. End or collapse the live work first.');
+    }
+    setState({ historyLoading: true, historyError: null });
+    try {
+      const result = await deleteRepositoryTurn(runner, snapshot.project, conversationId, turnId);
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return result.deleted;
+      await reloadRepositoryHistoryAfterMutation(snapshot, runner, repositoryPath);
+      return result.deleted;
+    } catch (cause) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turn could not be deleted.' });
+      }
+      throw cause;
+    } finally {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
+    }
+  }
+
+  async function clearRepositoryHistoryTurns(): Promise<number> {
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    const conversationId = snapshot?.conversation?.conversation_id;
+    if (!snapshot || !runner || !repositoryPath || !conversationId || state.historyLoading) return 0;
+    setState({ historyLoading: true, historyError: null });
+    try {
+      const result = await deleteRepositoryTurns(runner, snapshot.project, conversationId);
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return result.deleted;
+      await reloadRepositoryHistoryAfterMutation(snapshot, runner, repositoryPath);
+      return result.deleted;
+    } catch (cause) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turns could not be cleared.' });
+      }
+      throw cause;
     } finally {
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
     }
@@ -1743,7 +1867,7 @@ export function createAppStore() {
     loadCapabilities, changeCapability,
     loadPlan,
     stopPlanObservation,
-    refreshRepositoryHistory, loadOlderRepositoryHistory, loadRepositoryTurn, loadOlderRepositoryTurnLogs, loadOlderRepositoryTurnArtifacts, loadRepositoryLogItem,
+    refreshRepositoryHistory, refreshRepositoryTurn, deleteRepositoryHistoryTurn, clearRepositoryHistoryTurns, loadOlderRepositoryHistory, loadRepositoryTurn, loadOlderRepositoryTurnLogs, loadOlderRepositoryTurnArtifacts, loadRepositoryLogItem,
     repositoryTurns, currentRepositoryHandoff, latestRepositoryTurn, repositoryLogItemDetail,
     historyLink, planLink,
     loadExecutions,

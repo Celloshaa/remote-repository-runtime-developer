@@ -258,6 +258,7 @@ export function observeDesktopActivity(
   session: string | null | undefined,
   after: string,
   callbacks: DesktopActivityCallbacks,
+  turnId?: string,
 ): { close(): void } {
   const bridge = webView();
   if (!bridge) throw new Error('Desktop repository-history streaming requires Developer Desktop.');
@@ -271,6 +272,7 @@ export function observeDesktopActivity(
     project,
     session: session ?? null,
     after,
+    ...(turnId ? { turn_id: turnId } : {}),
   }).catch(cause => {
     if (closed) return;
     closed = true;

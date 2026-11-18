@@ -1,7 +1,7 @@
 {
   "activity": {
     "authority": "DEVELOPER_UNIFIED_HARNESS_CAPABILITIES_EXECUTION_SPEC.md ACT-001..031 and ADR-U07..U09",
-    "boundary": "Runner-local per-repository SQLite is the sole repository semantic history authority. open_repository creates exactly one Turn for the current user interaction and persists the exact user_prompt before tool work. The current repo-scoped Conversation, Turn lifecycle/log/metadata/Artifacts, and one evolving Handoff document are stored only in that authority. Request/transport diagnostics and Cloudflare persisted observability are operational diagnostics and never substitute for repository history.",
+    "boundary": "Runner-local per-repository SQLite is the sole repository semantic history authority. Every repository-scoped Developer request consumes host-injected user-turn metadata and ensures exactly one Turn for that user interaction before tool work; repeated calls in the same host turn reuse it, while the next host turn finalizes the previous Turn automatically. open_repository only materializes/reuses repository access and provides an explicit user_prompt compatibility fallback. The current repo-scoped Conversation, Turn lifecycle/log/metadata/Artifacts, and one evolving Handoff document are stored only in that authority. Request/transport diagnostics and Cloudflare persisted observability are operational diagnostics and never substitute for repository history.",
     "correlation": "Host conversation/turn identities are accepted only as explicit host metadata, hashed before repository correlation, and never reconstructed from model text. Developer-issued opaque session/turn/item identities remain stable repository references.",
     "delivery": "Repository history is read through open_repository, query_history and read_log_item. Generic owner revision notifications invalidate the UI, which refreshes the Runner history authority; there is no semantic Activity SSE/feed, polling registry, Edge cache, queue or second history store.",
     "failure": "Repository semantic persistence errors fail the affected repository operation rather than silently falling back to another history source. UI/live-observer failure does not alter execution and the last valid TurnBundle snapshot may remain displayed.",
@@ -145,7 +145,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "8.4.0",
+    "serverVersion": "8.5.0",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -3763,6 +3763,13 @@
             },
             "type": "object"
           },
+          "interaction_id": {
+            "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+            "maxLength": 36,
+            "minLength": 36,
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
           "lease": {
             "type": "string",
             "x-mcp-header": "Lease"
@@ -3844,15 +3851,23 @@
           "tool": {
             "type": "string"
           },
+          "user_prompt": {
+            "description": "Exact current user message. It is persisted once for interaction_id before any child tool work and must be reused byte-for-byte across all Developer calls for that same interaction_id.",
+            "maxLength": 120000,
+            "minLength": 1,
+            "type": "string"
+          },
           "work_session": {
             "minLength": 1,
             "type": "string"
           }
         },
         "required": [
+          "interaction_id",
           "lease",
           "tool",
           "arguments",
+          "user_prompt",
           "handoff_delta",
           "next_action"
         ],
@@ -6516,6 +6531,13 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "interaction_id": {
+            "description": "Opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Never reuse it for a later user message, even if the prompt text is identical. The Runner hashes it before repository correlation.",
+            "maxLength": 36,
+            "minLength": 36,
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "type": "string"
+          },
           "repository": {
             "type": "string"
           },
@@ -6541,6 +6563,7 @@
           }
         },
         "required": [
+          "interaction_id",
           "repository",
           "user_prompt"
         ],
@@ -7796,7 +7819,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.4.0"
+          "version": "8.5.0"
         }
       },
       "cacheScope": "private",
@@ -7879,7 +7902,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "8.4.0"
+          "version": "8.5.0"
         }
       },
       "cacheScope": "private",
@@ -7897,7 +7920,7 @@
       "publicMcp": 0
     }
   },
-  "version": "8.4.0",
+  "version": "8.5.0",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -7914,7 +7937,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "8.4.0"
+          "const": "8.5.0"
         }
       },
       "required": [

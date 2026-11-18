@@ -89,7 +89,7 @@ pub(crate) fn now() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-fn hash(value: &[u8]) -> String {
+pub(crate) fn hash(value: &[u8]) -> String {
     Sha256::digest(value)
         .iter()
         .map(|b| format!("{b:02x}"))

@@ -36,11 +36,14 @@ public sealed class ActivityStreamBridge : IDisposable
         var project = RequiredString(payload, "project");
         var after = RequiredString(payload, "after");
         var session = OptionalString(payload, "session");
+        var turnId = OptionalString(payload, "turn_id");
 
         if (!string.Equals(runner, _configuration.Slug, StringComparison.Ordinal))
             throw new InvalidOperationException("Activity subscription runner does not match this Developer instance.");
-        if (subscriptionId.Length > 128 || project.Length > 1024 || after.Length > 4096 || (session?.Length ?? 0) > 128)
+        if (subscriptionId.Length > 128 || project.Length > 1024 || after.Length > 4096 || (session?.Length ?? 0) > 128 || (turnId?.Length ?? 0) > 128)
             throw new InvalidOperationException("Activity subscription identity is too long.");
+        if (!string.IsNullOrWhiteSpace(turnId) && string.IsNullOrWhiteSpace(session))
+            throw new InvalidOperationException("Turn-scoped history subscription requires a Conversation session.");
 
         var cancellation = new CancellationTokenSource();
         if (!_subscriptions.TryAdd(subscriptionId, cancellation))
@@ -49,7 +52,7 @@ public sealed class ActivityStreamBridge : IDisposable
             throw new InvalidOperationException("Activity subscription already exists.");
         }
 
-        _ = ObserveAsync(subscriptionId, project, session, after, emit, cancellation);
+        _ = ObserveAsync(subscriptionId, project, session, turnId, after, emit, cancellation);
     }
 
     public void Unsubscribe(JsonElement payload)
@@ -172,6 +175,7 @@ public sealed class ActivityStreamBridge : IDisposable
         string subscriptionId,
         string project,
         string? session,
+        string? turnId,
         string after,
         Action<object> emit,
         CancellationTokenSource ownerCancellation)
@@ -186,7 +190,7 @@ public sealed class ActivityStreamBridge : IDisposable
                 {
                     using var request = new HttpRequestMessage(
                         HttpMethod.Get,
-                        ActivityPath(project, session, lastRevision));
+                        ActivityPath(project, session, turnId, lastRevision));
                     request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
                     request.Headers.TryAddWithoutValidation("Last-Event-ID", lastRevision);
 
@@ -388,8 +392,16 @@ public sealed class ActivityStreamBridge : IDisposable
         }
     }
 
-    private string ActivityPath(string project, string? session, string after)
+    private string ActivityPath(string project, string? session, string? turnId, string after)
     {
+        if (!string.IsNullOrWhiteSpace(turnId))
+        {
+            return $"r/{Uri.EscapeDataString(_configuration.Slug)}/history/observe"
+                + $"?project={Uri.EscapeDataString(project)}"
+                + $"&conversation_id={Uri.EscapeDataString(session!)}"
+                + $"&turn_id={Uri.EscapeDataString(turnId)}";
+        }
+
         var query = new List<string>
         {
             $"project={Uri.EscapeDataString(project)}",
