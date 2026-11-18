@@ -399,7 +399,7 @@ export function ConsolePanel(props: Props) {
             <div class="bar">
               <div>
                 <h2 id="console-heading">Console</h2>
-                <span class="sub">{opened().project} TurnBundle history · newest first</span>
+                <span class="sub">{opened().project} repository Turn history · newest first · details load on demand</span>
               </div>
               <div class="console-actions">
                 <button
@@ -464,11 +464,12 @@ export function ConsolePanel(props: Props) {
                         <div class="turntime">
                           {exactDateTime(turn.started_at)}
                           <small>{turnLogCount(turn)} log items · {turnArtifactCount(turn)} artifacts</small>
+                          <small>{open() ? 'Hide details' : turn.hydrated ? 'Show details' : 'Show more · lazy'}</small>
                         </div>
                       </div>
 
                       <div class="bodyhost">
-                        <Show when={open() && loadingTurns()[turn.turn_id]}><p role="status">Loading Turn?</p></Show>
+                        <Show when={open() && loadingTurns()[turn.turn_id]}><p role="status">Loading from Runner…</p></Show>
                         <Show when={open() && turn.hydrated}>
                           <div class="body">
                             <section class="prompt">

@@ -22,7 +22,7 @@ test('8.5 Console preserves Oracle behavior without visible prose and adds live-
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /Artifacts ·/);
-  assert.match(consoleSource, /TurnBundle history · newest first/);
+  assert.match(consoleSource, /repository Turn history · newest first · details load on demand/);
   assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /loadRepositoryLogItem/);
   assert.match(consoleSource, /Show more/);
@@ -82,6 +82,11 @@ test('8.5 live Turn history refreshes repository headers without collapsing Turn
   assert.doesNotMatch(consoleSource, /conversationIdentity/);
   assert.match(consoleSource, /currentTurn\?\.conversation_id/);
   assert.match(consoleSource, /observeRepositoryTurn/);
+  assert.match(consoleSource, /if \(!turn\.hydrated\) await loadTurn\(turnId\)/);
+  assert.match(consoleSource, /Loading from Runner/);
+  assert.match(consoleSource, /\+ Show more/);
+  assert.match(consoleSource, /Load 20 older · lazy/);
+  assert.match(consoleSource, /loadOlderRepositoryTurnArtifacts\(turn\.turn_id\)/);
   assert.match(store, /readRepositoryHistory\(/);
   assert.match(store, /readRepositoryLogItem\(/);
   assert.doesNotMatch(store, /'query_history'/);

@@ -145,7 +145,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "2.4.0",
+    "serverVersion": "2.4.1",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -3815,6 +3815,232 @@
       "publicRunnerHeader": true,
       "routingRule": "Public Edge requires runner and forwards the request to that Runner. The Runner owns one machine-local inventory and only checks explicit registrations, known default media locations, selected roots, and Developer cache; it does not crawl the disk."
     },
+    "manage_components": {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Manage Runner-global installed components without a repository or lease. list returns inventory/status, selected membership, dependencies and in-use state. select/deselect enable/disable global selection. install/repair/remove reuse the same component authority as the owner UI, including active-use and core/baseline protections. Existing healthy local artifacts are reused before acquisition; install/repair may acquire missing artifacts only when requested. Component selection is separate from MCP provider enablement; use manage_mcp for provider settings.",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "refresh"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "select"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "deselect"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "install"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "install-selected"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "install-baseline"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "update-all"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "repair"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "remove"
+              },
+              "id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "id"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "kind": {
+            "enum": [
+              "component_snapshot",
+              "component_mutation"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "publicRunnerHeader": true
+    },
     "manage_mcp": {
       "annotations": {
         "destructiveHint": true,
@@ -6158,6 +6384,416 @@
       },
       "routingRule": "list and diagnose_runner are Edge-owned reads. restart_runner is Edge-selected but Runner-executed through one authenticated MCP hop so the selected Runner can apply real-work preflight and its verified Desktop lifecycle authority. There is no set_active action or shared active Runner."
     },
+    "manage_skills": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "list"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "install"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "source_path": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "source_url": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "version": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name",
+              "source_path",
+              "source_url",
+              "version"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "update"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              },
+              "source_path": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "source_url": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "version": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name",
+              "source_path",
+              "source_url",
+              "version"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "enable"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "disable"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "remove"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "reinstall"
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "baseline"
+              },
+              "names": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "runner": {
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "names"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "name": "manage_skills",
+      "outputSchema": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "membership_effect": {
+                "type": "string"
+              },
+              "skills": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "allowed_actions": {
+                      "items": {
+                        "enum": [
+                          "update",
+                          "enable",
+                          "disable",
+                          "remove",
+                          "reinstall"
+                        ],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "blocked_actions": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "action": {
+                            "enum": [
+                              "update",
+                              "enable",
+                              "disable",
+                              "remove",
+                              "reinstall"
+                            ],
+                            "type": "string"
+                          },
+                          "reason": {
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "action",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "dependency_complete": {
+                      "type": "boolean"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "lifecycle_class": {
+                      "enum": [
+                        "system",
+                        "core",
+                        "imported"
+                      ],
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "origin": {
+                      "type": "object"
+                    },
+                    "package_path": {
+                      "type": "string"
+                    },
+                    "provenance": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {
+                          "enum": [
+                            "release",
+                            "declared"
+                          ],
+                          "type": "string"
+                        },
+                        "package_sha256": {
+                          "type": "string"
+                        },
+                        "source_url": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ],
+                      "type": "object"
+                    },
+                    "remediation": {
+                      "type": "string"
+                    },
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "installed",
+                    "enabled",
+                    "removed",
+                    "lifecycle_class",
+                    "dependency_complete",
+                    "origin",
+                    "provenance",
+                    "allowed_actions",
+                    "blocked_actions"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "skills",
+              "membership_effect"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "source_url": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "source_url",
+              "version",
+              "sha256"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "changed": {
+                "type": "boolean"
+              },
+              "membership_effect": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "changed",
+              "membership_effect"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "capabilities": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "capabilities"
+            ],
+            "type": "object"
+          }
+        ],
+        "type": "object"
+      },
+      "publicRunnerHeader": true
+    },
     "manage_workspaces": {
       "annotations": {
         "destructiveHint": true,
@@ -6957,6 +7593,11 @@
             "minLength": 1,
             "type": "string"
           },
+          "scope": {
+            "description": "Default conversation. repository pages Turns across all Conversations in the leased repository; each row retains its Conversation ID/date. Evidence bodies remain explicitly selected and paged.",
+            "pattern": "^(conversation|repository)$",
+            "type": "string"
+          },
           "status": {
             "minLength": 1,
             "type": "string"
@@ -6973,11 +7614,6 @@
             "description": "Optional lazy selection. conversations lists repository Conversation descriptors. With turn_id selects only that evidence; without turn_id pages selected evidence across conversation or repository scope. Logs/artifacts retain per-Turn continuation cursors.",
             "pattern": "^(conversations|prompt|logs|artifacts|final_state)$",
             "type": "string"
-          },
-          "scope": {
-            "type": "string",
-            "pattern": "^(conversation|repository)$",
-            "description": "Default conversation. repository pages Turns across all Conversations in the leased repository; each row retains its Conversation ID/date. Evidence bodies remain explicitly selected and paged."
           }
         },
         "required": [
@@ -7663,642 +8299,6 @@
       },
       "publicRunnerHeader": true,
       "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; Thin Router forwards the body unchanged to that exact Runner. Runner Memory is machine-global and requires no repository lease."
-    },
-    "manage_skills": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
-      "inputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "list"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "install"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "source_path": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "source_url": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "version": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "name",
-              "source_path",
-              "source_url",
-              "version"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "update"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "source_path": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "source_url": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "version": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "name",
-              "source_path",
-              "source_url",
-              "version"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "enable"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "name"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "disable"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "name"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "remove"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "name"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "reinstall"
-              },
-              "name": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "name"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "baseline"
-              },
-              "names": {
-                "items": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "minItems": 1,
-                "type": "array",
-                "uniqueItems": true
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action",
-              "names"
-            ],
-            "type": "object"
-          }
-        ],
-        "type": "object"
-      },
-      "name": "manage_skills",
-      "outputSchema": {
-        "oneOf": [
-          {
-            "additionalProperties": false,
-            "properties": {
-              "membership_effect": {
-                "type": "string"
-              },
-              "skills": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "allowed_actions": {
-                      "items": {
-                        "enum": [
-                          "update",
-                          "enable",
-                          "disable",
-                          "remove",
-                          "reinstall"
-                        ],
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "blocked_actions": {
-                      "items": {
-                        "additionalProperties": false,
-                        "properties": {
-                          "action": {
-                            "enum": [
-                              "update",
-                              "enable",
-                              "disable",
-                              "remove",
-                              "reinstall"
-                            ],
-                            "type": "string"
-                          },
-                          "reason": {
-                            "minLength": 1,
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "action",
-                          "reason"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "dependency_complete": {
-                      "type": "boolean"
-                    },
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "installed": {
-                      "type": "boolean"
-                    },
-                    "lifecycle_class": {
-                      "enum": [
-                        "system",
-                        "core",
-                        "imported"
-                      ],
-                      "type": "string"
-                    },
-                    "name": {
-                      "type": "string"
-                    },
-                    "origin": {
-                      "type": "object"
-                    },
-                    "package_path": {
-                      "type": "string"
-                    },
-                    "provenance": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "kind": {
-                          "enum": [
-                            "release",
-                            "declared"
-                          ],
-                          "type": "string"
-                        },
-                        "package_sha256": {
-                          "type": "string"
-                        },
-                        "source_url": {
-                          "type": "string"
-                        },
-                        "version": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "kind"
-                      ],
-                      "type": "object"
-                    },
-                    "remediation": {
-                      "type": "string"
-                    },
-                    "removed": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "name",
-                    "installed",
-                    "enabled",
-                    "removed",
-                    "lifecycle_class",
-                    "dependency_complete",
-                    "origin",
-                    "provenance",
-                    "allowed_actions",
-                    "blocked_actions"
-                  ],
-                  "type": "object"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "skills",
-              "membership_effect"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "sha256": {
-                "type": "string"
-              },
-              "source_url": {
-                "type": "string"
-              },
-              "version": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "name",
-              "source_url",
-              "version",
-              "sha256"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "changed": {
-                "type": "boolean"
-              },
-              "membership_effect": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "changed",
-              "membership_effect"
-            ],
-            "type": "object"
-          },
-          {
-            "additionalProperties": false,
-            "properties": {
-              "capabilities": {
-                "type": "object"
-              }
-            },
-            "required": [
-              "capabilities"
-            ],
-            "type": "object"
-          }
-        ],
-        "type": "object"
-      },
-      "publicRunnerHeader": true
-    },
-    "manage_components": {
-      "description": "Manage Runner-global installed components without a repository or lease. list returns inventory/status, selected membership, dependencies and in-use state. select/deselect enable/disable global selection. install/repair/remove reuse the same component authority as the owner UI, including active-use and core/baseline protections. Existing healthy local artifacts are reused before acquisition; install/repair may acquire missing artifacts only when requested. Component selection is separate from MCP provider enablement; use manage_mcp for provider settings.",
-      "annotations": {
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false
-      },
-      "inputSchema": {
-        "type": "object",
-        "oneOf": [
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "list"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "refresh"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "select"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              },
-              "id": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "action",
-              "id"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "deselect"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              },
-              "id": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "action",
-              "id"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "install"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              },
-              "id": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "action",
-              "id"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "install-selected"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "install-baseline"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "update-all"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              }
-            },
-            "required": [
-              "action"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "repair"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              },
-              "id": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "action",
-              "id"
-            ]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "const": "remove"
-              },
-              "runner": {
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                "type": "string"
-              },
-              "id": {
-                "type": "string",
-                "minLength": 1
-              }
-            },
-            "required": [
-              "action",
-              "id"
-            ]
-          }
-        ]
-      },
-      "outputSchema": {
-        "type": "object",
-        "required": [
-          "kind"
-        ],
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "component_snapshot",
-              "component_mutation"
-            ]
-          }
-        },
-        "additionalProperties": true
-      },
-      "publicRunnerHeader": true
     }
   },
   "repositoryGit": {
@@ -8371,7 +8371,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.4.0"
+          "version": "2.4.1"
         }
       },
       "cacheScope": "private",
@@ -8460,7 +8460,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.4.0"
+          "version": "2.4.1"
         }
       },
       "cacheScope": "private",
@@ -8478,7 +8478,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.4.0",
+  "version": "2.4.1",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -8495,7 +8495,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "2.4.0"
+          "const": "2.4.1"
         }
       },
       "required": [

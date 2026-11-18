@@ -65,6 +65,21 @@ fn publish_post_tool_correlation(
     });
 }
 
+fn invocation_linked_event_id(session: &crate::activity::Session, input: &InvokeInput) -> String {
+    let Ok(request_id) = crate::activity::REQUEST_ID.try_with(Clone::clone) else {
+        return Uuid::new_v4().to_string();
+    };
+    let identity = json!({
+        "session_id": &session.id,
+        "turn_id": session.current_turn_id(),
+        "request_id": request_id,
+        "tool": &input.tool,
+    });
+    serde_json::to_vec(&identity)
+        .map(|bytes| format!("request:{}", crate::activity::hash(&bytes)))
+        .unwrap_or_else(|_| Uuid::new_v4().to_string())
+}
+
 const INVOKE: &str = "invoke";
 const CLOSE_REPOSITORY: &str = "close_repository";
 
@@ -2124,6 +2139,11 @@ fn apply_close_handoff(
     apply_repository_handoff_delta(runner, lease, &input.handoff_delta)
 }
 
+struct ReviewValidationContext<'a> {
+    current_event_id: Option<&'a str>,
+    expected_finalization: &'a str,
+}
+
 fn validate_review<T: Serialize, D: Serialize>(
     runner: &Runner,
     lease: &Lease,
@@ -2131,7 +2151,7 @@ fn validate_review<T: Serialize, D: Serialize>(
     review_of: Option<&str>,
     review: Option<&T>,
     handoff_delta: &D,
-    expected_finalization: &str,
+    context: ReviewValidationContext<'_>,
 ) -> std::result::Result<Option<Value>, Outcome> {
     let Some(turn_id) = session.current_turn_id() else {
         return Err(tool_error(
@@ -2142,7 +2162,7 @@ fn validate_review<T: Serialize, D: Serialize>(
     let history = repository_history(runner, lease)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     let expected = history
-        .latest_log_item_id(&turn_id)
+        .latest_log_item_id_excluding(&turn_id, context.current_event_id)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
 
     let review_value = match (expected.as_deref(), review_of, review) {
@@ -2177,12 +2197,13 @@ fn validate_review<T: Serialize, D: Serialize>(
     if review_value
         .get("turn_finalization")
         .and_then(Value::as_str)
-        != Some(expected_finalization)
+        != Some(context.expected_finalization)
     {
         return Err(tool_error(
             ToolErrorContentCode::InvalidConfig,
             &format!(
-                "review.turn_finalization must be {expected_finalization:?} for this operation"
+                "review.turn_finalization must be {:?} for this operation",
+                context.expected_finalization
             ),
         ));
     }
@@ -2453,6 +2474,7 @@ async fn invoke(
         ));
     }
 
+    let linked_event_id = invocation_linked_event_id(&session, &input);
     let review = match validate_review(
         runner,
         &lease,
@@ -2460,7 +2482,10 @@ async fn invoke(
         input.review_of.as_deref(),
         input.review.as_ref(),
         &input.handoff_delta,
-        "continue",
+        ReviewValidationContext {
+            current_event_id: Some(&linked_event_id),
+            expected_finalization: "continue",
+        },
     ) {
         Ok(review) => review,
         Err(outcome) => return Ok(outcome),
@@ -2486,7 +2511,6 @@ async fn invoke(
         Err(failure) => return core_failure(failure),
     };
     if read_only {
-        let linked_event_id = Uuid::new_v4().to_string();
         publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
         return crate::activity::ACTIVE_SESSION
             .scope(session.clone(), async {
@@ -2529,7 +2553,6 @@ async fn invoke(
             ));
         }
     };
-    let linked_event_id = Uuid::new_v4().to_string();
     publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
     crate::activity::ACTIVE_SESSION
         .scope(session.clone(), async {
@@ -3298,6 +3321,56 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             "finalize_turn requires turn_id, outcome and final_summary",
         ));
     }
+    if !finalize_only {
+        let release_only = match session.current_turn_id() {
+            None => true,
+            Some(turn_id) => match repository_history(runner, &lease)
+                .and_then(|history| history.turn(&session.id, &turn_id))
+            {
+                Ok(Some(turn)) => turn.completed_at.is_some(),
+                Ok(None) => false,
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            },
+        };
+        if release_only {
+            let transition = match lease.execution.begin_repository_transition() {
+                Ok(permit) => permit,
+                Err(conflict) => return Ok(execution_conflict(conflict, "close_repository")),
+            };
+            if transition.foreground_count() > 0 {
+                return Ok(tool_error(
+                    ToolErrorContentCode::ExecutionInProgress,
+                    "repository has active foreground invocations",
+                ));
+            }
+            if runner.leases.lease_owns_repository_work(&lease)
+                && runner
+                    .leases
+                    .repository_has_active_work(&lease.canonical_repository)
+            {
+                return Ok(tool_error(
+                    ToolErrorContentCode::ExecutionInProgress,
+                    "this repository work claim still owns an active call",
+                ));
+            }
+            let final_owner = transition.release_owner();
+            if !final_owner {
+                lease.activity.changed.notify_waiters();
+                return structured(CloseRepositoryOutput {
+                    closed: LiteralTrue,
+                });
+            }
+            transition.mark_closing();
+            lease.runtime.close().await;
+            if runner.leases.remove(&input.lease).is_none() {
+                return Ok(lease_not_live());
+            }
+            lease.activity.changed.notify_waiters();
+            return structured(CloseRepositoryOutput {
+                closed: LiteralTrue,
+            });
+        }
+    }
     let review = match validate_review(
         runner,
         &lease,
@@ -3305,7 +3378,10 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         input.review_of.as_deref(),
         input.review.as_ref(),
         &input.handoff_delta,
-        "close",
+        ReviewValidationContext {
+            current_event_id: None,
+            expected_finalization: "close",
+        },
     ) {
         Ok(review) => review,
         Err(outcome) => return Ok(outcome),
@@ -4137,6 +4213,173 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn finalized_turn_can_release_lease_without_review() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "user_prompt":"exact request",
+                "interaction_id":"33333333-3333-4333-8333-333333333333"
+            }),
+            "release-chat",
+        )
+        .await;
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap();
+        let turn = opened["turn_id"].as_str().unwrap();
+        let finalized = dispatch_fixture_with_host_session(
+            &runner,
+            "finalize_turn",
+            json!({
+                "lease":lease,
+                "turn_id":turn,
+                "outcome":"completed",
+                "final_summary":"Verified request."
+            }),
+            "release-chat",
+        )
+        .await;
+        assert_ne!(
+            finalized.get("isError"),
+            Some(&Value::Bool(true)),
+            "{finalized}"
+        );
+        assert!(runner.leases.get(lease).is_some());
+
+        let released = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":lease,
+                "handoff_delta":{},
+                "next_action":"Release finalized lease."
+            }),
+            "release-chat",
+        )
+        .await;
+        assert_ne!(
+            released.get("isError"),
+            Some(&Value::Bool(true)),
+            "{released}"
+        );
+        assert_eq!(structured_content(&released)["closed"], true);
+        assert!(runner.leases.get(lease).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn retried_mcp_request_reuses_event_and_original_review_anchor() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "user_prompt":"retry exact request",
+                "interaction_id":"44444444-4444-4444-8444-444444444444"
+            }),
+            "retry-chat",
+        )
+        .await;
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap();
+        let turn = opened["turn_id"].as_str().unwrap();
+
+        let anchor = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("anchor-request".into()),
+                dispatch_fixture_with_host_session(
+                    &runner,
+                    INVOKE,
+                    json!({
+                        "lease":lease,
+                        "turn_id":turn,
+                        "tool":"discover_tools",
+                        "arguments":{"name":"shell"}
+                    }),
+                    "retry-chat",
+                ),
+            )
+            .await;
+        assert_ne!(anchor.get("isError"), Some(&Value::Bool(true)), "{anchor}");
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        let anchor_event = history.latest_log_item_id(turn).unwrap().unwrap();
+        drop(history);
+        drop(lease_ref);
+
+        let retry_arguments = json!({
+            "lease":lease,
+            "turn_id":turn,
+            "tool":"discover_tools",
+            "arguments":{"name":"shell"},
+            "handoff_delta":{},
+            "next_action":"Continue retry regression.",
+            "review_of":anchor_event,
+            "review":{
+                "finding":"Anchor result inspected.",
+                "decision":"Exercise exact MCP retry.",
+                "milestone":"",
+                "verification":"Anchor event is available.",
+                "blocker":"",
+                "continuation":"Retry the same request.",
+                "handoff_update":"unchanged",
+                "runner_memory":"none",
+                "turn_finalization":"continue"
+            }
+        });
+        let first = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("retry-request".into()),
+                dispatch_fixture_with_host_session(
+                    &runner,
+                    INVOKE,
+                    retry_arguments.clone(),
+                    "retry-chat",
+                ),
+            )
+            .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        let first_event = history.latest_log_item_id(turn).unwrap().unwrap();
+        drop(history);
+        drop(lease_ref);
+
+        let second = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("retry-request".into()),
+                dispatch_fixture_with_host_session(&runner, INVOKE, retry_arguments, "retry-chat"),
+            )
+            .await;
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        assert_eq!(
+            history.latest_log_item_id(turn).unwrap().as_deref(),
+            Some(first_event.as_str())
+        );
+        let (logs, _) = history.log_page(turn, None, 50, None, None, None).unwrap();
+        assert_eq!(logs.iter().filter(|item| item.tool.is_some()).count(), 2);
+        drop(history);
+        drop(lease_ref);
+
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease}),
+            "retry-chat",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[tokio::test]
     #[cfg(windows)]
     async fn finalization_keeps_lease_but_blocks_work_until_next_turn() {

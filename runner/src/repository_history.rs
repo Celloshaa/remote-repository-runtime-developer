@@ -549,6 +549,19 @@ impl RepositoryHistory {
         let detail_sha256 = detail_json.as_deref().map(hash);
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
+        let existing_turn: Option<String> = transaction
+            .query_row(
+                "SELECT turn_id FROM log_items WHERE item_id = ?1",
+                [item.item_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(existing_turn) = existing_turn {
+            if existing_turn == item.turn_id {
+                return Ok(());
+            }
+            bail!("repository history log item identity belongs to another Turn");
+        }
         let ordinal: i64 = transaction.query_row(
             "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM log_items WHERE turn_id = ?1",
             [item.turn_id],
@@ -1081,15 +1094,28 @@ impl RepositoryHistory {
     }
 
     pub(crate) fn latest_log_item_id(&self, turn_id: &str) -> Result<Option<String>> {
+        self.latest_log_item_id_excluding(turn_id, None)
+    }
+
+    pub(crate) fn latest_log_item_id_excluding(
+        &self,
+        turn_id: &str,
+        excluded_item_id: Option<&str>,
+    ) -> Result<Option<String>> {
         validate_identity("turn", turn_id)?;
+        if let Some(excluded_item_id) = excluded_item_id {
+            validate_identity("excluded log item", excluded_item_id)?;
+        }
         let connection = self.connection()?;
         connection
             .query_row(
                 "SELECT item_id FROM log_items
-                 WHERE turn_id = ?1 AND tool IS NOT NULL
+                 WHERE turn_id = ?1
+                   AND tool IS NOT NULL
+                   AND (?2 IS NULL OR item_id <> ?2)
                  ORDER BY ordinal DESC, item_id DESC
                  LIMIT 1",
-                [turn_id],
+                params![turn_id, excluded_item_id],
                 |row| row.get(0),
             )
             .optional()

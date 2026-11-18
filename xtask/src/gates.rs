@@ -1882,21 +1882,20 @@ pub fn verify_architecture_oracles(root: &Path) -> Result<()> {
         || !console_panel.contains("class=\"console-oracle\"")
         || !console_panel.contains("page() * 10")
         || !console_panel.contains("slice(page() * 10, page() * 10 + 10)")
-        || !console_panel.contains("loadRepositoryTurn(turnId, view)")
-        || !console_panel.contains("Loading requested evidence")
-        || !console_panel.contains("aria-label=\"Turn evidence\"")
-        || !console_panel.contains("loadOlderRepositoryTurnLogs(turnId)")
+        || !console_panel.contains("if (!turn.hydrated) await loadTurn(turnId)")
+        || !console_panel.contains("loadRepositoryTurn(turnId)")
+        || !console_panel.contains("Loading from Runner…")
+        || !console_panel.contains("+ Show more")
         || !console_panel.contains("loadRepositoryLogItem(item.item_id)")
         || !console_panel.contains("class=\"logwindow\"")
         || !console_panel.contains("↓ Load 20 older · lazy")
+        || !console_panel.contains("loadOlderRepositoryTurnArtifacts(turn.turn_id)")
         || !console_panel.contains("Show latest")
         || !console_panel.contains("right.ordinal - left.ordinal")
-        || !console_panel.contains("<Show when={expanded()}>")
-        || !console_panel.contains("Prompt → Log → Metadata (collapsed) → Artifacts")
-        || console_panel.contains("turn-bundle")
+        || console_panel.contains("TurnBundle history")
     {
         failures.push(
-            "Console must stay routed from ManagePage and implement the repository-scoped Conversation/Turn UI with exact 10-Turn paging, independent lazy evidence tabs/loading, backend 20-log paging, targeted lazy detail, newest-first logs, top Show latest, bottom Load older, and no legacy TurnBundle stream"
+            "Console must stay routed from ManagePage and remain header-first/lazy: exact 10-Turn paging, on-demand Turn hydration from Runner, targeted Show more detail reads, 20-log paging, lazy artifact paging, newest-first logs, and no legacy TurnBundle eager stream"
                 .into(),
         );
     }
