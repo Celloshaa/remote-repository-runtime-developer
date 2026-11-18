@@ -8,7 +8,6 @@ import { ManagePage } from '../pages/ManagePage';
 import { resolveManageSurface } from './manageSurface';
 import { desktopAvailable } from './desktop';
 import { observeOwnerState, type OwnerObserver } from '../api/live';
-import { OperationalStatus } from '../components/OperationalStatus';
 
 export function App(): JSX.Element {
   const store = createAppStore();
@@ -128,7 +127,6 @@ export function App(): JSX.Element {
           <ManagePage store={store} />
         </main>
       </div>
-      <OperationalStatus store={store} inert={navigationOpen() && narrowNavigation()} />
     </div>
   );
 }

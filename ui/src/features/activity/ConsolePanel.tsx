@@ -64,8 +64,8 @@ function elapsedLabel(startedAt: number, now: number): string {
     : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-function nearBottom(element: HTMLElement, threshold = 56): boolean {
-  return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold;
+function nearTop(element: HTMLElement, threshold = 56): boolean {
+  return element.scrollTop <= threshold;
 }
 
 function isRtl(text: string): boolean {
@@ -171,13 +171,13 @@ export function ConsolePanel(props: Props) {
   function scrollToLatest(turnId: string): void {
     const element = logWindows.get(turnId);
     if (!element) return;
-    element.scrollTop = element.scrollHeight;
+    element.scrollTop = 0;
     clearNewActivity(turnId);
   }
 
   function handleLogScroll(turnId: string): void {
     const element = logWindows.get(turnId);
-    if (element && nearBottom(element)) clearNewActivity(turnId);
+    if (element && nearTop(element)) clearNewActivity(turnId);
   }
 
   createEffect(() => {
@@ -217,7 +217,7 @@ export function ConsolePanel(props: Props) {
         do {
           pending = false;
           const element = logWindows.get(turnId);
-          const follow = !element || !element.isConnected || nearBottom(element);
+          const follow = !element || !element.isConnected || nearTop(element);
           const count = await props.store.refreshRepositoryTurn(turnId);
           if (!current() || count <= 0) continue;
           requestAnimationFrame(() => {
@@ -263,7 +263,7 @@ export function ConsolePanel(props: Props) {
     if (initializedLogWindows.has(turnId)) return;
     initializedLogWindows.add(turnId);
     requestAnimationFrame(() => {
-      element.scrollTop = element.scrollHeight;
+      element.scrollTop = 0;
     });
   }
 
@@ -283,17 +283,17 @@ export function ConsolePanel(props: Props) {
     setOpenTurns(current => ({ ...current, [turnId]: true }));
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const window = logWindows.get(turnId);
-      if (window) window.scrollTop = window.scrollHeight;
+      if (window) window.scrollTop = 0;
     }));
   }
 
   async function loadOlderLogs(turnId: string): Promise<void> {
     const window = logWindows.get(turnId);
     if (!window) return;
-    const oldHeight = window.scrollHeight;
+    const bottomOffset = window.scrollHeight - window.scrollTop - window.clientHeight;
     await props.store.loadOlderRepositoryTurnLogs(turnId);
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      window.scrollTop = Math.max(1, window.scrollHeight - oldHeight);
+      window.scrollTop = Math.max(0, window.scrollHeight - window.clientHeight - bottomOffset);
     }));
   }
 
@@ -411,7 +411,7 @@ export function ConsolePanel(props: Props) {
                 {(turn, localIndex) => {
                   const active = () => turn.turn_id === opened().turn_id;
                   const open = () => Boolean(openTurns()[turn.turn_id]);
-                  const logs = () => [...(turn.log_items ?? [])].sort((left, right) => left.ordinal - right.ordinal);
+                  const logs = () => [...(turn.log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
                   const artifacts = () => [...(turn.artifacts ?? [])].sort((left, right) => left.ordinal - right.ordinal);
                   const position = () => page() * 10 + localIndex() + 1;
                   const elapsed = () => elapsedLabel(turn.started_at, clock());
@@ -477,21 +477,27 @@ export function ConsolePanel(props: Props) {
                             <section class="logsection">
                               <div class="loghead">
                                 <div><strong>Execution log</strong> <span>{logs().length} loaded of {turnLogCount(turn)}</span></div>
-                                <span>oldest ↑ · newest ↓</span>
+                                <span>newest first · older below</span>
                               </div>
                               <div
                                 class="logwindow"
                                 ref={element => registerLogWindow(turn.turn_id, element)}
                                 onScroll={() => handleLogScroll(turn.turn_id)}
                               >
-                                <div class="loadolder">
-                                  <Show
-                                    when={turn.log_has_more}
-                                    fallback={<span class="begin">beginning of Turn log</span>}
+                                <div class="latestbar">
+                                  <button
+                                    class="showlatest"
+                                    classList={{ 'showlatest--new': (newActivity()[turn.turn_id] ?? 0) > 0 }}
+                                    type="button"
+                                    onClick={() => scrollToLatest(turn.turn_id)}
                                   >
-                                    <button type="button" disabled={state.historyLoading} onClick={() => void loadOlderLogs(turn.turn_id)}>
-                                      ↑ Load 20 older · lazy
-                                    </button>
+                                    ↑ Show latest{(newActivity()[turn.turn_id] ?? 0) > 0 ? ` · ${newActivity()[turn.turn_id]} new` : ''}
+                                  </button>
+                                  <Show when={active()}>
+                                    <div class="latest-live" aria-live="polite">
+                                      <span class="live-dot" aria-hidden="true" />
+                                      <span>{liveLabel()} · {elapsed()}</span>
+                                    </div>
                                   </Show>
                                 </div>
                                 <div class="terminal">
@@ -524,11 +530,15 @@ export function ConsolePanel(props: Props) {
                                             <div class="out">{output()}</div>
                                           </Show>
                                           <Show when={item.detail_available}>
-                                            <div class="truncate">… full redacted detail available · not loaded</div>
+                                            <Show when={!expanded()}>
+                                              <div class="truncate">… detail available · lazy</div>
+                                            </Show>
                                             <button class="show" type="button" onClick={() => void toggleDetail(item)}>
                                               {expanded() ? '− Show less' : '+ Show more'}
                                             </button>
-                                            <div class="full">{detailText(detail())}</div>
+                                            <Show when={expanded()}>
+                                              <div class="full">{detailText(detail())}</div>
+                                            </Show>
                                           </Show>
                                           <details class="meta">
                                             <summary>metadata</summary>
@@ -543,23 +553,16 @@ export function ConsolePanel(props: Props) {
                                     }}
                                   </For>
                                 </div>
-                                <Show when={active()}>
-                                  <div class="live-tail" aria-live="polite">
-                                    <span class="live-dot" aria-hidden="true" />
-                                    <span>Latest · live · {elapsed()}</span>
-                                  </div>
-                                </Show>
-                                <Show when={active() && (newActivity()[turn.turn_id] ?? 0) > 0}>
-                                  <div class="newactivity-wrap">
-                                    <button
-                                      class="newactivity"
-                                      type="button"
-                                      onClick={() => scrollToLatest(turn.turn_id)}
-                                    >
-                                      ↓ Back to bottom · {(newActivity()[turn.turn_id] ?? 0)} new
+                                <div class="loadolder">
+                                  <Show
+                                    when={turn.log_has_more}
+                                    fallback={<span class="begin">beginning of Turn log</span>}
+                                  >
+                                    <button type="button" disabled={state.historyLoading} onClick={() => void loadOlderLogs(turn.turn_id)}>
+                                      ↓ Load 20 older · lazy
                                     </button>
-                                  </div>
-                                </Show>
+                                  </Show>
+                                </div>
                               </div>
                             </section>
 

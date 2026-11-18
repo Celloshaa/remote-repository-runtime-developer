@@ -1,27 +1,14 @@
-import { createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../app/store';
 import { operationalHealth } from '../api/connection';
 import { ConnectionHealthPanel } from '../features/machine/ConnectionHealthPanel';
 import { Button } from '../design/primitives/Button';
+import { desktopAvailable, setDesktopConnectionHealthState } from '../app/desktop';
 
 export function OperationalStatus(props: { store: AppStore; inert?: boolean }): JSX.Element {
   const state = props.store.state;
-  let footer: HTMLElement | undefined;
   let trigger: HTMLButtonElement | undefined;
-  onMount(() => {
-    const statusFooter = footer;
-    const app = statusFooter?.closest<HTMLElement>('.rr-app');
-    if (!app || !statusFooter) return;
-    const measure = (): void => app.style.setProperty('--rr-operational-status-height', `${statusFooter.getBoundingClientRect().height}px`);
-    const observer = new ResizeObserver(measure);
-    measure();
-    observer.observe(statusFooter);
-    onCleanup(() => {
-      observer.disconnect();
-      app.style.removeProperty('--rr-operational-status-height');
-    });
-  });
   const close = (): void => { setOpen(false); queueMicrotask(() => trigger?.focus()); };
   const [open, setOpen] = createSignal(false);
   const remoteConfigured = () => Boolean(state.connectionHealth?.remote_configured ?? state.onboarding?.requirements.remote_configured);
@@ -31,11 +18,17 @@ export function OperationalStatus(props: { store: AppStore; inert?: boolean }): 
     state.connectionHealthConnection === 'loading',
     state.networkTest,
   );
-  return <footer ref={footer} class="rr-operational-status" inert={props.inert}>
+  createEffect(() => {
+    const connectionState = state.connectionHealth?.state
+      ?? (state.connectionHealthConnection === 'loading' ? 'connecting' : state.connectionHealthError ? 'offline' : 'needs_attention');
+    if (!desktopAvailable()) return;
+    void setDesktopConnectionHealthState(connectionState).catch(() => undefined);
+  });
+  return <div class="rr-operational-status" inert={props.inert}>
     <button ref={trigger} type="button" class="rr-operational-status__button" data-tone={status().tone}
-      onClick={() => setOpen(true)}>
+      title={status().detail} aria-label={`Connection status: ${status().label}`} onClick={() => setOpen(true)}>
+      <span class="rr-operational-status__dot" aria-hidden="true" />
       <strong aria-live="polite">{status().label}</strong>
-      <span>{status().detail}</span><span>View</span>
     </button>
     <Show when={open()}>
       <dialog class="rr-credentials-dialog rr-health-dialog" aria-label="Connection details"
@@ -59,5 +52,5 @@ export function OperationalStatus(props: { store: AppStore; inert?: boolean }): 
         </section>
       </dialog>
     </Show>
-  </footer>;
+  </div>;
 }

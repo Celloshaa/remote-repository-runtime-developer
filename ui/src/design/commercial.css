@@ -2438,22 +2438,14 @@ select {
   }
 }
 
-/* Connection is one app-wide status surface, fixed across the complete footer. */
-.rr-app { padding-bottom: var(--rr-operational-status-height, 0px); }
-.rr-nav { padding-bottom: calc(var(--rr-operational-status-height, 0px) + 12px); }
-.rr-operational-status { position: fixed; inset-inline: 0; bottom: 0; width: auto; z-index: 31; border-top: 1px solid var(--rr-border); background: var(--rr-surface); box-shadow: 0 -8px 24px color-mix(in srgb,var(--rr-bg) 35%,transparent); }
-.rr-operational-status__button { display: flex; flex-direction: row; align-items: center; gap: 16px; width: 100%; min-height: 44px; padding: 8px 18px; border: 0; background: transparent; color: var(--rr-text); text-align: start; cursor: pointer; }
-.rr-operational-status__button > span { color: var(--rr-text-dim); font-size: 12px; }
-.rr-operational-status__button > span:last-child { margin-inline-start: auto; color: var(--rr-accent); }
-.rr-operational-status__button strong { font-size: 12px; font-weight: 600; white-space: nowrap; }
-.rr-operational-status__button strong::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-inline-end: 8px; border-radius: 50%; background: var(--rr-text-faint); }
-.rr-operational-status__button[data-tone='ok'] strong::before { background: var(--rr-ok); }
-.rr-operational-status__button[data-tone='warn'] strong::before { background: var(--rr-danger); }
+/* Connection status is a compact sticky control owned by the left navigation. */
+.rr-operational-status { position: sticky; bottom: 0; z-index: 3; width: 100%; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--rr-border); background: color-mix(in srgb,var(--rr-surface) 94%,var(--rr-bg)); }
+.rr-operational-status__button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--rr-text); text-align: start; cursor: pointer; }
 .rr-operational-status__button:hover { background: var(--rr-surface-hover); }
-@media (max-width: 900px) {
-  .rr-operational-status__button { gap: 10px; padding-inline: 14px; }
-  .rr-operational-status__button > span:not(:last-child) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-}
+.rr-operational-status__button strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 650; }
+.rr-operational-status__dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--rr-text-faint); box-shadow: 0 0 0 3px color-mix(in srgb,var(--rr-text-faint) 14%,transparent); }
+.rr-operational-status__button[data-tone='ok'] .rr-operational-status__dot { background: var(--rr-ok); box-shadow: 0 0 0 3px color-mix(in srgb,var(--rr-ok) 14%,transparent); }
+.rr-operational-status__button[data-tone='warn'] .rr-operational-status__dot { background: var(--rr-danger); box-shadow: 0 0 0 3px color-mix(in srgb,var(--rr-danger) 14%,transparent); }
 
 .usage-summary-card { padding: 12px; gap: 4px; }
 .usage-summary-card strong { font-size: 1.125rem; font-variant-numeric: tabular-nums; }
@@ -2588,7 +2580,7 @@ select {
   --rr-content-width: 1080px;
   font-size: 12.5px;
 }
-.rr-app[data-desktop='true'] .rr-nav { gap: 9px; padding: 9px 8px calc(var(--rr-operational-status-height, 0px) + 9px); }
+.rr-app[data-desktop='true'] .rr-nav { gap: 9px; padding: 9px 8px; }
 .rr-app[data-desktop='true'] .rr-nav__brand { min-height: 40px; gap: 9px; padding: 2px 8px 9px; }
 .rr-app[data-desktop='true'] .rr-nav__mark { width: 27px; height: 27px; border-radius: 7px; font-size: 14px; }
 .rr-app[data-desktop='true'] .rr-nav__brand strong { font-size: 14px; }
@@ -2607,7 +2599,6 @@ select {
 .rr-app[data-desktop='true'] .rr-input,
 .rr-app[data-desktop='true'] .rr-textarea,
 .rr-app[data-desktop='true'] .rr-select { min-height: 32px; padding: 5px 8px; }
-.rr-app[data-desktop='true'] .rr-operational-status__button { min-height: 54px; padding: 8px 18px; }
 
 /* Native <dialog> defaults can flash a light frame inside WebView2. Own the
    complete surface so dark mode remains visually continuous. */

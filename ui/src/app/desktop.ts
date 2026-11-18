@@ -375,6 +375,10 @@ export function showDesktopWindow(): Promise<{ shown: boolean }> {
   return request<{ shown: boolean }>('window.show');
 }
 
+export function setDesktopConnectionHealthState(state: string): Promise<{ state: string }> {
+  return request<{ state: string }>('window.connectionHealth', { state });
+}
+
 export function setDesktopTheme(theme: 'system' | 'light' | 'dark'): Promise<{ theme: string }> {
   return request<{ theme: string }>('theme.set', { theme });
 }

@@ -14,9 +14,7 @@ public sealed partial class MainWindow : Window
     private readonly AgentControlClient _agent;
     private readonly LocalOwnerTransport _transport;
     private readonly DesktopBridge _bridge;
-    private readonly CancellationTokenSource _titleStatusCancellation = new();
     private bool _webViewInitialized;
-    private bool _titleStatusStarted;
 
     public MainWindow(DesktopConfiguration configuration)
     {
@@ -92,7 +90,6 @@ public sealed partial class MainWindow : Window
             {
                 await new AgentBootstrapper(_configuration, _agent).EnsureReadyAsync();
                 DesktopDiagnostics.Mark("agent-ready-after-webview");
-                StartTitleStatusLoop();
                 _ = ReconcileRemoteReleaseAsync();
             }
             catch (Exception error)
@@ -191,50 +188,13 @@ public sealed partial class MainWindow : Window
             _ => "○ Offline"
         }}";
 
-    private void StartTitleStatusLoop()
+    public object ApplyConnectionHealthState(string state)
     {
-        if (_titleStatusStarted)
-            return;
-        _titleStatusStarted = true;
-        _ = MonitorTitleStatusAsync(_titleStatusCancellation.Token);
-    }
-
-    private async Task MonitorTitleStatusAsync(CancellationToken cancellationToken)
-    {
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            var state = "offline";
-            try
-            {
-                var response = await _agent.SendAsync("connection_health");
-                if (response.TryGetProperty("connection_health", out var health)
-                    && health.TryGetProperty("state", out var stateValue)
-                    && stateValue.ValueKind == JsonValueKind.String)
-                {
-                    state = stateValue.GetString() ?? "offline";
-                }
-            }
-            catch (Exception error)
-            {
-                DesktopDiagnostics.Recoverable("title-connection-health", error);
-            }
-
-            var titleState = state;
-            DispatcherQueue.TryEnqueue(() => Title = WindowTitle(titleState));
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(8), cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-        }
+        Title = WindowTitle(state);
+        return new { state };
     }
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
-        _titleStatusCancellation.Cancel();
-        _titleStatusCancellation.Dispose();
         AgentProcessHost.ShutdownOwned(_configuration);
         _bridge.Dispose();
         _transport.Dispose();

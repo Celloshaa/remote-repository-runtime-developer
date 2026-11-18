@@ -306,6 +306,16 @@ public sealed class DesktopBridge : IDisposable
                 _window.ShowAndActivate();
                 return new { shown = true };
 
+            case "window.connectionHealth":
+                if (payload is null
+                    || payload.Value.ValueKind != JsonValueKind.Object
+                    || !payload.Value.TryGetProperty("state", out var connectionStateValue)
+                    || connectionStateValue.GetString() is not { } connectionState)
+                {
+                    throw new InvalidOperationException("Connection health state payload is required.");
+                }
+                return _window.ApplyConnectionHealthState(connectionState);
+
             case "theme.set":
                 if (payload is null
                     || payload.Value.ValueKind != JsonValueKind.Object

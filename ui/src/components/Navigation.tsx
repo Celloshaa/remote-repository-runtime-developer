@@ -2,6 +2,7 @@ import { For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { Icon, type IconName } from '../design/primitives/Icon';
 import type { AppStore } from '../app/store';
+import { OperationalStatus } from './OperationalStatus';
 
 const NAVIGATION: Array<{ id: string; label: string; icon: IconName }> = [
   { id: 'capabilities', label: 'Tools', icon: 'capabilities' },
@@ -109,7 +110,7 @@ export function Navigation(props: {
         <For each={SECONDARY}>{navButton}</For>
       </nav>
 
-
+      <OperationalStatus store={props.store} />
     </aside>
   );
 }

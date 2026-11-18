@@ -27,12 +27,12 @@ test('8.5 Console preserves Oracle behavior without visible prose and adds live-
   assert.match(consoleSource, /loadRepositoryLogItem/);
   assert.match(consoleSource, /Show more/);
   assert.match(consoleSource, /loadOlderRepositoryHistory/);
-  assert.match(consoleSource, /window\.scrollHeight - oldHeight/);
+  assert.match(consoleSource, /bottomOffset/);
   assert.match(consoleSource, /Prompt → Log → Metadata \(collapsed\) → Artifacts/);
   assert.match(consoleSource, /observeRepositoryTurn/);
   assert.match(consoleSource, /elapsedLabel/);
-  assert.match(consoleSource, /Latest · live/);
-  assert.match(consoleSource, /Back to bottom/);
+  assert.match(consoleSource, /latest-live/);
+  assert.match(consoleSource, /Show latest/);
   assert.match(consoleSource, /newActivity/);
   assert.match(consoleSource, /Clear turns/);
   assert.match(consoleSource, /Delete turn/);

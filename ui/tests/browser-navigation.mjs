@@ -56,9 +56,9 @@ try {
     await page.getByRole('button', { name: 'Help', exact: true }).click();
     await page.getByRole('heading', { name: 'Help & diagnostics', exact: true }).waitFor();
     const help = await page.getByRole('button', { name: 'Help', exact: true }).boundingBox();
-    const footer = await page.locator('.rr-operational-status').boundingBox();
-    assert.ok(help && footer && help.y + help.height <= footer.y, 'Help remains clickable above the measured footer');
-    layouts.push({ ...viewport, helpBottom: help.y + help.height, footerTop: footer.y });
+    const status = await page.locator('.rr-operational-status').boundingBox();
+    assert.ok(help && status && help.y + help.height <= status.y, 'Help remains clickable above the compact navigation status');
+    layouts.push({ ...viewport, helpBottom: help.y + help.height, statusTop: status.y });
     await screenshot(`help-${viewport.width}x${viewport.height}.png`);
     await page.goBack();
     await page.getByRole('heading', { name: 'Skills', exact: true }).waitFor();
