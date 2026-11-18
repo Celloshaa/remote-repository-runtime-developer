@@ -215,7 +215,8 @@ try {
   $generationStatus = Get-GenerationHostStatus
   $generationHostAvailable = $null -ne $generationStatus
   if ($generationHostAvailable) {
-    $privatePrepareSupported = [string]$generationStatus.contract_prepare_mode -eq 'private_identity'
+    $prepareModeProperty = $generationStatus.PSObject.Properties['contract_prepare_mode']
+    $privatePrepareSupported = $null -ne $prepareModeProperty -and [string]$prepareModeProperty.Value -eq 'private_identity'
     if (-not $privatePrepareSupported) {
       Start-GenerationHostBridge
       $hostBridgeActivated = $true
