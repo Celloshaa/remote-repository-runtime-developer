@@ -1214,7 +1214,10 @@ mod windows {
             "status" => ControlAction::Status,
             "reconnect-tunnel" => ControlAction::ReconnectTunnel,
             "restart-agent" => ControlAction::RestartAgent,
-            _ => bail!("windows-control action must be status, reconnect-tunnel, or restart-agent"),
+            "reconcile-remote-release" => ControlAction::ReconcileRemoteRelease,
+            _ => bail!(
+                "windows-control action must be status, reconnect-tunnel, restart-agent, or reconcile-remote-release"
+            ),
         };
         let runtime = tokio::runtime::Runtime::new()?;
         let response = runtime.block_on(control_request(&config_dir, action, None, None))?;
@@ -1274,7 +1277,7 @@ mod windows {
             WINDOWS_CONTROL => {
                 let (config_dir, action) = parse_config_action(
                     &arguments,
-                    "usage: repository-runner windows-control --config-dir <dir> <status|reconnect-tunnel|restart-agent>",
+                    "usage: repository-runner windows-control --config-dir <dir> <status|reconnect-tunnel|restart-agent|reconcile-remote-release>",
                 )?;
                 run_control_cli(config_dir, action)
             }

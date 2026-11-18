@@ -59,7 +59,7 @@ const SERVE: &str = "serve";
 const GIT_CREDENTIAL: &str = "git-credential";
 const PURGE_HISTORY: &str = "purge-history";
 const CONFIG_DIR: &str = "--config-dir";
-const USAGE: &str = "usage: repository-runner serve --config-dir <instance-config-dir> | repository-runner git-credential --config-dir <instance-config-dir> <get|store|erase> | repository-runner purge-history --config-dir <instance-config-dir> --repository <path> [--protect-session <id>]...";
+const USAGE: &str = "usage: repository-runner serve --config-dir <instance-config-dir> | repository-runner git-credential --config-dir <instance-config-dir> <get|store|erase> | repository-runner purge-history --config-dir <instance-config-dir> --repository <path> [--protect-session <id>]... [--reset-handoff]";
 
 fn main() {
     if let Err(error) = run() {
@@ -97,10 +97,15 @@ fn run() -> Result<()> {
         let mut config_dir: Option<PathBuf> = None;
         let mut repository: Option<PathBuf> = None;
         let mut protected = std::collections::HashSet::<String>::new();
+        let mut reset_handoff = false;
         let mut index = 0usize;
         while index < arguments.len() {
             let flag = arguments[index].as_str();
             index += 1;
+            if flag == "--reset-handoff" {
+                reset_handoff = true;
+                continue;
+            }
             let value = arguments.get(index).context(USAGE)?;
             match flag {
                 CONFIG_DIR => config_dir = Some(PathBuf::from(value)),
@@ -140,6 +145,11 @@ fn run() -> Result<()> {
         }
         let (semantic_deleted_turns, semantic_deleted_conversations) = semantic_history
             .purge_repository_except_live(&protected_semantic, crate::activity::now())?;
+        let handoff_reset = if reset_handoff {
+            semantic_history.reset_handoff()?
+        } else {
+            false
+        };
 
         println!(
             "{}",
@@ -156,6 +166,7 @@ fn run() -> Result<()> {
                 "semantic_protected_turn_id": protected_semantic
                     .first()
                     .and_then(|(_, turn_id)| turn_id.as_deref()),
+                "handoff_reset": handoff_reset,
             })
         );
         return Ok(());

@@ -36,6 +36,7 @@ $cutoverCommitted = $false
 $generationPrepared = $false
 $generationCommitted = $false
 $generationHostAvailable = $false
+$remoteReleaseReconciled = $false
 
 function Invoke-SetupStep([string]$Action) {
   & $setup $Action --config-dir $config --install-root $candidate --media-root $media
@@ -105,6 +106,13 @@ function Invoke-Generation([string]$Action,[string]$Candidate='') {
   }
 }
 
+function Invoke-RemoteReleaseReconcile {
+  & $runner windows-control --config-dir $config reconcile-remote-release
+  if ($LASTEXITCODE -ne 0) {
+    throw "Developer remote release reconcile failed with exit code $LASTEXITCODE."
+  }
+}
+
 function Restore-StartupAuthority {
   if (-not $cutoverCommitted) { return }
   if ($null -eq $previousStartup) {
@@ -130,18 +138,18 @@ function Restore-StartupAuthority {
 try {
   Assert-SignedCore
   Invoke-SetupStep 'desktop-readiness'
-  # Validate compiled candidate identity against the live Edge before changing authority.
-  # This also protects upgrades from hosts predating the generation compatibility gate.
-  & $runner contract-readiness --config-dir $config
-  if ($LASTEXITCODE -ne 0) { throw 'ContractGenerationMismatch: candidate/public contract readiness failed before cutover.' }
 
-  # A generation-capable serving host keeps the current core untouched while the candidate
-  # starts privately and proves /version readiness. Legacy direct Runner upgrades skip this
-  # block once; the candidate Desktop then starts the first generation host.
+  # A generation-capable serving host can stage a different contract privately. Legacy hosts
+  # cannot bridge contract generations, so they retain the strict pre-cutover readiness guard.
   $generationHostAvailable = Test-GenerationHost
   if ($generationHostAvailable) {
     Invoke-Generation 'prepare' $runner
     $generationPrepared = $true
+  } else {
+    & $runner contract-readiness --config-dir $config
+    if ($LASTEXITCODE -ne 0) {
+      throw 'ContractGenerationMismatch: legacy host cannot stage a candidate whose contract differs from the live Edge.'
+    }
   }
 
   # Commit startup authority atomically before switching the serving generation. The old host
@@ -178,15 +186,26 @@ try {
     }
   }
 
-  # This is intentionally the final failure-producing cutover step. After commit, new work may
-  # enter the candidate and automatic rollback is no longer safe.
+  # For generation-capable hosts the public Edge change is deliberately after all local
+  # startup/hash/identity checks and before commit. Once remote reconcile succeeds, the prepared
+  # candidate may receive new-contract traffic and must never be aborted automatically.
   if ($generationHostAvailable) {
+    Invoke-RemoteReleaseReconcile
+    $remoteReleaseReconciled = $true
+
     & $runner contract-readiness --config-dir $config
-    if ($LASTEXITCODE -ne 0) { throw 'ContractGenerationMismatch: public contract changed before generation commit.' }
+    if ($LASTEXITCODE -ne 0) {
+      throw 'ContractGenerationMismatch: reconciled public Edge does not match the prepared candidate.'
+    }
+
     Invoke-Generation 'commit'
     $generationCommitted = $true
   }
 } catch {
+  if ($remoteReleaseReconciled -and -not $generationCommitted) {
+    Write-Warning 'Remote Edge already targets the prepared candidate contract; preserving candidate generation and startup authority for commit recovery.'
+    throw
+  }
   if ($generationPrepared -and -not $generationCommitted) {
     try { Invoke-Generation 'abort' } catch { }
   }

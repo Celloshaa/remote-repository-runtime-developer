@@ -224,19 +224,27 @@ try {
   $cutoverIndex=$activationText.IndexOf('$cutoverCommitted = $true',[StringComparison]::Ordinal)
   $startupHashIndex=$activationText.IndexOf("  Assert-StartupCoreHashes",[StringComparison]::Ordinal)
   $identityIndex=$activationText.IndexOf('& $register -PackagePath',[StringComparison]::Ordinal)
+  $legacyReadinessIndex=$activationText.IndexOf('& $runner contract-readiness --config-dir $config',[StringComparison]::Ordinal)
+  $reconcileIndex=$activationText.IndexOf("    Invoke-RemoteReleaseReconcile",[StringComparison]::Ordinal)
+  $postReconcileReadinessIndex=$activationText.IndexOf('& $runner contract-readiness --config-dir $config',$reconcileIndex,[StringComparison]::Ordinal)
   $commitIndex=$activationText.IndexOf("Invoke-Generation 'commit'",[StringComparison]::Ordinal)
-  Check ($signedCoreIndex -ge 0 -and $readinessIndex -gt $signedCoreIndex -and $prepareIndex -gt $readinessIndex -and $bootstrapIndex -gt $prepareIndex -and $cutoverIndex -gt $bootstrapIndex -and $startupHashIndex -gt $cutoverIndex -and $identityIndex -gt $startupHashIndex -and $commitIndex -gt $identityIndex) "Activation transaction must be signed-core check -> readiness -> generation prepare -> startup bootstrap -> rollback marker -> startup hash verification -> identity -> final generation commit"
+  Check ($signedCoreIndex -ge 0 -and $readinessIndex -gt $signedCoreIndex -and $prepareIndex -gt $readinessIndex -and $bootstrapIndex -gt $prepareIndex -and $cutoverIndex -gt $bootstrapIndex -and $startupHashIndex -gt $cutoverIndex -and $identityIndex -gt $startupHashIndex -and $reconcileIndex -gt $identityIndex -and $postReconcileReadinessIndex -gt $reconcileIndex -and $commitIndex -gt $postReconcileReadinessIndex) "Generation activation must be signed-core check -> readiness -> private prepare -> startup bootstrap -> rollback marker -> startup hashes -> identity -> secure Edge reconcile -> public contract verify -> commit"
+  Check ($legacyReadinessIndex -ge 0 -and $legacyReadinessIndex -lt $bootstrapIndex) "Legacy hosts must fail closed on contract compatibility before startup authority changes"
+  Check ($activationText -match 'windows-control --config-dir \$config reconcile-remote-release') "Generation activation must reconcile Worker/assets through the secure local Agent credential authority"
   Check ($activationText -match 'Get-AuthenticodeSignature -LiteralPath \$core') "Activation must verify release-owned core signatures before startup hashing"
   Check ($activationText -match 'Get-FileHash -Algorithm SHA256 -LiteralPath \$core\.Path') "Activation must verify startup SHA-256 values against the signed candidate bytes"
   Check ($activationText -match '\$generationPrepared') "Activation transaction must track prepared candidate generation state"
-  Check ($activationText -match 'contract-readiness --config-dir \$config') "Candidate must validate its compiled contract against live Edge before cutover"
-  Check ($activationText.IndexOf('contract-readiness --config-dir') -lt $activationText.IndexOf("Invoke-SetupStep 'desktop-bootstrap'")) "Contract compatibility must be proven before startup authority changes"
-  Check ([regex]::Matches($activationText,'contract-readiness --config-dir').Count -eq 2) "Activation must revalidate the live contract immediately before generation commit"
-  Check ($activationText -match "Invoke-Generation 'abort'") "Pre-commit activation failure must abort the prepared candidate generation"
+  Check ($activationText -match '\$remoteReleaseReconciled') "Activation transaction must track the remote-release point of no automatic rollback"
+  Check ([regex]::Matches($activationText,'contract-readiness --config-dir').Count -eq 2) "Activation must keep one legacy pre-cutover readiness check and one post-reconcile generation readiness check"
+  Check ($activationText -match "Invoke-Generation 'abort'") "Pre-remote-reconcile activation failure must abort the prepared candidate generation"
+  $remoteGuardIndex=$activationText.IndexOf('if ($remoteReleaseReconciled -and -not $generationCommitted)',[StringComparison]::Ordinal)
+  $abortIndex=$activationText.IndexOf("Invoke-Generation 'abort'",[StringComparison]::Ordinal)
+  Check ($remoteGuardIndex -ge 0 -and $abortIndex -gt $remoteGuardIndex) "Post-reconcile activation failure must preserve the prepared candidate before any abort path"
+  Check ($activationText -match 'preserving candidate generation and startup authority for commit recovery') "Post-reconcile failure must explicitly preserve candidate/startup authority for recovery"
   Check ($activationText -match '\$previousStartup') "Activation transaction must retain the prior startup authority in memory for rollback"
   Check ($activationText -match '\[IO\.File\]::Replace\(\$temporary,\$startup,\$rollbackBackup,\$true\)') "Activation rollback must restore startup authority atomically with a valid backup path"
   Check ($activationText -notmatch '\[IO\.File\]::Replace\(\$temporary,\$startup,\$null') "Activation rollback must never pass a null backup path to File.Replace on Windows PowerShell"
-  Check ($activationText -match 'Restore-StartupAuthority') "Pre-generation-commit activation failure must restore prior startup authority"
+  Check ($activationText -match 'Restore-StartupAuthority') "Pre-remote-reconcile activation failure must restore prior startup authority"
   Check ($activationText -match '\$preserveExistingIdentity') "Same-version activation must explicitly track the byte-identical sparse identity preservation decision"
   Check ($activationText -match 'Get-AppxPackage -Name \$PackageName') "Same-version identity preservation must require an existing registered package"
   Check ($activationText -match 'Get-FileHash -Algorithm SHA256 -LiteralPath \$previousDesktop') "Same-version identity preservation must verify the previous Desktop bytes"

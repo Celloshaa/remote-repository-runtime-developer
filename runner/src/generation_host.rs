@@ -23,7 +23,9 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
-use crate::contract::{HEADER_MCP_METHOD, HEADER_MCP_NAME, HEADER_MCP_PARAM_LEASE};
+use crate::contract::{
+    CONTRACT_HEADER, HEADER_MCP_METHOD, HEADER_MCP_NAME, HEADER_MCP_PARAM_LEASE,
+};
 use crate::server::{
     GENERATION_LEASE_HEADER, GENERATION_LEASE_RELEASE_HEADER, GENERATION_RESTART_HEADER,
     GENERATION_TASK_HEADER, GENERATION_TASK_RELEASE_HEADER, GENERATION_TOKEN_HEADER, Runner,
@@ -379,6 +381,10 @@ async fn route(host: Arc<GenerationHost>, mut request: Request<Incoming>) -> Res
     ] {
         request.headers_mut().remove(header);
     }
+    request.headers_mut().insert(
+        CONTRACT_HEADER,
+        HeaderValue::from_str(&generation.contract).expect("generation contract digest is ASCII"),
+    );
 
     let stream = match TcpStream::connect(&generation.endpoint).await {
         Ok(stream) => stream,
@@ -523,8 +529,32 @@ impl GenerationHost {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let generation = select_generation_id(state.active.id, headers, &state.affinities)?;
-        generation_by_id(&state, generation).context("selected generation is unavailable")
+
+        if let Some(generation) = select_affinity_generation_id(headers, &state.affinities)? {
+            return generation_by_id(&state, generation)
+                .context("selected affinity generation is unavailable");
+        }
+
+        let requested_contract = header_text(headers, CONTRACT_HEADER);
+        if requested_contract.is_none() {
+            return Ok(Arc::clone(&state.active));
+        }
+
+        let draining = state
+            .draining
+            .iter()
+            .map(|generation| (generation.id, generation.contract.as_str()))
+            .collect::<Vec<_>>();
+        let generation = select_contract_generation_id(
+            (state.active.id, state.active.contract.as_str()),
+            state
+                .candidate
+                .as_ref()
+                .map(|candidate| (candidate.id, candidate.contract.as_str())),
+            &draining,
+            requested_contract,
+        )?;
+        generation_by_id(&state, generation).context("selected contract generation is unavailable")
     }
 
     fn record_affinity(&self, handle: String, generation: u64, kind: AffinityKind) {
@@ -642,7 +672,7 @@ impl GenerationHost {
         }
         let id = self.next_generation.fetch_add(1, Ordering::AcqRel);
         let candidate = spawn_core(&self.config_dir, id, &executable).await?;
-        if let Err(error) = verify_candidate_contract(&self.config_dir, &candidate).await {
+        if let Err(error) = verify_candidate_identity(&candidate).await {
             stop_core(candidate).await;
             return Err(error);
         }
@@ -849,11 +879,18 @@ fn select_generation_id(
     headers: &hyper::HeaderMap,
     affinities: &HashMap<String, Affinity>,
 ) -> Result<u64> {
+    Ok(select_affinity_generation_id(headers, affinities)?.unwrap_or(active_generation))
+}
+
+fn select_affinity_generation_id(
+    headers: &hyper::HeaderMap,
+    affinities: &HashMap<String, Affinity>,
+) -> Result<Option<u64>> {
     if let Some(lease) = header_text(headers, HEADER_MCP_PARAM_LEASE) {
         return affinities
             .get(lease)
             .filter(|affinity| affinity.kind == AffinityKind::Lease)
-            .map(|affinity| affinity.generation)
+            .map(|affinity| Some(affinity.generation))
             .context("lease affinity is not live in this generation host");
     }
 
@@ -864,7 +901,7 @@ fn select_generation_id(
         return affinities
             .get(task)
             .filter(|affinity| affinity.kind == AffinityKind::Task)
-            .map(|affinity| affinity.generation)
+            .map(|affinity| Some(affinity.generation))
             .context("task affinity is not live in this generation host");
     }
 
@@ -887,10 +924,40 @@ fn select_generation_id(
         return generations
             .into_iter()
             .next()
+            .map(Some)
             .context("subscription task affinity list is empty");
     }
 
-    Ok(active_generation)
+    Ok(None)
+}
+
+fn select_contract_generation_id(
+    active: (u64, &str),
+    candidate: Option<(u64, &str)>,
+    draining: &[(u64, &str)],
+    requested_contract: Option<&str>,
+) -> Result<u64> {
+    let Some(requested_contract) = requested_contract else {
+        return Ok(active.0);
+    };
+    if active.1 == requested_contract {
+        return Ok(active.0);
+    }
+    if let Some((generation, contract)) = candidate
+        && contract == requested_contract
+    {
+        return Ok(generation);
+    }
+    if let Some((generation, _)) = draining
+        .iter()
+        .rev()
+        .find(|(_, contract)| *contract == requested_contract)
+    {
+        return Ok(*generation);
+    }
+    bail!(
+        "ContractGenerationMismatch: no live generation matches requested contract {requested_contract}"
+    )
 }
 
 fn generation_ready_to_drain(
@@ -1032,11 +1099,16 @@ async fn wait_ready(core: &CoreGeneration) -> Result<VersionPayload> {
     bail!("generation core did not become ready: {last}")
 }
 
-async fn verify_candidate_contract(config_dir: &Path, core: &CoreGeneration) -> Result<()> {
+async fn verify_candidate_identity(core: &CoreGeneration) -> Result<VersionPayload> {
     let version = wait_ready(core).await?;
     if version.release_version != core.release || version.contract_sha256 != core.contract {
         bail!("ContractGenerationMismatch: prepared candidate identity changed");
     }
+    Ok(version)
+}
+
+async fn verify_candidate_contract(config_dir: &Path, core: &CoreGeneration) -> Result<()> {
+    let version = verify_candidate_identity(core).await?;
     crate::observability::verify_contract_generation(
         config_dir,
         &version.release_version,
@@ -1202,6 +1274,48 @@ mod tests {
         new_work.insert(HEADER_MCP_METHOD, HeaderValue::from_static("tools/call"));
         new_work.insert(HEADER_MCP_NAME, HeaderValue::from_static("open_repository"));
         assert_eq!(select_generation_id(2, &new_work, &affinities).unwrap(), 2);
+    }
+
+    #[test]
+    fn contract_routing_bridges_active_candidate_and_draining_generations() {
+        assert_eq!(
+            select_contract_generation_id(
+                (2, "contract-old"),
+                Some((3, "contract-new")),
+                &[(1, "contract-older")],
+                Some("contract-old"),
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            select_contract_generation_id(
+                (2, "contract-old"),
+                Some((3, "contract-new")),
+                &[(1, "contract-older")],
+                Some("contract-new"),
+            )
+            .unwrap(),
+            3
+        );
+        assert_eq!(
+            select_contract_generation_id(
+                (3, "contract-new"),
+                None,
+                &[(1, "contract-older"), (2, "contract-old")],
+                Some("contract-old"),
+            )
+            .unwrap(),
+            2
+        );
+        let error = select_contract_generation_id(
+            (3, "contract-new"),
+            None,
+            &[(2, "contract-old")],
+            Some("contract-missing"),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("ContractGenerationMismatch"));
     }
 
     #[test]
