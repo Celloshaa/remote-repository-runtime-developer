@@ -177,10 +177,54 @@ function Invoke-Generation([string]$Action,[string]$Candidate='') {
   }
 }
 
+function Confirm-CandidateRemoteReconciliation([string]$Response) {
+  $result = $Response | ConvertFrom-Json
+  if ($result.kind -ne 'reconciled' -or $result.changed -isnot [bool]) {
+    throw 'Candidate release reconciliation did not confirm the existing remote identity.'
+  }
+}
+
 function Invoke-RemoteReleaseReconcile {
-  & $runner windows-control --config-dir $config reconcile-remote-release
-  if ($LASTEXITCODE -ne 0) {
-    throw "Developer remote release reconcile failed with exit code $LASTEXITCODE."
+  foreach ($required in @('install.json','cloudflare-api.dpapi','tunnel-token.dpapi')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $config $required) -PathType Leaf)) {
+      Write-Output 'No configured online Developer surface requires reconciliation.'
+      return
+    }
+  }
+  # The old serving Agent deliberately resolves resources for its own release. During cutover
+  # only this transaction owns the verified candidate helper and the new startup authority.
+  Add-Type -AssemblyName System.Security
+  $protected = [IO.File]::ReadAllBytes((Join-Path $config 'cloudflare-api.dpapi'))
+  $secret = [Security.Cryptography.ProtectedData]::Unprotect($protected,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $request = $null
+  try {
+    $request = @{action='reconcile';api_token=([Text.Encoding]::UTF8.GetString($secret)).Trim()} | ConvertTo-Json -Compress
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = $setup
+    $start.Arguments = 'desktop-onboarding --config-dir "' + $config + '"'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    # Once the provider starts, a failed/unknown response cannot prove remote state unchanged.
+    # Preserve the prepared candidate for readiness/commit recovery in that case.
+    $script:remoteReleaseReconciled = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $process.StandardInput.Write($request)
+    $process.StandardInput.Close()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+      throw "Verified candidate release reconciliation failed with exit code $($process.ExitCode)."
+    }
+    Confirm-CandidateRemoteReconciliation $stdout.Result
+    Write-Output 'Online Developer reconciled using the verified candidate setup provider.'
+  } finally {
+    [Array]::Clear($secret,0,$secret.Length)
+    $request = $null
   }
 }
 

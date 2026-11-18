@@ -220,6 +220,19 @@ try {
   [void][Management.Automation.Language.Parser]::ParseFile($activationPath,[ref]$activationTokens,[ref]$activationErrors)
   Check ($activationErrors.Count -eq 0) "Activation transaction helper must parse as PowerShell"
   $activationText=[IO.File]::ReadAllText($activationPath)
+  $activationAst=[Management.Automation.Language.Parser]::ParseFile($activationPath,[ref]$activationTokens,[ref]$activationErrors)
+  $responseCheck=$activationAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Confirm-CandidateRemoteReconciliation'},$true)
+  . ([scriptblock]::Create($responseCheck.Extent.Text))
+  Confirm-CandidateRemoteReconciliation '{"kind":"reconciled","changed":true}'
+  Confirm-CandidateRemoteReconciliation '{"kind":"reconciled","changed":false}'
+  foreach($invalid in @('{"kind":"provisioned","changed":true}','{"kind":"reconciled"}')) {
+    $rejected=$false
+    try { Confirm-CandidateRemoteReconciliation $invalid } catch { $rejected=$true }
+    Check $rejected 'Activation must reject identity migration or an unconfirmed reconciliation response'
+  }
+  Check ($activationText -match '\$start.FileName = \$setup') 'Remote reconciliation must execute the signed candidate helper, not resolve it through a draining old Agent'
+  Check ($activationText -match '\$start.RedirectStandardInput = \$true') 'Cloudflare credentials must pass through stdin, never command arguments'
+  Check ($activationText -notmatch '& \$runner windows-control --config-dir \$config reconcile-remote-release') 'Activation must not route cross-version resource resolution through the old serving Agent'
   $signedCoreIndex=$activationText.IndexOf("  Assert-SignedCore",[StringComparison]::Ordinal)
   $readinessIndex=$activationText.IndexOf("Invoke-SetupStep 'desktop-readiness'",[StringComparison]::Ordinal)
   $prepareIndex=$activationText.IndexOf("Invoke-Generation 'prepare'",[StringComparison]::Ordinal)
@@ -233,7 +246,7 @@ try {
   $commitIndex=$activationText.IndexOf("Invoke-Generation 'commit'",[StringComparison]::Ordinal)
   Check ($signedCoreIndex -ge 0 -and $readinessIndex -gt $signedCoreIndex -and $prepareIndex -gt $readinessIndex -and $bootstrapIndex -gt $prepareIndex -and $cutoverIndex -gt $bootstrapIndex -and $startupHashIndex -gt $cutoverIndex -and $identityIndex -gt $startupHashIndex -and $reconcileIndex -gt $identityIndex -and $postReconcileReadinessIndex -gt $reconcileIndex -and $commitIndex -gt $postReconcileReadinessIndex) "Generation activation must be signed-core check -> readiness -> private prepare -> startup bootstrap -> rollback marker -> startup hashes -> identity -> secure Edge reconcile -> public contract verify -> commit"
   Check ($legacyReadinessIndex -ge 0 -and $legacyReadinessIndex -lt $bootstrapIndex) "Legacy hosts must fail closed on contract compatibility before startup authority changes"
-  Check ($activationText -match 'windows-control --config-dir \$config reconcile-remote-release') "Generation activation must reconcile Worker/assets through the secure local Agent credential authority"
+  Check ($activationText -match 'ProtectedData\]::Unprotect') "Generation activation must reuse the current owner's DPAPI credential through the verified candidate provider"
   Check ($activationText -match 'Get-AuthenticodeSignature -LiteralPath \$core') "Activation must verify release-owned core signatures before startup hashing"
   Check ($activationText -match 'Get-FileHash -Algorithm SHA256 -LiteralPath \$core\.Path') "Activation must verify startup SHA-256 values against the signed candidate bytes"
   Check ($activationText -match '\$generationPrepared') "Activation transaction must track prepared candidate generation state"
