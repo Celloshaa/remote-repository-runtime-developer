@@ -92,6 +92,7 @@ struct ManagementRequest {
 
 #[derive(Debug, Serialize)]
 struct ManagementStatus {
+    contract_prepare_mode: &'static str,
     active_generation: u64,
     active_release: String,
     active_executable: String,
@@ -169,7 +170,7 @@ impl Body for TrackedIncoming {
 pub(crate) fn is_cli(arguments: &[String]) -> bool {
     matches!(
         arguments.first().map(String::as_str),
-        Some("generation-host" | "serve-core" | "windows-generation")
+        Some("generation-host" | "generation-host-bridge" | "serve-core" | "windows-generation")
     )
 }
 
@@ -180,6 +181,13 @@ pub(crate) fn run_cli(arguments: Vec<String>) -> Result<()> {
             install_crypto()?;
             crate::resource_resolver::Resolver::new(&config_dir).validate_runner_startup()?;
             tokio::runtime::Runtime::new()?.block_on(serve(config_dir))
+        }
+        Some("generation-host-bridge") => {
+            let config_dir = parse_config_only(&arguments[1..], "generation-host-bridge")?;
+            install_crypto()?;
+            crate::resource_resolver::Resolver::new(&config_dir)
+                .startup_registered_release("core.runner")?;
+            tokio::runtime::Runtime::new()?.block_on(serve_bridge(config_dir))
         }
         Some("serve-core") => {
             let (config_dir, listen) = parse_core_args(&arguments[1..])?;
@@ -249,13 +257,26 @@ fn parse_management_args(arguments: &[String]) -> Result<(PathBuf, String, Optio
 }
 
 pub(crate) async fn serve(config_dir: PathBuf) -> Result<()> {
-    serve_with_shutdown(config_dir, CancellationToken::new(), false).await
+    serve_internal(config_dir, CancellationToken::new(), false, false).await
+}
+
+async fn serve_bridge(config_dir: PathBuf) -> Result<()> {
+    serve_internal(config_dir, CancellationToken::new(), false, true).await
 }
 
 pub(crate) async fn serve_with_shutdown(
     config_dir: PathBuf,
     shutdown: CancellationToken,
     service_mode: bool,
+) -> Result<()> {
+    serve_internal(config_dir, shutdown, service_mode, false).await
+}
+
+async fn serve_internal(
+    config_dir: PathBuf,
+    shutdown: CancellationToken,
+    service_mode: bool,
+    adopt_registered_release: bool,
 ) -> Result<()> {
     crate::platform::validate_runner_host()?;
     crate::remote_access::recover(&config_dir)
@@ -265,7 +286,12 @@ pub(crate) async fn serve_with_shutdown(
     )?;
 
     let runner = Arc::new(Runner::load(config_dir.clone())?);
-    let startup = crate::resource_resolver::Resolver::new(&config_dir).startup("core.runner")?;
+    let resolver = crate::resource_resolver::Resolver::new(&config_dir);
+    let startup = if adopt_registered_release {
+        resolver.startup_registered_release("core.runner")?
+    } else {
+        resolver.startup("core.runner")?
+    };
     let first = spawn_core(&config_dir, 1, &startup.path).await?;
     let host = Arc::new(GenerationHost {
         config_dir: config_dir.clone(),
@@ -634,6 +660,7 @@ impl GenerationHost {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         ManagementStatus {
+            contract_prepare_mode: "private_identity",
             active_generation: state.active.id,
             active_release: state.active.release.clone(),
             active_executable: state.active.executable.display().to_string(),

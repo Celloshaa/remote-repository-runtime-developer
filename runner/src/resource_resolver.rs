@@ -189,6 +189,11 @@ impl<'a> Resolver<'a> {
         self.startup_for_release(logical_id, crate::contract::RELEASE_VERSION)
     }
 
+    pub(crate) fn startup_registered_release(&self, logical_id: &str) -> Result<ResolvedResource> {
+        let release = self.startup_registry()?.release;
+        self.startup_for_release(logical_id, &release)
+    }
+
     pub(crate) fn startup_for_release(
         &self,
         logical_id: &str,
@@ -455,6 +460,13 @@ mod tests {
         assert_eq!(
             resolver
                 .startup_for_release("core.runner", "0.0.0")
+                .unwrap()
+                .path,
+            core
+        );
+        assert_eq!(
+            resolver
+                .startup_registered_release("core.runner")
                 .unwrap()
                 .path,
             core

@@ -248,6 +248,15 @@ try {
   Check ($activationText -match '\[IO\.File\]::Replace\(\$temporary,\$startup,\$rollbackBackup,\$true\)') "Activation rollback must restore startup authority atomically with a valid backup path"
   Check ($activationText -notmatch '\[IO\.File\]::Replace\(\$temporary,\$startup,\$null') "Activation rollback must never pass a null backup path to File.Replace on Windows PowerShell"
   Check ($activationText -match 'Restore-StartupAuthority') "Pre-remote-reconcile activation failure must restore prior startup authority"
+  Check ($activationText -match 'contract_prepare_mode') "Activation must capability-detect private-prepare generation hosts rather than infer support from release numbers"
+  Check ($activationText -match 'Start-GenerationHostBridge') "Activation must bridge pre-V2 generation hosts before preparing a new-contract candidate"
+  Check ($activationText -match 'generation-host-bridge') "Legacy host migration must start the dedicated verified generation-host bridge mode"
+  Check ($activationText -match 'Restore-PreviousGenerationHost') "Pre-reconcile bridge failure must restore the previous generation host"
+  $generationHostText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../runner/src/generation_host.rs"))
+  Check ($generationHostText -match 'contract_prepare_mode:\s*"private_identity"') "V2 generation status must advertise private candidate preparation capability"
+  Check ($generationHostText -match 'generation-host-bridge') "Runner must expose the internal one-time generation host bridge command"
+  $resolverText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../runner/src/resource_resolver.rs"))
+  Check ($resolverText -match 'startup_registered_release') "Bridge startup must resolve the previous active core through verified startup registry authority"
   Check ($activationText -match '\$preserveExistingIdentity') "Same-version activation must explicitly track the byte-identical sparse identity preservation decision"
   Check ($activationText -match 'Get-AppxPackage -Name \$PackageName') "Same-version identity preservation must require an existing registered package"
   Check ($activationText -match 'Get-FileHash -Algorithm SHA256 -LiteralPath \$previousDesktop') "Same-version identity preservation must verify the previous Desktop bytes"

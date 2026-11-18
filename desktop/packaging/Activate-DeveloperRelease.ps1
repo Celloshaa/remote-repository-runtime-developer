@@ -32,10 +32,22 @@ $previousStartup = if (Test-Path -LiteralPath $startup -PathType Leaf) {
 } else {
   $null
 }
+$previousStartupJson = if ($null -ne $previousStartup) {
+  [Text.Encoding]::UTF8.GetString($previousStartup) | ConvertFrom-Json
+} else {
+  $null
+}
+$previousRunner = if ($null -ne $previousStartupJson) {
+  [string]$previousStartupJson.resources.'core.runner'.path
+} else {
+  $null
+}
 $cutoverCommitted = $false
 $generationPrepared = $false
 $generationCommitted = $false
 $generationHostAvailable = $false
+$privatePrepareSupported = $false
+$hostBridgeActivated = $false
 $remoteReleaseReconciled = $false
 
 function Invoke-SetupStep([string]$Action) {
@@ -82,17 +94,76 @@ function Assert-StartupCoreHashes {
   }
 }
 
-function Test-GenerationHost {
+function Get-GenerationHostStatus {
   $previousPreference = $ErrorActionPreference
   try {
-    # An absent host is expected for first activation and a stopped legacy host.
+    # An absent host is expected for first activation and during bounded host handoff.
     # Windows PowerShell 5 treats native stderr as an error before LASTEXITCODE.
     $ErrorActionPreference = 'SilentlyContinue'
-    & $runner windows-generation --config-dir $config status *> $null
-    return $LASTEXITCODE -eq 0
+    $text = (& $runner windows-generation --config-dir $config status 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($text)) { return $null }
+    return $text | ConvertFrom-Json
+  } catch {
+    return $null
   } finally {
     $ErrorActionPreference = $previousPreference
   }
+}
+
+function Wait-GenerationHost([string]$ExpectedMode,[int]$Attempts=100) {
+  for ($attempt=0; $attempt -lt $Attempts; $attempt++) {
+    $status = Get-GenerationHostStatus
+    if ($status -and (
+      [string]::IsNullOrWhiteSpace($ExpectedMode) -or
+      [string]$status.contract_prepare_mode -eq $ExpectedMode
+    )) {
+      return $status
+    }
+    Start-Sleep -Milliseconds 50
+  }
+  throw "Developer generation host did not reach expected mode '$ExpectedMode'."
+}
+
+function Start-GenerationHostBridge {
+  if ([string]::IsNullOrWhiteSpace($previousRunner) -or -not (Test-Path -LiteralPath $previousRunner -PathType Leaf)) {
+    throw 'Legacy generation host cannot be bridged because the previous Runner startup path is unavailable.'
+  }
+
+  & $runner windows-generation --config-dir $config shutdown
+  if ($LASTEXITCODE -ne 0) {
+    throw "Developer legacy generation host shutdown failed with exit code $LASTEXITCODE."
+  }
+
+  for ($attempt=0; $attempt -lt 100; $attempt++) {
+    if ($null -eq (Get-GenerationHostStatus)) { break }
+    Start-Sleep -Milliseconds 50
+  }
+  if ($null -ne (Get-GenerationHostStatus)) {
+    throw 'Developer legacy generation host did not stop for bridge handoff.'
+  }
+
+  try {
+    Start-Process -FilePath $runner -ArgumentList @('generation-host-bridge','--config-dir',('"{0}"' -f $config)) -WindowStyle Hidden | Out-Null
+    [void](Wait-GenerationHost 'private_identity')
+  } catch {
+    Start-Process -FilePath $previousRunner -ArgumentList @('generation-host','--config-dir',('"{0}"' -f $config)) -WindowStyle Hidden | Out-Null
+    try { [void](Wait-GenerationHost '') } catch { }
+    throw
+  }
+}
+
+function Restore-PreviousGenerationHost {
+  if (-not $hostBridgeActivated) { return }
+  try {
+    & $runner windows-generation --config-dir $config shutdown
+  } catch { }
+  for ($attempt=0; $attempt -lt 100; $attempt++) {
+    if ($null -eq (Get-GenerationHostStatus)) { break }
+    Start-Sleep -Milliseconds 50
+  }
+  Start-Process -FilePath $previousRunner -ArgumentList @('generation-host','--config-dir',('"{0}"' -f $config)) -WindowStyle Hidden | Out-Null
+  [void](Wait-GenerationHost '')
+  $hostBridgeActivated = $false
 }
 
 function Invoke-Generation([string]$Action,[string]$Candidate='') {
@@ -139,16 +210,24 @@ try {
   Assert-SignedCore
   Invoke-SetupStep 'desktop-readiness'
 
-  # A generation-capable serving host can stage a different contract privately. Legacy hosts
-  # cannot bridge contract generations, so they retain the strict pre-cutover readiness guard.
-  $generationHostAvailable = Test-GenerationHost
+  # V2+ hosts advertise private candidate preparation. A pre-V2 generation host is bridged
+  # in place first while keeping the verified previous-release core active and Edge unchanged.
+  $generationStatus = Get-GenerationHostStatus
+  $generationHostAvailable = $null -ne $generationStatus
   if ($generationHostAvailable) {
+    $privatePrepareSupported = [string]$generationStatus.contract_prepare_mode -eq 'private_identity'
+    if (-not $privatePrepareSupported) {
+      Start-GenerationHostBridge
+      $hostBridgeActivated = $true
+      $generationStatus = Wait-GenerationHost 'private_identity'
+      $privatePrepareSupported = $true
+    }
     Invoke-Generation 'prepare' $runner
     $generationPrepared = $true
   } else {
     & $runner contract-readiness --config-dir $config
     if ($LASTEXITCODE -ne 0) {
-      throw 'ContractGenerationMismatch: legacy host cannot stage a candidate whose contract differs from the live Edge.'
+      throw 'ContractGenerationMismatch: no generation host can bridge this candidate contract before startup cutover.'
     }
   }
 
@@ -160,8 +239,11 @@ try {
 
   $preserveExistingIdentity = $false
   try {
-    $previousStartupJson = [Text.Encoding]::UTF8.GetString($previousStartup) | ConvertFrom-Json
-    $previousDesktop = [string]$previousStartupJson.resources.'core.desktop'.path
+    $previousDesktop = if ($null -ne $previousStartupJson) {
+      [string]$previousStartupJson.resources.'core.desktop'.path
+    } else {
+      $null
+    }
     $existingIdentity = Get-AppxPackage -Name $PackageName -ErrorAction SilentlyContinue | Select-Object -First 1
     if (
       $existingIdentity -and
@@ -210,6 +292,9 @@ try {
     try { Invoke-Generation 'abort' } catch { }
   }
   Restore-StartupAuthority
+  if ($hostBridgeActivated) {
+    Restore-PreviousGenerationHost
+  }
   throw
 }
 
