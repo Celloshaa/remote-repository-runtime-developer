@@ -185,6 +185,7 @@ try {
   Check ($scriptText -match '\$PackageVersion=\$pins\["release\.package_version"\]') "Windows packaging must read the monotonic package version from release.toml"
   Check ($scriptText -match '\$MsixVersion="\$PackageVersion\.\$PackageRevision"') "MSIX identity must derive from release.package_version, not the public product version"
   Check ($scriptText -match 'package_version=\$MsixVersion') "Signed release metadata must carry the resolved package version"
+  Check ($scriptText -match '\$setupTemplate=\$setupTemplate\.Replace\("__PACKAGE_VERSION__",\$MsixVersion\)') "Installer must receive the exact resolved sparse package version for post-drain identity verification"
   $issText=Get-Content -Raw (Join-Path $PSScriptRoot "DeveloperSetup.iss.in")
   Check ($issText -match 'DefaultDirName=\{autopf\}\\__INSTALL_DIR_NAME__') "Installer template must use channel-specific install directory"
   Check ($issText -match 'OutputBaseFilename=__OUTPUT_BASE_FILENAME__') "Installer template must use channel-specific output artifact name"
@@ -212,9 +213,11 @@ try {
   $activationIndex=$issText.IndexOf('Activate-DeveloperRelease.ps1',[StringComparison]::Ordinal)
   $shortcutIndex=$issText.IndexOf('CreateReleaseShortcuts(CandidateRoot, ConfigDir)',[StringComparison]::Ordinal)
   $drainIndex=$issText.IndexOf('Drain-DeveloperForUpdate.ps1',[StringComparison]::Ordinal)
-  $launchIndex=$issText.IndexOf("AddBackslash(CandidateRoot) + 'Developer.exe'",$drainIndex,[StringComparison]::Ordinal)
-  Check ($activationIndex -ge 0 -and $shortcutIndex -gt $activationIndex -and $drainIndex -gt $shortcutIndex -and $launchIndex -gt $drainIndex) "Installer handoff must be activation -> shortcut switch -> old-release drain -> candidate launch"
-  Check ($issText -match 'ExecAsOriginalUser') "Candidate activation/drain/launch must execute in the original user context"
+  $identityFinalizeIndex=$issText.IndexOf('Developer sparse identity finalization',$drainIndex,[StringComparison]::Ordinal)
+  $launchIndex=$issText.IndexOf("AddBackslash(CandidateRoot) + 'Developer.exe'",$identityFinalizeIndex,[StringComparison]::Ordinal)
+  Check ($activationIndex -ge 0 -and $shortcutIndex -gt $activationIndex -and $drainIndex -gt $shortcutIndex -and $identityFinalizeIndex -gt $drainIndex -and $launchIndex -gt $identityFinalizeIndex) "Installer handoff must be activation -> shortcut switch -> old-release drain -> exact identity finalization -> candidate launch"
+  Check ($issText -match '-ExpectedVersion\s+"\{#MyPackageVersion\}"\s+-RequireCurrent') "Post-drain identity finalization must require the exact build-resolved sparse package version"
+  Check ($issText -match 'ExecAsOriginalUser') "Candidate activation/drain/identity-finalization/launch must execute in the original user context"
   Check ($issText -match 'CreateShellLink') "Shortcuts must be switched explicitly only after candidate activation"
 
   $activationPath=Join-Path $PSScriptRoot "Activate-DeveloperRelease.ps1"
@@ -308,6 +311,10 @@ try {
   $identityRegistrationText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Register-DeveloperIdentity.ps1"))
   Check ($identityRegistrationText -notmatch 'Remove-AppxPackage') "Identity activation must never unregister the serving sparse package before the candidate registration succeeds"
   Check ($identityRegistrationText -match 'Add-AppxPackage .* -ForceUpdateFromAnyVersion -DeferRegistrationWhenPackagesAreInUse') "Identity activation must defer registration while the serving app is in use"
+  Check ($identityRegistrationText -match '\[switch\]\$RequireCurrent') "Identity helper must expose an explicit fail-closed current-registration verification mode"
+  Check ($identityRegistrationText -match '\$ExpectedVersion') "Identity helper must accept the expected sparse package version"
+  Check ($identityRegistrationText -match '\[string\]\$_.Version -eq \$ExpectedVersion') "Current identity verification must require an exact registered package version match"
+  Check ($identityRegistrationText -match 'did not converge to expected version') "Identity helper must fail closed when deferred registration remains stale after drain"
 
   $bootstrapText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../setup/src/desktop_bootstrap.rs"))
   Check ($bootstrapText -match 'pub\(crate\) fn readiness') "Setup helper must expose side-effect-free candidate readiness"

@@ -1112,6 +1112,7 @@ if([string]::IsNullOrWhiteSpace($stateRoot) -or $stateRoot -match '[\\/]'){
 $appId=switch($Channel){"Preview"{"Developer.Preview"};"V7"{"Developer.V7"};"V8"{"Developer.D8"};default{"Developer"}}
 $setupTemplate=$setupTemplate.Replace("__VERSION__",$Version)
 $setupTemplate=$setupTemplate.Replace("__FILE_VERSION__",$MsixVersion)
+$setupTemplate=$setupTemplate.Replace("__PACKAGE_VERSION__",$MsixVersion)
 $setupTemplate=$setupTemplate.Replace("__APP_ID__",$appId)
 $setupTemplate=$setupTemplate.Replace("__PACKAGE_NAME__",$packageName)
 $setupTemplate=$setupTemplate.Replace("__STATE_ROOT__",$stateRoot)

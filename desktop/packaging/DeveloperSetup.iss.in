@@ -1,6 +1,7 @@
 #define MyAppName "__SETUP_DISPLAY_NAME__"
 #define MyAppVersion "__VERSION__"
 #define MyPublisher "__PUBLISHER_DISPLAY_NAME__"
+#define MyPackageVersion "__PACKAGE_VERSION__"
 
 [Setup]
 AppId=__APP_ID__
@@ -235,6 +236,15 @@ begin
     '-CandidateRoot "' + CandidateRoot + '" ' +
     '-ConfigDirectory "' + ConfigDir + '"';
   RunOriginalChecked(PowerShell, Params, CandidateRoot, 'Developer previous-release drain');
+
+  Params :=
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    AddBackslash(CandidateRoot) + 'Identity\Register-DeveloperIdentity.ps1" ' +
+    '-PackagePath "' + AddBackslash(CandidateRoot) + 'Identity\Developer.Identity.msix" ' +
+    '-ExternalLocation "' + CandidateRoot + '" ' +
+    '-PackageName "__PACKAGE_NAME__" ' +
+    '-ExpectedVersion "{#MyPackageVersion}" -RequireCurrent';
+  RunOriginalChecked(PowerShell, Params, CandidateRoot, 'Developer sparse identity finalization');
 
   if not ExecAsOriginalUser(
     AddBackslash(CandidateRoot) + 'Developer.exe',
