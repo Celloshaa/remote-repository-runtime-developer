@@ -169,18 +169,35 @@ export async function readConnectionHealth(runner: string): Promise<ConnectionHe
 
 export function operationalHealth(health: ConnectionHealthSnapshot | null, error: string | null,
   loading: boolean, network: import('./network').NetworkTestResult | null): { label: string; tone: 'ok' | 'warn' | 'neutral'; detail: string } {
-  if (network?.application_http.state === 'failed') return { label: 'Degraded', tone: 'warn', detail: `Application HTTP / ${network.mode} proxy mode: ${network.application_http.message}` };
+  if (health) {
+    const networkDetail = network?.application_http.state === 'failed'
+      ? `Application HTTP / ${network.mode} proxy mode: ${network.application_http.message}`
+      : null;
+    const detail = error ?? networkDetail ?? health.summary;
+    switch (health.state) {
+      case 'online':
+        return { label: 'Online', tone: 'ok', detail };
+      case 'connecting':
+      case 'reconnecting':
+        return { label: 'Connecting', tone: 'neutral', detail };
+      case 'degraded':
+        return { label: 'Degraded', tone: 'warn', detail };
+      case 'offline':
+        return { label: 'Offline', tone: 'warn', detail };
+      case 'needs_attention':
+        return { label: 'Needs attention', tone: 'warn', detail };
+      case 'local_only':
+      case 'not_configured':
+        return { label: 'Needs setup/attention', tone: 'warn', detail };
+    }
+  }
   if (error && /(HTTP 401|HTTP 403|unauthori[sz]ed|forbidden|authentication)/i.test(error)) {
     return { label: 'Needs attention', tone: 'warn', detail: 'Connection verification failed.' };
   }
-  if (error && network?.application_http.state === 'ready') return { label: 'Needs attention', tone: 'warn', detail: error };
   if (error) return { label: 'Offline', tone: 'warn', detail: error };
-  if (!health) return { label: loading ? 'Connecting' : 'Needs setup/attention', tone: 'neutral', detail: 'Public model connectivity has not been verified.' };
-  const required = ['agent','runner','edge','tunnel','auth','mcp','network'] as const;
-  if (health.remote_configured && health.state === 'online' && required.every(key => health.layers[key]?.state === 'ready')) return { label: 'Online', tone: 'ok', detail: 'MCP healthy' };
-  const failure = required.find(key => health.layers[key]?.state !== 'ready');
-  const detail = failure ? `${failure}: ${health.layers[failure]?.message ?? 'Not verified'}` : health.summary;
-  if (!health.remote_configured || ['local_only','needs_attention','not_configured'].includes(health.state)) return { label: 'Needs setup/attention', tone: 'warn', detail };
-  if (['connecting','reconnecting'].includes(health.state)) return { label: 'Connecting', tone: 'neutral', detail };
-  return { label: health.state === 'offline' ? 'Offline' : 'Degraded', tone: 'warn', detail };
+  return {
+    label: loading ? 'Connecting' : 'Needs setup/attention',
+    tone: 'neutral',
+    detail: 'Public model connectivity has not been verified.',
+  };
 }

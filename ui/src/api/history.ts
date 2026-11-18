@@ -92,7 +92,7 @@ export async function readRepositoryLogItem(
 
 export interface RepositoryHistoryMutation {
   kind: 'repository_history_mutation';
-  action: 'delete_turn' | 'delete_all';
+  action: 'delete_turn' | 'delete_all' | 'reset_handoff';
   project: string;
   conversation_id: string;
   deleted: number;
@@ -137,6 +137,25 @@ export async function deleteRepositoryTurns(
     cache: 'no-store',
   });
   return responseJson<RepositoryHistoryMutation>(response, 'Repository Turns could not be cleared.');
+}
+
+export async function resetRepositoryHandoff(
+  runner: string,
+  project: string,
+  conversationId: string,
+): Promise<RepositoryHistoryMutation> {
+  const params = new URLSearchParams({
+    project,
+    conversation_id: conversationId,
+    action: 'reset_handoff',
+    confirm: 'RESET_HANDOFF',
+  });
+  const response = await fetch(`${managedPath(runner)}/history?${params}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  return responseJson<RepositoryHistoryMutation>(response, 'Repository Handoff could not be reset.');
 }
 
 export interface RepositoryTurnObserverCallbacks {

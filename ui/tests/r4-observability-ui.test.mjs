@@ -32,7 +32,8 @@ test('8.5 Console preserves Oracle behavior without visible prose and adds live-
   assert.match(consoleSource, /observeRepositoryTurn/);
   assert.match(consoleSource, /elapsedLabel/);
   assert.match(consoleSource, /Latest · live/);
-  assert.match(consoleSource, /new .*event.*jump to latest/s);
+  assert.match(consoleSource, /Back to bottom/);
+  assert.match(consoleSource, /newActivity/);
   assert.match(consoleSource, /Clear turns/);
   assert.match(consoleSource, /Delete turn/);
   assert.doesNotMatch(consoleSource, /HistoryDiagnosticsPanel/);
@@ -48,6 +49,8 @@ test('R7C Handoff is one current structured document with no feed', () => {
   assert.match(handoff, /Blockers/);
   assert.match(handoff, /Changed areas/);
   assert.match(handoff, /Relevant artifacts/);
+  assert.match(handoff, /Reset Handoff/);
+  assert.match(handoff, /resetRepositoryHistoryHandoff/);
   assert.doesNotMatch(handoff, /HistoryFilters/);
   assert.doesNotMatch(handoff, /Meaningful history/);
 });

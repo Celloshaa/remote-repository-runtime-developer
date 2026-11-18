@@ -27,6 +27,7 @@ import { readOwnerProjects, writeProjectVisibility, type OwnerActiveSession } fr
 import {
   deleteRepositoryTurn,
   deleteRepositoryTurns,
+  resetRepositoryHandoff,
   readRepositoryHistory,
   readRepositoryLogItem,
   type OwnerRepositoryHistorySnapshot,
@@ -1199,6 +1200,28 @@ export function createAppStore() {
     }
   }
 
+  async function resetRepositoryHistoryHandoff(): Promise<boolean> {
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    const conversationId = snapshot?.conversation?.conversation_id;
+    if (!snapshot || !runner || !repositoryPath || !conversationId || state.historyLoading) return false;
+    setState({ historyLoading: true, historyError: null });
+    try {
+      const result = await resetRepositoryHandoff(runner, snapshot.project, conversationId);
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return result.deleted > 0;
+      await reloadRepositoryHistoryAfterMutation(snapshot, runner, repositoryPath);
+      return result.deleted > 0;
+    } catch (cause) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Repository Handoff could not be reset.' });
+      }
+      throw cause;
+    } finally {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
+    }
+  }
+
   async function loadOlderRepositoryTurnLogs(turnId: string): Promise<void> {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
@@ -1867,7 +1890,7 @@ export function createAppStore() {
     loadCapabilities, changeCapability,
     loadPlan,
     stopPlanObservation,
-    refreshRepositoryHistory, refreshRepositoryTurn, deleteRepositoryHistoryTurn, clearRepositoryHistoryTurns, loadOlderRepositoryHistory, loadRepositoryTurn, loadOlderRepositoryTurnLogs, loadOlderRepositoryTurnArtifacts, loadRepositoryLogItem,
+    refreshRepositoryHistory, refreshRepositoryTurn, deleteRepositoryHistoryTurn, clearRepositoryHistoryTurns, resetRepositoryHistoryHandoff, loadOlderRepositoryHistory, loadRepositoryTurn, loadOlderRepositoryTurnLogs, loadOlderRepositoryTurnArtifacts, loadRepositoryLogItem,
     repositoryTurns, currentRepositoryHandoff, latestRepositoryTurn, repositoryLogItemDetail,
     historyLink, planLink,
     loadExecutions,

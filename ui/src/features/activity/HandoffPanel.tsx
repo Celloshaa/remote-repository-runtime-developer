@@ -1,7 +1,8 @@
-import { For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import type { AppStore } from '../../app/store';
 import { Badge } from '../../design/primitives/Badge';
+import { Button } from '../../design/primitives/Button';
 import './observability.css';
 
 function ListSection(props: { title: string; values: string[]; empty?: string }): JSX.Element {
@@ -17,6 +18,18 @@ function ListSection(props: { title: string; values: string[]; empty?: string })
 
 export function HandoffPanel(props: { store: AppStore }): JSX.Element {
   const snapshot = () => props.store.currentRepositoryHandoff();
+  const [resetting, setResetting] = createSignal(false);
+
+  const resetHandoff = async (): Promise<void> => {
+    if (!snapshot() || resetting()) return;
+    if (!window.confirm('Reset the current Handoff for this repository? Turn and log history will not be deleted.')) return;
+    setResetting(true);
+    try {
+      await props.store.resetRepositoryHistoryHandoff();
+    } finally {
+      setResetting(false);
+    }
+  };
 
   return (
     <section class="observability-surface handoff-surface" aria-labelledby="handoff-heading">
@@ -26,7 +39,14 @@ export function HandoffPanel(props: { store: AppStore }): JSX.Element {
           <h2 id="handoff-heading">Handoff</h2>
           <p>One continuously updated structured document. This is current state, not a history feed.</p>
         </div>
-        <Show when={snapshot()}><Badge tone="ok">Current</Badge></Show>
+        <Show when={snapshot()}>
+          <div class="handoff-summary__actions">
+            <Badge tone="ok">Current</Badge>
+            <Button disabled={resetting()} onClick={() => void resetHandoff()}>
+              {resetting() ? 'Resetting…' : 'Reset Handoff'}
+            </Button>
+          </div>
+        </Show>
       </header>
 
       <Show

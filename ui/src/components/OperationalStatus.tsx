@@ -24,13 +24,13 @@ export function OperationalStatus(props: { store: AppStore; inert?: boolean }): 
   });
   const close = (): void => { setOpen(false); queueMicrotask(() => trigger?.focus()); };
   const [open, setOpen] = createSignal(false);
-  const remoteConfigured = () => Boolean(state.onboarding?.requirements.remote_configured ?? state.connectionHealth?.remote_configured);
-  const status = () => !remoteConfigured()
-    ? { label: 'Setup required', tone: 'neutral' as const, detail: 'Finish Network and Cloudflare setup before connection health is relevant.' }
-    : !state.onboarding?.completed && state.connectionHealth?.state === 'online'
-      ? { label: 'Needs setup/attention', tone: 'warn' as const, detail: 'Finish the remaining setup stages and verify the public model connection.' }
-      : operationalHealth(state.connectionHealth, state.connectionHealthError,
-        state.connectionHealthConnection === 'loading', state.networkTest);
+  const remoteConfigured = () => Boolean(state.connectionHealth?.remote_configured ?? state.onboarding?.requirements.remote_configured);
+  const status = () => operationalHealth(
+    state.connectionHealth,
+    state.connectionHealthError,
+    state.connectionHealthConnection === 'loading',
+    state.networkTest,
+  );
   return <footer ref={footer} class="rr-operational-status" inert={props.inert}>
     <button ref={trigger} type="button" class="rr-operational-status__button" data-tone={status().tone}
       onClick={() => setOpen(true)}>

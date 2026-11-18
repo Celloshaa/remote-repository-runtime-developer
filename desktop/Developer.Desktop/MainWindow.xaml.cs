@@ -34,7 +34,7 @@ public sealed partial class MainWindow : Window
         // The previous custom AppWindow/titlebar path could trigger a native Unknown Hard Error
         // during activation/deactivation before WinUI could surface a managed exception.
         SystemBackdrop = null;
-        Title = WindowTitle(online: false);
+        Title = WindowTitle("connecting");
         DesktopDiagnostics.Mark("main-window-standard-chrome");
 
         Closed += MainWindow_Closed;
@@ -180,32 +180,16 @@ public sealed partial class MainWindow : Window
     }
 
 
-    private string WindowTitle(bool online) =>
-        $"Developer {_configuration.Release} · {(online ? "● Online" : "○ Offline")}";
-
-    private static bool StableOnline(JsonElement health)
-    {
-        if (!health.TryGetProperty("remote_configured", out var configured)
-            || configured.ValueKind != JsonValueKind.True
-            || !health.TryGetProperty("state", out var state)
-            || !string.Equals(state.GetString(), "online", StringComparison.Ordinal)
-            || !health.TryGetProperty("layers", out var layers)
-            || layers.ValueKind != JsonValueKind.Object)
+    private string WindowTitle(string state) =>
+        $"Developer {_configuration.Release} · {state switch
         {
-            return false;
-        }
-
-        foreach (var layer in new[] { "agent", "runner", "edge", "tunnel", "auth", "mcp", "network", "runtime" })
-        {
-            if (!layers.TryGetProperty(layer, out var value)
-                || !value.TryGetProperty("state", out var layerState)
-                || !string.Equals(layerState.GetString(), "ready", StringComparison.Ordinal))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
+            "online" => "● Online",
+            "connecting" or "reconnecting" => "◐ Connecting",
+            "degraded" => "◐ Degraded",
+            "needs_attention" => "△ Needs attention",
+            "local_only" or "not_configured" => "△ Setup required",
+            _ => "○ Offline"
+        }}";
 
     private void StartTitleStatusLoop()
     {
@@ -219,19 +203,24 @@ public sealed partial class MainWindow : Window
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            var online = false;
+            var state = "offline";
             try
             {
                 var response = await _agent.SendAsync("connection_health");
-                online = response.TryGetProperty("connection_health", out var health)
-                    && StableOnline(health);
+                if (response.TryGetProperty("connection_health", out var health)
+                    && health.TryGetProperty("state", out var stateValue)
+                    && stateValue.ValueKind == JsonValueKind.String)
+                {
+                    state = stateValue.GetString() ?? "offline";
+                }
             }
             catch (Exception error)
             {
                 DesktopDiagnostics.Recoverable("title-connection-health", error);
             }
 
-            DispatcherQueue.TryEnqueue(() => Title = WindowTitle(online));
+            var titleState = state;
+            DispatcherQueue.TryEnqueue(() => Title = WindowTitle(titleState));
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(8), cancellationToken);

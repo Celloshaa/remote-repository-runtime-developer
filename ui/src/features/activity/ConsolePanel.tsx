@@ -556,7 +556,7 @@ export function ConsolePanel(props: Props) {
                                       type="button"
                                       onClick={() => scrollToLatest(turn.turn_id)}
                                     >
-                                      ↓ {(newActivity()[turn.turn_id] ?? 0)} new {(newActivity()[turn.turn_id] ?? 0) === 1 ? 'event' : 'events'} · jump to latest
+                                      ↓ Back to bottom · {(newActivity()[turn.turn_id] ?? 0)} new
                                     </button>
                                   </div>
                                 </Show>

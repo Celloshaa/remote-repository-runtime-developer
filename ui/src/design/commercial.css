@@ -2438,22 +2438,21 @@ select {
   }
 }
 
-/* Connection is supporting context in the navigation, never a competing status bar. */
-.rr-app { padding-bottom: 0; }
+/* Connection is one app-wide status surface, fixed across the complete footer. */
+.rr-app { padding-bottom: var(--rr-operational-status-height, 0px); }
 .rr-nav { padding-bottom: calc(var(--rr-operational-status-height, 0px) + 12px); }
-.rr-operational-status { position: fixed; inset-inline-start: 0; bottom: 0; width: var(--rr-nav-width); z-index: 24; border-top: 1px solid var(--rr-border); background: var(--rr-surface); }
-.rr-app[data-product='true'] .rr-operational-status { inset-inline-start: 0; }
-.rr-operational-status__button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; min-height: 62px; padding: 10px 22px; border: 0; background: transparent; color: var(--rr-text); text-align: start; cursor: pointer; }
-.rr-operational-status__button > span { color: var(--rr-accent); font-size: 12px; }
-.rr-operational-status__button strong { font-size: 12px; font-weight: 500; }
+.rr-operational-status { position: fixed; inset-inline: 0; bottom: 0; width: auto; z-index: 31; border-top: 1px solid var(--rr-border); background: var(--rr-surface); box-shadow: 0 -8px 24px color-mix(in srgb,var(--rr-bg) 35%,transparent); }
+.rr-operational-status__button { display: flex; flex-direction: row; align-items: center; gap: 16px; width: 100%; min-height: 44px; padding: 8px 18px; border: 0; background: transparent; color: var(--rr-text); text-align: start; cursor: pointer; }
+.rr-operational-status__button > span { color: var(--rr-text-dim); font-size: 12px; }
+.rr-operational-status__button > span:last-child { margin-inline-start: auto; color: var(--rr-accent); }
+.rr-operational-status__button strong { font-size: 12px; font-weight: 600; white-space: nowrap; }
 .rr-operational-status__button strong::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-inline-end: 8px; border-radius: 50%; background: var(--rr-text-faint); }
 .rr-operational-status__button[data-tone='ok'] strong::before { background: var(--rr-ok); }
 .rr-operational-status__button[data-tone='warn'] strong::before { background: var(--rr-danger); }
 .rr-operational-status__button:hover { background: var(--rr-surface-hover); }
 @media (max-width: 900px) {
-  .rr-app { padding-bottom: var(--rr-operational-status-height, 0px); }
-  .rr-operational-status { width: 100%; }
-  .rr-operational-status__button { min-height: 44px; flex-direction: row; align-items: center; gap: 16px; padding: 8px 16px; }
+  .rr-operational-status__button { gap: 10px; padding-inline: 14px; }
+  .rr-operational-status__button > span:not(:last-child) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
 .usage-summary-card { padding: 12px; gap: 4px; }

@@ -2229,6 +2229,12 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
                     .purge_repository_except_live(&protected, deleted_at)?
                     .0
             }
+            "reset_handoff" => {
+                if values.get("confirm").map(String::as_str) != Some("RESET_HANDOFF") {
+                    anyhow::bail!("owner history reset_handoff requires confirm=RESET_HANDOFF");
+                }
+                u64::from(history.reset_handoff()?)
+            }
             _ => anyhow::bail!("owner history delete action is unsupported"),
         };
         let protected_conversation_id = live_sessions

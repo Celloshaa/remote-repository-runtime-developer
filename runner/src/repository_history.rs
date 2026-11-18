@@ -504,6 +504,11 @@ impl RepositoryHistory {
         Ok(changed != 0)
     }
 
+    pub(crate) fn reset_handoff(&self) -> Result<bool> {
+        let connection = self.connection()?;
+        Ok(connection.execute("DELETE FROM repository_handoff WHERE singleton = 1", [])? != 0)
+    }
+
     pub(crate) fn latest_turns(
         &self,
         conversation_id: &str,
@@ -2023,6 +2028,10 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
         drop(connection);
+
+        assert!(history.reset_handoff().unwrap());
+        assert_eq!(history.handoff().unwrap(), None);
+        assert!(!history.reset_handoff().unwrap());
 
         drop(history);
         fs::remove_dir_all(root).unwrap();
