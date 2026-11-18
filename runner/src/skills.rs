@@ -70,6 +70,10 @@ fn managed_alias_package(config_dir: &Path, alias: &str) -> Result<Option<PathBu
 
 pub(crate) fn active_root(config_dir: &Path, alias: &str) -> Result<PathBuf> {
     name(alias)?;
+    #[cfg(windows)]
+    if let Some(path) = crate::windows_release::packaged_skill_path(config_dir, alias) {
+        return fs::canonicalize(path).context("packaged capability is unavailable");
+    }
     if let Some(package) = managed_alias_package(config_dir, alias)? {
         return Ok(package);
     }
@@ -824,6 +828,47 @@ mod tests {
     fn initialize(config_dir: &Path) {
         fs::create_dir_all(config_dir).unwrap();
         RuntimeConfig::default().save(config_dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn enabled_packaged_skill_uses_startup_authority_for_new_leases() {
+        let root =
+            std::env::temp_dir().join(format!("developer-packaged-skill-{}", uuid::Uuid::new_v4()));
+        let config = root.join("instance");
+        initialize(&config);
+        let package = source(&root, "developer-workflow", "Packaged workflow");
+        fs::write(
+            config.join("startup.json"),
+            serde_json::to_vec(&json!({
+                "schema": 1,
+                "release": crate::contract::RELEASE_VERSION,
+                "resources": {
+                    "skill.developer-workflow": {
+                        "management": "developer", "kind": "directory", "path": package,
+                        "version": crate::contract::RELEASE_VERSION
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        set_enabled(&config, "developer-workflow", true).unwrap();
+        let enabled = RuntimeConfig::load(&config).unwrap().enabled_skills;
+        let lease = snapshot(&config, &enabled).unwrap();
+        let expected = fs::canonicalize(&package).unwrap();
+        assert_eq!(lease["developer-workflow"], expected);
+        assert_eq!(
+            snapshot_paths(&config).unwrap()["developer-workflow"],
+            expected
+        );
+        assert!(
+            read(&lease["developer-workflow"], "SKILL.md")
+                .unwrap()
+                .contains("Packaged workflow")
+        );
+        assert!(!config.join(SKILLS_DIR).join("developer-workflow").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
