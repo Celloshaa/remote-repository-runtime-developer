@@ -1056,7 +1056,7 @@ export function createAppStore() {
     });
   }
 
-  async function loadRepositoryTurn(turnId: string, view: 'prompt' | 'logs' | 'artifacts' | 'final_state' = 'prompt'): Promise<void> {
+  async function loadRepositoryTurn(turnId: string, view?: 'prompt' | 'logs' | 'artifacts' | 'final_state'): Promise<void> {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
     const repositoryPath = state.workspacePath;
@@ -1077,7 +1077,7 @@ export function createAppStore() {
       if (!hydrated || hydrated.turn_id !== turnId || hydrated.conversation_id !== snapshot.conversation?.conversation_id) {
         throw new Error('Targeted Turn hydration returned inconsistent Conversation/Turn identity.');
       }
-      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, current => ({ ...current, ...hydrated, metadata: { ...current.metadata, ...hydrated.metadata }, hydrated: false }));
+      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, current => ({ ...current, ...hydrated, metadata: { ...current.metadata, ...hydrated.metadata }, hydrated: view === undefined }));
     } catch (cause) {
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turn could not be loaded.' });
