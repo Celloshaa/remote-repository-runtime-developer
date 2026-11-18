@@ -493,7 +493,7 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
                 json!({
                     "type":"boolean",
                     "default":true,
-                    "description":"Use the Runner-configured Browser proxy for this new page. Omit or true uses Developer's protected backend proxy policy; false opens this page direct. Proxy configuration and credentials are never model-visible."
+                    "description":"Use the Runner-configured Browser proxy for this new page. Omit proxy or set true by default. Set false ONLY when the owner explicitly asks in the current request for a direct/no-proxy page; never choose false merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Proxy configuration and credentials are never model-visible."
                 }),
             );
         }
@@ -519,7 +519,7 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
         object.insert(
             "description".into(),
             Value::String(format!(
-                "{current} Network selection is Developer-owned: proxy defaults to true; set proxy=false only for an explicitly direct page. Never supply proxy/server/auth/PAC/environment/Chrome/CDP/profile/lifecycle configuration."
+                "{current} Network selection is Developer-owned: proxy defaults to true and MUST be used unless the owner explicitly asks in the current request for a direct/no-proxy page. Set proxy=false only for that explicit owner request; never choose direct mode merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Never supply proxy/server/auth/PAC/environment/Chrome/CDP/profile/lifecycle configuration."
             )),
         );
     }
@@ -4572,6 +4572,15 @@ Start-Sleep -Seconds 600
             encoded.pointer("/inputSchema/properties/proxy/default"),
             Some(&json!(true))
         );
+        let proxy_description = encoded
+            .pointer("/inputSchema/properties/proxy/description")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(proxy_description.contains("ONLY when the owner explicitly asks"));
+        assert!(proxy_description.contains("never choose false merely for convenience"));
+        let tool_description = encoded.get("description").and_then(Value::as_str).unwrap();
+        assert!(tool_description.contains("MUST be used unless the owner explicitly asks"));
+        assert!(tool_description.contains("never choose direct mode merely for convenience"));
         assert!(
             encoded
                 .pointer("/inputSchema/properties/proxyServer")
