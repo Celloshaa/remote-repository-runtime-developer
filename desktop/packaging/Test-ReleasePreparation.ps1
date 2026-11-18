@@ -242,18 +242,23 @@ try {
   $cutoverIndex=$activationText.IndexOf('$cutoverCommitted = $true',[StringComparison]::Ordinal)
   $startupHashIndex=$activationText.IndexOf("  Assert-StartupCoreHashes",[StringComparison]::Ordinal)
   $identityIndex=$activationText.IndexOf('& $register -PackagePath',[StringComparison]::Ordinal)
-  $legacyReadinessIndex=$activationText.IndexOf('& $runner contract-readiness --config-dir $config',[StringComparison]::Ordinal)
+  $legacyReadinessIndex=$activationText.IndexOf("if (-not (Test-ContractReadiness))",$prepareIndex,[StringComparison]::Ordinal)
   $reconcileIndex=$activationText.IndexOf("    Invoke-RemoteReleaseReconcile",[StringComparison]::Ordinal)
-  $postReconcileReadinessIndex=$activationText.IndexOf('& $runner contract-readiness --config-dir $config',$reconcileIndex,[StringComparison]::Ordinal)
-  $commitIndex=$activationText.IndexOf("Invoke-Generation 'commit'",[StringComparison]::Ordinal)
-  Check ($signedCoreIndex -ge 0 -and $readinessIndex -gt $signedCoreIndex -and $prepareIndex -gt $readinessIndex -and $bootstrapIndex -gt $prepareIndex -and $cutoverIndex -gt $bootstrapIndex -and $startupHashIndex -gt $cutoverIndex -and $identityIndex -gt $startupHashIndex -and $reconcileIndex -gt $identityIndex -and $postReconcileReadinessIndex -gt $reconcileIndex -and $commitIndex -gt $postReconcileReadinessIndex) "Generation activation must be signed-core check -> readiness -> private prepare -> startup bootstrap -> rollback marker -> startup hashes -> identity -> secure Edge reconcile -> public contract verify -> commit"
+  $convergenceIndex=$activationText.IndexOf('[void](Complete-ReconciledGenerationCommit $expectedCandidateGeneration)',$reconcileIndex,[StringComparison]::Ordinal)
+  Check ($signedCoreIndex -ge 0 -and $readinessIndex -gt $signedCoreIndex -and $prepareIndex -gt $readinessIndex -and $bootstrapIndex -gt $prepareIndex -and $cutoverIndex -gt $bootstrapIndex -and $startupHashIndex -gt $cutoverIndex -and $identityIndex -gt $startupHashIndex -and $reconcileIndex -gt $identityIndex -and $convergenceIndex -gt $reconcileIndex) "Generation activation must be signed-core check -> readiness -> private prepare/reuse -> startup bootstrap -> rollback marker -> startup hashes -> identity -> secure Edge reconcile -> status-aware convergence"
   Check ($legacyReadinessIndex -ge 0 -and $legacyReadinessIndex -lt $bootstrapIndex) "Legacy hosts must fail closed on contract compatibility before startup authority changes"
   Check ($activationText -match 'ProtectedData\]::Unprotect') "Generation activation must reuse the current owner's DPAPI credential through the verified candidate provider"
   Check ($activationText -match 'Get-AuthenticodeSignature -LiteralPath \$core') "Activation must verify release-owned core signatures before startup hashing"
   Check ($activationText -match 'Get-FileHash -Algorithm SHA256 -LiteralPath \$core\.Path') "Activation must verify startup SHA-256 values against the signed candidate bytes"
   Check ($activationText -match '\$generationPrepared') "Activation transaction must track prepared candidate generation state"
   Check ($activationText -match '\$remoteReleaseReconciled') "Activation transaction must track the remote-release point of no automatic rollback"
-  Check ([regex]::Matches($activationText,'contract-readiness --config-dir').Count -eq 2) "Activation must keep one legacy pre-cutover readiness check and one post-reconcile generation readiness check"
+  Check ($activationText -match 'function Test-ContractReadiness') "Activation must centralize candidate-vs-public contract verification for retry-safe use"
+  Check ($activationText -match 'function Complete-ReconciledGenerationCommit') "Activation must have an explicit post-reconcile convergence helper"
+  Check ($activationText -match 'for \(\$attempt=0; \$attempt -lt \$Attempts; \$attempt\+\+\)') "Post-reconcile generation convergence must retry within an explicit bounded loop"
+  Check ($activationText -match 'Test-PreparedCandidateIdentity') "Activation must validate an existing prepared candidate before resuming it"
+  Check ($activationText -match 'resuming prepared generation') "Activation must explicitly support resuming the same prepared candidate after interruption"
+  Check ($activationText -match 'refusing to replace or abort unrelated work') "Activation must fail closed when a different generation candidate is already prepared"
+  Check ($activationText -match '\$candidateRelease\s*=\s*\[string\]\$releaseMetadata\.version') "Activation recovery must bind the prepared generation to signed release-media version metadata"
   Check ($activationText -match "Invoke-Generation 'abort'") "Pre-remote-reconcile activation failure must abort the prepared candidate generation"
   $remoteGuardIndex=$activationText.IndexOf('if ($remoteReleaseReconciled -and -not $generationCommitted)',[StringComparison]::Ordinal)
   $abortIndex=$activationText.IndexOf("Invoke-Generation 'abort'",[StringComparison]::Ordinal)
@@ -269,6 +274,7 @@ try {
   Check ($activationText -match 'Restore-PreviousGenerationHost') "Pre-reconcile bridge failure must restore the previous generation host"
   $generationHostText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../runner/src/generation_host.rs"))
   Check ($generationHostText -match 'contract_prepare_mode:\s*"private_identity"') "V2 generation status must advertise private candidate preparation capability"
+  Check ($generationHostText -match 'candidate_executable:\s*Option<String>') "V2 generation status must expose prepared candidate executable identity for exact recovery checks"
   Check ($generationHostText -match 'generation-host-bridge') "Runner must expose the internal one-time generation host bridge command"
   Check ($generationHostText -match 'reconcile_registered_release') "Bridge host startup must reconcile packaged capabilities against the startup registry release"
   $resolverText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../runner/src/resource_resolver.rs"))

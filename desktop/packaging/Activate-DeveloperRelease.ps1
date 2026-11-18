@@ -27,6 +27,16 @@ if (-not (Test-Path -LiteralPath $media -PathType Container)) {
   throw "Developer artifact media root is unavailable: $media"
 }
 
+$releaseMetadataPath = Join-Path $media 'release.json'
+if (-not (Test-Path -LiteralPath $releaseMetadataPath -PathType Leaf)) {
+  throw "Developer release metadata is missing: $releaseMetadataPath"
+}
+$releaseMetadata = Get-Content -Raw -LiteralPath $releaseMetadataPath | ConvertFrom-Json
+$candidateRelease = [string]$releaseMetadata.version
+if ([string]::IsNullOrWhiteSpace($candidateRelease)) {
+  throw 'Developer release metadata does not declare a candidate version.'
+}
+
 $previousStartup = if (Test-Path -LiteralPath $startup -PathType Leaf) {
   [IO.File]::ReadAllBytes($startup)
 } else {
@@ -49,6 +59,7 @@ $generationHostAvailable = $false
 $privatePrepareSupported = $false
 $hostBridgeActivated = $false
 $remoteReleaseReconciled = $false
+$expectedCandidateGeneration = ''
 
 function Invoke-SetupStep([string]$Action) {
   & $setup $Action --config-dir $config --install-root $candidate --media-root $media
@@ -177,6 +188,95 @@ function Invoke-Generation([string]$Action,[string]$Candidate='') {
   }
 }
 
+function Test-ContractReadiness {
+  $previousPreference = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'SilentlyContinue'
+    & $runner contract-readiness --config-dir $config 2>$null | Out-Null
+    return $LASTEXITCODE -eq 0
+  } catch {
+    return $false
+  } finally {
+    $ErrorActionPreference = $previousPreference
+  }
+}
+
+function Test-PreparedCandidateIdentity([object]$Status) {
+  if ($null -eq $Status) { return $false }
+  $generationProperty = $Status.PSObject.Properties['candidate_generation']
+  $releaseProperty = $Status.PSObject.Properties['candidate_release']
+  if ($null -eq $generationProperty -or $null -eq $generationProperty.Value -or $null -eq $releaseProperty) { return $false }
+  if ([string]$releaseProperty.Value -ne $candidateRelease) { return $false }
+
+  $executableProperty = $Status.PSObject.Properties['candidate_executable']
+  if ($null -ne $executableProperty -and -not [string]::IsNullOrWhiteSpace([string]$executableProperty.Value)) {
+    return [IO.Path]::GetFullPath([string]$executableProperty.Value) -eq [IO.Path]::GetFullPath($runner)
+  }
+
+  if ([string]::IsNullOrWhiteSpace($previousRunner)) { return $false }
+  return [IO.Path]::GetFullPath($previousRunner) -eq [IO.Path]::GetFullPath($runner)
+}
+
+function Test-ActiveCandidateIdentity([object]$Status) {
+  if ($null -eq $Status) { return $false }
+  $releaseProperty = $Status.PSObject.Properties['active_release']
+  $executableProperty = $Status.PSObject.Properties['active_executable']
+  if ($null -eq $releaseProperty -or $null -eq $executableProperty) { return $false }
+  if ([string]$releaseProperty.Value -ne $candidateRelease) { return $false }
+  return [IO.Path]::GetFullPath([string]$executableProperty.Value) -eq [IO.Path]::GetFullPath($runner)
+}
+
+function Complete-ReconciledGenerationCommit([string]$ExpectedGeneration,[int]$Attempts=120) {
+  if ([string]::IsNullOrWhiteSpace($ExpectedGeneration)) {
+    throw 'Developer generation recovery is missing the expected candidate generation.'
+  }
+  $lastFailure = 'candidate did not converge'
+  for ($attempt=0; $attempt -lt $Attempts; $attempt++) {
+    $status = Get-GenerationHostStatus
+    if ($null -eq $status) {
+      $lastFailure = 'generation host unavailable'
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+
+    $activeGeneration = [string]$status.active_generation
+    $candidateProperty = $status.PSObject.Properties['candidate_generation']
+    $candidateGeneration = if ($null -ne $candidateProperty -and $null -ne $candidateProperty.Value) { [string]$candidateProperty.Value } else { '' }
+    if ($activeGeneration -eq $ExpectedGeneration) {
+      if (-not [string]::IsNullOrWhiteSpace($candidateGeneration)) {
+        throw "Developer generation recovery reached expected active generation $ExpectedGeneration but another candidate remains prepared."
+      }
+      return $status
+    }
+
+    if ($candidateGeneration -ne $ExpectedGeneration) {
+      throw "Developer prepared candidate changed during post-reconcile recovery: expected=$ExpectedGeneration actual=$candidateGeneration active=$activeGeneration"
+    }
+    $releaseProperty = $status.PSObject.Properties['candidate_release']
+    if ($null -eq $releaseProperty -or [string]$releaseProperty.Value -ne $candidateRelease) {
+      throw "Developer prepared candidate release changed during post-reconcile recovery."
+    }
+    $executableProperty = $status.PSObject.Properties['candidate_executable']
+    if ($null -ne $executableProperty -and -not [string]::IsNullOrWhiteSpace([string]$executableProperty.Value)) {
+      if ([IO.Path]::GetFullPath([string]$executableProperty.Value) -ne [IO.Path]::GetFullPath($runner)) {
+        throw 'Developer prepared candidate executable changed during post-reconcile recovery.'
+      }
+    }
+
+    if (Test-ContractReadiness) {
+      try {
+        Invoke-Generation 'commit'
+      } catch {
+        $lastFailure = $_.Exception.Message
+      }
+    } else {
+      $lastFailure = 'public Edge identity has not converged to the prepared candidate contract yet'
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  throw "Developer generation commit did not converge after public Edge reconciliation: $lastFailure"
+}
+
 function Confirm-CandidateRemoteReconciliation([string]$Response) {
   $result = $Response | ConvertFrom-Json
   if ($result.kind -ne 'reconciled' -or $result.changed -isnot [bool]) {
@@ -267,11 +367,41 @@ try {
       $generationStatus = Wait-GenerationHost 'private_identity'
       $privatePrepareSupported = $true
     }
-    Invoke-Generation 'prepare' $runner
-    $generationPrepared = $true
+
+    $candidateProperty = $generationStatus.PSObject.Properties['candidate_generation']
+    $hasPreparedCandidate = $null -ne $candidateProperty -and $null -ne $candidateProperty.Value
+    if (Test-ActiveCandidateIdentity $generationStatus) {
+      if ($hasPreparedCandidate) {
+        throw 'Developer active candidate identity matches this release but an unexpected prepared candidate also exists.'
+      }
+      $generationCommitted = $true
+      $expectedCandidateGeneration = [string]$generationStatus.active_generation
+      $remoteReleaseReconciled = Test-ContractReadiness
+      Write-Output "Developer generation $expectedCandidateGeneration is already active for candidate release $candidateRelease; revalidating remaining release authority."
+    } elseif ($hasPreparedCandidate) {
+      if (-not (Test-PreparedCandidateIdentity $generationStatus)) {
+        throw 'Developer generation host already has a different prepared candidate; refusing to replace or abort unrelated work.'
+      }
+      $generationPrepared = $true
+      $expectedCandidateGeneration = [string]$candidateProperty.Value
+      $remoteReleaseReconciled = Test-ContractReadiness
+      Write-Output "Developer is resuming prepared generation $expectedCandidateGeneration for candidate release $candidateRelease."
+    } else {
+      Invoke-Generation 'prepare' $runner
+      $generationPrepared = $true
+      $generationStatus = Get-GenerationHostStatus
+      if ($null -eq $generationStatus) {
+        throw 'Developer generation host became unavailable after candidate preparation.'
+      }
+      $candidateProperty = $generationStatus.PSObject.Properties['candidate_generation']
+      $releaseProperty = $generationStatus.PSObject.Properties['candidate_release']
+      if ($null -eq $candidateProperty -or $null -eq $candidateProperty.Value -or $null -eq $releaseProperty -or [string]$releaseProperty.Value -ne $candidateRelease) {
+        throw 'Developer generation host did not retain the expected prepared candidate identity.'
+      }
+      $expectedCandidateGeneration = [string]$candidateProperty.Value
+    }
   } else {
-    & $runner contract-readiness --config-dir $config
-    if ($LASTEXITCODE -ne 0) {
+    if (-not (Test-ContractReadiness)) {
       throw 'ContractGenerationMismatch: no generation host can bridge this candidate contract before startup cutover.'
     }
   }
@@ -325,13 +455,12 @@ try {
     Invoke-RemoteReleaseReconcile
     $remoteReleaseReconciled = $true
 
-    & $runner contract-readiness --config-dir $config
-    if ($LASTEXITCODE -ne 0) {
-      throw 'ContractGenerationMismatch: reconciled public Edge does not match the prepared candidate.'
+    if (-not $generationCommitted) {
+      [void](Complete-ReconciledGenerationCommit $expectedCandidateGeneration)
+      $generationCommitted = $true
+    } elseif (-not (Test-ContractReadiness)) {
+      throw 'ContractGenerationMismatch: active generation is correct but public Edge identity no longer matches the candidate contract.'
     }
-
-    Invoke-Generation 'commit'
-    $generationCommitted = $true
   }
 } catch {
   if ($remoteReleaseReconciled -and -not $generationCommitted) {

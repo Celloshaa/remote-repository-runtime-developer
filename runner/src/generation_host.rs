@@ -98,6 +98,7 @@ struct ManagementStatus {
     active_executable: String,
     candidate_generation: Option<u64>,
     candidate_release: Option<String>,
+    candidate_executable: Option<String>,
     draining_generations: Vec<u64>,
     lease_affinities: usize,
     task_affinities: usize,
@@ -672,6 +673,10 @@ impl GenerationHost {
                 .candidate
                 .as_ref()
                 .map(|generation| generation.release.clone()),
+            candidate_executable: state
+                .candidate
+                .as_ref()
+                .map(|generation| generation.executable.display().to_string()),
             draining_generations: state
                 .draining
                 .iter()
