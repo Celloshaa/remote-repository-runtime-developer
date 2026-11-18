@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: aa887bcecdfc86f5459b2cd5e3f43497f646a988d29cb7174e216d562c2b0301
+// sha256: 1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "aa887bcecdfc86f5459b2cd5e3f43497f646a988d29cb7174e216d562c2b0301";
+    "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3";
 pub const RELEASE_VERSION: &str = "8.4.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -149,7 +149,7 @@ pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
     "title": "Runner Memory"
   },
   {
-    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. Browser pages MUST use the Runner-configured canonical proxy policy by default. For new_page, omit proxy or set proxy=true. Set proxy=false ONLY when the owner explicitly asks in the current request for a direct/no-proxy page. Never choose direct mode merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
+    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection: omitted/true uses the Runner-configured canonical proxy policy and protected credentials; false opens that requested page direct. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
     "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. new_page proxy defaults to true; proxy failure is typed and fail-closed with no direct fallback, while direct and proxied pages coexist in isolated contexts without restarting/reconfiguring shared Chrome. Page enumeration/control is Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session's/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
@@ -221,7 +221,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "aa887bcecdfc86f5459b2cd5e3f43497f646a988d29cb7174e216d562c2b0301",
+        "contract_sha256": "1d325e0a81e236cb3a66f316bace00e810b8f325fb5c35e78d886884a87be5e3",
         "mcp_revision": "2026-07-28",
         "release_version": "8.4.0"
       }
