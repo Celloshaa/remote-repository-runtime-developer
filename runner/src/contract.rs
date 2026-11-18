@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385
+// sha256: b9771f1e58080bd38904317d8028871e099c435cced09114b913534f104b31b9
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385";
+    "b9771f1e58080bd38904317d8028871e099c435cced09114b913534f104b31b9";
 pub const RELEASE_VERSION: &str = "2.2.1";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -71,12 +71,14 @@ pub const HEADER_MCP_NAME: &str = "Mcp-Name";
 pub const HEADER_MCP_PARAM_LEASE: &str = "Mcp-Param-Lease";
 pub const HEADER_MCP_PARAM_RUNNER: &str = "Mcp-Param-Runner";
 
-pub const PUBLIC_TOOL_ORDER: [&str; 13] = [
+pub const PUBLIC_TOOL_ORDER: [&str; 15] = [
     "capabilities",
     "runner_memory",
     "manage_projects",
     "manage_artifacts",
     "manage_mcp",
+    "manage_skills",
+    "manage_components",
     "manage_workspaces",
     "open_repository",
     "query_history",
@@ -223,7 +225,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385",
+        "contract_sha256": "b9771f1e58080bd38904317d8028871e099c435cced09114b913534f104b31b9",
         "mcp_revision": "2026-07-28",
         "release_version": "2.2.1"
       }
@@ -3321,6 +3323,729 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "type": "object"
             }
           },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "NoActiveTurn",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            "source_path": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source_url": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "source_path",
+            "source_url",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "update"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            "source_path": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source_url": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "source_path",
+            "source_url",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "enable"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "disable"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "reinstall"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "baseline"
+            },
+            "names": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "names"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_skills",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "membership_effect": {
+                  "type": "string"
+                },
+                "skills": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowed_actions": {
+                        "items": {
+                          "enum": [
+                            "update",
+                            "enable",
+                            "disable",
+                            "remove",
+                            "reinstall"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "blocked_actions": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "enum": [
+                                "update",
+                                "enable",
+                                "disable",
+                                "remove",
+                                "reinstall"
+                              ],
+                              "type": "string"
+                            },
+                            "reason": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "reason"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "dependency_complete": {
+                        "type": "boolean"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "lifecycle_class": {
+                        "enum": [
+                          "system",
+                          "core",
+                          "imported"
+                        ],
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "origin": {
+                        "type": "object"
+                      },
+                      "package_path": {
+                        "type": "string"
+                      },
+                      "provenance": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "release",
+                              "declared"
+                            ],
+                            "type": "string"
+                          },
+                          "package_sha256": {
+                            "type": "string"
+                          },
+                          "source_url": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "type": "object"
+                      },
+                      "remediation": {
+                        "type": "string"
+                      },
+                      "removed": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "installed",
+                      "enabled",
+                      "removed",
+                      "lifecycle_class",
+                      "dependency_complete",
+                      "origin",
+                      "provenance",
+                      "allowed_actions",
+                      "blocked_actions"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "skills",
+                "membership_effect"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string"
+                },
+                "source_url": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "source_url",
+                "version",
+                "sha256"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "changed": {
+                  "type": "boolean"
+                },
+                "membership_effect": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "changed",
+                "membership_effect"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "capabilities": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "capabilities"
+              ],
+              "type": "object"
+            }
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "NoActiveTurn",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Manage Runner-global installed components without a repository or lease. list returns inventory/status, selected membership, dependencies and in-use state. select/deselect enable/disable global selection. install/repair/remove reuse the same component authority as the owner UI, including active-use and core/baseline protections. Existing healthy local artifacts are reused before acquisition; install/repair may acquire missing artifacts only when requested. Component selection is separate from MCP provider enablement; use manage_mcp for provider settings.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "refresh"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "select"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "deselect"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install-selected"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install-baseline"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "update-all"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "repair"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_components",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "enum": [
+                "component_snapshot",
+                "component_mutation"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
           "type": "object"
         },
         {
@@ -6483,6 +7208,332 @@ pub struct ManageArtifactsOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputListAction {
+    #[default]
+    #[serde(rename = "list")]
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputList {
+    pub action: ManageComponentsInputListAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputList {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputRefreshAction {
+    #[default]
+    #[serde(rename = "refresh")]
+    Refresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputRefresh {
+    pub action: ManageComponentsInputRefreshAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputRefresh {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputSelectAction {
+    #[default]
+    #[serde(rename = "select")]
+    Select,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputSelect {
+    pub action: ManageComponentsInputSelectAction,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputSelect {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputDeselectAction {
+    #[default]
+    #[serde(rename = "deselect")]
+    Deselect,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputDeselect {
+    pub action: ManageComponentsInputDeselectAction,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputDeselect {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputInstallAction {
+    #[default]
+    #[serde(rename = "install")]
+    Install,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputInstall {
+    pub action: ManageComponentsInputInstallAction,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputInstall {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputInstallSelectedAction {
+    #[default]
+    #[serde(rename = "install-selected")]
+    InstallSelected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputInstallSelected {
+    pub action: ManageComponentsInputInstallSelectedAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputInstallSelected {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputInstallBaselineAction {
+    #[default]
+    #[serde(rename = "install-baseline")]
+    InstallBaseline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputInstallBaseline {
+    pub action: ManageComponentsInputInstallBaselineAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputInstallBaseline {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputUpdateAllAction {
+    #[default]
+    #[serde(rename = "update-all")]
+    UpdateAll,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputUpdateAll {
+    pub action: ManageComponentsInputUpdateAllAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputUpdateAll {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputRepairAction {
+    #[default]
+    #[serde(rename = "repair")]
+    Repair,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputRepair {
+    pub action: ManageComponentsInputRepairAction,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputRepair {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsInputRemoveAction {
+    #[default]
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageComponentsInputRemove {
+    pub action: ManageComponentsInputRemoveAction,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageComponentsInputRemove {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManageComponentsInput {
+    List(ManageComponentsInputList),
+    Refresh(ManageComponentsInputRefresh),
+    Select(ManageComponentsInputSelect),
+    Deselect(ManageComponentsInputDeselect),
+    Install(ManageComponentsInputInstall),
+    InstallSelected(ManageComponentsInputInstallSelected),
+    InstallBaseline(ManageComponentsInputInstallBaseline),
+    UpdateAll(ManageComponentsInputUpdateAll),
+    Repair(ManageComponentsInputRepair),
+    Remove(ManageComponentsInputRemove),
+}
+
+impl ManageComponentsInput {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ManageComponentsInput::List(inner) => inner.validate(),
+            ManageComponentsInput::Refresh(inner) => inner.validate(),
+            ManageComponentsInput::Select(inner) => inner.validate(),
+            ManageComponentsInput::Deselect(inner) => inner.validate(),
+            ManageComponentsInput::Install(inner) => inner.validate(),
+            ManageComponentsInput::InstallSelected(inner) => inner.validate(),
+            ManageComponentsInput::InstallBaseline(inner) => inner.validate(),
+            ManageComponentsInput::UpdateAll(inner) => inner.validate(),
+            ManageComponentsInput::Repair(inner) => inner.validate(),
+            ManageComponentsInput::Remove(inner) => inner.validate(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageComponentsOutputKind {
+    #[default]
+    #[serde(rename = "component_snapshot")]
+    ComponentSnapshot,
+    #[serde(rename = "component_mutation")]
+    ComponentMutation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManageComponentsOutput {
+    pub kind: ManageComponentsOutputKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageMcpInputListAction {
     #[default]
     #[serde(rename = "list")]
@@ -8926,6 +9977,475 @@ impl ManageRunnersOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsInputListAction {
+    #[default]
+    #[serde(rename = "list")]
+    List,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsInputList {
+    pub action: ManageSkillsInputListAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageSkillsInputList {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsInputInstallAction {
+    #[default]
+    #[serde(rename = "install")]
+    Install,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsInputInstall {
+    pub action: ManageSkillsInputInstallAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    pub source_path: String,
+    pub source_url: String,
+    pub version: String,
+}
+
+impl ManageSkillsInputInstall {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if self.source_path.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "source_path"
+            ));
+        }
+        if self.source_url.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "source_url"
+            ));
+        }
+        if self.version.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "version"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsInputUpdateAction {
+    #[default]
+    #[serde(rename = "update")]
+    Update,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsInputUpdate {
+    pub action: ManageSkillsInputUpdateAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    pub source_path: String,
+    pub source_url: String,
+    pub version: String,
+}
+
+impl ManageSkillsInputUpdate {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        if self.source_path.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "source_path"
+            ));
+        }
+        if self.source_url.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "source_url"
+            ));
+        }
+        if self.version.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "version"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsInputEnableAction {
+    #[default]
+    #[serde(rename = "enable")]
+    Enable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsInputEnable {
+    pub action: ManageSkillsInputEnableAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageSkillsInputEnable {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsInputDisableAction {
+    #[default]
+    #[serde(rename = "disable")]
+    Disable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsInputDisable {
+    pub action: ManageSkillsInputDisableAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageSkillsInputDisable {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsInputRemoveAction {
+    #[default]
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsInputRemove {
+    pub action: ManageSkillsInputRemoveAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageSkillsInputRemove {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsInputReinstallAction {
+    #[default]
+    #[serde(rename = "reinstall")]
+    Reinstall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsInputReinstall {
+    pub action: ManageSkillsInputReinstallAction,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageSkillsInputReinstall {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsInputBaselineAction {
+    #[default]
+    #[serde(rename = "baseline")]
+    Baseline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsInputBaseline {
+    pub action: ManageSkillsInputBaselineAction,
+    pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+}
+
+impl ManageSkillsInputBaseline {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.names.is_empty() {
+            return Err(format!("{} must have at least 1 item(s)", "names"));
+        }
+        for item0 in self.names.iter() {
+            if item0.chars().count() < 1 {
+                return Err(format!("{} must have at least 1 character(s)", "names"));
+            }
+        }
+        if let Some(value0) = self.runner.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!("{} must have at least 1 character(s)", "runner"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManageSkillsInput {
+    List(ManageSkillsInputList),
+    Install(ManageSkillsInputInstall),
+    Update(ManageSkillsInputUpdate),
+    Enable(ManageSkillsInputEnable),
+    Disable(ManageSkillsInputDisable),
+    Remove(ManageSkillsInputRemove),
+    Reinstall(ManageSkillsInputReinstall),
+    Baseline(ManageSkillsInputBaseline),
+}
+
+impl ManageSkillsInput {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ManageSkillsInput::List(inner) => inner.validate(),
+            ManageSkillsInput::Install(inner) => inner.validate(),
+            ManageSkillsInput::Update(inner) => inner.validate(),
+            ManageSkillsInput::Enable(inner) => inner.validate(),
+            ManageSkillsInput::Disable(inner) => inner.validate(),
+            ManageSkillsInput::Remove(inner) => inner.validate(),
+            ManageSkillsInput::Reinstall(inner) => inner.validate(),
+            ManageSkillsInput::Baseline(inner) => inner.validate(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsOutputVariant1SkillsItemAllowedActionsItem {
+    #[default]
+    #[serde(rename = "update")]
+    Update,
+    #[serde(rename = "enable")]
+    Enable,
+    #[serde(rename = "disable")]
+    Disable,
+    #[serde(rename = "remove")]
+    Remove,
+    #[serde(rename = "reinstall")]
+    Reinstall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction {
+    #[default]
+    #[serde(rename = "update")]
+    Update,
+    #[serde(rename = "enable")]
+    Enable,
+    #[serde(rename = "disable")]
+    Disable,
+    #[serde(rename = "remove")]
+    Remove,
+    #[serde(rename = "reinstall")]
+    Reinstall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsOutputVariant1SkillsItemBlockedActionsItem {
+    pub action: ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction,
+    pub reason: String,
+}
+
+impl ManageSkillsOutputVariant1SkillsItemBlockedActionsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.reason.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "reason"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsOutputVariant1SkillsItemLifecycleClass {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "core")]
+    Core,
+    #[serde(rename = "imported")]
+    Imported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageSkillsOutputVariant1SkillsItemProvenanceKind {
+    #[default]
+    #[serde(rename = "release")]
+    Release,
+    #[serde(rename = "declared")]
+    Declared,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsOutputVariant1SkillsItemProvenance {
+    pub kind: ManageSkillsOutputVariant1SkillsItemProvenanceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsOutputVariant1SkillsItem {
+    pub allowed_actions: Vec<ManageSkillsOutputVariant1SkillsItemAllowedActionsItem>,
+    pub blocked_actions: Vec<ManageSkillsOutputVariant1SkillsItemBlockedActionsItem>,
+    pub dependency_complete: bool,
+    pub enabled: bool,
+    pub installed: bool,
+    pub lifecycle_class: ManageSkillsOutputVariant1SkillsItemLifecycleClass,
+    pub name: String,
+    pub origin: JsonObject,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_path: Option<String>,
+    pub provenance: ManageSkillsOutputVariant1SkillsItemProvenance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+    pub removed: bool,
+}
+
+impl ManageSkillsOutputVariant1SkillsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        for item0 in self.blocked_actions.iter() {
+            item0.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsOutputVariant1 {
+    pub membership_effect: String,
+    pub skills: Vec<ManageSkillsOutputVariant1SkillsItem>,
+}
+
+impl ManageSkillsOutputVariant1 {
+    pub fn validate(&self) -> Result<(), String> {
+        for item0 in self.skills.iter() {
+            item0.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsOutputVariant2 {
+    pub name: String,
+    pub sha256: String,
+    pub source_url: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsOutputVariant3 {
+    pub changed: bool,
+    pub membership_effect: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSkillsOutputVariant4 {
+    pub capabilities: JsonObject,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManageSkillsOutput {
+    Variant1(ManageSkillsOutputVariant1),
+    Variant2(ManageSkillsOutputVariant2),
+    Variant3(ManageSkillsOutputVariant3),
+    Variant4(ManageSkillsOutputVariant4),
+}
+
+impl ManageSkillsOutput {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            ManageSkillsOutput::Variant1(inner) => inner.validate(),
+            ManageSkillsOutput::Variant2(_) => Ok(()),
+            ManageSkillsOutput::Variant3(_) => Ok(()),
+            ManageSkillsOutput::Variant4(_) => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageWorkspacesInputListAction {
     #[default]
     #[serde(rename = "list")]
@@ -10464,428 +11984,6 @@ pub struct ManageExecutionOutput {
     pub operation_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputListAction {
-    #[default]
-    #[serde(rename = "list")]
-    List,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputList {
-    pub action: ManageSkillsInputListAction,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputInstallAction {
-    #[default]
-    #[serde(rename = "install")]
-    Install,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputInstall {
-    pub action: ManageSkillsInputInstallAction,
-    pub name: String,
-    pub source_path: String,
-    pub source_url: String,
-    pub version: String,
-}
-
-impl ManageSkillsInputInstall {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.name.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        if self.source_path.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "source_path"
-            ));
-        }
-        if self.source_url.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "source_url"
-            ));
-        }
-        if self.version.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "version"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputUpdateAction {
-    #[default]
-    #[serde(rename = "update")]
-    Update,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputUpdate {
-    pub action: ManageSkillsInputUpdateAction,
-    pub name: String,
-    pub source_path: String,
-    pub source_url: String,
-    pub version: String,
-}
-
-impl ManageSkillsInputUpdate {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.name.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        if self.source_path.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "source_path"
-            ));
-        }
-        if self.source_url.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "source_url"
-            ));
-        }
-        if self.version.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "version"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputEnableAction {
-    #[default]
-    #[serde(rename = "enable")]
-    Enable,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputEnable {
-    pub action: ManageSkillsInputEnableAction,
-    pub name: String,
-}
-
-impl ManageSkillsInputEnable {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.name.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputDisableAction {
-    #[default]
-    #[serde(rename = "disable")]
-    Disable,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputDisable {
-    pub action: ManageSkillsInputDisableAction,
-    pub name: String,
-}
-
-impl ManageSkillsInputDisable {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.name.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputRemoveAction {
-    #[default]
-    #[serde(rename = "remove")]
-    Remove,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputRemove {
-    pub action: ManageSkillsInputRemoveAction,
-    pub name: String,
-}
-
-impl ManageSkillsInputRemove {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.name.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputReinstallAction {
-    #[default]
-    #[serde(rename = "reinstall")]
-    Reinstall,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputReinstall {
-    pub action: ManageSkillsInputReinstallAction,
-    pub name: String,
-}
-
-impl ManageSkillsInputReinstall {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.name.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "name"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputBaselineAction {
-    #[default]
-    #[serde(rename = "baseline")]
-    Baseline,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputBaseline {
-    pub action: ManageSkillsInputBaselineAction,
-    pub names: Vec<String>,
-}
-
-impl ManageSkillsInputBaseline {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.names.is_empty() {
-            return Err(format!("{} must have at least 1 item(s)", "names"));
-        }
-        for item0 in self.names.iter() {
-            if item0.chars().count() < 1 {
-                return Err(format!("{} must have at least 1 character(s)", "names"));
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsInputPreflightAction {
-    #[default]
-    #[serde(rename = "preflight")]
-    Preflight,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsInputPreflight {
-    pub action: ManageSkillsInputPreflightAction,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ManageSkillsInput {
-    List(ManageSkillsInputList),
-    Install(ManageSkillsInputInstall),
-    Update(ManageSkillsInputUpdate),
-    Enable(ManageSkillsInputEnable),
-    Disable(ManageSkillsInputDisable),
-    Remove(ManageSkillsInputRemove),
-    Reinstall(ManageSkillsInputReinstall),
-    Baseline(ManageSkillsInputBaseline),
-    Preflight(ManageSkillsInputPreflight),
-}
-
-impl ManageSkillsInput {
-    pub fn validate(&self) -> Result<(), String> {
-        match self {
-            ManageSkillsInput::List(_) => Ok(()),
-            ManageSkillsInput::Install(inner) => inner.validate(),
-            ManageSkillsInput::Update(inner) => inner.validate(),
-            ManageSkillsInput::Enable(inner) => inner.validate(),
-            ManageSkillsInput::Disable(inner) => inner.validate(),
-            ManageSkillsInput::Remove(inner) => inner.validate(),
-            ManageSkillsInput::Reinstall(inner) => inner.validate(),
-            ManageSkillsInput::Baseline(inner) => inner.validate(),
-            ManageSkillsInput::Preflight(_) => Ok(()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsOutputVariant1SkillsItemAllowedActionsItem {
-    #[default]
-    #[serde(rename = "update")]
-    Update,
-    #[serde(rename = "enable")]
-    Enable,
-    #[serde(rename = "disable")]
-    Disable,
-    #[serde(rename = "remove")]
-    Remove,
-    #[serde(rename = "reinstall")]
-    Reinstall,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction {
-    #[default]
-    #[serde(rename = "update")]
-    Update,
-    #[serde(rename = "enable")]
-    Enable,
-    #[serde(rename = "disable")]
-    Disable,
-    #[serde(rename = "remove")]
-    Remove,
-    #[serde(rename = "reinstall")]
-    Reinstall,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsOutputVariant1SkillsItemBlockedActionsItem {
-    pub action: ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction,
-    pub reason: String,
-}
-
-impl ManageSkillsOutputVariant1SkillsItemBlockedActionsItem {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.reason.chars().count() < 1 {
-            return Err(format!("{} must have at least 1 character(s)", "reason"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsOutputVariant1SkillsItemLifecycleClass {
-    #[default]
-    #[serde(rename = "system")]
-    System,
-    #[serde(rename = "core")]
-    Core,
-    #[serde(rename = "imported")]
-    Imported,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ManageSkillsOutputVariant1SkillsItemProvenanceKind {
-    #[default]
-    #[serde(rename = "release")]
-    Release,
-    #[serde(rename = "declared")]
-    Declared,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsOutputVariant1SkillsItemProvenance {
-    pub kind: ManageSkillsOutputVariant1SkillsItemProvenanceKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsOutputVariant1SkillsItem {
-    pub allowed_actions: Vec<ManageSkillsOutputVariant1SkillsItemAllowedActionsItem>,
-    pub blocked_actions: Vec<ManageSkillsOutputVariant1SkillsItemBlockedActionsItem>,
-    pub dependency_complete: bool,
-    pub enabled: bool,
-    pub installed: bool,
-    pub lifecycle_class: ManageSkillsOutputVariant1SkillsItemLifecycleClass,
-    pub name: String,
-    pub origin: JsonObject,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package_path: Option<String>,
-    pub provenance: ManageSkillsOutputVariant1SkillsItemProvenance,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remediation: Option<String>,
-    pub removed: bool,
-}
-
-impl ManageSkillsOutputVariant1SkillsItem {
-    pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.blocked_actions.iter() {
-            item0.validate()?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsOutputVariant1 {
-    pub membership_effect: String,
-    pub skills: Vec<ManageSkillsOutputVariant1SkillsItem>,
-}
-
-impl ManageSkillsOutputVariant1 {
-    pub fn validate(&self) -> Result<(), String> {
-        for item0 in self.skills.iter() {
-            item0.validate()?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsOutputVariant2 {
-    pub name: String,
-    pub sha256: String,
-    pub source_url: String,
-    pub version: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsOutputVariant3 {
-    pub changed: bool,
-    pub membership_effect: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ManageSkillsOutputVariant4 {
-    pub capabilities: JsonObject,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ManageSkillsOutput {
-    Variant1(ManageSkillsOutputVariant1),
-    Variant2(ManageSkillsOutputVariant2),
-    Variant3(ManageSkillsOutputVariant3),
-    Variant4(ManageSkillsOutputVariant4),
-}
-
-impl ManageSkillsOutput {
-    pub fn validate(&self) -> Result<(), String> {
-        match self {
-            ManageSkillsOutput::Variant1(inner) => inner.validate(),
-            ManageSkillsOutput::Variant2(_) => Ok(()),
-            ManageSkillsOutput::Variant3(_) => Ok(()),
-            ManageSkillsOutput::Variant4(_) => Ok(()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

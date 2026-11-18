@@ -1022,6 +1022,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "manage_projects",
                 "manage_artifacts",
                 "manage_mcp",
+                "manage_skills",
+                "manage_components",
                 "manage_workspaces",
                 "open_repository",
                 "query_history",

@@ -2591,16 +2591,66 @@ fn active_provider_names(runner: &Runner) -> std::collections::BTreeSet<String> 
     providers
 }
 
+pub(crate) async fn component_operation(
+    runner: &Runner,
+    payload: crate::components::MutationRequest,
+) -> anyhow::Result<Value> {
+    if payload.action == "list" {
+        let _transition = runner.project_transition.read().await;
+        return serde_json::to_value(crate::components::snapshot(
+            &runner.config_dir,
+            &active_provider_names(runner),
+        )?)
+        .context("Component inventory cannot be serialized");
+    }
+    let staged_install = matches!(
+        payload.action.as_str(),
+        "install" | "install-selected" | "install-baseline" | "update-all"
+    );
+    let result = async {
+        let providers = active_provider_names(runner);
+        if staged_install {
+            let result = crate::components::mutate(
+                &runner.config_dir,
+                payload,
+                &providers,
+                Some(runner.project_transition.as_ref()),
+            )
+            .await?;
+            #[cfg(windows)]
+            {
+                let _transition = runner.project_transition.write().await;
+                crate::windows_release::reconcile(&runner.config_dir)
+                    .context("cannot reconcile components after mutation")?;
+            }
+            Ok::<_, anyhow::Error>(result)
+        } else {
+            let _transition = runner.project_transition.write().await;
+            let result =
+                crate::components::mutate(&runner.config_dir, payload, &providers, None).await?;
+            #[cfg(windows)]
+            crate::windows_release::reconcile(&runner.config_dir)
+                .context("cannot reconcile components after mutation")?;
+            Ok::<_, anyhow::Error>(result)
+        }
+    }
+    .await;
+
+    serde_json::to_value(result?).context("Component operation cannot be serialized")
+}
+
 async fn components_route(runner: Arc<Runner>, request: Request<Incoming>) -> Response<HttpBody> {
     if request.method() == Method::GET {
-        let _transition = runner.project_transition.read().await;
-        let providers = active_provider_names(&runner);
-        return match crate::components::snapshot(&runner.config_dir, &providers) {
-            Ok(snapshot) => json_response(
-                StatusCode::OK,
-                &serde_json::to_value(snapshot)
-                    .unwrap_or_else(|_| json!({"error":"Component inventory unavailable"})),
-            ),
+        return match component_operation(
+            &runner,
+            crate::components::MutationRequest {
+                action: "list".into(),
+                id: None,
+            },
+        )
+        .await
+        {
+            Ok(value) => json_response(StatusCode::OK, &value),
             Err(error) => {
                 json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()}))
             }
@@ -2629,45 +2679,8 @@ async fn components_route(runner: Arc<Runner>, request: Request<Incoming>) -> Re
         }
     };
 
-    let staged_install = matches!(
-        payload.action.as_str(),
-        "install" | "install-selected" | "install-baseline" | "update-all"
-    );
-    let result = async {
-        let providers = active_provider_names(&runner);
-        if staged_install {
-            let result = crate::components::mutate(
-                &runner.config_dir,
-                payload,
-                &providers,
-                Some(runner.project_transition.as_ref()),
-            )
-            .await?;
-            #[cfg(windows)]
-            {
-                let _transition = runner.project_transition.write().await;
-                crate::windows_release::reconcile(&runner.config_dir)
-                    .context("cannot reconcile components after mutation")?;
-            }
-            Ok::<_, anyhow::Error>(result)
-        } else {
-            let _transition = runner.project_transition.write().await;
-            let result =
-                crate::components::mutate(&runner.config_dir, payload, &providers, None).await?;
-            #[cfg(windows)]
-            crate::windows_release::reconcile(&runner.config_dir)
-                .context("cannot reconcile components after mutation")?;
-            Ok::<_, anyhow::Error>(result)
-        }
-    }
-    .await;
-
-    match result {
-        Ok(result) => json_response(
-            StatusCode::OK,
-            &serde_json::to_value(result)
-                .unwrap_or_else(|_| json!({"error":"Component mutation unavailable"})),
-        ),
+    match component_operation(&runner, payload).await {
+        Ok(value) => json_response(StatusCode::OK, &value),
         Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()})),
     }
 }

@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385
+// sha256: b9771f1e58080bd38904317d8028871e099c435cced09114b913534f104b31b9
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385";
+export const CONTRACT_SHA256 = "b9771f1e58080bd38904317d8028871e099c435cced09114b913534f104b31b9";
 export const RELEASE_VERSION = "2.2.1";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -28,9 +28,9 @@ export const HEADER_MCP_NAME = "Mcp-Name";
 export const HEADER_MCP_PARAM_LEASE = "Mcp-Param-Lease";
 export const HEADER_MCP_PARAM_RUNNER = "Mcp-Param-Runner";
 
-export const PUBLIC_TOOL_ORDER = ["capabilities","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","read_log_item","open_ephemeral_workspace","invoke","finalize_turn","close_repository"] as const;
+export const PUBLIC_TOOL_ORDER = ["capabilities","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_skills","manage_components","manage_workspaces","open_repository","query_history","read_log_item","open_ephemeral_workspace","invoke","finalize_turn","close_repository"] as const;
 export type PublicToolName = (typeof PUBLIC_TOOL_ORDER)[number];
-export const EDGE_PUBLIC_TOOL_ORDER = ["capabilities","manage_runners","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_workspaces","open_repository","query_history","read_log_item","open_ephemeral_workspace","get_logs","invoke","finalize_turn","close_repository"] as const;
+export const EDGE_PUBLIC_TOOL_ORDER = ["capabilities","manage_runners","runner_memory","manage_projects","manage_artifacts","manage_mcp","manage_skills","manage_components","manage_workspaces","open_repository","query_history","read_log_item","open_ephemeral_workspace","get_logs","invoke","finalize_turn","close_repository"] as const;
 export type EdgePublicToolName = (typeof EDGE_PUBLIC_TOOL_ORDER)[number];
 export const TRANSPORT_ERRORS = {
   "ContractGenerationMismatch": {
@@ -139,7 +139,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "b22649bffab9789637c335e290efa5eee7d3b79e8b7cb08ac03aa80adcc64385",
+        "contract_sha256": "b9771f1e58080bd38904317d8028871e099c435cced09114b913534f104b31b9",
         "mcp_revision": "2026-07-28",
         "release_version": "2.2.1"
       }
@@ -3237,6 +3237,729 @@ export const PUBLIC_TOOLS = [
               "type": "object"
             }
           },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "NoActiveTurn",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            "source_path": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source_url": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "source_path",
+            "source_url",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "update"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            "source_path": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source_url": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "source_path",
+            "source_url",
+            "version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "enable"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "disable"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "reinstall"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "baseline"
+            },
+            "names": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "names"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_skills",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "membership_effect": {
+                  "type": "string"
+                },
+                "skills": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowed_actions": {
+                        "items": {
+                          "enum": [
+                            "update",
+                            "enable",
+                            "disable",
+                            "remove",
+                            "reinstall"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "blocked_actions": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "enum": [
+                                "update",
+                                "enable",
+                                "disable",
+                                "remove",
+                                "reinstall"
+                              ],
+                              "type": "string"
+                            },
+                            "reason": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "reason"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "dependency_complete": {
+                        "type": "boolean"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "lifecycle_class": {
+                        "enum": [
+                          "system",
+                          "core",
+                          "imported"
+                        ],
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "origin": {
+                        "type": "object"
+                      },
+                      "package_path": {
+                        "type": "string"
+                      },
+                      "provenance": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "release",
+                              "declared"
+                            ],
+                            "type": "string"
+                          },
+                          "package_sha256": {
+                            "type": "string"
+                          },
+                          "source_url": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "type": "object"
+                      },
+                      "remediation": {
+                        "type": "string"
+                      },
+                      "removed": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "installed",
+                      "enabled",
+                      "removed",
+                      "lifecycle_class",
+                      "dependency_complete",
+                      "origin",
+                      "provenance",
+                      "allowed_actions",
+                      "blocked_actions"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "skills",
+                "membership_effect"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string"
+                },
+                "source_url": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "source_url",
+                "version",
+                "sha256"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "changed": {
+                  "type": "boolean"
+                },
+                "membership_effect": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "changed",
+                "membership_effect"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "capabilities": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "capabilities"
+              ],
+              "type": "object"
+            }
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "NoActiveTurn",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Manage Runner-global installed components without a repository or lease. list returns inventory/status, selected membership, dependencies and in-use state. select/deselect enable/disable global selection. install/repair/remove reuse the same component authority as the owner UI, including active-use and core/baseline protections. Existing healthy local artifacts are reused before acquisition; install/repair may acquire missing artifacts only when requested. Component selection is separate from MCP provider enablement; use manage_mcp for provider settings.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "refresh"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "select"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "deselect"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install-selected"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install-baseline"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "update-all"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "repair"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "manage_components",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "enum": [
+                "component_snapshot",
+                "component_mutation"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
           "type": "object"
         },
         {
@@ -8506,6 +9229,769 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Manage Runner-global Agent Skills. list reports installed/enabled/removed state, provenance, dependencies, and backend-derived allowed/blocked actions. install adds a new Developer-managed Skill and enables it globally for new leases; update preserves source identity; enable/disable changes the Runner-global active set for new leases; remove takes a Skill out of the Runner registry while retaining immutable package history; reinstall restores a removed Skill or repairs an installed managed package when available. baseline enables an approved Skill closure globally. Skills are never owned by Projects. Call directly without a repository or lease.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            "source_path": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source_url": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "source_path",
+            "source_url",
+            "version",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "update"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            },
+            "source_path": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "source_url": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "version": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "source_path",
+            "source_url",
+            "version",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "enable"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "disable"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "reinstall"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "name",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "baseline"
+            },
+            "names": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "names",
+            "runner"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "runner": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+          "type": "string",
+          "x-mcp-header": "Runner"
+        }
+      },
+      "required": [
+        "runner"
+      ],
+      "type": "object"
+    },
+    "name": "manage_skills",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "membership_effect": {
+                  "type": "string"
+                },
+                "skills": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "allowed_actions": {
+                        "items": {
+                          "enum": [
+                            "update",
+                            "enable",
+                            "disable",
+                            "remove",
+                            "reinstall"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "blocked_actions": {
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action": {
+                              "enum": [
+                                "update",
+                                "enable",
+                                "disable",
+                                "remove",
+                                "reinstall"
+                              ],
+                              "type": "string"
+                            },
+                            "reason": {
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "reason"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "dependency_complete": {
+                        "type": "boolean"
+                      },
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "installed": {
+                        "type": "boolean"
+                      },
+                      "lifecycle_class": {
+                        "enum": [
+                          "system",
+                          "core",
+                          "imported"
+                        ],
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "origin": {
+                        "type": "object"
+                      },
+                      "package_path": {
+                        "type": "string"
+                      },
+                      "provenance": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "release",
+                              "declared"
+                            ],
+                            "type": "string"
+                          },
+                          "package_sha256": {
+                            "type": "string"
+                          },
+                          "source_url": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "type": "object"
+                      },
+                      "remediation": {
+                        "type": "string"
+                      },
+                      "removed": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "installed",
+                      "enabled",
+                      "removed",
+                      "lifecycle_class",
+                      "dependency_complete",
+                      "origin",
+                      "provenance",
+                      "allowed_actions",
+                      "blocked_actions"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "skills",
+                "membership_effect"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string"
+                },
+                "source_url": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "source_url",
+                "version",
+                "sha256"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "changed": {
+                  "type": "boolean"
+                },
+                "membership_effect": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "changed",
+                "membership_effect"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "capabilities": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "capabilities"
+              ],
+              "type": "object"
+            }
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "NoActiveTurn",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Manage Runner-global installed components without a repository or lease. list returns inventory/status, selected membership, dependencies and in-use state. select/deselect enable/disable global selection. install/repair/remove reuse the same component authority as the owner UI, including active-use and core/baseline protections. Existing healthy local artifacts are reused before acquisition; install/repair may acquire missing artifacts only when requested. Component selection is separate from MCP provider enablement; use manage_mcp for provider settings.",
+    "inputSchema": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "list"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "refresh"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "select"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "deselect"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install-selected"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "install-baseline"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "update-all"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "repair"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "runner"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "const": "remove"
+            },
+            "id": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "runner": {
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "runner"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "runner": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+          "type": "string",
+          "x-mcp-header": "Runner"
+        }
+      },
+      "required": [
+        "runner"
+      ],
+      "type": "object"
+    },
+    "name": "manage_components",
+    "outputSchema": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "enum": [
+                "component_snapshot",
+                "component_mutation"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "enum": [
+                "AmbiguousWorkingDir",
+                "ExecutionInProgress",
+                "InstallFailed",
+                "InternalError",
+                "InvalidConfig",
+                "LeaseInvalid",
+                "NoActiveTurn",
+                "ObservabilityUnavailable",
+                "ProjectInUse",
+                "ProjectNotFound",
+                "RepositoryInUse",
+                "RepositoryNotFound",
+                "RepositoryWorkBusy",
+                "RepositoryWorkSuperseded",
+                "RunnerNotRegistered",
+                "RunnerUnreachable",
+                "SecretRequired",
+                "SessionMismatch",
+                "ToolNotFound"
+              ],
+              "type": "string"
+            },
+            "details": {
+              "type": "object"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "List or explicitly archive, delete, or promote durable Workspaces on one Runner. Ephemeral Workspace lifecycle is independent from Project registration. Promotion never initializes Git and requires confirm_workspace to exactly match the selected workspace.",
     "inputSchema": {
       "oneOf": [
@@ -10904,6 +12390,99 @@ export interface ManageArtifactsOutput {
   "roots"?: Array<JsonObject>;
 }
 
+export type ManageComponentsInputListAction = "list";
+
+export interface ManageComponentsInputList {
+  "action": ManageComponentsInputListAction;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputRefreshAction = "refresh";
+
+export interface ManageComponentsInputRefresh {
+  "action": ManageComponentsInputRefreshAction;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputSelectAction = "select";
+
+export interface ManageComponentsInputSelect {
+  "action": ManageComponentsInputSelectAction;
+  "id": string;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputDeselectAction = "deselect";
+
+export interface ManageComponentsInputDeselect {
+  "action": ManageComponentsInputDeselectAction;
+  "id": string;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputInstallAction = "install";
+
+export interface ManageComponentsInputInstall {
+  "action": ManageComponentsInputInstallAction;
+  "id": string;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputInstallSelectedAction = "install-selected";
+
+export interface ManageComponentsInputInstallSelected {
+  "action": ManageComponentsInputInstallSelectedAction;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputInstallBaselineAction = "install-baseline";
+
+export interface ManageComponentsInputInstallBaseline {
+  "action": ManageComponentsInputInstallBaselineAction;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputUpdateAllAction = "update-all";
+
+export interface ManageComponentsInputUpdateAll {
+  "action": ManageComponentsInputUpdateAllAction;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputRepairAction = "repair";
+
+export interface ManageComponentsInputRepair {
+  "action": ManageComponentsInputRepairAction;
+  "id": string;
+  "runner"?: string;
+}
+
+export type ManageComponentsInputRemoveAction = "remove";
+
+export interface ManageComponentsInputRemove {
+  "action": ManageComponentsInputRemoveAction;
+  "id": string;
+  "runner"?: string;
+}
+
+export type ManageComponentsInput =
+  | ManageComponentsInputList
+  | ManageComponentsInputRefresh
+  | ManageComponentsInputSelect
+  | ManageComponentsInputDeselect
+  | ManageComponentsInputInstall
+  | ManageComponentsInputInstallSelected
+  | ManageComponentsInputInstallBaseline
+  | ManageComponentsInputUpdateAll
+  | ManageComponentsInputRepair
+  | ManageComponentsInputRemove;
+
+export type ManageComponentsOutputKind = "component_snapshot" | "component_mutation";
+
+export interface ManageComponentsOutput {
+  "kind": ManageComponentsOutputKind;
+}
+
 export type ManageMcpInputListAction = "list";
 
 export interface ManageMcpInputList {
@@ -11639,6 +13218,147 @@ export type ManageRunnersOutput =
   | ManageRunnersOutputRunnerDiagnosis
   | ManageRunnersOutputRunnerRestartRequested;
 
+export type ManageSkillsInputListAction = "list";
+
+export interface ManageSkillsInputList {
+  "action": ManageSkillsInputListAction;
+  "runner"?: string;
+}
+
+export type ManageSkillsInputInstallAction = "install";
+
+export interface ManageSkillsInputInstall {
+  "action": ManageSkillsInputInstallAction;
+  "name": string;
+  "runner"?: string;
+  "source_path": string;
+  "source_url": string;
+  "version": string;
+}
+
+export type ManageSkillsInputUpdateAction = "update";
+
+export interface ManageSkillsInputUpdate {
+  "action": ManageSkillsInputUpdateAction;
+  "name": string;
+  "runner"?: string;
+  "source_path": string;
+  "source_url": string;
+  "version": string;
+}
+
+export type ManageSkillsInputEnableAction = "enable";
+
+export interface ManageSkillsInputEnable {
+  "action": ManageSkillsInputEnableAction;
+  "name": string;
+  "runner"?: string;
+}
+
+export type ManageSkillsInputDisableAction = "disable";
+
+export interface ManageSkillsInputDisable {
+  "action": ManageSkillsInputDisableAction;
+  "name": string;
+  "runner"?: string;
+}
+
+export type ManageSkillsInputRemoveAction = "remove";
+
+export interface ManageSkillsInputRemove {
+  "action": ManageSkillsInputRemoveAction;
+  "name": string;
+  "runner"?: string;
+}
+
+export type ManageSkillsInputReinstallAction = "reinstall";
+
+export interface ManageSkillsInputReinstall {
+  "action": ManageSkillsInputReinstallAction;
+  "name": string;
+  "runner"?: string;
+}
+
+export type ManageSkillsInputBaselineAction = "baseline";
+
+export interface ManageSkillsInputBaseline {
+  "action": ManageSkillsInputBaselineAction;
+  "names": Array<string>;
+  "runner"?: string;
+}
+
+export type ManageSkillsInput =
+  | ManageSkillsInputList
+  | ManageSkillsInputInstall
+  | ManageSkillsInputUpdate
+  | ManageSkillsInputEnable
+  | ManageSkillsInputDisable
+  | ManageSkillsInputRemove
+  | ManageSkillsInputReinstall
+  | ManageSkillsInputBaseline;
+
+export type ManageSkillsOutputVariant1SkillsItemAllowedActionsItem = "update" | "enable" | "disable" | "remove" | "reinstall";
+
+export type ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction = "update" | "enable" | "disable" | "remove" | "reinstall";
+
+export interface ManageSkillsOutputVariant1SkillsItemBlockedActionsItem {
+  "action": ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction;
+  "reason": string;
+}
+
+export type ManageSkillsOutputVariant1SkillsItemLifecycleClass = "system" | "core" | "imported";
+
+export type ManageSkillsOutputVariant1SkillsItemProvenanceKind = "release" | "declared";
+
+export interface ManageSkillsOutputVariant1SkillsItemProvenance {
+  "kind": ManageSkillsOutputVariant1SkillsItemProvenanceKind;
+  "package_sha256"?: string;
+  "source_url"?: string;
+  "version"?: string;
+}
+
+export interface ManageSkillsOutputVariant1SkillsItem {
+  "allowed_actions": Array<ManageSkillsOutputVariant1SkillsItemAllowedActionsItem>;
+  "blocked_actions": Array<ManageSkillsOutputVariant1SkillsItemBlockedActionsItem>;
+  "dependency_complete": boolean;
+  "enabled": boolean;
+  "installed": boolean;
+  "lifecycle_class": ManageSkillsOutputVariant1SkillsItemLifecycleClass;
+  "name": string;
+  "origin": JsonObject;
+  "package_path"?: string;
+  "provenance": ManageSkillsOutputVariant1SkillsItemProvenance;
+  "remediation"?: string;
+  "removed": boolean;
+}
+
+export interface ManageSkillsOutputVariant1 {
+  "membership_effect": string;
+  "skills": Array<ManageSkillsOutputVariant1SkillsItem>;
+}
+
+export interface ManageSkillsOutputVariant2 {
+  "name": string;
+  "sha256": string;
+  "source_url": string;
+  "version": string;
+}
+
+export interface ManageSkillsOutputVariant3 {
+  "changed": boolean;
+  "membership_effect": string;
+}
+
+export interface ManageSkillsOutputVariant4 {
+  "capabilities": JsonObject;
+}
+
+export type ManageSkillsOutput =
+  | ManageSkillsOutputVariant1
+  | ManageSkillsOutputVariant2
+  | ManageSkillsOutputVariant3
+  | ManageSkillsOutputVariant4;
+
 export type ManageWorkspacesInputListAction = "list";
 
 export interface ManageWorkspacesInputList {
@@ -12114,146 +13834,6 @@ export interface ManageExecutionOutput {
   "operation_ref"?: string;
   "state"?: string;
 }
-
-export type ManageSkillsInputListAction = "list";
-
-export interface ManageSkillsInputList {
-  "action": ManageSkillsInputListAction;
-}
-
-export type ManageSkillsInputInstallAction = "install";
-
-export interface ManageSkillsInputInstall {
-  "action": ManageSkillsInputInstallAction;
-  "name": string;
-  "source_path": string;
-  "source_url": string;
-  "version": string;
-}
-
-export type ManageSkillsInputUpdateAction = "update";
-
-export interface ManageSkillsInputUpdate {
-  "action": ManageSkillsInputUpdateAction;
-  "name": string;
-  "source_path": string;
-  "source_url": string;
-  "version": string;
-}
-
-export type ManageSkillsInputEnableAction = "enable";
-
-export interface ManageSkillsInputEnable {
-  "action": ManageSkillsInputEnableAction;
-  "name": string;
-}
-
-export type ManageSkillsInputDisableAction = "disable";
-
-export interface ManageSkillsInputDisable {
-  "action": ManageSkillsInputDisableAction;
-  "name": string;
-}
-
-export type ManageSkillsInputRemoveAction = "remove";
-
-export interface ManageSkillsInputRemove {
-  "action": ManageSkillsInputRemoveAction;
-  "name": string;
-}
-
-export type ManageSkillsInputReinstallAction = "reinstall";
-
-export interface ManageSkillsInputReinstall {
-  "action": ManageSkillsInputReinstallAction;
-  "name": string;
-}
-
-export type ManageSkillsInputBaselineAction = "baseline";
-
-export interface ManageSkillsInputBaseline {
-  "action": ManageSkillsInputBaselineAction;
-  "names": Array<string>;
-}
-
-export type ManageSkillsInputPreflightAction = "preflight";
-
-export interface ManageSkillsInputPreflight {
-  "action": ManageSkillsInputPreflightAction;
-}
-
-export type ManageSkillsInput =
-  | ManageSkillsInputList
-  | ManageSkillsInputInstall
-  | ManageSkillsInputUpdate
-  | ManageSkillsInputEnable
-  | ManageSkillsInputDisable
-  | ManageSkillsInputRemove
-  | ManageSkillsInputReinstall
-  | ManageSkillsInputBaseline
-  | ManageSkillsInputPreflight;
-
-export type ManageSkillsOutputVariant1SkillsItemAllowedActionsItem = "update" | "enable" | "disable" | "remove" | "reinstall";
-
-export type ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction = "update" | "enable" | "disable" | "remove" | "reinstall";
-
-export interface ManageSkillsOutputVariant1SkillsItemBlockedActionsItem {
-  "action": ManageSkillsOutputVariant1SkillsItemBlockedActionsItemAction;
-  "reason": string;
-}
-
-export type ManageSkillsOutputVariant1SkillsItemLifecycleClass = "system" | "core" | "imported";
-
-export type ManageSkillsOutputVariant1SkillsItemProvenanceKind = "release" | "declared";
-
-export interface ManageSkillsOutputVariant1SkillsItemProvenance {
-  "kind": ManageSkillsOutputVariant1SkillsItemProvenanceKind;
-  "package_sha256"?: string;
-  "source_url"?: string;
-  "version"?: string;
-}
-
-export interface ManageSkillsOutputVariant1SkillsItem {
-  "allowed_actions": Array<ManageSkillsOutputVariant1SkillsItemAllowedActionsItem>;
-  "blocked_actions": Array<ManageSkillsOutputVariant1SkillsItemBlockedActionsItem>;
-  "dependency_complete": boolean;
-  "enabled": boolean;
-  "installed": boolean;
-  "lifecycle_class": ManageSkillsOutputVariant1SkillsItemLifecycleClass;
-  "name": string;
-  "origin": JsonObject;
-  "package_path"?: string;
-  "provenance": ManageSkillsOutputVariant1SkillsItemProvenance;
-  "remediation"?: string;
-  "removed": boolean;
-}
-
-export interface ManageSkillsOutputVariant1 {
-  "membership_effect": string;
-  "skills": Array<ManageSkillsOutputVariant1SkillsItem>;
-}
-
-export interface ManageSkillsOutputVariant2 {
-  "name": string;
-  "sha256": string;
-  "source_url": string;
-  "version": string;
-}
-
-export interface ManageSkillsOutputVariant3 {
-  "changed": boolean;
-  "membership_effect": string;
-}
-
-export interface ManageSkillsOutputVariant4 {
-  "capabilities": JsonObject;
-}
-
-export type ManageSkillsOutput =
-  | ManageSkillsOutputVariant1
-  | ManageSkillsOutputVariant2
-  | ManageSkillsOutputVariant3
-  | ManageSkillsOutputVariant4;
 
 export interface OwnerActivityIdentity {
   "contract_version": number;

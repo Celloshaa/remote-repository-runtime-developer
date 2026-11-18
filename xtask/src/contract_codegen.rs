@@ -664,16 +664,6 @@ fn make_model(contract: &Value) -> Result<Model> {
     )?;
     root_type(
         &mut model,
-        "ManageSkillsInput",
-        path(contract, "/innerTools/manage_skills/inputSchema")?,
-    )?;
-    root_type(
-        &mut model,
-        "ManageSkillsOutput",
-        path(contract, "/innerTools/manage_skills/outputSchema")?,
-    )?;
-    root_type(
-        &mut model,
         "OwnerActivityIdentity",
         path(contract, "/endpoints/ownerActivity/identitySchema")?,
     )?;

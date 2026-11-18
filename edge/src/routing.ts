@@ -49,6 +49,8 @@ const PRE_LEASE_TOOLS: readonly PublicToolName[] = [
   'manage_projects',
   'manage_artifacts',
   'manage_mcp',
+  'manage_skills',
+  'manage_components',
   'manage_workspaces',
   'open_repository',
   'open_ephemeral_workspace',

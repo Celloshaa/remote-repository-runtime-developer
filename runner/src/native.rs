@@ -11,9 +11,9 @@ use uuid::Uuid;
 
 use crate::contract::{
     CloseRepositoryInput, CloseRepositoryOutput, InvokeInput, JsonObject, LiteralTrue,
-    ManageExecutionInput, ManageMcpInput, ManageProjectsInput, ManageRunnersInput,
-    ManageRunnersOutput, ManageRunnersOutputRunnerRestartRequested,
-    ManageRunnersOutputRunnerRestartRequestedKind, ManageWorkspacesInput,
+    ManageComponentsInput, ManageExecutionInput, ManageMcpInput, ManageProjectsInput,
+    ManageRunnersInput, ManageRunnersOutput, ManageRunnersOutputRunnerRestartRequested,
+    ManageRunnersOutputRunnerRestartRequestedKind, ManageSkillsInput, ManageWorkspacesInput,
     OpenEphemeralWorkspaceInput, OpenRepositoryInput, OpenRepositoryOutput, QueryHistoryInput,
     QueryHistoryOutput, ReadLogItemInput, ReadLogItemOutput, ToolErrorContentCode,
 };
@@ -69,14 +69,12 @@ const INVOKE: &str = "invoke";
 const CLOSE_REPOSITORY: &str = "close_repository";
 
 enum InvocationPermit {
-    None,
     Foreground(lease::ForegroundPermit),
 }
 
 impl InvocationPermit {
     fn keep_alive(&self) {
         match self {
-            Self::None => {}
             Self::Foreground(permit) => {
                 let _ = permit;
             }
@@ -126,6 +124,7 @@ pub async fn dispatch_native(
         MANAGE_RUNNERS => manage_runners(runner, call),
         MANAGE_ARTIFACTS => manage_artifacts(runner, call).await,
         MANAGE_MCP => manage_mcp(runner, call, cancellation).await,
+        "manage_skills" | "manage_components" => global_package_control(runner, call).await,
         MANAGE_WORKSPACES => manage_workspaces(runner, call).await,
         OPEN_REPOSITORY => open_repository(runner, call, runner_slug, cancellation).await,
         QUERY_HISTORY => query_history(runner, call),
@@ -275,6 +274,53 @@ async fn runner_memory(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
         }
         Err(crate::runner_memory::Failure::Internal(error)) => Err(error),
+    }
+}
+
+async fn global_package_control(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let mut operation = if call.name == "manage_skills" {
+        let parsed: ManageSkillsInput = match input(call) {
+            Ok(value) => value,
+            Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+        };
+        if let Err(message) = parsed.validate() {
+            return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+        }
+        serde_json::to_value(parsed)?
+    } else {
+        let parsed: ManageComponentsInput = match input(call) {
+            Ok(value) => value,
+            Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+        };
+        if let Err(message) = parsed.validate() {
+            return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+        }
+        serde_json::to_value(parsed)?
+    };
+    operation
+        .as_object_mut()
+        .context("Global operation must be an object")?
+        .remove("runner");
+    let result = if call.name == "manage_components" {
+        crate::server::component_operation(runner, serde_json::from_value(operation)?).await
+    } else {
+        let action = operation["action"]
+            .as_str()
+            .context("Skill action is missing")?;
+        if action == "list" {
+            let _transition = runner.project_transition.read().await;
+            crate::skills::manage(&runner.config_dir, operation.as_object().unwrap())
+        } else {
+            let _transition = runner.project_transition.write().await;
+            crate::skills::manage(&runner.config_dir, operation.as_object().unwrap())
+        }
+    };
+    match result {
+        Ok(value) => structured(value),
+        Err(error) => Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &error.to_string(),
+        )),
     }
 }
 
@@ -2567,13 +2613,9 @@ async fn invoke_leased(
         .await;
     }
 
-    let execution = if input.tool == "manage_skills" {
-        InvocationPermit::None
-    } else {
-        match lease.execution.enter_foreground() {
-            Ok(permit) => InvocationPermit::Foreground(permit),
-            Err(conflict) => return Ok(execution_conflict(conflict, "invoke")),
-        }
+    let execution = match lease.execution.enter_foreground() {
+        Ok(permit) => InvocationPermit::Foreground(permit),
+        Err(conflict) => return Ok(execution_conflict(conflict, "invoke")),
     };
 
     if !runner.leases.contains_lease(lease) {
@@ -2581,12 +2623,6 @@ async fn invoke_leased(
     }
 
     execution.keep_alive();
-    // Reuse the existing project transition boundary for capability membership changes.
-    let _configuration = if input.tool == "manage_skills" {
-        Some(runner.project_transition.write().await)
-    } else {
-        None
-    };
     execute(lease.as_ref(), input, cancellation).await
 }
 
@@ -3837,6 +3873,87 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         drop(runner);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn global_package_management_works_without_projects_or_leases() {
+        let (root, _, runner) = runner_fixture();
+        let mut config =
+            crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir).unwrap();
+        config.projects.clear();
+        config.save(&runner.config_dir).unwrap();
+        let source = root.join("global-example");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(
+            source.join("SKILL.md"),
+            "---\nname: global-example\ndescription: global fixture\n---\nVersion one",
+        )
+        .unwrap();
+        let mut requests = vec![
+            ("manage_skills", json!({"action":"list"})),
+            ("manage_mcp", json!({"action":"list"})),
+            (
+                "manage_skills",
+                json!({"action":"install","name":"global-example","source_path":source,"source_url":"https://example.test/global-example","version":"v1"}),
+            ),
+            (
+                "manage_skills",
+                json!({"action":"disable","name":"global-example"}),
+            ),
+            (
+                "manage_skills",
+                json!({"action":"enable","name":"global-example"}),
+            ),
+        ];
+        for (tool, args) in requests.drain(..) {
+            let result = dispatch_fixture(&runner, tool, args).await;
+            assert_ne!(
+                result.get("isError"),
+                Some(&Value::Bool(true)),
+                "{tool}: {result}"
+            );
+            assert!(runner.leases.live_leases().is_empty());
+            assert!(
+                crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir)
+                    .unwrap()
+                    .projects
+                    .is_empty()
+            );
+        }
+        // This fixture has no signed startup/catalog authority. Reach the same backend error
+        // without a Project/lease prerequisite rather than fabricating a healthy inventory.
+        let components =
+            dispatch_fixture(&runner, "manage_components", json!({"action":"list"})).await;
+        assert_eq!(components.get("isError"), Some(&Value::Bool(true)));
+        assert!(
+            structured_content(&components)["message"]
+                .as_str()
+                .unwrap()
+                .contains("startup.json")
+        );
+        assert!(
+            crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir)
+                .unwrap()
+                .enabled_skills
+                .contains(&"global-example".to_owned())
+        );
+        std::fs::write(
+            source.join("SKILL.md"),
+            "---\nname: global-example\ndescription: global fixture\n---\nVersion two",
+        )
+        .unwrap();
+        let update=dispatch_fixture(&runner,"manage_skills",json!({"action":"update","name":"global-example","source_path":source,"source_url":"https://example.test/global-example","version":"v2"})).await;
+        assert_ne!(update.get("isError"), Some(&Value::Bool(true)), "{update}");
+        let rejected = dispatch_fixture(
+            &runner,
+            "manage_skills",
+            json!({"action":"list","project":"made-up"}),
+        )
+        .await;
+        assert_eq!(rejected.get("isError"), Some(&Value::Bool(true)));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     #[cfg(windows)]
     async fn repository_evidence_views_page_across_conversations_without_cross_hydration() {

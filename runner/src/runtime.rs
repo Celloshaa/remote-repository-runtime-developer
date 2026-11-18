@@ -981,9 +981,7 @@ impl Runtime {
             .collect();
         let mut catalog = runner_owned_catalog()?;
         if workspace.kind == crate::workspace::WorkspaceKind::Ephemeral {
-            catalog.retain(|tool| {
-                !matches!(tool.name.as_ref(), "gitnexus_readiness" | "manage_skills")
-            });
+            catalog.retain(|tool| tool.name.as_ref() != "gitnexus_readiness");
         }
         let routes = BTreeMap::new();
 
@@ -1145,47 +1143,8 @@ impl Runtime {
                 .await,
             ));
         }
-        if matches!(tool, "manage_credentials" | "manage_skills") {
-            if tool == "manage_skills"
-                && arguments.get("action").and_then(Value::as_str) == Some("preflight")
-            {
-                let Some(project) = self.project.as_deref() else {
-                    return Ok(CallToolResult::structured_error(json!({
-                        "message":"manage_skills is repository-Project-only; this ephemeral workspace has no Project"
-                    })));
-                };
-                if arguments.len() != 1 {
-                    return Ok(CallToolResult::structured_error(
-                        json!({"message":"preflight accepts only action"}),
-                    ));
-                }
-                let gitnexus = crate::readiness::status(
-                    &self.config_dir,
-                    &self.repository,
-                    self.gitnexus.as_ref(),
-                    cancellation,
-                )
-                .await;
-                return match crate::readiness::preflight(
-                    &self.config_dir,
-                    &self.repository,
-                    project,
-                    gitnexus,
-                    cancellation,
-                )
-                .await
-                {
-                    Ok(value) => Ok(CallToolResult::structured(json!({"capabilities":value}))),
-                    Err(error) => Ok(CallToolResult::structured_error(
-                        json!({"message":error.to_string()}),
-                    )),
-                };
-            }
-            let result = if tool == "manage_credentials" {
-                crate::vault::manage(&self.config_dir, arguments)
-            } else {
-                crate::skills::manage(&self.config_dir, arguments)
-            };
+        if tool == "manage_credentials" {
+            let result = crate::vault::manage(&self.config_dir, arguments);
             return Ok(match result {
                 Ok(value) => CallToolResult::structured(value),
                 Err(error) => {
@@ -3240,7 +3199,6 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
     tools.push(contract_tool("manage_terminal")?);
     tools.push(contract_tool("verify_engineering")?);
     tools.push(contract_tool("manage_credentials")?);
-    tools.push(contract_tool("manage_skills")?);
     tools.push(contract_tool("gitnexus_readiness")?);
     // Native validation errors are structured data too. Keep the precise success
     // schema while admitting the existing message-bearing error result.
@@ -4491,7 +4449,6 @@ Start-Sleep -Seconds 600
                 "manage_terminal",
                 "verify_engineering",
                 "manage_credentials",
-                "manage_skills",
                 "gitnexus_readiness"
             ]
         );

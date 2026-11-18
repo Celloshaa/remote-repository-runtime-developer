@@ -16,3 +16,5 @@ Use this workflow for requests that use Developer repository tools.
 Developer cannot record user messages that never invoke its MCP tools, automatically receive the complete ChatGPT transcript, or observe the final assistant message after it is sent. Never claim otherwise. Synthetic metadata tests and MCP Inspector do not prove real ChatGPT session correlation; that requires separate real-host acceptance.
 
 Retain a returned `handoff_sha256` only with the Handoff body it identifies. Supply it as `known_handoff_sha256` on a later open to omit an unchanged body. Omit the known hash whenever that body is unavailable or a full refresh is needed.
+
+Use the public `manage_mcp`, `manage_skills` and `manage_components` tools directly for Runner-global package/configuration administration; no repository or lease is required. Provider repository execution binding controls its working context, never package ownership or enabled membership. Keep repository tool work within a Turn.

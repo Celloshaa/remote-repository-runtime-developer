@@ -505,7 +505,7 @@ export function ConsolePanel(props: Props) {
                             <strong>{active() ? 'CURRENT TURN' : `TURN ${position()}`}</strong>
                             <Show
                               when={active()}
-                              fallback={<span class="pill">DONE</span>}
+                              fallback={<span class="pill">{turn.status}</span>}
                             >
                               <span
                                 class="pill livepill"
@@ -609,7 +609,7 @@ export function ConsolePanel(props: Props) {
                                               <div class="truncate">… detail available · lazy</div>
                                             </Show>
                                             <button class="show" type="button" onClick={() => void toggleDetail(item)}>
-                                              {expanded() ? '− Show less' : '+ Show more'}
+                                              {state.historyDetailLoading.includes(item.item_id) ? 'Loading detail…' : expanded() ? '− Show less' : '+ Show more'}
                                             </button>
                                             <Show when={expanded()}>
                                               <div class="full">{detailText(detail())}</div>
