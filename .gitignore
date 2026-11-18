@@ -11,6 +11,7 @@ edge/.test/
 .goose/memory/
 .gitnexus-claude/
 .developer/
+.handoff/
 /task_plan.md
 /findings.md
 /progress.md
