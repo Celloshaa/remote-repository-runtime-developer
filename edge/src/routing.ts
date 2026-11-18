@@ -53,7 +53,12 @@ const PRE_LEASE_TOOLS: readonly PublicToolName[] = [
   'open_repository',
   'open_ephemeral_workspace',
 ];
-const LEASE_TOOLS: readonly PublicToolName[] = ['invoke', 'close_repository'];
+const LEASE_TOOLS: readonly PublicToolName[] = [
+  'query_history',
+  'read_log_item',
+  'invoke',
+  'close_repository',
+];
 
 export interface PublicMcpAuthContext extends ControlAuthContext {}
 

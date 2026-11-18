@@ -55,8 +55,8 @@ function request(
 test('contract exposes SDK-valid top-level public Runner-header projections without mutating Runner-local schemas', () => {
   const publicOpen = PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
   const edgeOpen = EDGE_PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
-  assert.deepEqual(publicOpen.inputSchema.required, ['repository', 'user_prompt']);
-  assert.deepEqual(edgeOpen.inputSchema.required, ['repository', 'user_prompt', 'runner']);
+  assert.deepEqual(publicOpen.inputSchema.required, ['interaction_id', 'repository', 'user_prompt']);
+  assert.deepEqual(edgeOpen.inputSchema.required, ['interaction_id', 'repository', 'user_prompt', 'runner']);
   assert.equal(
     (edgeOpen.inputSchema.properties.runner as { 'x-mcp-header'?: string })['x-mcp-header'],
     'Runner',
@@ -159,14 +159,18 @@ test('lease-bound and task calls route only from standard mirrored headers', asy
     return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
   };
   try {
-    await routePublicMcp(request('tools/call', payload('tools/call', 2, 'invoke'), {
-      'Mcp-Name': 'invoke',
-      'Mcp-Param-Lease': 'runner:00000000-0000-4000-8000-000000000001',
-    }), env);
+    for (const name of ['query_history', 'read_log_item', 'invoke'] as const) {
+      await routePublicMcp(request('tools/call', payload('tools/call', 2, name), {
+        'Mcp-Name': name,
+        'Mcp-Param-Lease': 'runner:00000000-0000-4000-8000-000000000001',
+      }), env);
+    }
     await routePublicMcp(request('tasks/get', '{', {
       'Mcp-Name': 'runner:runner:task-123',
     }), env);
     assert.deepEqual(urls, [
+      'https://runner.example.test/r/runner',
+      'https://runner.example.test/r/runner',
       'https://runner.example.test/r/runner',
       'https://runner.example.test/r/runner',
     ]);

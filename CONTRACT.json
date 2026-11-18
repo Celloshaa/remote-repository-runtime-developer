@@ -3280,7 +3280,7 @@
       "MCP-Protocol-Version": "every POST",
       "Mcp-Method": "every POST",
       "Mcp-Name": "every tools/call",
-      "Mcp-Param-Lease": "invoke and close_repository, produced by x-mcp-header: Lease",
+      "Mcp-Param-Lease": "query_history, read_log_item, invoke and close_repository, produced by x-mcp-header: Lease",
       "Mcp-Param-Runner": "public Runner-selecting tool calls, produced by the public projection x-mcp-header: Runner"
     },
     "responseMode": "MCP tool calls use the rmcp request/response transport. Developer adds no parallel WebSocket/session transport.",
