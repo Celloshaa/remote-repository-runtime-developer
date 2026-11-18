@@ -1129,6 +1129,7 @@ export function createAppStore() {
         return {
           ...currentTurn,
           ...fresh,
+          hydrated: currentTurn.hydrated,
           metadata: { ...currentTurn.metadata, ...fresh.metadata },
           log_items: logItems,
           log_has_more: preserveOlderLogs ? currentTurn.log_has_more : fresh.log_has_more,

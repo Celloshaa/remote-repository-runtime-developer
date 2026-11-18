@@ -89,6 +89,7 @@ test('8.5 live Turn history refreshes repository headers without collapsing Turn
   assert.match(consoleSource, /loadOlderRepositoryTurnArtifacts\(turn\.turn_id\)/);
   assert.match(store, /readRepositoryHistory\(/);
   assert.match(store, /readRepositoryLogItem\(/);
+  assert.match(store, /hydrated:\s*currentTurn\.hydrated/);
   assert.doesNotMatch(store, /'query_history'/);
   assert.doesNotMatch(store, /'read_log_item'/);
 });

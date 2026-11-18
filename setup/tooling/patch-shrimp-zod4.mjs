@@ -83,20 +83,38 @@ if (pathsSource.includes(fixedRootDecode)) {
 }
 
 const packageRootDataDir = 'return path.join(PROJECT_ROOT, process.env.DATA_DIR);';
+const rootPathDataDir = 'return path.join(rootPath, process.env.DATA_DIR);';
+const absoluteRootDataDir = 'return path.join(process.env.DATA_DIR, lastFolderName);';
 const repositoryCwdDataDir = 'return path.resolve(process.cwd(), process.env.DATA_DIR);';
-if (pathsSource.includes(repositoryCwdDataDir)) {
-  process.stdout.write('Shrimp repository DATA_DIR binding already applied.\n');
+const exactAbsoluteDataDir = 'return process.env.DATA_DIR;';
+const packageRootCount = pathsSource.split(packageRootDataDir).length - 1;
+const rootPathCount = pathsSource.split(rootPathDataDir).length - 1;
+const absoluteRootCount = pathsSource.split(absoluteRootDataDir).length - 1;
+const cwdCount = pathsSource.split(repositoryCwdDataDir).length - 1;
+if (packageRootCount === 0 && rootPathCount === 0 && absoluteRootCount === 0 && cwdCount >= 2) {
+  process.stdout.write('Shrimp repository DATA_DIR isolation already applied.\n');
 } else {
-  const dataDirFallbackCount = pathsSource.split(packageRootDataDir).length - 1;
-  if (dataDirFallbackCount !== 1) {
+  if (packageRootCount > 1 || rootPathCount > 1 || absoluteRootCount > 1) {
     throw new Error(
-      `Shrimp relative DATA_DIR fallback changed upstream; expected one package-root fallback, found ${dataDirFallbackCount}.`
+      `Shrimp DATA_DIR resolution changed upstream; package=${packageRootCount}, root=${rootPathCount}, absolute-root=${absoluteRootCount}.`
     );
   }
-  pathsSource = pathsSource.replace(packageRootDataDir, repositoryCwdDataDir);
-  if (!pathsSource.includes(repositoryCwdDataDir) || pathsSource.includes(packageRootDataDir)) {
-    throw new Error('Shrimp repository DATA_DIR patch did not produce the expected source shape.');
+  if (packageRootCount + cwdCount < 1 || rootPathCount + cwdCount < 1) {
+    throw new Error('Shrimp DATA_DIR resolution no longer exposes the expected relative fallback branches.');
+  }
+  pathsSource = pathsSource
+    .replaceAll(packageRootDataDir, repositoryCwdDataDir)
+    .replaceAll(rootPathDataDir, repositoryCwdDataDir)
+    .replace(absoluteRootDataDir, exactAbsoluteDataDir);
+  const finalCwdCount = pathsSource.split(repositoryCwdDataDir).length - 1;
+  if (
+    finalCwdCount < 2 ||
+    pathsSource.includes(packageRootDataDir) ||
+    pathsSource.includes(rootPathDataDir) ||
+    pathsSource.includes(absoluteRootDataDir)
+  ) {
+    throw new Error('Shrimp repository DATA_DIR isolation patch did not produce the expected source shape.');
   }
   fs.writeFileSync(pathsPath, pathsSource);
-  process.stdout.write('Shrimp relative DATA_DIR now resolves from the repository process cwd.\n');
+  process.stdout.write('Shrimp DATA_DIR is now isolated to the repository process cwd and ignores stale MCP roots.\n');
 }

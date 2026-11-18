@@ -74,6 +74,8 @@ fn invocation_linked_event_id(session: &crate::activity::Session, input: &Invoke
         "turn_id": session.current_turn_id(),
         "request_id": request_id,
         "tool": &input.tool,
+        "arguments": &input.arguments,
+        "review_of": &input.review_of,
     });
     serde_json::to_vec(&identity)
         .map(|bytes| format!("request:{}", crate::activity::hash(&bytes)))
@@ -4380,6 +4382,98 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert_eq!(structured_content(&closed)["closed"], true);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn same_host_request_distinct_invokes_get_distinct_review_anchors() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "user_prompt":"same host request distinct invokes",
+                "interaction_id":"55555555-5555-4555-8555-555555555555"
+            }),
+            "same-host-chat",
+        )
+        .await;
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap();
+        let turn = opened["turn_id"].as_str().unwrap();
+
+        let first = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("same-host-request".into()),
+                dispatch_fixture_with_host_session(
+                    &runner,
+                    INVOKE,
+                    json!({
+                        "lease":lease,
+                        "turn_id":turn,
+                        "tool":"discover_tools",
+                        "arguments":{"name":"shell"}
+                    }),
+                    "same-host-chat",
+                ),
+            )
+            .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        let first_event = history.latest_log_item_id(turn).unwrap().unwrap();
+        drop(history);
+        drop(lease_ref);
+
+        let second = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("same-host-request".into()),
+                dispatch_fixture_with_host_session(
+                    &runner,
+                    INVOKE,
+                    json!({
+                        "lease":lease,
+                        "turn_id":turn,
+                        "tool":"discover_tools",
+                        "arguments":{"query":"shell"},
+                        "handoff_delta":{},
+                        "next_action":"Continue same-host request regression.",
+                        "review_of":first_event.clone(),
+                        "review":{
+                            "finding":"First result inspected.",
+                            "decision":"Run a distinct invoke under the same host request.",
+                            "milestone":"",
+                            "verification":"The first linked event is persisted.",
+                            "blocker":"",
+                            "continuation":"Verify a new review anchor is created.",
+                            "handoff_update":"unchanged",
+                            "runner_memory":"none",
+                            "turn_finalization":"continue"
+                        }
+                    }),
+                    "same-host-chat",
+                ),
+            )
+            .await;
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        let second_event = history.latest_log_item_id(turn).unwrap().unwrap();
+        assert_ne!(second_event, first_event);
+        let (logs, _) = history.log_page(turn, None, 50, None, None, None).unwrap();
+        assert_eq!(logs.iter().filter(|item| item.tool.is_some()).count(), 2);
+        drop(history);
+        drop(lease_ref);
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease}),
+            "same-host-chat",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     #[cfg(windows)]
     async fn finalization_keeps_lease_but_blocks_work_until_next_turn() {

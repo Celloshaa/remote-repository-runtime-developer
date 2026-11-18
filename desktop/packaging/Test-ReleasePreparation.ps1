@@ -142,7 +142,9 @@ try {
   Check ($shrimpPatchText -notmatch 'process\.exit\(0\)') "Shrimp compatibility stages must not skip later patches after an earlier patch is already applied"
   Check ($shrimpPatchText -match 'root URI decoder changed upstream; expected one legacy decoder') "Shrimp Windows root patch must fail closed on upstream source drift"
   Check ($shrimpPatchText -match 'return path\.resolve\(process\.cwd\(\), process\.env\.DATA_DIR\);') "Shrimp repository-bound relative DATA_DIR must resolve from the child process repository cwd"
-  Check ($shrimpPatchText -match 'relative DATA_DIR fallback changed upstream; expected one package-root fallback') "Shrimp repository DATA_DIR patch must fail closed on upstream path-resolution drift"
+  Check ($shrimpPatchText -match 'replaceAll\(rootPathDataDir, repositoryCwdDataDir\)') "Shrimp DATA_DIR must ignore stale MCP roots when repository binding is explicit"
+  Check ($shrimpPatchText -match 'replace\(absoluteRootDataDir, exactAbsoluteDataDir\)') "Shrimp absolute DATA_DIR must not be suffixed by a stale MCP root basename"
+  Check ($shrimpPatchText -match 'Shrimp DATA_DIR resolution changed upstream') "Shrimp repository DATA_DIR patch must fail closed on upstream path-resolution drift"
   $componentManifest=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "components.manifest.json")|ConvertFrom-Json
   $browserComponent=@($componentManifest.components)|Where-Object {$_.id -eq "browser"}|Select-Object -First 1
   Check ($browserComponent -and $browserComponent.description -match 'Developer-owned Google Chrome Stable') "Browser component must describe the Chrome Stable attach lifecycle"
