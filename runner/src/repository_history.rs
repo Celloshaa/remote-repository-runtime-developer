@@ -1191,6 +1191,9 @@ impl RepositoryHistory {
                     prompt_sha256, title,
                     CASE WHEN ?6 = 'final_state' THEN
                         CAST(json_object('final_state',json_extract(CAST(metadata_json AS TEXT),'$.final_state')) AS BLOB)
+                        WHEN ?6 IS NULL THEN
+                        CAST(json_object('continuation',json_object('state',
+                            json_extract(CAST(metadata_json AS TEXT),'$.continuation.state'))) AS BLOB)
                         ELSE NULL END
              FROM turns
              WHERE (?1 IS NULL OR started_at < ?1 OR (started_at = ?1 AND turn_id < ?2))

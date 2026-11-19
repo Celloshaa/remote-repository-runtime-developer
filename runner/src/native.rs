@@ -899,7 +899,12 @@ fn turn_header_value(
         "status": turn.status,
         "hydrated": false,
         "title": turn.title,
-        "metadata": {"log_count":log_count,"artifact_count":artifact_count,"prompt_preview":prompt_preview},
+        "metadata": {
+            "log_count":log_count,"artifact_count":artifact_count,"prompt_preview":prompt_preview,
+            "continuation": turn.metadata.as_ref()
+                .and_then(|metadata| metadata.pointer("/continuation/state"))
+                .map(|state| json!({"state":state})),
+        },
     }))
 }
 
@@ -1195,6 +1200,15 @@ pub(crate) fn owner_repository_history(
     }
     let selected = match query.conversation_id.as_deref() {
         Some(conversation_id) => history.conversation(conversation_id)?,
+        None if scope == "repository" => {
+            // Supersession touches both Conversations at the same timestamp. The newest
+            // repository Turn, rather than that timestamp tie, owns the current identity.
+            let (turns, _) = history.evidence_turn_page(None, None, None, None, 1)?;
+            match turns.first() {
+                Some(turn) => history.conversation(&turn.conversation_id)?,
+                None => history.latest_conversation()?,
+            }
+        }
         None => history.latest_conversation()?,
     };
     let handoff = history.handoff()?;
@@ -4086,6 +4100,15 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 detail: None,
             })
             .unwrap();
+        history
+            .mark_continuation_pending(
+                "conversation-new",
+                &current_turn.turn_id,
+                "owner-event",
+                "shell",
+                13,
+            )
+            .unwrap();
 
         assert!(runner.leases.live_leases().is_empty());
         let snapshot =
@@ -4129,6 +4152,15 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             "conversation-new"
         );
         assert_eq!(repository_page["history"]["has_more"], true);
+        assert_eq!(
+            repository_page["history"]["turns"][0]["metadata"]["continuation"]["state"],
+            "awaiting_model_continuation"
+        );
+        assert!(
+            repository_page["history"]["turns"][0]["metadata"]["continuation"]
+                .get("linked_event_id")
+                .is_none()
+        );
         assert!(
             repository_page["history"]["turns"][0]
                 .get("user_prompt")
@@ -4220,6 +4252,42 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             older["history"]["turns"][0]["metadata"]["prompt_preview"],
             "older prompt"
         );
+        let (resumed, _) = history
+            .ensure_turn(
+                "conversation-old",
+                Some("host-turn-resumed"),
+                Some(b"resume the older Conversation"),
+                20,
+                None,
+            )
+            .unwrap();
+        // Both Conversations are touched by supersession. Creation-time tie breaking
+        // must not make the newer, superseded Conversation look current in the UI.
+        for cursor in [None, repository_page["history"]["next_cursor"].as_str()] {
+            let resumed_page = owner_repository_history(
+                &runner,
+                "Fixture",
+                &OwnerRepositoryHistoryQuery {
+                    scope: Some("repository".into()),
+                    cursor: cursor.map(str::to_owned),
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                resumed_page["conversation"]["conversation_id"],
+                "conversation-old"
+            );
+            assert_eq!(resumed_page["turn_id"], resumed.turn_id);
+            assert!(
+                resumed_page["history"]["turns"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|turn| turn["hydrated"] == false)
+            );
+        }
         assert!(runner.leases.live_leases().is_empty());
 
         drop(history);
