@@ -811,7 +811,15 @@ export function createAppStore() {
                 turns: mergeRepositoryTurns(structured.history.turns, currentHistory.history.turns),
               },
             }
-          : currentHistory;
+          : {
+              kind: 'repository_history' as const,
+              project: structured.project,
+              repository: structured.repository,
+              conversation: structured.conversation,
+              turn_id: structured.turn_id,
+              handoff: structured.handoff ?? null,
+              history: structured.history,
+            };
         setState({
           repository: structured,
           repositoryConnection: 'ready',
@@ -889,20 +897,18 @@ export function createAppStore() {
       }
       // Header refreshes retain requested evidence; newer status/counts/continuation remain authoritative.
       byId.set(turn.turn_id, {
-        ...turn,
         ...existing,
-        metadata: { ...turn.metadata, ...existing.metadata },
         hydrated: turn.hydrated || existing.hydrated,
-        ...(turn.user_prompt !== undefined ? { user_prompt: turn.user_prompt } : {}),
-        ...(turn.log_items !== undefined ? {
+        ...(existing.user_prompt === undefined && turn.user_prompt !== undefined ? { user_prompt: turn.user_prompt } : {}),
+        ...(existing.log_items === undefined && turn.log_items !== undefined ? {
           log_items: turn.log_items,
-          log_has_more: turn.log_has_more,
-          ...(turn.log_next_cursor ? { log_next_cursor: turn.log_next_cursor } : {}),
+          log_has_more: existing.log_has_more ?? turn.log_has_more,
+          log_next_cursor: existing.log_has_more === undefined ? turn.log_next_cursor : existing.log_next_cursor,
         } : {}),
-        ...(turn.artifacts !== undefined ? {
+        ...(existing.artifacts === undefined && turn.artifacts !== undefined ? {
           artifacts: turn.artifacts,
-          artifact_has_more: turn.artifact_has_more,
-          ...(turn.artifact_next_cursor ? { artifact_next_cursor: turn.artifact_next_cursor } : {}),
+          artifact_has_more: existing.artifact_has_more ?? turn.artifact_has_more,
+          artifact_next_cursor: existing.artifact_has_more === undefined ? turn.artifact_next_cursor : existing.artifact_next_cursor,
         } : {}),
       });
     }

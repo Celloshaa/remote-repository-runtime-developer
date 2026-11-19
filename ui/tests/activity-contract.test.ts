@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
+
+function storeFunction(name: string, next: string, bindings: Record<string, unknown> = {}) {
+  const source = readFileSync('ui/src/app/store.ts', 'utf8');
+  const start = source.indexOf(`  function ${name}(`);
+  const asyncStart = source.indexOf(`  async function ${name}(`);
+  const body = source.slice(start < 0 ? asyncStart : start, source.indexOf(next, start < 0 ? asyncStart : start));
+  const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function(...Object.keys(bindings), `${js}; return ${name};`)(...Object.values(bindings));
+}
 
 test('repository observability exposes Console v4 and one current Handoff without legacy semantic Activity pages', () => {
   const manage = readFileSync('ui/src/pages/ManagePage.tsx', 'utf8');
@@ -58,10 +68,71 @@ test('new Turn transition keeps fresh header state authoritative while preservin
   assert.match(openRepository, /const currentHistory = state\.historyRepository/);
   assert.match(openRepository, /turn_id: structured\.turn_id/);
   assert.match(openRepository, /turns: mergeRepositoryTurns\(structured\.history\.turns, currentHistory\.history\.turns\)/);
-  assert.match(merge, /\.\.\.turn,\s*\.\.\.existing,/s);
-  assert.match(merge, /metadata: \{ \.\.\.turn\.metadata, \.\.\.existing\.metadata \}/);
+  assert.doesNotMatch(merge, /\.\.\.turn,/);
+  assert.doesNotMatch(merge, /\.\.\.turn\.metadata/);
   assert.match(merge, /hydrated: turn\.hydrated \|\| existing\.hydrated/);
   assert.match(consoleSource, /<Show when=\{active\(\) && continuationState\(turn\) === 'awaiting_model_continuation'\}>/);
+});
+
+test('fresh Turn headers replace lifecycle metadata while retaining only lazy evidence', () => {
+  const merge = storeFunction('mergeRepositoryTurns', '  function repositoryOutputConsistent(');
+  const stale = {
+    turn_id: 'old', conversation_id: 'chat-old', ordinal: 1, started_at: 1,
+    status: 'active', hydrated: true, user_prompt: 'exact prompt',
+    metadata: { continuation_state: 'awaiting_model_continuation', log_count: 1 },
+    log_items: [{ item_id: 'log' }], log_has_more: true, log_next_cursor: 'cached-log',
+    artifacts: [{ artifact_id: 'artifact' }], artifact_has_more: true, artifact_next_cursor: 'cached-artifact',
+  };
+  const fresh = {
+    turn_id: 'old', conversation_id: 'chat-old', ordinal: 1, started_at: 1,
+    status: 'interrupted', completed_at: 2, hydrated: false,
+    metadata: { log_count: 2 }, log_has_more: false, artifact_has_more: false,
+  };
+  const [merged] = merge([fresh], [stale]);
+  assert.equal(merged.status, 'interrupted');
+  assert.deepEqual(merged.metadata, fresh.metadata);
+  assert.equal(merged.completed_at, 2);
+  assert.equal(merged.user_prompt, stale.user_prompt);
+  assert.deepEqual(merged.log_items, stale.log_items);
+  assert.deepEqual(merged.artifacts, stale.artifacts);
+  assert.equal(merged.log_has_more, false);
+  assert.equal(merged.log_next_cursor, undefined);
+  assert.equal(merged.artifact_next_cursor, undefined);
+  assert.equal(merged.hydrated, true);
+  const withoutMetadata = { ...fresh, metadata: undefined };
+  assert.equal(merge([withoutMetadata], [stale])[0].metadata, undefined);
+  const hydrated = { ...fresh, hydrated: true, user_prompt: 'fresh prompt', log_items: [], artifacts: [] };
+  assert.deepEqual(merge([hydrated], [stale])[0], hydrated);
+});
+
+test('open installs its authoritative Turn immediately even before any history page exists', async () => {
+  const fresh = { turn_id: 'new', conversation_id: 'chat-new', status: 'active', hydrated: false };
+  const structured = {
+    project: 'Fixture', repository: '/fixture', turn_id: 'new',
+    conversation: { conversation_id: 'chat-new', current_turn_id: 'new' },
+    history: { turns: [fresh], has_more: false },
+  };
+  for (const prior of [null, {
+    kind: 'repository_history', project: 'Fixture', repository: '/fixture',
+    history: { turns: [{ turn_id: 'older', conversation_id: 'chat-old' }], has_more: true, next_cursor: 'older-page' },
+  }]) {
+    const state: any = { workspacePath: '/fixture', view: 'console', historyRepository: prior };
+    const merge = storeFunction('mergeRepositoryTurns', '  function repositoryOutputConsistent(');
+    const open = storeFunction('openRepository', '  async function closeRepository(', {
+      state, repositoryOpenGeneration: 0, setState: (patch: object) => Object.assign(state, patch),
+      request: async (_tool: string, _args: unknown, _lease: unknown, accept: Function) => { accept(structured); return structured; },
+      toArgs: (args: object) => args, repositoryOutputConsistent: () => true,
+      mergeRepositoryTurns: merge, listProjects: async () => {}, readWorkspaceSyncStatus: async () => {},
+    });
+    await open('/fixture', 'console');
+    assert.equal(state.historyRepository.turn_id, 'new');
+    assert.equal(state.historyRepository.history.turns[0].turn_id, 'new');
+    assert.equal(state.historyRepository.handoff, null);
+    if (prior) {
+      assert.equal(state.historyRepository.history.turns[1].turn_id, 'older');
+      assert.equal(state.historyRepository.history.next_cursor, 'older-page');
+    }
+  }
 });
 
 test('manual active Turn close uses repository lifecycle authority and refreshes history', () => {
