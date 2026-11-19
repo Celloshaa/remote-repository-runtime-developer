@@ -340,6 +340,22 @@ export function ConsolePanel(props: Props) {
     return turn.user_prompt ?? metaString(turn.metadata, 'prompt_preview') ?? turn.title ?? 'Prompt unavailable';
   }
 
+  function compactId(value: string): string {
+    return value.length > 14 ? `${value.slice(0, 8)}…${value.slice(-4)}` : value;
+  }
+
+  function continuationState(turn: OpenRepositoryOutputHistoryTurnsItem): string | null {
+    const continuation = turn.metadata?.continuation;
+    if (!continuation || typeof continuation !== 'object' || Array.isArray(continuation)) return null;
+    const value = (continuation as { state?: unknown }).state;
+    return typeof value === 'string' ? value : null;
+  }
+
+  async function copyIdentity(event: MouseEvent, value: string): Promise<void> {
+    event.stopPropagation();
+    await navigator.clipboard.writeText(value);
+  }
+
   async function closeTurn(turnId: string): Promise<void> {
     if (closingTurnId() || deletingTurnId() || clearingTurns()) return;
     if (!window.confirm('Close this active Turn? The current repository work session will end, but its prompt, logs, artifacts, and Conversation history will be preserved.')) return;
@@ -470,6 +486,28 @@ export function ConsolePanel(props: Props) {
                                 <span>{liveLabel()} · {elapsed()}</span>
                               </span>
                             </Show>
+
+                            <Show when={continuationState(turn) === 'awaiting_model_continuation'}>
+                              <span class="pill">AWAITING MODEL</span>
+                            </Show>
+                          </div>
+                          <div class="identityline" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+                            <button
+                              class="id-copy"
+                              type="button"
+                              title={`Copy Conversation ID: ${turn.conversation_id}`}
+                              onClick={event => void copyIdentity(event, turn.conversation_id)}
+                            >
+                              C {compactId(turn.conversation_id)}
+                            </button>
+                            <button
+                              class="id-copy"
+                              type="button"
+                              title={`Copy Turn ID: ${turn.turn_id}`}
+                              onClick={event => void copyIdentity(event, turn.turn_id)}
+                            >
+                              T {compactId(turn.turn_id)}
+                            </button>
                           </div>
                           <div class="excerpt">{promptPreview(turn)}</div>
                         </div>

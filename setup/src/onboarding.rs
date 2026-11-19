@@ -467,10 +467,10 @@ fn legacy_runner_transport_active(
     let Some(current_tunnel) = identity.tunnel_name.as_deref() else {
         return Ok(false);
     };
-    if !identity
+    if identity
         .tunnel_id
         .as_deref()
-        .is_some_and(|id| !id.is_empty())
+        .is_none_or(|id| id.is_empty())
     {
         return Ok(false);
     }

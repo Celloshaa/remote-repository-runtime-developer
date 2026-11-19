@@ -94,6 +94,10 @@
 .console-oracle .pill{font:700 9px var(--oracle-mono);padding:3px 6px;border:1px solid var(--oracle-line2);border-radius:999px;color:var(--oracle-muted)}
 .console-oracle .active .pill{color:var(--oracle-green);border-color:color-mix(in srgb,var(--rr-ok) 45%,var(--rr-border))}
 .console-oracle .excerpt{font-size:11px;color:var(--oracle-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
+
+.console-oracle .identityline{display:flex;gap:5px;align-items:center;margin-top:4px;min-width:0}
+.console-oracle .id-copy{border:0;background:transparent;color:var(--oracle-faint);padding:0;font:9px var(--oracle-mono);cursor:pointer;white-space:nowrap}
+.console-oracle .id-copy:hover{color:var(--rr-text)}
 .console-oracle .turnhead-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:max-content}
 .console-oracle .turntime{text-align:right;font:10px var(--oracle-mono);color:var(--rr-text-dim)}
 .console-oracle .turntime small{display:block;color:var(--oracle-faint);margin-top:3px}

@@ -454,13 +454,55 @@ impl RepositoryHistory {
             [conversation_id],
             |row| row.get(0),
         )?;
-        // Beginning a new interaction is concrete evidence that an unfinished prior one
-        // was superseded. Do this atomically with insertion, without an invented TTL.
-        transaction.execute(
-            "UPDATE turns SET completed_at = ?2, status = 'superseded_unfinalized'
-             WHERE conversation_id = ?1 AND status = 'active'",
-            params![conversation_id, sql_i64(started_at)?],
-        )?;
+        // Beginning a new repository interaction is concrete evidence that every unfinished
+        // prior repository Turn was superseded. Keep this atomic with insertion and repair
+        // Conversation pointers; never invent a timeout or background janitor.
+        let prior_active = {
+            let mut statement = transaction.prepare(
+                "SELECT turn_id, conversation_id, metadata_json FROM turns WHERE status = 'active'",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (prior_turn_id, prior_conversation_id, stored_metadata) in prior_active {
+            let mut metadata =
+                decode_optional_json(stored_metadata)?.unwrap_or_else(|| serde_json::json!({}));
+            if let Some(continuation) = metadata
+                .get_mut("continuation")
+                .and_then(Value::as_object_mut)
+                && continuation.get("state").and_then(Value::as_str)
+                    == Some("awaiting_model_continuation")
+            {
+                continuation.insert("state".into(), Value::String("superseded".into()));
+                continuation.insert(
+                    "reason".into(),
+                    Value::String("continuation_not_acknowledged".into()),
+                );
+                continuation.insert("updated_at".into(), Value::from(started_at));
+            }
+            transaction.execute(
+                "UPDATE turns
+                 SET completed_at = ?2, status = 'superseded_unfinalized', metadata_json = ?3
+                 WHERE turn_id = ?1 AND status = 'active'",
+                params![
+                    prior_turn_id,
+                    sql_i64(started_at)?,
+                    serde_json::to_vec(&metadata)?
+                ],
+            )?;
+            transaction.execute(
+                "UPDATE conversations
+                 SET updated_at = MAX(updated_at, ?2), current_turn_id = NULL
+                 WHERE conversation_id = ?1 AND current_turn_id = ?3",
+                params![prior_conversation_id, sql_i64(started_at)?, prior_turn_id],
+            )?;
+        }
         let turn_id = Uuid::new_v4().to_string();
         transaction.execute(
             "INSERT INTO turns(
@@ -698,6 +740,84 @@ impl RepositoryHistory {
         Ok(())
     }
 
+    pub(crate) fn mark_continuation_pending(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        linked_event_id: &str,
+        tool: &str,
+        observed_at: u64,
+    ) -> Result<()> {
+        validate_identity("conversation", conversation_id)?;
+        validate_identity("turn", turn_id)?;
+        if linked_event_id.trim().is_empty() || tool.trim().is_empty() {
+            bail!("continuation debt requires linked_event_id and tool");
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let previous: Option<Vec<u8>> = transaction.query_row(
+            "SELECT metadata_json FROM turns
+             WHERE conversation_id = ?1 AND turn_id = ?2 AND status = 'active'",
+            params![conversation_id, turn_id],
+            |row| row.get(0),
+        )?;
+        let mut metadata = decode_optional_json(previous)?.unwrap_or_else(|| serde_json::json!({}));
+        metadata["continuation"] = serde_json::json!({
+            "state": "awaiting_model_continuation",
+            "linked_event_id": linked_event_id,
+            "tool": tool,
+            "updated_at": observed_at,
+        });
+        transaction.execute(
+            "UPDATE turns SET metadata_json = ?3
+             WHERE conversation_id = ?1 AND turn_id = ?2 AND status = 'active'",
+            params![conversation_id, turn_id, serde_json::to_vec(&metadata)?],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn acknowledge_continuation(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        review_of: &str,
+        acknowledged_at: u64,
+    ) -> Result<bool> {
+        validate_identity("conversation", conversation_id)?;
+        validate_identity("turn", turn_id)?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let previous: Option<Vec<u8>> = transaction.query_row(
+            "SELECT metadata_json FROM turns
+             WHERE conversation_id = ?1 AND turn_id = ?2 AND status = 'active'",
+            params![conversation_id, turn_id],
+            |row| row.get(0),
+        )?;
+        let mut metadata = decode_optional_json(previous)?.unwrap_or_else(|| serde_json::json!({}));
+        let Some(continuation) = metadata
+            .get_mut("continuation")
+            .and_then(Value::as_object_mut)
+        else {
+            return Ok(false);
+        };
+        if continuation.get("state").and_then(Value::as_str) != Some("awaiting_model_continuation")
+            || continuation.get("linked_event_id").and_then(Value::as_str) != Some(review_of)
+        {
+            return Ok(false);
+        }
+        continuation.insert("state".into(), Value::String("acknowledged".into()));
+        continuation.insert("acknowledged_at".into(), Value::from(acknowledged_at));
+        continuation.insert("updated_at".into(), Value::from(acknowledged_at));
+        transaction.execute(
+            "UPDATE turns SET metadata_json = ?3
+             WHERE conversation_id = ?1 AND turn_id = ?2 AND status = 'active'",
+            params![conversation_id, turn_id, serde_json::to_vec(&metadata)?],
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
     pub(crate) fn finalize_turn(
         &self,
         conversation_id: &str,
@@ -723,14 +843,13 @@ impl RepositoryHistory {
         }
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let metadata: Option<Vec<u8>> = if let Some(final_state) = final_state {
-            let previous: Option<Vec<u8>> = transaction.query_row(
-                "SELECT metadata_json FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
-                params![conversation_id, turn_id],
-                |row| row.get(0),
-            )?;
-            let mut metadata =
-                decode_optional_json(previous)?.unwrap_or_else(|| serde_json::json!({}));
+        let previous: Option<Vec<u8>> = transaction.query_row(
+            "SELECT metadata_json FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+            params![conversation_id, turn_id],
+            |row| row.get(0),
+        )?;
+        let mut metadata = decode_optional_json(previous)?.unwrap_or_else(|| serde_json::json!({}));
+        if let Some(final_state) = final_state {
             if let Some(existing) = metadata.get("final_state")
                 && existing != final_state
             {
@@ -747,10 +866,24 @@ impl RepositoryHistory {
                 }
             }
             metadata["final_state"] = final_state.clone();
-            Some(serde_json::to_vec(&metadata)?)
-        } else {
-            None
-        };
+        }
+        if let Some(continuation) = metadata
+            .get_mut("continuation")
+            .and_then(Value::as_object_mut)
+            && matches!(
+                continuation.get("state").and_then(Value::as_str),
+                Some("awaiting_model_continuation" | "acknowledged")
+            )
+        {
+            continuation.insert("state".into(), Value::String("finalized".into()));
+            continuation.insert("finalized_at".into(), Value::from(completed_at));
+            continuation.insert("updated_at".into(), Value::from(completed_at));
+        }
+        let metadata = metadata
+            .as_object()
+            .is_some_and(|object| !object.is_empty())
+            .then(|| serde_json::to_vec(&metadata))
+            .transpose()?;
         let changed = transaction.execute(
             "UPDATE turns
              SET completed_at = COALESCE(completed_at, ?3), status = ?4,
@@ -2022,6 +2155,122 @@ mod tests {
             c1
         );
         assert!(repo_b.resolve_conversation(None, Some(&c1), 13).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn continuation_debt_is_exact_and_repository_turn_supersession_is_global() {
+        let (root, history) = fixture();
+        history
+            .ensure_conversation("conversation-a", 1, "host")
+            .unwrap();
+        history
+            .ensure_conversation("conversation-b", 2, "host")
+            .unwrap();
+
+        let (first, created) = history
+            .ensure_turn(
+                "conversation-a",
+                Some("interaction-a"),
+                Some(b"first prompt"),
+                3,
+                Some("First"),
+            )
+            .unwrap();
+        assert!(created);
+
+        history
+            .mark_continuation_pending("conversation-a", &first.turn_id, "event-a", "shell", 4)
+            .unwrap();
+        assert!(
+            !history
+                .acknowledge_continuation("conversation-a", &first.turn_id, "wrong-event", 5,)
+                .unwrap()
+        );
+        assert!(
+            history
+                .acknowledge_continuation("conversation-a", &first.turn_id, "event-a", 6,)
+                .unwrap()
+        );
+
+        history
+            .mark_continuation_pending(
+                "conversation-a",
+                &first.turn_id,
+                "event-unacknowledged",
+                "octofs__view",
+                7,
+            )
+            .unwrap();
+        let (second, created) = history
+            .ensure_turn(
+                "conversation-b",
+                Some("interaction-b"),
+                Some(b"second prompt"),
+                8,
+                Some("Second"),
+            )
+            .unwrap();
+        assert!(created);
+
+        let superseded = history
+            .turn("conversation-a", &first.turn_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(superseded.status, "superseded_unfinalized");
+        assert_eq!(
+            superseded
+                .metadata
+                .as_ref()
+                .and_then(|value| value.pointer("/continuation/state"))
+                .and_then(Value::as_str),
+            Some("superseded")
+        );
+        assert_eq!(
+            superseded
+                .metadata
+                .as_ref()
+                .and_then(|value| value.pointer("/continuation/reason"))
+                .and_then(Value::as_str),
+            Some("continuation_not_acknowledged")
+        );
+        assert!(
+            history
+                .conversation("conversation-a")
+                .unwrap()
+                .unwrap()
+                .current_turn_id
+                .is_none()
+        );
+        assert_eq!(
+            history
+                .conversation("conversation-b")
+                .unwrap()
+                .unwrap()
+                .current_turn_id
+                .as_deref(),
+            Some(second.turn_id.as_str())
+        );
+
+        history
+            .mark_continuation_pending("conversation-b", &second.turn_id, "event-final", "shell", 9)
+            .unwrap();
+        history
+            .finalize_turn("conversation-b", &second.turn_id, 10, "completed")
+            .unwrap();
+        let finalized = history
+            .turn("conversation-b", &second.turn_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            finalized
+                .metadata
+                .as_ref()
+                .and_then(|value| value.pointer("/continuation/state"))
+                .and_then(Value::as_str),
+            Some("finalized")
+        );
+
         fs::remove_dir_all(root).unwrap();
     }
 

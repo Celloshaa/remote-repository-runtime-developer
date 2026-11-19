@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: d887477b0b156a27cf422b377a1b86b71d3699a38f2aba2109acf3afe87b5cfa
+// sha256: 5d97ac7cf3e39aaeb2c1c38915f8802d3c935c72354473ee1ba027b1e5e107c7
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "d887477b0b156a27cf422b377a1b86b71d3699a38f2aba2109acf3afe87b5cfa";
+export const CONTRACT_SHA256 = "5d97ac7cf3e39aaeb2c1c38915f8802d3c935c72354473ee1ba027b1e5e107c7";
 export const RELEASE_VERSION = "2.4.6";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -139,7 +139,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "d887477b0b156a27cf422b377a1b86b71d3699a38f2aba2109acf3afe87b5cfa",
+        "contract_sha256": "5d97ac7cf3e39aaeb2c1c38915f8802d3c935c72354473ee1ba027b1e5e107c7",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.6"
       }
@@ -4282,6 +4282,60 @@ export const PUBLIC_TOOLS = [
                 "created_at",
                 "updated_at",
                 "turn_count"
+              ],
+              "type": "object"
+            },
+            "critical_path": {
+              "additionalProperties": false,
+              "properties": {
+                "current_task": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 240,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "status": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "next_action": {
+                  "maxLength": 480,
+                  "type": "string"
+                },
+                "plan_revision": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "remaining_gates": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 6,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "plan_revision",
+                "remaining_gates",
+                "next_action"
               ],
               "type": "object"
             },
@@ -10282,6 +10336,60 @@ export const EDGE_PUBLIC_TOOLS = [
               ],
               "type": "object"
             },
+            "critical_path": {
+              "additionalProperties": false,
+              "properties": {
+                "current_task": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 240,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "status": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "next_action": {
+                  "maxLength": 480,
+                  "type": "string"
+                },
+                "plan_revision": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "remaining_gates": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 6,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "plan_revision",
+                "remaining_gates",
+                "next_action"
+              ],
+              "type": "object"
+            },
             "git": {
               "additionalProperties": false,
               "description": "Bounded current Git state for model orientation. Never contains full diff content.",
@@ -13446,6 +13554,19 @@ export interface OpenRepositoryOutputConversation {
   "updated_at": number;
 }
 
+export interface OpenRepositoryOutputCriticalPathCurrentTask {
+  "id": string;
+  "name": string;
+  "status": string;
+}
+
+export interface OpenRepositoryOutputCriticalPath {
+  "current_task"?: OpenRepositoryOutputCriticalPathCurrentTask;
+  "next_action": string;
+  "plan_revision": string;
+  "remaining_gates": Array<string>;
+}
+
 export interface OpenRepositoryOutputGit {
   "branch"?: string;
   "changed_file_count": number;
@@ -13535,6 +13656,7 @@ export type OpenRepositoryOutputWorkspaceKind = "repository";
 
 export interface OpenRepositoryOutput {
   "conversation": OpenRepositoryOutputConversation;
+  "critical_path"?: OpenRepositoryOutputCriticalPath;
   "git": OpenRepositoryOutputGit;
   "handoff"?: OpenRepositoryOutputHandoff;
   "handoff_sha256"?: string;
@@ -13798,6 +13920,13 @@ export interface ManageExecutionInputWait {
   "timeout_secs": number;
 }
 
+export type ManageExecutionInputWaitTerminalAction = "wait_terminal";
+
+export interface ManageExecutionInputWaitTerminal {
+  "action": ManageExecutionInputWaitTerminalAction;
+  "operation_ref": string;
+}
+
 export type ManageExecutionInputOutputAction = "output";
 
 export interface ManageExecutionInputOutput {
@@ -13826,6 +13955,7 @@ export type ManageExecutionInput =
   | ManageExecutionInputRun
   | ManageExecutionInputStatus
   | ManageExecutionInputWait
+  | ManageExecutionInputWaitTerminal
   | ManageExecutionInputOutput
   | ManageExecutionInputStop
   | ManageExecutionInputUpdate;

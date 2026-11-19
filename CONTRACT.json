@@ -1929,8 +1929,8 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Single lifecycle controller for asynchronous Developer work. run starts durable host work and returns operation_ref=job:<id>. A child MCP Task is adapted internally and returns operation_ref=bridge:<id>. Use wait/output/stop/update with that exact operation_ref. Every public call is an ordinary MCP tools/call result; Developer does not expose a second public Task lifecycle.",
-      "executionSemantics": "Runner-owned leased inner tool and the sole public asynchronous lifecycle. run allocates exactly one durable host job and returns operation_ref=job:<id>. If a child MCP returns a standards-native Task, Developer adapts it internally to operation_ref=bridge:<id> and observes it with canonical tasks/get polling; the public client still receives an ordinary tools/call result. wait/output/stop/update operate on the exact operation_ref. A caller-supplied idempotency_key binds identical host command parameters to one durable job; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, duplicate public Task API, fallback operation tool, or replay after restart.",
+      "description": "Single lifecycle controller for asynchronous Developer work. run starts durable host work and returns operation_ref=job:<id>. A child MCP Task is adapted internally and returns operation_ref=bridge:<id>. Use wait for a bounded diagnostic observation, wait_terminal to remain attached until terminal state, and output/stop/update with that exact operation_ref. Every public call is an ordinary MCP tools/call result; Developer does not expose a second public Task lifecycle.",
+      "executionSemantics": "Runner-owned leased inner tool and the sole public asynchronous lifecycle. run allocates exactly one durable host job and returns operation_ref=job:<id>. If a child MCP returns a standards-native Task, Developer adapts it internally to operation_ref=bridge:<id>. wait is a caller-bounded diagnostic observation; wait_terminal is event/task-change driven and returns only on terminal state or caller cancellation, with no product timeout and no model polling requirement. output/stop/update operate on the exact operation_ref. A caller-supplied idempotency_key binds identical host command parameters to one durable job; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, duplicate public Task API, fallback operation tool, or replay after restart.",
       "inputSchema": {
         "oneOf": [
           {
@@ -2004,6 +2004,23 @@
               "action",
               "operation_ref",
               "timeout_secs"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "wait_terminal"
+              },
+              "operation_ref": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "operation_ref"
             ],
             "type": "object"
           },
@@ -7228,6 +7245,60 @@
             "pattern": "^[a-f0-9]{64}$",
             "type": "string"
           },
+          "critical_path": {
+            "additionalProperties": false,
+            "properties": {
+              "current_task": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 240,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "status": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "status"
+                ],
+                "type": "object"
+              },
+              "next_action": {
+                "maxLength": 480,
+                "type": "string"
+              },
+              "plan_revision": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "remaining_gates": {
+                "items": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 6,
+                "type": "array"
+              }
+            },
+            "required": [
+              "plan_revision",
+              "remaining_gates",
+              "next_action"
+            ],
+            "type": "object"
+          },
           "history": {
             "additionalProperties": false,
             "properties": {
@@ -7528,7 +7599,7 @@
       },
       "publicRunnerHeader": true,
       "resultSemantics": {
-        "instructions": "Return the current Handoff once, bounded compact Git state, current Conversation metadata, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows and latest 20 Artifact descriptors, and non-empty live execution awareness; older logs/Artifacts remain cursor-lazy and full Git diff is never injected; Shrimp remains lazy task authority and is not bootstrapped into repository history.",
+        "instructions": "Return the current Handoff once, bounded compact Git state, an optional bounded Shrimp-derived critical_path, current Conversation metadata, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows and latest 20 Artifact descriptors, and non-empty live execution awareness; older logs/Artifacts remain cursor-lazy and full Git diff is never injected; no legacy continuity or terminal execution history is replayed.",
         "readiness": "Mutable provider/readiness state is queried separately.",
         "skills": "Enabled Skill discovery remains on-demand.",
         "tools": "Expose only compact eager discover_tools; full descriptors remain on-demand."

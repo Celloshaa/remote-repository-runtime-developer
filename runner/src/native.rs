@@ -1932,6 +1932,63 @@ fn ensure_request_turn(
     Ok(turn)
 }
 
+fn critical_path_from_continuity(continuity: &Value) -> Option<Value> {
+    let plan_revision = continuity.get("plan_revision")?.as_str()?.to_owned();
+    let bounded = |text: &str, max: usize| text.chars().take(max).collect::<String>();
+    let mut remaining_gates = Vec::new();
+    if let Some(items) = continuity.get("unresolved_items").and_then(Value::as_array) {
+        for item in items.iter().filter_map(Value::as_str).take(6) {
+            let value = bounded(item, 480);
+            if !value.trim().is_empty() {
+                remaining_gates.push(value);
+            }
+        }
+    }
+    if remaining_gates.len() < 6
+        && let Some(tasks) = continuity.get("ready_tasks").and_then(Value::as_array)
+    {
+        for task in tasks {
+            if remaining_gates.len() >= 6 {
+                break;
+            }
+            if let Some(name) = task.get("name").and_then(Value::as_str) {
+                let value = bounded(name, 480);
+                if !value.trim().is_empty() {
+                    remaining_gates.push(value);
+                }
+            }
+        }
+    }
+    let next_action = continuity
+        .get("next_action")
+        .and_then(Value::as_str)
+        .map(|value| bounded(value, 480))
+        .unwrap_or_default();
+    let mut value = json!({
+        "plan_revision": plan_revision,
+        "remaining_gates": remaining_gates,
+        "next_action": next_action,
+    });
+    if let Some(task) = continuity.get("current_task").and_then(Value::as_object)
+        && let (Some(id), Some(name), Some(status)) = (
+            task.get("id").and_then(Value::as_str),
+            task.get("name").and_then(Value::as_str),
+            task.get("status").and_then(Value::as_str),
+        )
+    {
+        value["current_task"] = json!({
+            "id": bounded(id, 128),
+            "name": bounded(name, 240),
+            "status": bounded(status, 64),
+        });
+    }
+    Some(value)
+}
+
+fn critical_path_value(runner: &Runner, lease: &Lease) -> Option<Value> {
+    let continuity = crate::plan::continuity(&runner.config_dir, &lease.project_name).ok()?;
+    critical_path_from_continuity(&continuity)
+}
 fn open_repository_output(
     runner: &Runner,
     lease: Arc<Lease>,
@@ -2047,7 +2104,7 @@ fn open_repository_output(
         session.id,
     );
 
-    let value = json!({
+    let mut value = json!({
         "conversation": conversation,
         "git": git,
         "handoff": handoff,
@@ -2068,6 +2125,10 @@ fn open_repository_output(
         "workspace": lease.workspace.id,
         "workspace_kind": "repository",
     });
+
+    if let Some(critical_path) = critical_path_value(runner, &lease) {
+        value["critical_path"] = critical_path;
+    }
     let output: OpenRepositoryOutput =
         serde_json::from_value(value).context("failed to construct open_repository R7 output")?;
     structured(output)
@@ -2265,49 +2326,45 @@ fn persist_semantic_review(
     };
     let history = repository_history(runner, lease)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
-    for field in [
-        "finding",
-        "decision",
-        "milestone",
-        "verification",
-        "blocker",
-        "continuation",
-    ] {
-        let Some(text) = review.get(field).and_then(Value::as_str) else {
-            continue;
-        };
-        let text = text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        let item_id = format!("review:{review_of}:{field}");
-        if history
-            .log_item_detail(&item_id)
-            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
-            .is_some()
-        {
-            continue;
-        }
-        let detail = json!({
-            "review_of": review_of,
-            "kind": field,
-            "text": text,
-        });
-        history
-            .append_log_item_auto(crate::repository_history::AutoLogItemWrite {
-                item_id: &item_id,
-                turn_id: &turn_id,
-                occurred_at: crate::activity::now(),
-                kind: field,
-                tool: None,
-                summary: text,
-                status: Some("success"),
-                request_preview: None,
-                result_preview: None,
-                detail: Some(&detail),
-            })
-            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    let item_id = format!("review:{review_of}");
+    if history
+        .log_item_detail(&item_id)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+        .is_some()
+    {
+        return Ok(());
     }
+    let summary = review
+        .get("decision")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            review
+                .get("finding")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or("Structured post-tool review");
+    let detail = json!({
+        "review_of": review_of,
+        "review": review,
+    });
+    history
+        .append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+            item_id: &item_id,
+            turn_id: &turn_id,
+            occurred_at: crate::activity::now(),
+            kind: "review",
+            tool: None,
+            summary,
+            status: Some("success"),
+            request_preview: None,
+            result_preview: None,
+            detail: Some(&detail),
+        })
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     session.changed.notify_waiters();
     Ok(())
 }
@@ -2403,11 +2460,12 @@ fn append_history_log(
     let detail = history_log_detail(input, result);
     let request_preview = history_request_preview(&detail);
     let result_preview = history_result_preview(&detail);
+    let observed_at = crate::activity::now();
     let write = repository_history(runner, lease).and_then(|history| {
         history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
             item_id: linked_event_id,
             turn_id: &turn_id,
-            occurred_at: crate::activity::now(),
+            occurred_at: observed_at,
             kind,
             tool: Some(&input.tool),
             summary: &format!("{} · {kind}", input.tool),
@@ -2415,7 +2473,14 @@ fn append_history_log(
             request_preview: request_preview.as_deref(),
             result_preview: result_preview.as_deref(),
             detail: Some(&detail),
-        })
+        })?;
+        history.mark_continuation_pending(
+            &session.id,
+            &turn_id,
+            linked_event_id,
+            &input.tool,
+            observed_at,
+        )
     });
     if write.is_err() {
         session.mark_degraded();
@@ -2492,6 +2557,19 @@ async fn invoke(
         Ok(review) => review,
         Err(outcome) => return Ok(outcome),
     };
+    if let Some(review_of) = input.review_of.as_deref() {
+        match repository_history(runner, &lease).and_then(|history| {
+            history.acknowledge_continuation(
+                &session.id,
+                &turn.turn_id,
+                review_of,
+                crate::activity::now(),
+            )
+        }) {
+            Ok(_) => {}
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        }
+    }
     if let (Some(review_of), Some(review)) = (input.review_of.as_deref(), review.as_ref())
         && let Err(outcome) = persist_semantic_review(runner, &lease, &session, review_of, review)
     {
@@ -2782,6 +2860,41 @@ async fn managed_bridge_wait(
     }
 }
 
+async fn managed_bridge_wait_terminal(
+    lease: &Lease,
+    bridge_id: &str,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    loop {
+        let Some(record) = bridge_record(lease, bridge_id)? else {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "manage_execution operation_ref is unknown",
+            ));
+        };
+        if record.task.status() != TaskStatus::Working {
+            acknowledge_bridge_observation(lease, &record)?;
+            return bridge_execution_outcome(&record);
+        }
+        tokio::select! {
+            result = crate::task_bridge::wait_change(
+                lease.runtime.config_dir(),
+                &lease.canonical_repository,
+                bridge_id,
+            ) => {
+                if let Err(error) = result {
+                    return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+                }
+            }
+            _ = cancellation.cancelled() => {
+                return Ok(cancelled(
+                    "manage_execution wait_terminal was cancelled; asynchronous work continues",
+                ));
+            }
+        }
+    }
+}
+
 fn child_execution_failure_outcome(error: CoreFailure) -> Outcome {
     match error {
         CoreFailure::Cancelled => cancelled("child MCP operation was cancelled"),
@@ -2856,6 +2969,20 @@ async fn manage_execution(
                 }
                 Some(ManagedExecutionRef::Bridge(bridge_id)) => {
                     managed_bridge_wait(lease.as_ref(), bridge_id, timeout, cancellation).await
+                }
+                None => Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution operation_ref must start with job: or bridge:",
+                )),
+            }
+        }
+        ManageExecutionInput::WaitTerminal(wait) => {
+            match managed_execution_ref(&wait.operation_ref) {
+                Some(ManagedExecutionRef::Job(job_id)) => {
+                    managed_execution_wait_terminal(lease.as_ref(), job_id, cancellation).await
+                }
+                Some(ManagedExecutionRef::Bridge(bridge_id)) => {
+                    managed_bridge_wait_terminal(lease.as_ref(), bridge_id, cancellation).await
                 }
                 None => Ok(tool_error(
                     ToolErrorContentCode::InvalidConfig,
@@ -3388,6 +3515,25 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         Ok(review) => review,
         Err(outcome) => return Ok(outcome),
     };
+    if let Some(review_of) = input.review_of.as_deref() {
+        let Some(turn_id) = session.current_turn_id() else {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "close_repository requires an active Turn",
+            ));
+        };
+        match repository_history(runner, &lease).and_then(|history| {
+            history.acknowledge_continuation(
+                &session.id,
+                &turn_id,
+                review_of,
+                crate::activity::now(),
+            )
+        }) {
+            Ok(_) => {}
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        }
+    }
     if let (Some(review_of), Some(review)) = (input.review_of.as_deref(), review.as_ref())
         && let Err(outcome) = persist_semantic_review(runner, &lease, &session, review_of, review)
     {
@@ -3577,6 +3723,49 @@ mod tests {
         assert_eq!(
             managed_execution_wait_timeout(3_600),
             Some(Duration::from_secs(3_600))
+        );
+
+        let terminal = serde_json::from_value::<ManageExecutionInput>(json!({
+            "action": "wait_terminal",
+            "operation_ref": "job:job-1"
+        }))
+        .expect("terminal wait action should deserialize from the contract");
+        assert!(matches!(terminal, ManageExecutionInput::WaitTerminal(_)));
+    }
+
+    #[test]
+    fn critical_path_projection_is_bounded_and_preserves_authoritative_fields() {
+        let long = "x".repeat(600);
+        let continuity = json!({
+            "plan_revision": "a".repeat(64),
+            "current_task": {
+                "id": "task-1",
+                "name": long,
+                "status": "in_progress"
+            },
+            "unresolved_items": [
+                "gate-1", "gate-2", "gate-3", "gate-4", "gate-5", "gate-6", "gate-7"
+            ],
+            "ready_tasks": [
+                {"name":"ready-1"},
+                {"name":"ready-2"}
+            ],
+            "next_action": "n".repeat(600)
+        });
+        let projected = critical_path_from_continuity(&continuity).unwrap();
+        assert_eq!(projected["plan_revision"].as_str().unwrap().len(), 64);
+        assert_eq!(projected["remaining_gates"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            projected["current_task"]["name"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            240
+        );
+        assert_eq!(
+            projected["next_action"].as_str().unwrap().chars().count(),
+            480
         );
     }
 
@@ -4369,6 +4558,24 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         );
         let (logs, _) = history.log_page(turn, None, 50, None, None, None).unwrap();
         assert_eq!(logs.iter().filter(|item| item.tool.is_some()).count(), 2);
+
+        assert_eq!(
+            logs.iter().filter(|item| item.kind == "review").count(),
+            1,
+            "one semantic review must persist as one structured chronology row"
+        );
+        let review = history
+            .log_item_detail(&format!("review:{anchor_event}"))
+            .unwrap()
+            .expect("structured review row");
+        assert_eq!(
+            review
+                .detail
+                .as_ref()
+                .and_then(|value| value.pointer("/review/decision"))
+                .and_then(Value::as_str),
+            Some("Exercise exact MCP retry.")
+        );
         drop(history);
         drop(lease_ref);
 

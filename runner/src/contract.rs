@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: d887477b0b156a27cf422b377a1b86b71d3699a38f2aba2109acf3afe87b5cfa
+// sha256: 5d97ac7cf3e39aaeb2c1c38915f8802d3c935c72354473ee1ba027b1e5e107c7
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "d887477b0b156a27cf422b377a1b86b71d3699a38f2aba2109acf3afe87b5cfa";
+    "5d97ac7cf3e39aaeb2c1c38915f8802d3c935c72354473ee1ba027b1e5e107c7";
 pub const RELEASE_VERSION: &str = "2.4.6";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -225,7 +225,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "d887477b0b156a27cf422b377a1b86b71d3699a38f2aba2109acf3afe87b5cfa",
+        "contract_sha256": "5d97ac7cf3e39aaeb2c1c38915f8802d3c935c72354473ee1ba027b1e5e107c7",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.6"
       }
@@ -4368,6 +4368,60 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
                 "created_at",
                 "updated_at",
                 "turn_count"
+              ],
+              "type": "object"
+            },
+            "critical_path": {
+              "additionalProperties": false,
+              "properties": {
+                "current_task": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "maxLength": 240,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "status": {
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "status"
+                  ],
+                  "type": "object"
+                },
+                "next_action": {
+                  "maxLength": 480,
+                  "type": "string"
+                },
+                "plan_revision": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "remaining_gates": {
+                  "items": {
+                    "maxLength": 480,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 6,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "plan_revision",
+                "remaining_gates",
+                "next_action"
               ],
               "type": "object"
             },
@@ -10764,6 +10818,56 @@ impl OpenRepositoryOutputConversation {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct OpenRepositoryOutputCriticalPathCurrentTask {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+}
+
+impl OpenRepositoryOutputCriticalPathCurrentTask {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "id"));
+        }
+        if self.name.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "name"));
+        }
+        if self.status.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "status"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRepositoryOutputCriticalPath {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_task: Option<OpenRepositoryOutputCriticalPathCurrentTask>,
+    pub next_action: String,
+    pub plan_revision: String,
+    pub remaining_gates: Vec<String>,
+}
+
+impl OpenRepositoryOutputCriticalPath {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.current_task.as_ref() {
+            value0.validate()?;
+        }
+        for item0 in self.remaining_gates.iter() {
+            if item0.chars().count() < 1 {
+                return Err(format!(
+                    "{} must have at least 1 character(s)",
+                    "remaining_gates"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpenRepositoryOutputGit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -11083,6 +11187,8 @@ pub enum OpenRepositoryOutputWorkspaceKind {
 #[serde(deny_unknown_fields)]
 pub struct OpenRepositoryOutput {
     pub conversation: OpenRepositoryOutputConversation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critical_path: Option<OpenRepositoryOutputCriticalPath>,
     pub git: OpenRepositoryOutputGit,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<OpenRepositoryOutputHandoff>,
@@ -11111,6 +11217,9 @@ pub struct OpenRepositoryOutput {
 impl OpenRepositoryOutput {
     pub fn validate(&self) -> Result<(), String> {
         self.conversation.validate()?;
+        if let Some(value0) = self.critical_path.as_ref() {
+            value0.validate()?;
+        }
         self.git.validate()?;
         if let Some(value0) = self.handoff.as_ref() {
             value0.validate()?;
@@ -11872,6 +11981,32 @@ impl ManageExecutionInputWait {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManageExecutionInputWaitTerminalAction {
+    #[default]
+    #[serde(rename = "wait_terminal")]
+    WaitTerminal,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManageExecutionInputWaitTerminal {
+    pub action: ManageExecutionInputWaitTerminalAction,
+    pub operation_ref: String,
+}
+
+impl ManageExecutionInputWaitTerminal {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.operation_ref.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "operation_ref"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ManageExecutionInputOutputAction {
     #[default]
     #[serde(rename = "output")]
@@ -11960,6 +12095,7 @@ pub enum ManageExecutionInput {
     Run(ManageExecutionInputRun),
     Status(ManageExecutionInputStatus),
     Wait(ManageExecutionInputWait),
+    WaitTerminal(ManageExecutionInputWaitTerminal),
     Output(ManageExecutionInputOutput),
     Stop(ManageExecutionInputStop),
     Update(ManageExecutionInputUpdate),
@@ -11971,6 +12107,7 @@ impl ManageExecutionInput {
             ManageExecutionInput::Run(inner) => inner.validate(),
             ManageExecutionInput::Status(_) => Ok(()),
             ManageExecutionInput::Wait(inner) => inner.validate(),
+            ManageExecutionInput::WaitTerminal(inner) => inner.validate(),
             ManageExecutionInput::Output(inner) => inner.validate(),
             ManageExecutionInput::Stop(inner) => inner.validate(),
             ManageExecutionInput::Update(inner) => inner.validate(),
