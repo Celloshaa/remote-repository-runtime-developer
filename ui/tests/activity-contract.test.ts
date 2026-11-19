@@ -44,6 +44,26 @@ test('owner UI repository history is read-only and does not use model Conversati
   assert.match(historyApi, /cache: 'no-store'/);
 });
 
+test('new Turn transition keeps fresh header state authoritative while preserving lazy evidence', () => {
+  const store = readFileSync('ui/src/app/store.ts', 'utf8');
+  const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  const openRepository = store.slice(
+    store.indexOf('  async function openRepository('),
+    store.indexOf('  async function closeRepository('),
+  );
+  const merge = store.slice(
+    store.indexOf('  function mergeRepositoryTurns('),
+    store.indexOf('  function repositoryOutputConsistent('),
+  );
+  assert.match(openRepository, /const currentHistory = state\.historyRepository/);
+  assert.match(openRepository, /turn_id: structured\.turn_id/);
+  assert.match(openRepository, /turns: mergeRepositoryTurns\(structured\.history\.turns, currentHistory\.history\.turns\)/);
+  assert.match(merge, /\.\.\.turn,\s*\.\.\.existing,/s);
+  assert.match(merge, /metadata: \{ \.\.\.turn\.metadata, \.\.\.existing\.metadata \}/);
+  assert.match(merge, /hydrated: turn\.hydrated \|\| existing\.hydrated/);
+  assert.match(consoleSource, /<Show when=\{active\(\) && continuationState\(turn\) === 'awaiting_model_continuation'\}>/);
+});
+
 test('manual active Turn close uses repository lifecycle authority and refreshes history', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   const close = store.slice(store.indexOf('  async function closeActiveRepositoryTurn('), store.indexOf('  function mergeRepositoryTurns('));

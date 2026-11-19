@@ -1112,9 +1112,34 @@ fn turn_header_page_value(
     }))
 }
 
+fn repository_turn_header_page_value(
+    history: &crate::repository_history::RepositoryHistory,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    let cursor = cursor
+        .map(crate::repository_history::decode_turn_cursor)
+        .transpose()?;
+    let (turns, next) = history.evidence_turn_page(None, None, None, cursor.as_ref(), limit)?;
+    let next_cursor = next
+        .as_ref()
+        .map(crate::repository_history::encode_turn_cursor)
+        .transpose()?;
+    let turns = turns
+        .iter()
+        .map(|turn| turn_header_value(history, turn))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({
+        "turns": turns,
+        "next_cursor": next_cursor,
+        "has_more": next.is_some(),
+    }))
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OwnerRepositoryHistoryQuery {
     pub view: Option<String>,
+    pub scope: Option<String>,
     pub conversation_id: Option<String>,
     pub cursor: Option<String>,
     pub turn_id: Option<String>,
@@ -1149,6 +1174,18 @@ pub(crate) fn owner_repository_history(
     let resolved = crate::core::resolve_repository(&runner.config_dir, project)
         .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
     let history = repository_history_for_repository(runner, &resolved.canonical_repository)?;
+    let scope = query.scope.as_deref().unwrap_or("conversation");
+    if !matches!(scope, "conversation" | "repository") {
+        anyhow::bail!("owner history scope must be conversation or repository");
+    }
+    if scope == "repository" && query.conversation_id.is_some() {
+        anyhow::bail!("owner repository scope cannot be combined with conversation_id");
+    }
+    if scope == "repository" && query.turn_id.is_some() {
+        anyhow::bail!(
+            "owner repository scope is header-only; hydrate a Turn with its conversation_id"
+        );
+    }
     if query.view.as_deref() == Some("conversations") {
         let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
         let mut page = conversation_page_value(&history, query.cursor.as_deref(), limit)?;
@@ -1225,7 +1262,11 @@ pub(crate) fn owner_repository_history(
             anyhow::bail!("owner repository history log/artifact filters require turn_id");
         }
         let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
-        turn_header_page_value(&history, &conversation_id, query.cursor.as_deref(), limit)?
+        if scope == "repository" {
+            repository_turn_header_page_value(&history, query.cursor.as_deref(), limit)?
+        } else {
+            turn_header_page_value(&history, &conversation_id, query.cursor.as_deref(), limit)?
+        }
     };
 
     Ok(json!({
@@ -4073,6 +4114,51 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         assert_eq!(header["hydrated"], false);
         assert!(header.get("user_prompt").is_none());
         assert!(header.get("log_items").is_none());
+        let repository_page = owner_repository_history(
+            &runner,
+            "Fixture",
+            &OwnerRepositoryHistoryQuery {
+                scope: Some("repository".into()),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            repository_page["history"]["turns"][0]["conversation_id"],
+            "conversation-new"
+        );
+        assert_eq!(repository_page["history"]["has_more"], true);
+        assert!(
+            repository_page["history"]["turns"][0]
+                .get("user_prompt")
+                .is_none()
+        );
+        assert!(
+            repository_page["history"]["turns"][0]
+                .get("log_items")
+                .is_none()
+        );
+        let repository_cursor = repository_page["history"]["next_cursor"]
+            .as_str()
+            .expect("repository history cursor")
+            .to_string();
+        let repository_older_page = owner_repository_history(
+            &runner,
+            "Fixture",
+            &OwnerRepositoryHistoryQuery {
+                scope: Some("repository".into()),
+                cursor: Some(repository_cursor),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            repository_older_page["history"]["turns"][0]["conversation_id"],
+            "conversation-old"
+        );
+        assert_eq!(repository_older_page["history"]["has_more"], false);
         history
             .append_artifact(crate::repository_history::ArtifactWrite {
                 artifact_id: "owner-artifact",

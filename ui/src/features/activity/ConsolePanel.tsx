@@ -487,7 +487,7 @@ export function ConsolePanel(props: Props) {
                               </span>
                             </Show>
 
-                            <Show when={continuationState(turn) === 'awaiting_model_continuation'}>
+                            <Show when={active() && continuationState(turn) === 'awaiting_model_continuation'}>
                               <span class="pill">AWAITING MODEL</span>
                             </Show>
                           </div>

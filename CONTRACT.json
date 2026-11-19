@@ -145,7 +145,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "2.4.6",
+    "serverVersion": "2.4.7",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -7114,6 +7114,60 @@
             ],
             "type": "object"
           },
+          "critical_path": {
+            "additionalProperties": false,
+            "properties": {
+              "current_task": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 240,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "status": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "status"
+                ],
+                "type": "object"
+              },
+              "next_action": {
+                "maxLength": 480,
+                "type": "string"
+              },
+              "plan_revision": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "remaining_gates": {
+                "items": {
+                  "maxLength": 480,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 6,
+                "type": "array"
+              }
+            },
+            "required": [
+              "plan_revision",
+              "remaining_gates",
+              "next_action"
+            ],
+            "type": "object"
+          },
           "git": {
             "additionalProperties": false,
             "description": "Bounded current Git state for model orientation. Never contains full diff content.",
@@ -7244,60 +7298,6 @@
             "description": "Digest of the current Handoff body. Matching known_handoff_sha256 means the omitted body is unchanged.",
             "pattern": "^[a-f0-9]{64}$",
             "type": "string"
-          },
-          "critical_path": {
-            "additionalProperties": false,
-            "properties": {
-              "current_task": {
-                "additionalProperties": false,
-                "properties": {
-                  "id": {
-                    "maxLength": 128,
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "name": {
-                    "maxLength": 240,
-                    "minLength": 1,
-                    "type": "string"
-                  },
-                  "status": {
-                    "maxLength": 64,
-                    "minLength": 1,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "id",
-                  "name",
-                  "status"
-                ],
-                "type": "object"
-              },
-              "next_action": {
-                "maxLength": 480,
-                "type": "string"
-              },
-              "plan_revision": {
-                "pattern": "^[a-f0-9]{64}$",
-                "type": "string"
-              },
-              "remaining_gates": {
-                "items": {
-                  "maxLength": 480,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "maxItems": 6,
-                "type": "array"
-              }
-            },
-            "required": [
-              "plan_revision",
-              "remaining_gates",
-              "next_action"
-            ],
-            "type": "object"
           },
           "history": {
             "additionalProperties": false,
@@ -8442,7 +8442,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.4.6"
+          "version": "2.4.7"
         }
       },
       "cacheScope": "private",
@@ -8531,7 +8531,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.4.6"
+          "version": "2.4.7"
         }
       },
       "cacheScope": "private",
@@ -8549,7 +8549,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.4.6",
+  "version": "2.4.7",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -8566,7 +8566,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "2.4.6"
+          "const": "2.4.7"
         }
       },
       "required": [

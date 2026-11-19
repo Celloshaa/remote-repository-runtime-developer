@@ -797,10 +797,26 @@ export function createAppStore() {
           });
           return;
         }
+        const currentHistory = state.historyRepository;
+        const mergedHistory = currentHistory
+          && currentHistory.project === structured.project
+          && currentHistory.repository === structured.repository
+          ? {
+              ...currentHistory,
+              conversation: structured.conversation,
+              turn_id: structured.turn_id,
+              handoff: structured.handoff ?? null,
+              history: {
+                ...currentHistory.history,
+                turns: mergeRepositoryTurns(structured.history.turns, currentHistory.history.turns),
+              },
+            }
+          : currentHistory;
         setState({
           repository: structured,
           repositoryConnection: 'ready',
           activeRepository: structured.repository,
+          ...(mergedHistory ? { historyRepository: mergedHistory } : {}),
           historyDetails: {},
           historyDetailLoading: [],
           historyLoading: false,
@@ -871,11 +887,23 @@ export function createAppStore() {
         byId.set(turn.turn_id, turn);
         continue;
       }
-      // Header refreshes retain requested evidence; newer status/counts remain authoritative.
+      // Header refreshes retain requested evidence; newer status/counts/continuation remain authoritative.
       byId.set(turn.turn_id, {
         ...turn,
         ...existing,
         metadata: { ...turn.metadata, ...existing.metadata },
+        hydrated: turn.hydrated || existing.hydrated,
+        ...(turn.user_prompt !== undefined ? { user_prompt: turn.user_prompt } : {}),
+        ...(turn.log_items !== undefined ? {
+          log_items: turn.log_items,
+          log_has_more: turn.log_has_more,
+          ...(turn.log_next_cursor ? { log_next_cursor: turn.log_next_cursor } : {}),
+        } : {}),
+        ...(turn.artifacts !== undefined ? {
+          artifacts: turn.artifacts,
+          artifact_has_more: turn.artifact_has_more,
+          ...(turn.artifact_next_cursor ? { artifact_next_cursor: turn.artifact_next_cursor } : {}),
+        } : {}),
       });
     }
     return order.map(turnId => byId.get(turnId)!).filter(Boolean);
