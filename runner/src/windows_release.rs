@@ -78,12 +78,26 @@ fn component_activation(config_dir: &Path, server: &str) -> Result<Option<String
             return Ok(None);
         };
         let mut resources = BTreeMap::from([("mcpls".to_owned(), mcpls)]);
-        if let Some(pyright) = current_resource(config_dir, "lsp-python", "pyright") {
+        let pyright = current_resource(config_dir, "lsp-python", "pyright");
+        let typescript_language_server =
+            current_resource(config_dir, "lsp-typescript", "typescript_language_server");
+        let typescript_tsserver =
+            current_resource(config_dir, "lsp-typescript", "typescript_tsserver");
+        if typescript_language_server.is_some() != typescript_tsserver.is_some() {
+            return Ok(None);
+        }
+        if pyright.is_some() || typescript_language_server.is_some() {
             let Some(node) = current_resource(config_dir, "node-runtime", "node") else {
                 return Ok(None);
             };
             resources.insert("node".into(), node);
+        }
+        if let Some(pyright) = pyright {
             resources.insert("pyright".into(), pyright);
+        }
+        if let (Some(server), Some(tsserver)) = (typescript_language_server, typescript_tsserver) {
+            resources.insert("typescript_language_server".into(), server);
+            resources.insert("typescript_tsserver".into(), tsserver);
         }
         if let Some(rust_analyzer) = current_resource(config_dir, "lsp-rust", "rust_analyzer") {
             resources.insert("rust_analyzer".into(), rust_analyzer);
@@ -733,6 +747,20 @@ fn ensure_native_lsp_config(
             "\n[[lsp_servers]]\nlanguage_id = \"python\"\ncommand = {node}\nargs = [{pyright}, \"--stdio\"]\nfile_patterns = [\"**/*.py\", \"**/*.pyi\"]\n"
         ));
     }
+    if let (Some(node), Some(server), Some(_tsserver)) = (
+        activation.resources.get("node"),
+        activation.resources.get("typescript_language_server"),
+        activation.resources.get("typescript_tsserver"),
+    ) {
+        let node = serde_json::to_string(node)?;
+        let server = serde_json::to_string(server)?;
+        text.push_str(&format!(
+            "\n[[lsp_servers]]\nlanguage_id = \"typescript\"\ncommand = {node}\nargs = [{server}, \"--stdio\"]\nfile_patterns = [\"**/*.ts\"]\n"
+        ));
+        text.push_str(&format!(
+            "\n[[lsp_servers]]\nlanguage_id = \"typescriptreact\"\ncommand = {node}\nargs = [{server}, \"--stdio\"]\nfile_patterns = [\"**/*.tsx\"]\n"
+        ));
+    }
     write_derived_config(config_dir, "mcpls-windows.toml", &text)
 }
 
@@ -1356,7 +1384,25 @@ mod tests {
         let activation = crate::components::Activation {
             schema: 1,
             server: "lsp".into(),
-            resources: BTreeMap::new(),
+            resources: BTreeMap::from([
+                ("node".into(), r"C:\Developer\node.exe".into()),
+                (
+                    "pyright".into(),
+                    r"C:\Developer\pyright\langserver.index.js".into(),
+                ),
+                (
+                    "rust_analyzer".into(),
+                    r"C:\Developer\rust-analyzer.exe".into(),
+                ),
+                (
+                    "typescript_language_server".into(),
+                    r"C:\Developer\typescript-language-server\lib\cli.mjs".into(),
+                ),
+                (
+                    "typescript_tsserver".into(),
+                    r"C:\Developer\typescript\lib\tsserver.js".into(),
+                ),
+            ]),
         };
 
         let path = ensure_native_lsp_config(&config, &repository, &activation).unwrap();
@@ -1367,6 +1413,18 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("roots = []"), "{text}");
+        for expected in [
+            "language_id = \"rust\"",
+            "file_patterns = [\"**/*.rs\"]",
+            "language_id = \"python\"",
+            "file_patterns = [\"**/*.py\", \"**/*.pyi\"]",
+            "language_id = \"typescript\"",
+            "file_patterns = [\"**/*.ts\"]",
+            "language_id = \"typescriptreact\"",
+            "file_patterns = [\"**/*.tsx\"]",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in {text}");
+        }
 
         std::fs::remove_dir_all(root).unwrap();
     }

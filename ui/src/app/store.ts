@@ -943,7 +943,7 @@ export function createAppStore() {
       && current.project === snapshot.project
     );
     return sameRepository && (
-      state.view === 'console'
+      historyView(state.view)
       || current?.conversation?.conversation_id === snapshot.conversation?.conversation_id
     );
   }
@@ -954,7 +954,7 @@ export function createAppStore() {
     if (!runner || !repositoryPath || !project || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const repositoryScope = state.view === 'console';
+      const repositoryScope = historyView(state.view);
       const selectedConversation = repositoryScope ? undefined : conversationId ?? (state.historyRepository?.project === project
         ? state.historyRepository.conversation?.conversation_id : undefined);
       const page = await readRepositoryHistory(runner, project, {
@@ -1009,7 +1009,7 @@ export function createAppStore() {
     if (!snapshot || !runner || !repositoryPath || !cursor || state.historyLoading) return;
     setState({ historyLoading: true, historyError: null });
     try {
-      const repositoryScope = state.view === 'console';
+      const repositoryScope = historyView(state.view);
       const page = await readRepositoryHistory(runner, snapshot.project, {
         scope: repositoryScope ? 'repository' : 'conversation',
         conversationId: repositoryScope ? undefined : snapshot.conversation?.conversation_id,
@@ -1160,7 +1160,7 @@ export function createAppStore() {
     runner: string,
     repositoryPath: string,
   ): Promise<void> {
-    const repositoryScope = state.view === 'console';
+    const repositoryScope = historyView(state.view);
     const page = await readRepositoryHistory(runner, snapshot.project, {
       scope: repositoryScope ? 'repository' : 'conversation',
       conversationId: repositoryScope ? undefined : snapshot.conversation?.conversation_id,

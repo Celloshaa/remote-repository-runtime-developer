@@ -217,6 +217,24 @@ fn safe_provider_name(value: &str, label: &str) -> Result<String> {
     Ok(value.to_string())
 }
 
+fn canonical_transport_slug(slug: &str) -> Result<&str> {
+    let bytes = slug.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        bail!("Developer Runner slug must be a DNS-safe label of 1-63 characters before Cloudflare provisioning");
+    }
+    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    if !alphanumeric(bytes[0]) || !alphanumeric(bytes[bytes.len() - 1]) {
+        bail!("Developer Runner slug must start and end with a lowercase ASCII letter or digit for Cloudflare provisioning");
+    }
+    if !bytes[1..bytes.len().saturating_sub(1)]
+        .iter()
+        .all(|&byte| alphanumeric(byte) || byte == b'-')
+    {
+        bail!("Developer Runner slug may contain only lowercase ASCII letters, digits and internal hyphens for Cloudflare provisioning");
+    }
+    Ok(slug)
+}
+
 fn read_instance(config_dir: &Path) -> Result<InstanceIdentity> {
     let path = config_dir.join("install.json");
     let bytes = fs::read(&path).with_context(|| {
@@ -367,9 +385,19 @@ fn developer_worker_identity(zone: &Zone) -> Result<(String, String)> {
         &zone.name,
         "Developer public origin",
     )?;
+    let worker_script = safe_provider_name("developer", "Worker script name")?;
+    Ok((public_origin, worker_script))
+}
+
+fn legacy_stable_worker_identity(zone: &Zone) -> Result<(String, String)> {
+    let public_origin = origin_in_zone(
+        &format!("https://developer.{}", zone.name),
+        &zone.name,
+        "Legacy stable Developer public origin",
+    )?;
     let worker_script = safe_provider_name(
         &default_name("repository-runtime-edge", zone, "developer"),
-        "Worker script name",
+        "Legacy stable Worker script name",
     )?;
     Ok((public_origin, worker_script))
 }
@@ -388,14 +416,26 @@ fn legacy_phase4_worker_identity(zone: &Zone) -> Result<(String, String)> {
 }
 
 fn developer_runner_transport_identity(zone: &Zone, slug: &str) -> Result<(String, String)> {
+    let slug = canonical_transport_slug(slug)?;
     let runner_origin = origin_in_zone(
         &format!("https://runner-{slug}.{}", zone.name),
         &zone.name,
         "Developer Runner origin",
     )?;
+    let tunnel_name = safe_provider_name(slug, "Developer Tunnel name")?;
+    Ok((runner_origin, tunnel_name))
+}
+
+fn legacy_stable_runner_transport_identity(zone: &Zone, slug: &str) -> Result<(String, String)> {
+    let slug = canonical_transport_slug(slug)?;
+    let runner_origin = origin_in_zone(
+        &format!("https://runner-{slug}.{}", zone.name),
+        &zone.name,
+        "Legacy stable Runner origin",
+    )?;
     let tunnel_name = safe_provider_name(
         &default_name("repository-runtime", zone, slug),
-        "Developer Tunnel name",
+        "Legacy stable Tunnel name",
     )?;
     Ok((runner_origin, tunnel_name))
 }
@@ -421,15 +461,28 @@ fn legacy_runner_transport_active(
     if !same_scope {
         return Ok(false);
     }
-    let (legacy_origin, legacy_tunnel) = legacy_phase4_runner_transport_identity(zone)?;
-    Ok(
-        identity.runner_origin.as_deref() == Some(legacy_origin.as_str())
-            && identity.tunnel_name.as_deref() == Some(legacy_tunnel.as_str())
-            && identity
-                .tunnel_id
-                .as_deref()
-                .is_some_and(|id| !id.is_empty()),
-    )
+    let Some(current_origin) = identity.runner_origin.as_deref() else {
+        return Ok(false);
+    };
+    let Some(current_tunnel) = identity.tunnel_name.as_deref() else {
+        return Ok(false);
+    };
+    if !identity
+        .tunnel_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty())
+    {
+        return Ok(false);
+    }
+
+    let legacy_stable = legacy_stable_runner_transport_identity(zone, &identity.slug)?;
+    let legacy_phase4 = legacy_phase4_runner_transport_identity(zone)?;
+    Ok([
+        legacy_stable,
+        legacy_phase4,
+    ]
+    .into_iter()
+    .any(|(origin, tunnel)| current_origin == origin && current_tunnel == tunnel))
 }
 
 fn enforce_developer_worker_identity(
@@ -441,10 +494,20 @@ fn enforce_developer_worker_identity(
     if public_origin == expected_origin && worker_script == expected_worker {
         return Ok(());
     }
+    let (stable_origin, stable_worker) = legacy_stable_worker_identity(zone)?;
+    if public_origin == stable_origin && worker_script == stable_worker {
+        bail!(
+            "configured remote access still uses the 2.4.5 Developer Worker name {} / {}; run Developer Cloudflare onboarding once to migrate to {} / {} before remote release reconciliation",
+            stable_origin,
+            stable_worker,
+            expected_origin,
+            expected_worker
+        );
+    }
     let (legacy_origin, legacy_worker) = legacy_phase4_worker_identity(zone)?;
     if public_origin == legacy_origin && worker_script == legacy_worker {
         bail!(
-            "configured remote access uses the retired version-derived Developer identity {} / {}; run Developer Cloudflare onboarding once to migrate to {} / {} before remote release reconciliation",
+            "configured remote access uses the retired Phase-4 Developer identity {} / {}; run Developer Cloudflare onboarding once to migrate to {} / {} before remote release reconciliation",
             legacy_origin,
             legacy_worker,
             expected_origin,
@@ -452,7 +515,7 @@ fn enforce_developer_worker_identity(
         );
     }
     bail!(
-        "configured remote access does not belong to the stable Developer deployment: expected {} / {}, found {} / {}",
+        "configured remote access does not belong to the canonical Developer deployment: expected {} / {}, found {} / {}",
         expected_origin,
         expected_worker,
         public_origin,
@@ -478,22 +541,25 @@ fn worker_migration_source(
     if public_origin == expected_origin && worker_script == expected_worker {
         return Ok(None);
     }
+    let (stable_origin, stable_worker) = legacy_stable_worker_identity(zone)?;
+    if public_origin == stable_origin && worker_script == stable_worker {
+        return Ok(Some(crate::worker::MigrationSource {
+            public_origin: stable_origin,
+            worker_script: stable_worker,
+            rename_in_place: true,
+        }));
+    }
     let (legacy_origin, legacy_worker) = legacy_phase4_worker_identity(zone)?;
     if public_origin == legacy_origin && worker_script == legacy_worker {
         return Ok(Some(crate::worker::MigrationSource {
             public_origin: legacy_origin,
             worker_script: legacy_worker,
+            rename_in_place: false,
         }));
     }
     bail!(
-        "existing Cloudflare resources are neither the stable Developer deployment nor the known Phase 4 legacy deployment; migration will not retarget them"
+        "existing Cloudflare resources are neither the canonical Developer deployment nor a known migratable Developer deployment; migration will not retarget them"
     )
-}
-
-fn value_or_default(value: Option<String>, fallback: impl FnOnce() -> String) -> String {
-    value
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(fallback)
 }
 
 fn plan_summary(plan: &Plan) -> PlanSummary {
@@ -554,41 +620,50 @@ async fn candidate_plan(
     let (public_origin, worker_script) = developer_worker_identity(&zone)?;
     let migration_source = worker_migration_source(identity, &zone, same_scope)?;
     let transport_migration = legacy_runner_transport_active(identity, &zone, same_scope)?;
-    let (stable_runner_origin, stable_tunnel_name) =
+    let (canonical_runner_origin, canonical_tunnel_name) =
         developer_runner_transport_identity(&zone, &identity.slug)?;
-    let runner_origin = value_or_default(candidate.runner_origin, || {
-        if transport_migration {
-            stable_runner_origin.clone()
-        } else if same_scope {
-            identity
-                .runner_origin
-                .clone()
-                .unwrap_or_else(|| stable_runner_origin.clone())
-        } else {
-            stable_runner_origin.clone()
+
+    if let Some(requested) = candidate
+        .runner_origin
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let requested = origin_in_zone(requested, &zone.name, "Runner origin")?;
+        if requested != canonical_runner_origin {
+            bail!(
+                "Runner origin is canonical for this Runner: expected {}, found {}",
+                canonical_runner_origin,
+                requested
+            );
         }
-    });
+    }
+    if let Some(requested) = candidate
+        .tunnel_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let requested = safe_provider_name(requested, "Tunnel name")?;
+        if requested != canonical_tunnel_name {
+            bail!(
+                "Tunnel name is canonical for this Runner: expected {}, found {}",
+                canonical_tunnel_name,
+                requested
+            );
+        }
+    }
+
     let public_origin = origin_in_zone(&public_origin, &zone.name, "Public origin")?;
-    let runner_origin = origin_in_zone(&runner_origin, &zone.name, "Runner origin")?;
+    let runner_origin = origin_in_zone(
+        &canonical_runner_origin,
+        &zone.name,
+        "Runner origin",
+    )?;
     if public_origin == runner_origin {
         bail!("Public origin and Runner origin must be different hostnames");
     }
-
-    let tunnel_name = safe_provider_name(
-        &value_or_default(candidate.tunnel_name, || {
-            if transport_migration {
-                stable_tunnel_name.clone()
-            } else if same_scope {
-                identity
-                    .tunnel_name
-                    .clone()
-                    .unwrap_or_else(|| stable_tunnel_name.clone())
-            } else {
-                stable_tunnel_name.clone()
-            }
-        }),
-        "Tunnel name",
-    )?;
+    let tunnel_name = safe_provider_name(&canonical_tunnel_name, "Tunnel name")?;
 
     let plan = Plan {
         instance: identity
@@ -605,27 +680,51 @@ async fn candidate_plan(
         listen: identity.listen.clone(),
     };
 
-    let existing_tunnel_id = if same_scope
-        && (transport_migration
-            || (identity.tunnel_name.as_deref() == Some(plan.tunnel_name.as_str())
-                && identity.runner_origin.as_deref() == Some(plan.runner_origin.as_str())))
+    let canonical_transport = identity.tunnel_name.as_deref() == Some(plan.tunnel_name.as_str())
+        && identity.runner_origin.as_deref() == Some(plan.runner_origin.as_str());
+    let persisted_tunnel_id = identity.tunnel_id.clone().filter(|id| !id.is_empty());
+    if same_scope
+        && persisted_tunnel_id.is_some()
+        && !transport_migration
+        && !canonical_transport
     {
-        identity.tunnel_id.clone().filter(|id| !id.is_empty())
+        bail!(
+            "existing Runner transport is neither canonical nor a known migratable Developer transport; setup will not retarget its Tunnel"
+        );
+    }
+    let existing_tunnel_id = if same_scope && (transport_migration || canonical_transport) {
+        persisted_tunnel_id
     } else {
         None
     };
 
-    crate::worker::guard_release(api, account_id, &plan).await?;
+    let target_worker_present = crate::worker::guard_release(
+        api,
+        account_id,
+        &plan,
+        migration_source
+            .as_ref()
+            .map(|source| source.worker_script.as_str()),
+    )
+    .await?;
     if let Some(source) = migration_source.as_ref() {
         let legacy_plan = Plan {
             public_origin: source.public_origin.clone(),
             worker_script: source.worker_script.clone(),
             ..plan.clone()
         };
-        if !crate::worker::guard_release(api, account_id, &legacy_plan).await? {
+        let source_worker_present = crate::worker::guard_release(
+            api,
+            account_id,
+            &legacy_plan,
+            Some(plan.worker_script.as_str()),
+        )
+        .await?;
+        if !source_worker_present && !target_worker_present {
             bail!(
-                "legacy Developer Worker {} is no longer present; migration will not guess or recreate its inventory",
-                source.worker_script
+                "Developer Worker migration source {} and canonical target {} are both absent; migration will not guess or recreate inventory",
+                source.worker_script,
+                plan.worker_script
             );
         }
     }
@@ -798,7 +897,7 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
             if zone.name != plan.zone.name {
                 bail!("configured Cloudflare zone no longer matches the active zone name");
             }
-            crate::worker::guard_release(&api, &account_id, &plan).await?;
+            crate::worker::guard_release(&api, &account_id, &plan, None).await?;
             // Access policy can drift independently of Worker assets. Reconcile it even when
             // the installed Online release digest is already current.
             let access = crate::access::ensure(&api, &account_id, &plan).await?;
@@ -949,6 +1048,7 @@ async fn handle(config_dir: &Path, request: Request) -> Result<Response> {
             let source = crate::worker::MigrationSource {
                 public_origin: legacy_origin.clone(),
                 worker_script: legacy_worker,
+                rename_in_place: false,
             };
             let mut changed =
                 crate::worker::retire_migration_source(&api, &account_id, &source).await?;
@@ -1050,7 +1150,7 @@ mod tests {
         };
         let (origin, worker) = developer_worker_identity(&zone).unwrap();
         assert_eq!(origin, "https://developer.7x0.ir");
-        assert_eq!(worker, "repository-runtime-edge-8db45476-developer");
+        assert_eq!(worker, "developer");
     }
 
     #[test]
@@ -1078,8 +1178,90 @@ mod tests {
             .expect("legacy source");
         assert_eq!(source.public_origin, "https://d8.7x0.ir");
         assert_eq!(source.worker_script, "repository-runtime-edge-8db45476-d8");
+        assert!(!source.rename_in_place);
         let (stable_origin, stable_worker) = developer_worker_identity(&zone).unwrap();
         assert_eq!(stable_origin, "https://developer.7x0.ir");
-        assert_eq!(stable_worker, "repository-runtime-edge-8db45476-developer");
+        assert_eq!(stable_worker, "developer");
+    }
+
+
+    #[test]
+    fn stable_245_names_migrate_to_canonical_runner_scoped_names() {
+        let zone = Zone {
+            id: "8db45476c51478c4790bc3ff8b372a93".into(),
+            name: "7x0.ir".into(),
+        };
+        let identity = InstanceIdentity {
+            instance: Some("arsha".into()),
+            slug: "arsha".into(),
+            lease_owner: "arsha".into(),
+            listen: "127.0.0.1:37600".into(),
+            account_id: Some("a".repeat(32)),
+            zone_id: Some(zone.id.clone()),
+            zone_name: Some(zone.name.clone()),
+            public_origin: Some("https://developer.7x0.ir".into()),
+            worker_script: Some("repository-runtime-edge-8db45476-developer".into()),
+            runner_origin: Some("https://runner-arsha.7x0.ir".into()),
+            tunnel_name: Some("repository-runtime-8db45476-arsha".into()),
+            tunnel_id: Some("f70ff985-a4ef-4643-bbbc-4a0ed4fc8415".into()),
+        };
+
+        let source = worker_migration_source(&identity, &zone, true)
+            .unwrap()
+            .expect("2.4.5 Worker source");
+        assert_eq!(source.public_origin, "https://developer.7x0.ir");
+        assert_eq!(source.worker_script, "repository-runtime-edge-8db45476-developer");
+        assert!(source.rename_in_place);
+        assert!(legacy_runner_transport_active(&identity, &zone, true).unwrap());
+
+        let (origin, tunnel) = developer_runner_transport_identity(&zone, "arsha").unwrap();
+        assert_eq!(origin, "https://runner-arsha.7x0.ir");
+        assert_eq!(tunnel, "arsha");
+        let (origin, tunnel) = developer_runner_transport_identity(&zone, "office-pc").unwrap();
+        assert_eq!(origin, "https://runner-office-pc.7x0.ir");
+        assert_eq!(tunnel, "office-pc");
+    }
+
+
+    #[test]
+    fn canonical_persisted_names_are_idempotent_on_restart_and_reconcile() {
+        let zone = Zone {
+            id: "8db45476c51478c4790bc3ff8b372a93".into(),
+            name: "7x0.ir".into(),
+        };
+        let identity = InstanceIdentity {
+            instance: Some("arsha".into()),
+            slug: "arsha".into(),
+            lease_owner: "arsha".into(),
+            listen: "127.0.0.1:37600".into(),
+            account_id: Some("a".repeat(32)),
+            zone_id: Some(zone.id.clone()),
+            zone_name: Some(zone.name.clone()),
+            public_origin: Some("https://developer.7x0.ir".into()),
+            worker_script: Some("developer".into()),
+            runner_origin: Some("https://runner-arsha.7x0.ir".into()),
+            tunnel_name: Some("arsha".into()),
+            tunnel_id: Some("f70ff985-a4ef-4643-bbbc-4a0ed4fc8415".into()),
+        };
+
+        assert!(worker_migration_source(&identity, &zone, true).unwrap().is_none());
+        assert!(!legacy_runner_transport_active(&identity, &zone, true).unwrap());
+        let (origin, worker) = developer_worker_identity(&zone).unwrap();
+        assert_eq!(identity.public_origin.as_deref(), Some(origin.as_str()));
+        assert_eq!(identity.worker_script.as_deref(), Some(worker.as_str()));
+        let (runner_origin, tunnel) = developer_runner_transport_identity(&zone, "arsha").unwrap();
+        assert_eq!(identity.runner_origin.as_deref(), Some(runner_origin.as_str()));
+        assert_eq!(identity.tunnel_name.as_deref(), Some(tunnel.as_str()));
+    }
+
+    #[test]
+    fn cloudflare_transport_slug_rejects_unsafe_or_ambiguous_names() {
+        assert_eq!(canonical_transport_slug("arsha").unwrap(), "arsha");
+        assert_eq!(canonical_transport_slug("office-pc").unwrap(), "office-pc");
+        assert!(canonical_transport_slug("Office-PC").is_err());
+        assert!(canonical_transport_slug("office_pc").is_err());
+        assert!(canonical_transport_slug("office.pc").is_err());
+        assert!(canonical_transport_slug("-office").is_err());
+        assert!(canonical_transport_slug(&"a".repeat(64)).is_err());
     }
 }

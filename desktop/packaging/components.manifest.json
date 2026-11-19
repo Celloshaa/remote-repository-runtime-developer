@@ -595,6 +595,34 @@
         "https://registry.npmjs.org/pyright"
       ]
     },
+
+    {
+      "id": "lsp-typescript",
+      "name": "TypeScript language pack",
+      "description": "Managed typescript-language-server and TypeScript runtime for TypeScript and TSX repositories.",
+      "class": "recommended",
+      "dependencies": [
+        "lsp-core",
+        "node-runtime"
+      ],
+      "providers": [
+        "lsp"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/node-tools/typescript",
+          "relative": "node-tools"
+        }
+      ],
+      "resources": {
+        "typescript_language_server": "node-tools/node_modules/typescript-language-server/lib/cli.mjs",
+        "typescript_tsserver": "node-tools/node_modules/typescript/lib/tsserver.js"
+      },
+      "upstream": [
+        "https://registry.npmjs.org/typescript-language-server",
+        "https://registry.npmjs.org/typescript"
+      ]
+    },
     {
       "id": "lsp-rust",
       "name": "Rust language pack",

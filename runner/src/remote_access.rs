@@ -866,6 +866,103 @@ pub(crate) async fn replace_owner_credential(config: &Path, id: &str, value: &st
 mod credential_migration_tests {
     use super::*;
     use serde_json::json;
+    fn remote_install(worker_script: &str, tunnel_name: &str) -> RemoteInstall {
+        RemoteInstall {
+            state_version: 2,
+            instance: "arsha".into(),
+            account_id: "a".repeat(32),
+            zone_id: "b".repeat(32),
+            zone_name: "7x0.ir".into(),
+            slug: "arsha".into(),
+            lease_owner: "arsha".into(),
+            public_origin: "https://developer.7x0.ir".into(),
+            worker_script: worker_script.into(),
+            runner_origin: "https://runner-arsha.7x0.ir".into(),
+            tunnel_name: tunnel_name.into(),
+            tunnel_id: "479f14e6-3c16-4126-8f9b-97cea833181f".into(),
+            listen: "127.0.0.1:37600".into(),
+            network_namespace: None,
+            network_namespace_unit: None,
+            release: crate::contract::RELEASE_VERSION.into(),
+        }
+    }
+
+    #[test]
+    fn prepared_remote_access_rollback_restores_previous_install_and_credentials() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-remote-rollback-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let previous = remote_install(
+            "repository-runtime-edge-8db45476-developer",
+            "repository-runtime-8db45476-arsha",
+        );
+        let mut previous_bytes = serde_json::to_vec_pretty(&previous).unwrap();
+        previous_bytes.push(b'\n');
+        fs::write(root.join(INSTALL_FILE), &previous_bytes).unwrap();
+        fs::write(
+            root.join(CLOUDFLARE_SECRET_FILE),
+            protect_secret(b"previous-api-token").unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join(TUNNEL_SECRET_FILE),
+            protect_secret(b"previous-tunnel-token").unwrap(),
+        )
+        .unwrap();
+
+        let mutation = RemoteAccessMutation {
+            install: remote_install("developer", "arsha"),
+            api_token: "next-api-token".into(),
+            tunnel_token: "next-tunnel-token".into(),
+            profile: None,
+        };
+        let prepared = prepare(&root, &mutation, "arsha", "arsha", "127.0.0.1:37600").unwrap();
+
+        let promoted: RemoteInstall =
+            serde_json::from_slice(&fs::read(root.join(INSTALL_FILE)).unwrap()).unwrap();
+        assert_eq!(promoted.worker_script, "developer");
+        assert_eq!(promoted.tunnel_name, "arsha");
+        assert_eq!(
+            unprotect_secret(&fs::read(root.join(CLOUDFLARE_SECRET_FILE)).unwrap()).unwrap(),
+            b"next-api-token"
+        );
+        assert_eq!(
+            unprotect_secret(&fs::read(root.join(TUNNEL_SECRET_FILE)).unwrap()).unwrap(),
+            b"next-tunnel-token"
+        );
+        assert!(root.join(MARKER_FILE).is_file());
+
+        prepared.rollback().unwrap();
+
+        assert_eq!(fs::read(root.join(INSTALL_FILE)).unwrap(), previous_bytes);
+        assert_eq!(
+            unprotect_secret(&fs::read(root.join(CLOUDFLARE_SECRET_FILE)).unwrap()).unwrap(),
+            b"previous-api-token"
+        );
+        assert_eq!(
+            unprotect_secret(&fs::read(root.join(TUNNEL_SECRET_FILE)).unwrap()).unwrap(),
+            b"previous-tunnel-token"
+        );
+        for transient in [
+            MARKER_FILE,
+            INSTALL_BACKUP_FILE,
+            CLOUDFLARE_BACKUP_FILE,
+            TUNNEL_BACKUP_FILE,
+            INSTALL_STAGE_FILE,
+            CLOUDFLARE_STAGE_FILE,
+            TUNNEL_STAGE_FILE,
+        ] {
+            assert!(
+                !root.join(transient).exists(),
+                "stale transaction file: {transient}"
+            );
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn legacy_credentials_migrate_in_order_without_activation_or_source_changes() {
         let root =

@@ -180,11 +180,16 @@ async fn ensure_tunnel(api: &Cloudflare, account_id: &str, name: &str) -> Result
     .await
 }
 
+
+fn owned_tunnel_name_allowed(actual: &str, expected: &str, alternate: Option<&str>) -> bool {
+    actual == expected || alternate == Some(actual)
+}
 async fn owned_tunnel(
     api: &Cloudflare,
     account_id: &str,
     tunnel_id: &str,
     expected_name: &str,
+    alternate_name: Option<&str>,
 ) -> Result<Tunnel> {
     let tunnels: Vec<Tunnel> = api
         .get_all(
@@ -196,9 +201,12 @@ async fn owned_tunnel(
         .into_iter()
         .find(|tunnel| tunnel.id == tunnel_id)
         .with_context(|| format!("owned Cloudflare Tunnel {tunnel_id} is no longer active"))?;
-    if tunnel.name != expected_name {
+    if !owned_tunnel_name_allowed(&tunnel.name, expected_name, alternate_name) {
         bail!(
-            "owned Cloudflare Tunnel {tunnel_id} name changed unexpectedly: expected {expected_name}, found {}",
+            "owned Cloudflare Tunnel {tunnel_id} name changed unexpectedly: expected {expected_name}{}; found {}",
+            alternate_name
+                .map(|name| format!(" or canonical {name}"))
+                .unwrap_or_default(),
             tunnel.name
         );
     }
@@ -452,8 +460,9 @@ pub async fn ensure(
     })
 }
 
-/// Migrate the exact locally-owned Phase-4 Runner Tunnel in place. The Tunnel ID and
-/// credential stay stable; only the version-derived name/hostname are normalized.
+/// Migrate an exact locally-owned legacy Runner Tunnel in place. The Tunnel UUID and
+/// credential remain stable; only the known legacy name/hostname are canonicalized. A retry may
+/// observe the same UUID already renamed to the canonical name and resumes idempotently.
 pub async fn migrate_owned(
     api: &Cloudflare,
     account_id: &str,
@@ -463,7 +472,14 @@ pub async fn migrate_owned(
     current_tunnel_name: &str,
     current_runner_hostname: &str,
 ) -> Result<Credential> {
-    let current = owned_tunnel(api, account_id, current_tunnel_id, current_tunnel_name).await?;
+    let current = owned_tunnel(
+        api,
+        account_id,
+        current_tunnel_id,
+        current_tunnel_name,
+        Some(&plan.tunnel_name),
+    )
+    .await?;
     guard_configuration(
         api,
         account_id,
@@ -559,5 +575,15 @@ mod tests {
                 ]
             }
         }))));
+    }
+
+
+    #[test]
+    fn owned_tunnel_retry_accepts_only_legacy_or_canonical_name() {
+        let legacy = "repository-runtime-8db45476-arsha";
+        assert!(owned_tunnel_name_allowed(legacy, legacy, Some("arsha")));
+        assert!(owned_tunnel_name_allowed("arsha", legacy, Some("arsha")));
+        assert!(!owned_tunnel_name_allowed("arsha", legacy, None));
+        assert!(!owned_tunnel_name_allowed("other-runner", legacy, Some("arsha")));
     }
 }

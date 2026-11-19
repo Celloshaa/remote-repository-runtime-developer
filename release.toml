@@ -3,8 +3,8 @@
 # Every build/package/verify step, including manifest generation, reads pins from this file only.
 
 [release]
-version = "2.4.5"
-package_version = "9.0.9"
+version = "2.4.6"
+package_version = "9.0.10"
 mcp_revision = "2026-07-28"
 
 [upstream]
@@ -14,6 +14,9 @@ gitnexus_tag_commit = "c4ecf398de637cf779ab2238e69958cfd5d601ce"
 shrimp_release = "1.0.21"
 mcpls_release = "0.9.1"
 pyright_release = "1.1.414"
+
+typescript_language_server_release = "6.1.0"
+typescript_release = "6.0.3"
 chrome_devtools_mcp_release = "1.12.0"
 chrome_devtools_mcp_commit = "af2834411a564d366f9cab63efb046d9084f4dba"
 octofs_release = "0.20.0"

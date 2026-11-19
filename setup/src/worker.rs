@@ -59,6 +59,7 @@ struct RunnerReconciliation {
 pub(crate) struct MigrationSource {
     pub(crate) worker_script: String,
     pub(crate) public_origin: String,
+    pub(crate) rename_in_place: bool,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +100,26 @@ struct WorkerSettingBinding {
 #[derive(Deserialize)]
 struct ActiveTunnel {
     id: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    conns_active_at: Option<String>,
+}
+
+fn connected_tunnel_ids(
+    tunnels: impl IntoIterator<Item = ActiveTunnel>,
+) -> std::collections::HashSet<String> {
+    tunnels
+        .into_iter()
+        .filter(|tunnel| {
+            matches!(tunnel.status.as_str(), "healthy" | "degraded")
+                && tunnel
+                    .conns_active_at
+                    .as_deref()
+                    .is_some_and(|value| !value.is_empty())
+        })
+        .map(|tunnel| tunnel.id)
+        .collect()
 }
 
 /// The asset content types this UI actually ships. An unknown extension is uploaded as
@@ -161,9 +182,67 @@ struct WorkerDomain {
     service: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct WorkerIdentity {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WorkerRenameDecision {
+    Canonical,
+    Rename { source_id: String },
+}
+
+fn worker_rename_decision(
+    source: Option<&WorkerIdentity>,
+    target: Option<&WorkerIdentity>,
+    source_name: &str,
+    target_name: &str,
+) -> Result<WorkerRenameDecision> {
+    match (source, target) {
+        (Some(source), Some(target)) => {
+            if source.id != target.id {
+                bail!(
+                    "resource collision: canonical Worker {target_name} already exists with immutable id {} while migration source {source_name} has immutable id {}",
+                    target.id,
+                    source.id
+                );
+            }
+            if target.name != target_name {
+                bail!("canonical Developer Worker identity returned an unexpected name");
+            }
+            Ok(WorkerRenameDecision::Canonical)
+        }
+        (None, Some(target)) => {
+            if target.name != target_name {
+                bail!("canonical Developer Worker identity returned an unexpected name");
+            }
+            Ok(WorkerRenameDecision::Canonical)
+        }
+        (Some(source), None) => {
+            if source.name != source_name {
+                bail!("legacy Developer Worker identity returned an unexpected name");
+            }
+            Ok(WorkerRenameDecision::Rename {
+                source_id: source.id.clone(),
+            })
+        }
+        (None, None) => bail!(
+            "Developer Worker migration source {source_name} and canonical target {target_name} are both absent"
+        ),
+    }
+}
+
 /// Pre-mutation ownership guard for the exact Worker script and exact public custom domain.
-/// Absence means HTTP 404 only; permission/network failures are never treated as first install.
-pub async fn guard_release(api: &Cloudflare, account_id: &str, plan: &Plan) -> Result<bool> {
+/// During a known migration the same hostname may still point at the explicitly allowed source
+/// service. Absence means HTTP 404 only; permission/network failures are never first install.
+pub async fn guard_release(
+    api: &Cloudflare,
+    account_id: &str,
+    plan: &Plan,
+    allowed_domain_service: Option<&str>,
+) -> Result<bool> {
     let script = &plan.worker_script;
     let domains: Vec<WorkerDomain> = api
         .get_all(
@@ -173,8 +252,11 @@ pub async fn guard_release(api: &Cloudflare, account_id: &str, plan: &Plan) -> R
         .await?;
     if let Some(domain) = domains
         .iter()
-        .find(|domain| domain.hostname == plan.public_hostname())
-        && domain.service != *script
+        .find(|domain| {
+            domain.hostname == plan.public_hostname()
+                && domain.service != *script
+                && allowed_domain_service != Some(domain.service.as_str())
+        })
     {
         bail!(
             "resource collision: {} is already attached to Worker {}; setup will not take it over",
@@ -203,10 +285,9 @@ pub async fn guard_release(api: &Cloudflare, account_id: &str, plan: &Plan) -> R
         .bindings
         .iter()
         .find(|binding| binding.name == "PUBLIC_ORIGIN" && binding.kind == "plain_text")
-        .map(|binding| binding.text.as_str());
-    if let Some(public_origin) = public_origin
-        && public_origin != plan.public_origin
-    {
+        .map(|binding| binding.text.as_str())
+        .context("existing Developer Worker has no PUBLIC_ORIGIN ownership binding")?;
+    if public_origin != plan.public_origin {
         bail!(
             "resource collision: Worker {script} belongs to public origin {public_origin}, not {}",
             plan.public_origin
@@ -530,6 +611,108 @@ async fn read_worker_settings(
     .await
 }
 
+async fn read_worker_identity(
+    api: &Cloudflare,
+    account_id: &str,
+    worker: &str,
+    label: &str,
+) -> Result<Option<WorkerIdentity>> {
+    api.get_optional(
+        &format!("/accounts/{account_id}/workers/workers/{worker}"),
+        label,
+    )
+    .await
+}
+
+async fn verify_worker_owner(
+    api: &Cloudflare,
+    account_id: &str,
+    worker: &str,
+    expected_public_origin: &str,
+    label: &str,
+) -> Result<()> {
+    let settings = read_worker_settings(api, account_id, worker, label)
+        .await?
+        .with_context(|| format!("Developer Worker {worker} has no readable settings"))?;
+    let public_origin = optional_text_binding(&settings, "PUBLIC_ORIGIN")?
+        .context("Developer Worker has no PUBLIC_ORIGIN ownership binding")?;
+    if public_origin != expected_public_origin {
+        bail!(
+            "resource collision: Worker {worker} belongs to {public_origin}, not {expected_public_origin}"
+        );
+    }
+    Ok(())
+}
+
+async fn migrate_worker_name_in_place(
+    api: &Cloudflare,
+    account_id: &str,
+    plan: &Plan,
+    source: &MigrationSource,
+) -> Result<()> {
+    if !source.rename_in_place || source.worker_script == plan.worker_script {
+        return Ok(());
+    }
+
+    let source_identity = read_worker_identity(
+        api,
+        account_id,
+        &source.worker_script,
+        "Legacy Developer Worker identity discovery",
+    )
+    .await?;
+    let target_identity = read_worker_identity(
+        api,
+        account_id,
+        &plan.worker_script,
+        "Canonical Developer Worker identity discovery",
+    )
+    .await?;
+
+    match worker_rename_decision(
+        source_identity.as_ref(),
+        target_identity.as_ref(),
+        &source.worker_script,
+        &plan.worker_script,
+    )? {
+        WorkerRenameDecision::Canonical => {
+            verify_worker_owner(
+                api,
+                account_id,
+                &plan.worker_script,
+                &source.public_origin,
+                "Canonical Developer Worker ownership verification",
+            )
+            .await?;
+            Ok(())
+        }
+        WorkerRenameDecision::Rename { source_id } => {
+            verify_worker_owner(
+                api,
+                account_id,
+                &source.worker_script,
+                &source.public_origin,
+                "Legacy Developer Worker ownership verification",
+            )
+            .await?;
+            let updated: WorkerIdentity = api
+                .patch(
+                    &format!("/accounts/{account_id}/workers/workers/{source_id}"),
+                    &json!({ "name": plan.worker_script }),
+                    "Canonical Developer Worker in-place rename",
+                )
+                .await?;
+            if updated.id != source_id || updated.name != plan.worker_script {
+                bail!(
+                    "Cloudflare Worker rename did not preserve immutable identity {source_id} as {}",
+                    plan.worker_script
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn reconcile_runners(
     api: &Cloudflare,
     account_id: &str,
@@ -604,10 +787,10 @@ async fn reconcile_runners(
             "Runner inventory Tunnel verification",
         )
         .await?;
-    let active_ids = active.into_iter().map(|tunnel| tunnel.id).collect();
+    let connected_ids = connected_tunnel_ids(active);
     let desired = merge_runners(
         configured.clone(),
-        &active_ids,
+        &connected_ids,
         RunnerBinding {
             slug: plan.slug.clone(),
             lease_owner: plan.lease_owner.clone(),
@@ -830,6 +1013,9 @@ pub async fn ensure(
     migration_source: Option<&MigrationSource>,
 ) -> Result<()> {
     ensure_protocol_browser_check(api, plan).await?;
+    if let Some(source) = migration_source {
+        migrate_worker_name_in_place(api, account_id, plan, source).await?;
+    }
     let script = &plan.worker_script;
     let edge = embedded::edge()?;
     let reconciliation =
@@ -904,9 +1090,9 @@ mod tests {
             slug: "arsha".into(),
             lease_owner: "arsha".into(),
             public_origin: "https://developer.7x0.ir".into(),
-            worker_script: "repository-runtime-edge-8db45476-developer".into(),
+            worker_script: "developer".into(),
             runner_origin: "https://runner-arsha.7x0.ir".into(),
-            tunnel_name: "repository-runtime-8db45476-arsha".into(),
+            tunnel_name: "arsha".into(),
             listen: "127.0.0.1:37600".into(),
         }
     }
@@ -926,6 +1112,15 @@ mod tests {
         MigrationSource {
             worker_script: "repository-runtime-edge-8db45476-d8".into(),
             public_origin: "https://d8.7x0.ir".into(),
+            rename_in_place: false,
+        }
+    }
+
+
+    fn worker_identity(id: &str, name: &str) -> WorkerIdentity {
+        WorkerIdentity {
+            id: id.into(),
+            name: name.into(),
         }
     }
 
@@ -973,6 +1168,83 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn worker_rename_decision_renames_only_the_exact_legacy_identity() {
+        let source = worker_identity("worker-id", "repository-runtime-edge-8db45476-developer");
+        assert_eq!(
+            worker_rename_decision(
+                Some(&source),
+                None,
+                "repository-runtime-edge-8db45476-developer",
+                "developer",
+            )
+            .unwrap(),
+            WorkerRenameDecision::Rename {
+                source_id: "worker-id".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn worker_rename_decision_accepts_provider_ahead_canonical_identity() {
+        let target = worker_identity("worker-id", "developer");
+        assert_eq!(
+            worker_rename_decision(
+                None,
+                Some(&target),
+                "repository-runtime-edge-8db45476-developer",
+                "developer",
+            )
+            .unwrap(),
+            WorkerRenameDecision::Canonical
+        );
+    }
+
+    #[test]
+    fn worker_rename_decision_is_idempotent_when_both_names_resolve_same_object() {
+        let source = worker_identity("worker-id", "repository-runtime-edge-8db45476-developer");
+        let target = worker_identity("worker-id", "developer");
+        assert_eq!(
+            worker_rename_decision(
+                Some(&source),
+                Some(&target),
+                "repository-runtime-edge-8db45476-developer",
+                "developer",
+            )
+            .unwrap(),
+            WorkerRenameDecision::Canonical
+        );
+    }
+
+    #[test]
+    fn worker_rename_decision_rejects_target_name_collision() {
+        let source = worker_identity("old-id", "repository-runtime-edge-8db45476-developer");
+        let target = worker_identity("other-id", "developer");
+        let error = worker_rename_decision(
+            Some(&source),
+            Some(&target),
+            "repository-runtime-edge-8db45476-developer",
+            "developer",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("resource collision"));
+        assert!(error.to_string().contains("old-id"));
+        assert!(error.to_string().contains("other-id"));
+    }
+
+    #[test]
+    fn worker_rename_decision_fails_when_source_and_target_are_missing() {
+        let error = worker_rename_decision(
+            None,
+            None,
+            "repository-runtime-edge-8db45476-developer",
+            "developer",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("both absent"));
+    }
+
     #[test]
     fn worker_metadata_carries_out_of_band_observability_secret_and_persisted_logs() {
         let metadata = metadata(
@@ -999,7 +1271,7 @@ mod tests {
         assert_eq!(binding("CLOUDFLARE_ACCOUNT_ID")["text"], "account");
         assert_eq!(
             binding("WORKER_SCRIPT")["text"],
-            "repository-runtime-edge-8db45476-developer"
+            "developer"
         );
         assert_eq!(
             binding(DEVELOPER_RELEASE_DIGEST_BINDING)["text"],
@@ -1053,6 +1325,41 @@ mod tests {
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0]["type"], "plain_text");
         assert_eq!(matches[0]["text"], bundle);
+    }
+
+    #[test]
+    fn connected_tunnel_ids_keep_only_live_provider_paths() {
+        let ids = connected_tunnel_ids([
+            ActiveTunnel {
+                id: "healthy".into(),
+                status: "healthy".into(),
+                conns_active_at: Some("2026-11-19T00:00:00Z".into()),
+            },
+            ActiveTunnel {
+                id: "degraded".into(),
+                status: "degraded".into(),
+                conns_active_at: Some("2026-11-19T00:00:00Z".into()),
+            },
+            ActiveTunnel {
+                id: "inactive".into(),
+                status: "inactive".into(),
+                conns_active_at: Some("2026-11-18T00:00:00Z".into()),
+            },
+            ActiveTunnel {
+                id: "down".into(),
+                status: "down".into(),
+                conns_active_at: Some("2026-11-18T00:00:00Z".into()),
+            },
+            ActiveTunnel {
+                id: "never-connected".into(),
+                status: "healthy".into(),
+                conns_active_at: None,
+            },
+        ]);
+        assert_eq!(
+            ids,
+            HashSet::from(["healthy".to_string(), "degraded".to_string()])
+        );
     }
 
     #[test]

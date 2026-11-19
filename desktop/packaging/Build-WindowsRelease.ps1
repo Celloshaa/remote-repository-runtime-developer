@@ -170,12 +170,16 @@ function Install-NodeToolComponent(
   [string]$Version,
   [object]$Overrides,
   [string]$Destination,
+  [hashtable]$AdditionalDependencies=@{},
   [switch]$PatchShrimp
 ) {
   Remove-Item -Recurse -Force $Destination -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $Destination|Out-Null
   $dependencies=[ordered]@{}
   $dependencies[$Package]=$Version
+  foreach($entry in $AdditionalDependencies.GetEnumerator()) {
+    $dependencies[[string]$entry.Key]=[string]$entry.Value
+  }
   [ordered]@{
     name=("developer-component-"+($Package -replace '[^A-Za-z0-9_.-]','-'))
     private=$true
@@ -932,10 +936,12 @@ foreach($row in $rows){
   $gitnexusTools=Join-Path $nodeTools "gitnexus"
   $shrimpTools=Join-Path $nodeTools "shrimp"
   $pyrightTools=Join-Path $nodeTools "pyright"
+  $typescriptTools=Join-Path $nodeTools "typescript"
   $browserTools=Join-Path $nodeTools "chrome-devtools"
   Install-NodeToolComponent $nodeRuntime "gitnexus" ([string]$toolingManifest.dependencies.gitnexus) $toolingOverrides $gitnexusTools
   Install-NodeToolComponent $nodeRuntime "mcp-shrimp-task-manager" ([string]$toolingManifest.dependencies.'mcp-shrimp-task-manager') $toolingOverrides $shrimpTools -PatchShrimp
   Install-NodeToolComponent $nodeRuntime "pyright" ([string]$toolingManifest.dependencies.pyright) $toolingOverrides $pyrightTools
+  Install-NodeToolComponent $nodeRuntime "typescript-language-server" ([string]$toolingManifest.dependencies.'typescript-language-server') $toolingOverrides $typescriptTools -AdditionalDependencies @{ typescript=([string]$toolingManifest.dependencies.typescript) }
   Install-NodeToolComponent $nodeRuntime "chrome-devtools-mcp" ([string]$toolingManifest.dependencies.'chrome-devtools-mcp') $toolingOverrides $browserTools
 
   Run (Join-Path $nodeRuntime "node.exe") @(
@@ -946,6 +952,8 @@ foreach($row in $rows){
   foreach($required in @(
     (Join-Path $shrimpTools "node_modules/mcp-shrimp-task-manager/dist/index.js"),
     (Join-Path $pyrightTools "node_modules/pyright/langserver.index.js"),
+    (Join-Path $typescriptTools "node_modules/typescript-language-server/lib/cli.mjs"),
+    (Join-Path $typescriptTools "node_modules/typescript/lib/tsserver.js"),
     (Join-Path $browserTools "node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"),
     (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/win32-x64"),
     (Join-Path $gitnexusTools "node_modules/tree-sitter-python/prebuilds/win32-arm64")

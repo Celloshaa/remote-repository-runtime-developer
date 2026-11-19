@@ -149,6 +149,22 @@ try {
   $browserComponent=@($componentManifest.components)|Where-Object {$_.id -eq "browser"}|Select-Object -First 1
   Check ($browserComponent -and $browserComponent.description -match 'Developer-owned Google Chrome Stable') "Browser component must describe the Chrome Stable attach lifecycle"
   Check ($componentScriptText -notmatch 'chrome="browser/chrome\.exe"|runtime/browser|Chrome for Testing') "Browser component must package only the MCP runtime, not Chrome for Testing"
+  $releasePinsText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "../../release.toml"))
+  $toolingManifest=Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../../setup/tooling/package.json")|ConvertFrom-Json
+  foreach($pair in @(
+    @{ Pin="typescript_language_server_release"; Dependency="typescript-language-server" },
+    @{ Pin="typescript_release"; Dependency="typescript" }
+  )) {
+    $match=[regex]::Match($releasePinsText,"(?m)^"+[regex]::Escape($pair.Pin)+'\s*=\s*"([^"]+)"\s*$')
+    Check $match.Success ("release.toml must pin "+$pair.Pin)
+    Check (([string]$toolingManifest.dependencies.($pair.Dependency)) -eq $match.Groups[1].Value) ("Tooling dependency "+$pair.Dependency+" must match release.toml "+$pair.Pin)
+  }
+  $typescriptLspComponent=@($componentManifest.components)|Where-Object {$_.id -eq "lsp-typescript"}|Select-Object -First 1
+  Check ($typescriptLspComponent -and $typescriptLspComponent.class -eq "recommended") "TypeScript LSP must be a recommended managed component"
+  Check (@($typescriptLspComponent.dependencies) -contains "lsp-core") "TypeScript LSP must depend on lsp-core"
+  Check (@($typescriptLspComponent.dependencies) -contains "node-runtime") "TypeScript LSP must depend on node-runtime"
+  Check ([string]$typescriptLspComponent.resources.typescript_language_server -match 'typescript-language-server/lib/cli\.mjs$') "TypeScript LSP component must expose the language-server entrypoint"
+  Check ([string]$typescriptLspComponent.resources.typescript_tsserver -match 'typescript/lib/tsserver\.js$') "TypeScript LSP component must carry the compatible TypeScript tsserver runtime"
 
   Check ($scriptText -match 'ValidateSet\("Production","Preview","V7","V8"\)') "Release channel validation must include isolated V7 and V8 channels"
   $componentScriptText=[IO.File]::ReadAllText((Join-Path $PSScriptRoot "Build-ComponentCatalog.ps1"))

@@ -5,7 +5,9 @@
     "chrome-devtools-mcp": "1.12.0",
     "gitnexus": "1.6.12",
     "mcp-shrimp-task-manager": "1.0.21",
-    "pyright": "1.1.414"
+    "pyright": "1.1.414",
+    "typescript": "6.0.3",
+    "typescript-language-server": "6.1.0"
   },
   "overrides": {
     "@modelcontextprotocol/sdk": "1.32.2",
