@@ -58,6 +58,8 @@ struct Policy {
     id: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    include: Vec<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -368,19 +370,51 @@ async fn ensure_runner_service_token(
     }
 }
 
+fn merged_service_token_include(existing: &[Value], token_id: &str) -> Value {
+    let mut token_ids = existing
+        .iter()
+        .filter_map(|rule| rule.pointer("/service_token/token_id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if !token_ids.iter().any(|existing| existing == token_id) {
+        token_ids.push(token_id.to_owned());
+    }
+    token_ids.sort();
+    token_ids.dedup();
+    Value::Array(
+        token_ids
+            .into_iter()
+            .map(|id| json!({ "service_token": { "token_id": id } }))
+            .collect(),
+    )
+}
+
 async fn ensure_service_policy(
     api: &Cloudflare,
     account_id: &str,
     runner: &Application,
     token_id: &str,
 ) -> Result<()> {
+    let path = format!(
+        "/accounts/{account_id}/access/apps/{}/policies",
+        runner.id
+    );
+    let existing: Vec<Policy> = api
+        .get_all(&path, "Runner Access service-token policy discovery")
+        .await?;
+    let include = existing
+        .iter()
+        .find(|policy| policy.name == "Worker service token")
+        .map(|policy| merged_service_token_include(&policy.include, token_id))
+        .unwrap_or_else(|| merged_service_token_include(&[], token_id));
+
     ensure_policy(
         api,
         account_id,
         runner,
         "Worker service token",
         "non_identity",
-        json!([{ "service_token": { "token_id": token_id } }]),
+        include,
     )
     .await
 }
@@ -577,6 +611,36 @@ mod oauth_tests {
         let mut runner = json!({});
         configure_managed_oauth(&mut runner, false).unwrap();
         assert_eq!(runner, json!({"oauth_configuration": {"enabled": false}}));
+    }
+
+    #[test]
+    fn service_policy_merge_preserves_existing_worker_token_during_cutover() {
+        let existing = vec![
+            json!({"service_token": {"token_id": "legacy-token"}}),
+            json!({"email": {"email": "must-not-be-preserved"}}),
+        ];
+        assert_eq!(
+            merged_service_token_include(&existing, "developer-token"),
+            json!([
+                {"service_token": {"token_id": "developer-token"}},
+                {"service_token": {"token_id": "legacy-token"}}
+            ])
+        );
+    }
+
+    #[test]
+    fn service_policy_merge_is_idempotent_for_repeated_reconcile() {
+        let existing = vec![
+            json!({"service_token": {"token_id": "developer-token"}}),
+            json!({"service_token": {"token_id": "legacy-token"}}),
+        ];
+        assert_eq!(
+            merged_service_token_include(&existing, "developer-token"),
+            json!([
+                {"service_token": {"token_id": "developer-token"}},
+                {"service_token": {"token_id": "legacy-token"}}
+            ])
+        );
     }
 
     #[test]
