@@ -132,7 +132,7 @@ fn connection_health_ready(health: &serde_json::Value, runner: &str) -> bool {
             == Some(true)
         && health.get("state").and_then(serde_json::Value::as_str) == Some("online")
         && [
-            "agent", "runner", "edge", "tunnel", "auth", "mcp", "network", "runtime",
+            "agent", "runner", "edge", "tunnel", "auth", "mcp", "network",
         ]
         .iter()
         .all(|layer| {
@@ -1500,15 +1500,18 @@ mod tests {
             "layers":{}
         });
         for layer in [
-            "agent", "runner", "edge", "tunnel", "auth", "mcp", "network", "runtime",
+            "agent", "runner", "edge", "tunnel", "auth", "mcp", "network",
         ] {
             health["layers"][layer] = serde_json::json!({"state":"ready"});
         }
         assert!(connection_health_ready(&health, "arsha"));
+        assert!(health["layers"].get("runtime").is_none());
         health["layers"]["mcp"]["state"] = serde_json::json!("degraded");
         assert!(!connection_health_ready(&health, "arsha"));
         health["layers"]["mcp"]["state"] = serde_json::json!("ready");
         assert!(!connection_health_ready(&health, "other"));
+        health["layers"].as_object_mut().unwrap().remove("network");
+        assert!(!connection_health_ready(&health, "arsha"));
     }
 
     #[test]
