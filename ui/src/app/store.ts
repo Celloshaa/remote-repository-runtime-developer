@@ -209,7 +209,6 @@ export function createAppStore() {
 
   let capabilitiesGeneration = 0;
   let componentsGeneration = 0;
-  let repositoryOpenGeneration = 0;
 
   function clearRepositoryViews(): void {
     capabilitiesGeneration += 1;
@@ -309,9 +308,6 @@ export function createAppStore() {
     const destination = ['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','handoff','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home';
     restoredUrl = location.href;
     navigate(destination, path, false);
-    if (path && historyView(destination) && state.repository?.repository !== path) {
-      void openRepository(path, destination);
-    }
   }
 
   function clearRunnerContext(): void {
@@ -761,86 +757,8 @@ export function createAppStore() {
 
   async function openRepository(repository: string, destinationView = 'overview'): Promise<void> {
     if (state.busy || state.handoff?.state === 'synchronizing') return;
-    const generation = ++repositoryOpenGeneration;
-    setState({
-      repository: null,
-      repositoryConnection: 'opening',
-      activeRepository: null,
-      workspaceSyncStatus: null,
-      historyTurn: null,
-      historyDetails: {},
-      historyDetailLoading: [],
-      historyLoading: false,
-      historyError: null,
-      runnerMemory: null,
-      executions: [],
-      executionOutput: null,
-      error: null,
-      notice: `Opening repository ${repository}…`,
-    });
-    if (state.workspacePath !== repository || state.view !== destinationView) {
-      navigate(destinationView, repository, true);
-    }
-    const opened = await request<OpenRepositoryOutput>(
-      'open_repository',
-      toArgs({ repository, user_prompt: 'Open this repository in the Developer owner UI.' }),
-      undefined,
-      (structured) => {
-        if (!structured || generation !== repositoryOpenGeneration || state.workspacePath !== repository) return;
-        if (!repositoryOutputConsistent(structured)) {
-          setState({
-            repository: null,
-            repositoryConnection: 'error',
-            activeRepository: null,
-            historyError: 'Repository open returned inconsistent Conversation/Turn identity.',
-            notice: null,
-          });
-          return;
-        }
-        const currentHistory = state.historyRepository;
-        const mergedHistory = currentHistory
-          && currentHistory.project === structured.project
-          && currentHistory.repository === structured.repository
-          ? {
-              ...currentHistory,
-              conversation: structured.conversation,
-              turn_id: structured.turn_id,
-              handoff: structured.handoff ?? null,
-              history: {
-                ...currentHistory.history,
-                turns: mergeRepositoryTurns(structured.history.turns, currentHistory.history.turns),
-              },
-            }
-          : {
-              kind: 'repository_history' as const,
-              project: structured.project,
-              repository: structured.repository,
-              conversation: structured.conversation,
-              turn_id: structured.turn_id,
-              handoff: structured.handoff ?? null,
-              history: structured.history,
-            };
-        setState({
-          repository: structured,
-          repositoryConnection: 'ready',
-          activeRepository: structured.repository,
-          ...(mergedHistory ? { historyRepository: mergedHistory } : {}),
-          historyDetails: {},
-          historyDetailLoading: [],
-          historyLoading: false,
-          historyError: null,
-          notice: `Repository lease opened for ${structured.project}.`,
-        });
-      },
-    );
-    if (generation !== repositoryOpenGeneration || state.workspacePath !== repository) return;
-    if (!opened) {
-      setState({ repository: null, repositoryConnection: 'error', activeRepository: null, notice: null });
-      return;
-    }
-    if (state.repositoryConnection !== 'ready' || !state.repository || state.repository.repository !== repository) return;
-    await Promise.all([listProjects(), readWorkspaceSyncStatus()]);
-    if (state.view === 'capabilities' || state.capabilities) await loadCapabilities();
+    // Owner inspection uses bounded history reads; model Turns belong exclusively to MCP.
+    navigate(destinationView, repository);
   }
 
   async function closeRepository(): Promise<void> {
@@ -1265,14 +1183,16 @@ export function createAppStore() {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
     const repositoryPath = state.workspacePath;
-    const conversationId = snapshot?.conversation?.conversation_id;
-    if (!snapshot || !runner || !repositoryPath || !conversationId || state.historyLoading) return false;
+    if (!snapshot || !runner || !repositoryPath || state.historyLoading) return false;
     setState({ historyLoading: true, historyError: null });
     try {
-      const result = await resetRepositoryHandoff(runner, snapshot.project, conversationId);
+      const result = await resetRepositoryHandoff(runner, snapshot.project);
       if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return result.deleted > 0;
-      await reloadRepositoryHistoryAfterMutation(snapshot, runner, repositoryPath);
-      return result.deleted > 0;
+      setState({
+        historyRepository: { ...state.historyRepository!, handoff: result.handoff },
+        notice: 'Repository Handoff reset. Turn history is unchanged.',
+      });
+      return true;
     } catch (cause) {
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Repository Handoff could not be reset.' });

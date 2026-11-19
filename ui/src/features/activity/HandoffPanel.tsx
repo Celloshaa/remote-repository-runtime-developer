@@ -19,13 +19,16 @@ function ListSection(props: { title: string; values: string[]; empty?: string })
 export function HandoffPanel(props: { store: AppStore }): JSX.Element {
   const snapshot = () => props.store.currentRepositoryHandoff();
   const [resetting, setResetting] = createSignal(false);
+  const [confirmReset, setConfirmReset] = createSignal(false);
 
   const resetHandoff = async (): Promise<void> => {
-    if (!snapshot() || resetting()) return;
-    if (!window.confirm('Reset the current Handoff for this repository? Turn and log history will not be deleted.')) return;
+    if (!snapshot() || resetting() || props.store.state.historyLoading) return;
     setResetting(true);
     try {
       await props.store.resetRepositoryHistoryHandoff();
+      setConfirmReset(false);
+    } catch {
+      // The store exposes the authoritative mutation error below.
     } finally {
       setResetting(false);
     }
@@ -42,12 +45,19 @@ export function HandoffPanel(props: { store: AppStore }): JSX.Element {
         <Show when={snapshot()}>
           <div class="handoff-summary__actions">
             <Badge tone="ok">Current</Badge>
-            <Button disabled={resetting()} onClick={() => void resetHandoff()}>
-              {resetting() ? 'Resetting…' : 'Reset Handoff'}
-            </Button>
+            <Show when={confirmReset()} fallback={
+              <Button disabled={resetting() || props.store.state.historyLoading} onClick={() => setConfirmReset(true)}>Reset Handoff</Button>
+            }>
+              <span>Reset Handoff? Turn and log history will be preserved.</span>
+              <Button variant="danger" disabled={resetting() || props.store.state.historyLoading} onClick={() => void resetHandoff()}>
+                {resetting() ? 'Resetting…' : 'Confirm reset'}
+              </Button>
+              <Button disabled={resetting()} onClick={() => setConfirmReset(false)}>Cancel</Button>
+            </Show>
           </div>
         </Show>
       </header>
+      <Show when={props.store.state.historyError}><p role="alert">{props.store.state.historyError}</p></Show>
 
       <Show
         when={snapshot()}

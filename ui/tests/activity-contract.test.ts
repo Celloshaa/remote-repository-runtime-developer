@@ -54,7 +54,7 @@ test('owner UI repository history is read-only and does not use model Conversati
   assert.match(historyApi, /cache: 'no-store'/);
 });
 
-test('new Turn transition keeps fresh header state authoritative while preserving lazy evidence', () => {
+test('inspection uses Owner history and keeps fresh header state authoritative while preserving lazy evidence', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   const openRepository = store.slice(
@@ -65,9 +65,8 @@ test('new Turn transition keeps fresh header state authoritative while preservin
     store.indexOf('  function mergeRepositoryTurns('),
     store.indexOf('  function repositoryOutputConsistent('),
   );
-  assert.match(openRepository, /const currentHistory = state\.historyRepository/);
-  assert.match(openRepository, /turn_id: structured\.turn_id/);
-  assert.match(openRepository, /turns: mergeRepositoryTurns\(structured\.history\.turns, currentHistory\.history\.turns\)/);
+  assert.match(openRepository, /navigate\(destinationView, repository\)/);
+  assert.doesNotMatch(openRepository, /request\(|open_repository|user_prompt/);
   assert.doesNotMatch(merge, /\.\.\.turn,/);
   assert.doesNotMatch(merge, /\.\.\.turn\.metadata/);
   assert.match(merge, /hydrated: turn\.hydrated \|\| existing\.hydrated/);
@@ -105,33 +104,36 @@ test('fresh Turn headers replace lifecycle metadata while retaining only lazy ev
   assert.deepEqual(merge([hydrated], [stale])[0], hydrated);
 });
 
-test('open installs its authoritative Turn immediately even before any history page exists', async () => {
-  const fresh = { turn_id: 'new', conversation_id: 'chat-new', status: 'active', hydrated: false };
-  const structured = {
-    project: 'Fixture', repository: '/fixture', turn_id: 'new',
-    conversation: { conversation_id: 'chat-new', current_turn_id: 'new' },
-    history: { turns: [fresh], has_more: false },
-  };
-  for (const prior of [null, {
-    kind: 'repository_history', project: 'Fixture', repository: '/fixture',
-    history: { turns: [{ turn_id: 'older', conversation_id: 'chat-old' }], has_more: true, next_cursor: 'older-page' },
-  }]) {
-    const state: any = { workspacePath: '/fixture', view: 'console', historyRepository: prior };
-    const merge = storeFunction('mergeRepositoryTurns', '  function repositoryOutputConsistent(');
-    const open = storeFunction('openRepository', '  async function closeRepository(', {
-      state, repositoryOpenGeneration: 0, setState: (patch: object) => Object.assign(state, patch),
-      request: async (_tool: string, _args: unknown, _lease: unknown, accept: Function) => { accept(structured); return structured; },
-      toArgs: (args: object) => args, repositoryOutputConsistent: () => true,
-      mergeRepositoryTurns: merge, listProjects: async () => {}, readWorkspaceSyncStatus: async () => {},
+test('Owner open and restored Console links only navigate and inspect the existing model Turn', async () => {
+  const state: any = {selectedRunner:'arsha', runners:[{slug:'arsha'}], workspacePath:'/fixture', view:'console', projects:[{name:'Fixture',working_dirs:['/fixture']}], historyRepository:{turn_id:'model-turn'}};
+  const location = {href:'https://developer.test/#workspace?view=console&repository=/fixture',hash:'#workspace?view=console&repository=/fixture'};
+  const reads: string[] = [];
+  const navigate = storeFunction('navigate', '  function restoreNavigation(', {
+    state, location, history:{pushState:()=>{}}, restoredUrl:'',
+    workspaceProject:()=>state.projects[0], setState:(patch: object)=>Object.assign(state,patch),
+    refreshRepositoryHistory:(path:string)=>reads.push(path),
+    desktopAvailable:()=>true,
+  });
+  const open = storeFunction('openRepository','  async function closeRepository(', {state,navigate});
+  await open('/fixture','console');
+  const restore = storeFunction('restoreNavigation','  function clearRunnerContext(', {state,location,navigate,restoredUrl:''});
+  restore();
+  assert.deepEqual(reads,['/fixture','/fixture']);
+  assert.equal(state.historyRepository.turn_id,'model-turn');
+});
+
+test('Handoff reset needs no Conversation and immediately installs authoritative null without repaging history', async () => {
+  for (const conversation of [null,{conversation_id:'model-chat'}]) {
+    const snapshot = {project:'Fixture',repository:'/fixture',conversation,handoff:{goal:'old'},history:{turns:[{turn_id:'model-turn'}],has_more:true,next_cursor:'older'}};
+    const state:any={selectedRunner:'arsha',workspacePath:'/fixture',historyRepository:snapshot};
+    const reset = storeFunction('resetRepositoryHistoryHandoff','  async function loadOlderRepositoryTurnLogs(', {
+      state,setState:(patch:object)=>Object.assign(state,patch),historyIdentityCurrent:()=>true,
+      resetRepositoryHandoff:async(...args:unknown[])=>{assert.deepEqual(args,['arsha','Fixture']);return {deleted:1,handoff:null};},
     });
-    await open('/fixture', 'console');
-    assert.equal(state.historyRepository.turn_id, 'new');
-    assert.equal(state.historyRepository.history.turns[0].turn_id, 'new');
-    assert.equal(state.historyRepository.handoff, null);
-    if (prior) {
-      assert.equal(state.historyRepository.history.turns[1].turn_id, 'older');
-      assert.equal(state.historyRepository.history.next_cursor, 'older-page');
-    }
+    assert.equal(await reset(),true);
+    assert.equal(state.historyRepository.handoff,null);
+    assert.equal(state.historyRepository.history,snapshot.history);
+    assert.equal(state.historyLoading,false);
   }
 });
 

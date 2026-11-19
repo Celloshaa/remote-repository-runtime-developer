@@ -2174,6 +2174,23 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
             &runner.config_dir,
             &resolved.canonical_repository,
         )?;
+        // Handoff belongs to the repository, including repositories with no Conversations.
+        if action == "reset_handoff" {
+            if values.get("confirm").map(String::as_str) != Some("RESET_HANDOFF") {
+                anyhow::bail!("owner history reset_handoff requires confirm=RESET_HANDOFF");
+            }
+            let deleted = u64::from(history.reset_handoff()?);
+            return Ok(json!({
+                "kind":"repository_history_mutation",
+                "action":action,
+                "project":project,
+                "conversation_id":null,
+                "deleted":deleted,
+                "protected_conversation_id":null,
+                "protected_turn_id":null,
+                "handoff":history.handoff()?,
+            }));
+        }
         let conversation = match values.get("conversation_id") {
             Some(conversation_id) => history
                 .conversation(conversation_id)?
@@ -2230,12 +2247,6 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
                 history
                     .purge_repository_except_live(&protected, deleted_at)?
                     .0
-            }
-            "reset_handoff" => {
-                if values.get("confirm").map(String::as_str) != Some("RESET_HANDOFF") {
-                    anyhow::bail!("owner history reset_handoff requires confirm=RESET_HANDOFF");
-                }
-                u64::from(history.reset_handoff()?)
             }
             _ => anyhow::bail!("owner history delete action is unsupported"),
         };
@@ -3588,6 +3599,97 @@ mod tests {
         .unwrap();
         assert!(owner_repository_action_supported(&create));
         assert!(!owner_repository_action_read_only(&create));
+    }
+
+    #[tokio::test]
+    async fn owner_handoff_reset_is_repository_scoped_and_preserves_model_turn() {
+        let root = std::env::temp_dir().join(format!("owner-reset-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        std::fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&json!({
+                "projects":{"Fixture":{"repository":repository}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let history =
+            crate::repository_history::RepositoryHistory::open(&root, &repository).unwrap();
+        history
+            .replace_handoff(&json!({"goal":"fixture"}), 1)
+            .unwrap();
+        let mut runner = protocol_test_runner();
+        Arc::get_mut(&mut runner).unwrap().config_dir = root.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(accept(listener, runner, shutdown.clone()));
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!(
+            "{origin}/r/test/history?project=Fixture&action=reset_handoff&confirm=RESET_HANDOFF"
+        );
+        for expected in [1, 0] {
+            let response = client.delete(&url).send().await.unwrap();
+            let status = response.status();
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["deleted"], expected);
+            assert!(body["handoff"].is_null());
+            assert!(history.latest_conversation().unwrap().is_none());
+        }
+        history
+            .ensure_conversation("model-chat", 2, "fixture")
+            .unwrap();
+        let (turn, _) = history
+            .ensure_turn(
+                "model-chat",
+                Some("interaction"),
+                Some(b"exact prompt"),
+                3,
+                None,
+            )
+            .unwrap();
+        history
+            .replace_handoff(&json!({"goal":"new fixture"}), 4)
+            .unwrap();
+        let response = client
+            .delete(format!("{url}&conversation_id=unavailable-chat"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert!(body["handoff"].is_null());
+        let inspect = format!("{origin}/r/test/history?project=Fixture&scope=repository&limit=10");
+        for _ in 0..2 {
+            let page: Value = client
+                .get(&inspect)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(page["turn_id"], turn.turn_id);
+            assert_eq!(page["history"]["turns"].as_array().unwrap().len(), 1);
+            assert_eq!(page["history"]["turns"][0]["status"], "active");
+            assert!(page["handoff"].is_null());
+        }
+        assert_eq!(
+            history
+                .turn("model-chat", &turn.turn_id)
+                .unwrap()
+                .unwrap()
+                .prompt_bytes
+                .as_deref(),
+            Some(b"exact prompt".as_slice())
+        );
+        shutdown.cancel();
+        task.await.unwrap().unwrap();
+        drop(history);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
