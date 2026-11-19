@@ -124,6 +124,7 @@ export function ConsolePanel(props: Props) {
   const [liveConnection, setLiveConnection] = createSignal<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
   const [newActivity, setNewActivity] = createSignal<Record<string, number>>({});
   const [deletingTurnId, setDeletingTurnId] = createSignal<string | null>(null);
+  const [closingTurnId, setClosingTurnId] = createSignal<string | null>(null);
   const [clearingTurns, setClearingTurns] = createSignal(false);
   const [clock, setClock] = createSignal(Date.now());
   let liveObserver: RepositoryTurnObserver | undefined;
@@ -339,6 +340,17 @@ export function ConsolePanel(props: Props) {
     return turn.user_prompt ?? metaString(turn.metadata, 'prompt_preview') ?? turn.title ?? 'Prompt unavailable';
   }
 
+  async function closeTurn(turnId: string): Promise<void> {
+    if (closingTurnId() || deletingTurnId() || clearingTurns()) return;
+    if (!window.confirm('Close this active Turn? The current repository work session will end, but its prompt, logs, artifacts, and Conversation history will be preserved.')) return;
+    setClosingTurnId(turnId);
+    try {
+      await props.store.closeActiveRepositoryTurn(turnId);
+    } finally {
+      setClosingTurnId(null);
+    }
+  }
+
   async function deleteTurn(turnId: string): Promise<void> {
     if (turnId === repository()?.turn_id || deletingTurnId() || clearingTurns()) return;
     if (!window.confirm('Delete this Turn and all of its logs and artifacts? This cannot be undone.')) return;
@@ -461,10 +473,27 @@ export function ConsolePanel(props: Props) {
                           </div>
                           <div class="excerpt">{promptPreview(turn)}</div>
                         </div>
-                        <div class="turntime">
-                          {exactDateTime(turn.started_at)}
-                          <small>{turnLogCount(turn)} log items · {turnArtifactCount(turn)} artifacts</small>
-                          <small>{open() ? 'Hide details' : turn.hydrated ? 'Show details' : 'Show more · lazy'}</small>
+                        <div class="turnhead-actions">
+                          <div class="turntime">
+                            {exactDateTime(turn.started_at)}
+                            <small>{turnLogCount(turn)} log items · {turnArtifactCount(turn)} artifacts</small>
+                            <small>{open() ? 'Hide details' : turn.hydrated ? 'Show details' : 'Show more · lazy'}</small>
+                          </div>
+                          <Show when={active()}>
+                            <button
+                              class="turn-close"
+                              type="button"
+                              disabled={Boolean(closingTurnId()) || state.historyLoading || clearingTurns()}
+                              title="Close this active Turn and end its current repository work session."
+                              onKeyDown={event => event.stopPropagation()}
+                              onClick={event => {
+                                event.stopPropagation();
+                                void closeTurn(turn.turn_id);
+                              }}
+                            >
+                              {closingTurnId() === turn.turn_id ? 'Closing…' : 'Close turn'}
+                            </button>
+                          </Show>
                         </div>
                       </div>
 

@@ -16,10 +16,13 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /Artifacts ·/);
-  assert.match(consoleSource, /TurnBundle history · newest first/);
+  assert.match(consoleSource, /repository Turn history · newest first · details load on demand/);
   assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /Prompt → Log → Metadata \(collapsed\) → Artifacts/);
   assert.match(consoleSource, /state\.historyRepository/);
+  assert.match(consoleSource, /Close turn/);
+  assert.match(consoleSource, /closeActiveRepositoryTurn/);
+  assert.match(consoleSource, /event\.stopPropagation\(\)/);
 
   const handoff = readFileSync('ui/src/features/activity/HandoffPanel.tsx', 'utf8');
   assert.match(handoff, /Current repository state/);
@@ -41,6 +44,16 @@ test('owner UI repository history is read-only and does not use model Conversati
   assert.match(historyApi, /cache: 'no-store'/);
 });
 
+test('manual active Turn close uses repository lifecycle authority and refreshes history', () => {
+  const store = readFileSync('ui/src/app/store.ts', 'utf8');
+  const close = store.slice(store.indexOf('  async function closeActiveRepositoryTurn('), store.indexOf('  function mergeRepositoryTurns('));
+  assert.match(close, /opened\.turn_id !== turnId/);
+  assert.match(close, /await closeRepository\(\)/);
+  assert.match(close, /await refreshRepositoryHistory\(repositoryPath\)/);
+  assert.match(store, /'close_repository'/);
+  assert.match(store, /closeActiveRepositoryTurn,/);
+});
+
 test('repository switching clears owner Conversation Turn detail state before loading the next repository', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   assert.match(store, /function clearRepositoryViews\(\): void/);
@@ -50,7 +63,7 @@ test('repository switching clears owner Conversation Turn detail state before lo
   assert.match(store, /if \(path\) void refreshRepositoryHistory\(path\)/);
   assert.match(store, /state\.selectedRunner === runner/);
   assert.match(store, /state\.workspacePath === repositoryPath/);
-  assert.match(store, /current\.conversation\?\.conversation_id === snapshot\.conversation\?\.conversation_id/);
+  assert.match(store, /current\?\.conversation\?\.conversation_id === snapshot\.conversation\?\.conversation_id/);
 });
 
 test('Runner and Edge expose owner repository history while semantic Activity history remains retired', () => {
@@ -90,7 +103,7 @@ test('Turn sections request only selected evidence and live refresh never hydrat
   assert.match(refresh, /view: 'logs'/);
   assert.match(refresh, /existing.log_items === undefined/);
   const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(panel, /Loading Turn/);
+  assert.match(panel, /Loading from Runner/);
   assert.doesNotMatch(panel, /aria-label="Turn evidence"/);
   assert.match(panel, /open\(\) && turn.hydrated/);
   assert.match(panel, /Load 20 older · lazy/);

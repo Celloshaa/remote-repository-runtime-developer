@@ -35,7 +35,9 @@ test('8.5 Console preserves Oracle behavior without visible prose and adds live-
   assert.match(consoleSource, /Show latest/);
   assert.match(consoleSource, /newActivity/);
   assert.match(consoleSource, /Clear turns/);
+  assert.match(consoleSource, /Close turn/);
   assert.match(consoleSource, /Delete turn/);
+  assert.match(consoleSource, /event\.stopPropagation\(\)/);
   assert.doesNotMatch(consoleSource, /HistoryDiagnosticsPanel/);
 });
 

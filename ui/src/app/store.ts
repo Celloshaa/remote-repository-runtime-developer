@@ -846,6 +846,16 @@ export function createAppStore() {
     if (state.view === 'capabilities' || state.capabilities) await loadCapabilities();
   }
 
+  async function closeActiveRepositoryTurn(turnId: string): Promise<boolean> {
+    const opened = state.repository;
+    const repositoryPath = state.workspacePath;
+    if (!opened || !repositoryPath || opened.turn_id !== turnId) return false;
+    await closeRepository();
+    if (state.repository) return false;
+    await refreshRepositoryHistory(repositoryPath);
+    return true;
+  }
+
 
 
   function mergeRepositoryTurns(
@@ -1895,6 +1905,7 @@ export function createAppStore() {
     deleteProject,
     openRepository,
     closeRepository,
+    closeActiveRepositoryTurn,
     loadConnectionHealth,
     loadNetworkSettings,
     runNetworkTest,

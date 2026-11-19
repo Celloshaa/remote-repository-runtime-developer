@@ -94,8 +94,12 @@
 .console-oracle .pill{font:700 9px var(--oracle-mono);padding:3px 6px;border:1px solid var(--oracle-line2);border-radius:999px;color:var(--oracle-muted)}
 .console-oracle .active .pill{color:var(--oracle-green);border-color:color-mix(in srgb,var(--rr-ok) 45%,var(--rr-border))}
 .console-oracle .excerpt{font-size:11px;color:var(--oracle-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
+.console-oracle .turnhead-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:max-content}
 .console-oracle .turntime{text-align:right;font:10px var(--oracle-mono);color:var(--rr-text-dim)}
 .console-oracle .turntime small{display:block;color:var(--oracle-faint);margin-top:3px}
+.console-oracle .turn-close{border:1px solid var(--rr-border-strong);background:var(--rr-surface);color:var(--rr-text);border-radius:6px;padding:6px 9px;font:700 9px var(--oracle-mono);cursor:pointer;white-space:nowrap}
+.console-oracle .turn-close:hover{background:var(--rr-surface-hover)}
+.console-oracle .turn-close:disabled{opacity:.48;cursor:not-allowed}
 .console-oracle .body{border-top:1px solid var(--oracle-line)}
 .console-oracle .prompt{padding:15px 17px;background:var(--rr-bg);border-bottom:1px solid var(--oracle-line)}
 .console-oracle .label{font:800 9px var(--oracle-sans);letter-spacing:.12em;text-transform:uppercase;color:var(--oracle-faint);margin-bottom:8px}
