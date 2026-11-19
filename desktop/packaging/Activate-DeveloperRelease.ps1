@@ -27,15 +27,7 @@ if (-not (Test-Path -LiteralPath $media -PathType Container)) {
   throw "Developer artifact media root is unavailable: $media"
 }
 
-$releaseMetadataPath = Join-Path $media 'release.json'
-if (-not (Test-Path -LiteralPath $releaseMetadataPath -PathType Leaf)) {
-  throw "Developer release metadata is missing: $releaseMetadataPath"
-}
-$releaseMetadata = Get-Content -Raw -LiteralPath $releaseMetadataPath | ConvertFrom-Json
-$candidateRelease = [string]$releaseMetadata.version
-if ([string]::IsNullOrWhiteSpace($candidateRelease)) {
-  throw 'Developer release metadata does not declare a candidate version.'
-}
+$candidateRelease = ''
 
 $previousStartup = if (Test-Path -LiteralPath $startup -PathType Leaf) {
   [IO.File]::ReadAllBytes($startup)
@@ -206,7 +198,7 @@ function Test-PreparedCandidateIdentity([object]$Status) {
   $generationProperty = $Status.PSObject.Properties['candidate_generation']
   $releaseProperty = $Status.PSObject.Properties['candidate_release']
   if ($null -eq $generationProperty -or $null -eq $generationProperty.Value -or $null -eq $releaseProperty) { return $false }
-  if ([string]$releaseProperty.Value -ne $candidateRelease) { return $false }
+  if (-not [string]::IsNullOrWhiteSpace($candidateRelease) -and [string]$releaseProperty.Value -ne $candidateRelease) { return $false }
 
   $executableProperty = $Status.PSObject.Properties['candidate_executable']
   if ($null -ne $executableProperty -and -not [string]::IsNullOrWhiteSpace([string]$executableProperty.Value)) {
@@ -222,7 +214,7 @@ function Test-ActiveCandidateIdentity([object]$Status) {
   $releaseProperty = $Status.PSObject.Properties['active_release']
   $executableProperty = $Status.PSObject.Properties['active_executable']
   if ($null -eq $releaseProperty -or $null -eq $executableProperty) { return $false }
-  if ([string]$releaseProperty.Value -ne $candidateRelease) { return $false }
+  if (-not [string]::IsNullOrWhiteSpace($candidateRelease) -and [string]$releaseProperty.Value -ne $candidateRelease) { return $false }
   return [IO.Path]::GetFullPath([string]$executableProperty.Value) -eq [IO.Path]::GetFullPath($runner)
 }
 
@@ -374,6 +366,10 @@ try {
       if ($hasPreparedCandidate) {
         throw 'Developer active candidate identity matches this release but an unexpected prepared candidate also exists.'
       }
+      $candidateRelease = [string]$generationStatus.active_release
+      if ([string]::IsNullOrWhiteSpace($candidateRelease)) {
+        throw 'Developer active candidate generation does not declare a release identity.'
+      }
       $generationCommitted = $true
       $expectedCandidateGeneration = [string]$generationStatus.active_generation
       $remoteReleaseReconciled = Test-ContractReadiness
@@ -381,6 +377,10 @@ try {
     } elseif ($hasPreparedCandidate) {
       if (-not (Test-PreparedCandidateIdentity $generationStatus)) {
         throw 'Developer generation host already has a different prepared candidate; refusing to replace or abort unrelated work.'
+      }
+      $candidateRelease = [string]$generationStatus.candidate_release
+      if ([string]::IsNullOrWhiteSpace($candidateRelease)) {
+        throw 'Developer prepared candidate generation does not declare a release identity.'
       }
       $generationPrepared = $true
       $expectedCandidateGeneration = [string]$candidateProperty.Value
@@ -395,7 +395,11 @@ try {
       }
       $candidateProperty = $generationStatus.PSObject.Properties['candidate_generation']
       $releaseProperty = $generationStatus.PSObject.Properties['candidate_release']
-      if ($null -eq $candidateProperty -or $null -eq $candidateProperty.Value -or $null -eq $releaseProperty -or [string]$releaseProperty.Value -ne $candidateRelease) {
+      if ($null -eq $candidateProperty -or $null -eq $candidateProperty.Value -or $null -eq $releaseProperty -or [string]::IsNullOrWhiteSpace([string]$releaseProperty.Value)) {
+        throw 'Developer generation host did not retain a candidate release identity after preparation.'
+      }
+      $candidateRelease = [string]$releaseProperty.Value
+      if (-not (Test-PreparedCandidateIdentity $generationStatus)) {
         throw 'Developer generation host did not retain the expected prepared candidate identity.'
       }
       $expectedCandidateGeneration = [string]$candidateProperty.Value

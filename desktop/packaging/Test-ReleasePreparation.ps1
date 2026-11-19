@@ -277,7 +277,10 @@ try {
   Check ($activationText -match 'Test-PreparedCandidateIdentity') "Activation must validate an existing prepared candidate before resuming it"
   Check ($activationText -match 'resuming prepared generation') "Activation must explicitly support resuming the same prepared candidate after interruption"
   Check ($activationText -match 'refusing to replace or abort unrelated work') "Activation must fail closed when a different generation candidate is already prepared"
-  Check ($activationText -match '\$candidateRelease\s*=\s*\[string\]\$releaseMetadata\.version') "Activation recovery must bind the prepared generation to signed release-media version metadata"
+  Check ($activationText -notmatch 'releaseMetadataPath|releaseMetadata\.version') "Activation must not bind candidate release identity to reused component-media release metadata"
+  Check ($activationText -match '\$candidateRelease\s*=\s*\[string\]\$generationStatus\.active_release') "Activation recovery must bind an already-active candidate to generation-host release identity"
+  Check ($activationText -match '\$candidateRelease\s*=\s*\[string\]\$generationStatus\.candidate_release') "Activation recovery must bind a resumed candidate to generation-host release identity"
+  Check ($activationText -match '\$candidateRelease\s*=\s*\[string\]\$releaseProperty\.Value') "Activation preparation must bind a new candidate to generation-host release identity"
   Check ($activationText -match "Invoke-Generation 'abort'") "Pre-remote-reconcile activation failure must abort the prepared candidate generation"
   $remoteGuardIndex=$activationText.IndexOf('if ($remoteReleaseReconciled -and -not $generationCommitted)',[StringComparison]::Ordinal)
   $abortIndex=$activationText.IndexOf("Invoke-Generation 'abort'",[StringComparison]::Ordinal)
