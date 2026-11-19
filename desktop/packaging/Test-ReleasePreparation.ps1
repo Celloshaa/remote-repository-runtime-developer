@@ -251,6 +251,13 @@ try {
     try { Confirm-CandidateRemoteReconciliation $invalid } catch { $rejected=$true }
     Check $rejected 'Activation must reject identity migration or an unconfirmed reconciliation response'
   }
+  $normalizePathFunction=$activationAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Normalize-WindowsPath'},$true)
+  $samePathFunction=$activationAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-SameWindowsPath'},$true)
+  . ([scriptblock]::Create($normalizePathFunction.Extent.Text))
+  . ([scriptblock]::Create($samePathFunction.Extent.Text))
+  Check (Test-SameWindowsPath '\\?\D:\DeveloperBuild\candidate\repository-runner.exe' 'D:\DeveloperBuild\candidate\repository-runner.exe') 'Activation path identity must treat extended-length and normal Windows paths as the same executable'
+  Check (Test-SameWindowsPath '\\?\UNC\server\share\candidate\repository-runner.exe' '\\server\share\candidate\repository-runner.exe') 'Activation path identity must normalize extended-length UNC paths'
+  Check (-not (Test-SameWindowsPath 'D:\DeveloperBuild\candidate-a\repository-runner.exe' 'D:\DeveloperBuild\candidate-b\repository-runner.exe')) 'Activation path identity must still reject different candidate executables'
   Check ($activationText -match '\$start.FileName = \$setup') 'Remote reconciliation must execute the signed candidate helper, not resolve it through a draining old Agent'
   Check ($activationText -match '\$start.RedirectStandardInput = \$true') 'Cloudflare credentials must pass through stdin, never command arguments'
   Check ($activationText -notmatch '& \$runner windows-control --config-dir \$config reconcile-remote-release') 'Activation must not route cross-version resource resolution through the old serving Agent'

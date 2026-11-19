@@ -53,6 +53,26 @@ $hostBridgeActivated = $false
 $remoteReleaseReconciled = $false
 $expectedCandidateGeneration = ''
 
+function Normalize-WindowsPath([string]$Value) {
+  if ([string]::IsNullOrWhiteSpace($Value)) { return '' }
+  $full = [IO.Path]::GetFullPath($Value).TrimEnd('\')
+  if ($full.StartsWith('\\?\UNC\',[StringComparison]::OrdinalIgnoreCase)) {
+    return '\\' + $full.Substring(8)
+  }
+  if ($full.StartsWith('\\?\',[StringComparison]::OrdinalIgnoreCase)) {
+    return $full.Substring(4)
+  }
+  return $full
+}
+
+function Test-SameWindowsPath([string]$Left,[string]$Right) {
+  return [string]::Equals(
+    (Normalize-WindowsPath $Left),
+    (Normalize-WindowsPath $Right),
+    [StringComparison]::OrdinalIgnoreCase
+  )
+}
+
 function Invoke-SetupStep([string]$Action) {
   & $setup $Action --config-dir $config --install-root $candidate --media-root $media
   if ($LASTEXITCODE -ne 0) {
@@ -202,11 +222,11 @@ function Test-PreparedCandidateIdentity([object]$Status) {
 
   $executableProperty = $Status.PSObject.Properties['candidate_executable']
   if ($null -ne $executableProperty -and -not [string]::IsNullOrWhiteSpace([string]$executableProperty.Value)) {
-    return [IO.Path]::GetFullPath([string]$executableProperty.Value) -eq [IO.Path]::GetFullPath($runner)
+    return Test-SameWindowsPath ([string]$executableProperty.Value) $runner
   }
 
   if ([string]::IsNullOrWhiteSpace($previousRunner)) { return $false }
-  return [IO.Path]::GetFullPath($previousRunner) -eq [IO.Path]::GetFullPath($runner)
+  return Test-SameWindowsPath $previousRunner $runner
 }
 
 function Test-ActiveCandidateIdentity([object]$Status) {
@@ -215,7 +235,7 @@ function Test-ActiveCandidateIdentity([object]$Status) {
   $executableProperty = $Status.PSObject.Properties['active_executable']
   if ($null -eq $releaseProperty -or $null -eq $executableProperty) { return $false }
   if (-not [string]::IsNullOrWhiteSpace($candidateRelease) -and [string]$releaseProperty.Value -ne $candidateRelease) { return $false }
-  return [IO.Path]::GetFullPath([string]$executableProperty.Value) -eq [IO.Path]::GetFullPath($runner)
+  return Test-SameWindowsPath ([string]$executableProperty.Value) $runner
 }
 
 function Complete-ReconciledGenerationCommit([string]$ExpectedGeneration,[int]$Attempts=120) {
@@ -250,7 +270,7 @@ function Complete-ReconciledGenerationCommit([string]$ExpectedGeneration,[int]$A
     }
     $executableProperty = $status.PSObject.Properties['candidate_executable']
     if ($null -ne $executableProperty -and -not [string]::IsNullOrWhiteSpace([string]$executableProperty.Value)) {
-      if ([IO.Path]::GetFullPath([string]$executableProperty.Value) -ne [IO.Path]::GetFullPath($runner)) {
+      if (-not (Test-SameWindowsPath ([string]$executableProperty.Value) $runner)) {
         throw 'Developer prepared candidate executable changed during post-reconcile recovery.'
       }
     }
