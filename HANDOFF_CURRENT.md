@@ -1,3 +1,31 @@
+# Current verified handoff — Developer 2.4.7
+
+Verified 2026-11-19. This section supersedes the historical handoff preserved below.
+Shrimp remains the sole persistent task authority: `.developer/planner/tasks.json`.
+
+- Source used for the signed core update: `6988ed69486ac63a8890d1c4c2f21d2b63085aa8`.
+- Installed and serving: Developer **2.4.7**, sparse package **9.0.11.24**.
+- Active root: `D:\DeveloperBuild\windows-release\p3b-v7-r24\package-x64`.
+- Canonical existing-instance activation completed. Candidate cleared; Desktop shows Online.
+- Public UI/MCP: `https://developer.7x0.ir/`; Runner/Tunnel `arsha`; Worker `developer`.
+- Contract SHA256: `af840baf51850634e52020b18a0091c8ac2ae902dac522c92e90062c1c432860`; protocol `2026-07-28`.
+
+The two P0 history fixes are complete. Fresh lifecycle headers override stale hydrated state; first open immediately installs current history. Owner Console pages repository-wide Turns across Conversations, keeps evidence lazy, and uses each old Turn's Conversation ID for hydration. Current Turn selection uses repository Turn order, and bounded headers retain only compact continuation state. Original Console layout is preserved. A separate readiness defect requiring a nonexistent runtime health layer was corrected.
+
+Verification: focused Owner regression, 13 repository-history tests, 10 behavioral/activity UI tests, TypeScript noEmit and scoped Rust formatting passed. Real public MCP Inspector verified catalog, Runner diagnosis, doctor, repository open and prompt-only cursor pagination. Managed authenticated Browser verified Online, original Console, current genuine awaiting badge, no superseded false badge, and older pages of 10 unhydrated headers. Installed local history independently verified old-Turn hydration and current identity.
+
+State preserved: 15 repositories, six MCP registrations, settings/proxy, existing credentials and managed Browser profile. Eight selected outdated components and the missing selected TypeScript pack reused verified local 2.4.6 media with **zero downloads**. No selected components remain outdated/missing. Healthy unselected custom Tunnel component was retained. Canonical remote migration committed successfully; owned legacy Worker/ingress retirement was performed by the supported provider, not manual reconfiguration.
+
+Shrimp: **19 completed; 3 pending; none in progress**. Release, Runner inventory, canonical naming, selected-component convergence and EndOfStream acceptance completed from live evidence. Remaining TypeScript LSP acceptance is genuinely incomplete: TS/TSX routing and document symbols work, but push diagnostics remain `availability=pending`, including a deliberate type-error fixture. Do not interpret that as clean diagnostics. Official Cloudflare MCP and top-level GitNexus/LSP surfaces remain explicitly post-release.
+
+Release manifest: `dist/windows/Developer-2.4.7-V8-update.json` (existing-instance core update, not a new full offline installer). Reused media: `dist/windows/Developer-2.4.6-windows-x64`. Existing USB folder was not rebuilt for this scoped patch.
+
+Evidence is in ignored `target/current-final-*.json`, `target/current-owner-history-verified.json`, `target/current-component-convergence.json`, `target/current-typescript-convergence.json`, and focused test logs. These artifacts must not be committed.
+
+---
+
+## Historical handoff — preserved for provenance; superseded above
+
 # HANDOFF_CURRENT.md
 
 ## Scope
