@@ -1189,7 +1189,7 @@ impl RepositoryHistory {
                          WHEN ?6 IS NULL THEN CAST(substr(CAST(prompt_bytes AS TEXT),1,240) AS BLOB)
                          ELSE NULL END,
                     prompt_sha256, title,
-                    CASE WHEN ?6 = 'final_state' THEN
+                    CASE WHEN ?6 IN ('final_state', 'details') THEN
                         CAST(json_object('final_state',json_extract(CAST(metadata_json AS TEXT),'$.final_state')) AS BLOB)
                         WHEN ?6 IS NULL THEN
                         CAST(json_object('continuation',json_object('state',

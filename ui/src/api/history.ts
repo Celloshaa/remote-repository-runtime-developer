@@ -22,7 +22,7 @@ export interface OwnerRepositoryHistorySnapshot {
 }
 
 export interface OwnerRepositoryHistoryOptions {
-  view?: 'conversations' | 'prompt' | 'logs' | 'artifacts' | 'final_state';
+  view?: 'conversations' | 'details' | 'prompt' | 'logs' | 'artifacts' | 'final_state';
   scope?: 'conversation' | 'repository';
   conversationId?: string;
   cursor?: string;
@@ -126,6 +126,7 @@ export async function deleteRepositoryTurn(
     conversation_id: conversationId,
     action: 'delete_turn',
     turn_id: turnId,
+    confirm: 'DELETE_TURN',
   });
   const response = await fetch(`${managedPath(runner)}/history?${params}`, {
     method: 'DELETE',

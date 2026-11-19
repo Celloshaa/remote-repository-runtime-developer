@@ -124,6 +124,9 @@ export function ConsolePanel(props: Props) {
   const [liveConnection, setLiveConnection] = createSignal<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
   const [newActivity, setNewActivity] = createSignal<Record<string, number>>({});
   const [deletingTurnId, setDeletingTurnId] = createSignal<string | null>(null);
+  const [confirmDeleteTurnId, setConfirmDeleteTurnId] = createSignal<string | null>(null);
+  const [expandedPrompts, setExpandedPrompts] = createSignal<Record<string, boolean>>({});
+  const [loadingPrompts, setLoadingPrompts] = createSignal<Record<string, boolean>>({});
   const [closingTurnId, setClosingTurnId] = createSignal<string | null>(null);
   const [clearingTurns, setClearingTurns] = createSignal(false);
   const [clock, setClock] = createSignal(Date.now());
@@ -152,6 +155,8 @@ export function ConsolePanel(props: Props) {
     setOpenTurns(current ? { [current.turn_id]: true } : {});
     if (current && !current.hydrated) void loadTurn(current.turn_id);
     setExpandedItems({});
+    setExpandedPrompts({});
+    setConfirmDeleteTurnId(null);
     setNewActivity({});
     initializedLogWindows.clear();
   });
@@ -337,7 +342,24 @@ export function ConsolePanel(props: Props) {
   }
 
   function promptPreview(turn: OpenRepositoryOutputHistoryTurnsItem): string {
-    return turn.user_prompt ?? metaString(turn.metadata, 'prompt_preview') ?? turn.title ?? 'Prompt unavailable';
+    return (metaString(turn.metadata, 'prompt_preview') ?? turn.title ?? 'Prompt unavailable').slice(0, 240);
+  }
+
+  async function togglePrompt(turn: OpenRepositoryOutputHistoryTurnsItem): Promise<void> {
+    const id = turn.turn_id;
+    if (loadingPrompts()[id]) return;
+    if (expandedPrompts()[id]) {
+      setExpandedPrompts(current => ({ ...current, [id]: false }));
+      return;
+    }
+    if (turn.user_prompt === undefined) {
+      setLoadingPrompts(current => ({ ...current, [id]: true }));
+      try { await props.store.loadRepositoryTurn(id, 'prompt'); }
+      finally { setLoadingPrompts(current => ({ ...current, [id]: false })); }
+    }
+    if (props.store.repositoryTurns().some(candidate => candidate.turn_id === id && candidate.user_prompt !== undefined)) {
+      setExpandedPrompts(current => ({ ...current, [id]: true }));
+    }
   }
 
   function compactId(value: string): string {
@@ -368,11 +390,16 @@ export function ConsolePanel(props: Props) {
   }
 
   async function deleteTurn(turnId: string): Promise<void> {
-    if (turnId === repository()?.turn_id || deletingTurnId() || clearingTurns()) return;
-    if (!window.confirm('Delete this Turn and all of its logs and artifacts? This cannot be undone.')) return;
+    if (confirmDeleteTurnId() !== turnId || deletingTurnId() || clearingTurns()) return;
+    const logIds = new Set(repository()?.history.turns.find(turn => turn.turn_id === turnId)?.log_items?.map(item => item.item_id) ?? []);
     setDeletingTurnId(turnId);
     try {
       await props.store.deleteRepositoryHistoryTurn(turnId);
+      setConfirmDeleteTurnId(null);
+      setExpandedPrompts(current => { const next = { ...current }; delete next[turnId]; return next; });
+      setExpandedItems(current => Object.fromEntries(Object.entries(current).filter(([id]) => !logIds.has(id))));
+      logWindows.delete(turnId);
+      initializedLogWindows.delete(turnId);
       setOpenTurns(current => {
         const next = { ...current };
         delete next[turnId];
@@ -384,6 +411,8 @@ export function ConsolePanel(props: Props) {
         return next;
       });
       if (pageTurns().length === 0 && page() > 0) setPage(value => Math.max(0, value - 1));
+    } catch {
+      // The store exposes the authoritative mutation error in the Console.
     } finally {
       setDeletingTurnId(null);
     }
@@ -512,6 +541,19 @@ export function ConsolePanel(props: Props) {
                           <div class="excerpt">{promptPreview(turn)}</div>
                         </div>
                         <div class="turnhead-actions">
+                          <div onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+                            <Show when={confirmDeleteTurnId() === turn.turn_id} fallback={
+                              <button class="danger-link" type="button" aria-label={`Delete Turn ${turn.turn_id}`}
+                                disabled={active() || state.historyLoading || Boolean(deletingTurnId()) || clearingTurns()}
+                                title={active() ? 'Close this active Turn before deleting it.' : 'Delete only this Turn, including its logs and artifacts.'}
+                                onClick={() => setConfirmDeleteTurnId(turn.turn_id)}>Delete</button>
+                            }>
+                              <span>Delete this Turn and its logs/artifacts permanently?</span>
+                              <button class="danger-link" type="button" disabled={state.historyLoading || Boolean(deletingTurnId())}
+                                onClick={() => void deleteTurn(turn.turn_id)}>{deletingTurnId() === turn.turn_id ? 'Deleting…' : 'Confirm delete'}</button>
+                              <button type="button" disabled={Boolean(deletingTurnId())} onClick={() => setConfirmDeleteTurnId(null)}>Cancel</button>
+                            </Show>
+                          </div>
                           <div class="turntime">
                             {exactDateTime(turn.started_at)}
                             <small>{turnLogCount(turn)} log items · {turnArtifactCount(turn)} artifacts</small>
@@ -541,13 +583,16 @@ export function ConsolePanel(props: Props) {
                           <div class="body">
                             <section class="prompt">
                               <div class="label">User prompt</div>
-                              <div class="prompttext" classList={{ rtl: isRtl(turn.user_prompt ?? '') }}>
-                                {turn.user_prompt ?? ''}
+                              <div class="prompttext" classList={{ rtl: isRtl(promptPreview(turn)) }}>
+                                {expandedPrompts()[turn.turn_id] ? turn.user_prompt : promptPreview(turn)}
                               </div>
+                              <button type="button" disabled={loadingPrompts()[turn.turn_id]} onClick={() => void togglePrompt(turn)}>
+                                {loadingPrompts()[turn.turn_id] ? 'Loading prompt…' : expandedPrompts()[turn.turn_id] ? 'Show less' : 'Show more'}
+                              </button>
                               <div class="foot">
                                 <span>repository {opened().project}</span>
                                 <span>{turn.turn_id}</span>
-                                <span>exact host prompt bytes</span>
+                                <span>{expandedPrompts()[turn.turn_id] ? 'exact host prompt bytes' : 'compact preview · full prompt loads on request'}</span>
                               </div>
                             </section>
 
@@ -667,16 +712,6 @@ export function ConsolePanel(props: Props) {
                               <span>Prompt → Log → Metadata (collapsed) → Artifacts</span>
                               <div class="turnfoot-actions">
                                 <span>repo: {opened().project}</span>
-                                <Show when={!active()}>
-                                  <button
-                                    class="danger-link"
-                                    type="button"
-                                    disabled={state.historyLoading || deletingTurnId() === turn.turn_id || clearingTurns()}
-                                    onClick={() => void deleteTurn(turn.turn_id)}
-                                  >
-                                    {deletingTurnId() === turn.turn_id ? 'Deleting…' : 'Delete turn'}
-                                  </button>
-                                </Show>
                               </div>
                             </div>
                           </div>

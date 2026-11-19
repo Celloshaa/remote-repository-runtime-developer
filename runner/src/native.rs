@@ -949,6 +949,21 @@ fn selected_turn_value(
     let mut value = turn_header_value(history, &turn)?;
     value.as_object_mut().unwrap().remove("metadata");
     match view {
+        "details" => {
+            // Owner Console expansion must not read the prompt body. Keep one bounded
+            // request for execution evidence; the prompt has its own explicit view.
+            for evidence in ["logs", "artifacts"] {
+                let selected = selected_turn_value(history, turn.clone(), evidence, query)?;
+                for (key, field) in selected.as_object().unwrap() {
+                    if key.starts_with("log_") || key.starts_with("artifact") {
+                        value[key] = field.clone();
+                    }
+                }
+            }
+            value["metadata"] = json!({"final_state": turn.metadata
+                .as_ref().and_then(|metadata| metadata.get("final_state"))});
+            value["hydrated"] = json!(true);
+        }
         "prompt" => {
             value["user_prompt"] = json!(
                 turn.prompt_bytes
@@ -2201,18 +2216,28 @@ fn apply_repository_handoff_delta<T: Serialize>(
             "failed to serialize Handoff delta: {error}"
         )))
     })?;
-    let mut current = history
-        .handoff()
-        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
-        .unwrap_or_else(|| json!({}));
-    let current_object = current.as_object_mut().ok_or_else(|| {
-        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
-            "repository Handoff is not an object"
-        )))
-    })?;
     let delta_object = delta.as_object().ok_or_else(|| {
         Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
             "Handoff delta is not an object"
+        )))
+    })?;
+    // Reset affects only the document. An unchanged document must never become
+    // a prerequisite for continuing, finalizing or releasing a live Turn.
+    if delta_object.is_empty() {
+        return Ok(());
+    }
+    let mut current = history
+        .handoff()
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+        .unwrap_or_else(|| {
+            json!({
+                "goal":"", "current_state":"", "completed":[], "next_actions":[],
+                "blockers":[], "verification":[], "changed_areas":[], "relevant_artifacts":[]
+            })
+        });
+    let current_object = current.as_object_mut().ok_or_else(|| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "repository Handoff is not an object"
         )))
     })?;
     for (key, value) in delta_object {
@@ -4202,7 +4227,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 metadata: None,
             })
             .unwrap();
-        for view in ["prompt", "logs", "artifacts", "final_state"] {
+        for view in ["prompt", "logs", "artifacts", "final_state", "details"] {
             let selected = owner_repository_history(
                 &runner,
                 "Fixture",
@@ -4215,8 +4240,14 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .unwrap();
             let turn = &selected["history"]["turns"][0];
             assert_eq!(turn.get("user_prompt").is_some(), view == "prompt");
-            assert_eq!(turn.get("log_items").is_some(), view == "logs");
-            assert_eq!(turn.get("artifacts").is_some(), view == "artifacts");
+            assert_eq!(
+                turn.get("log_items").is_some(),
+                matches!(view, "logs" | "details")
+            );
+            assert_eq!(
+                turn.get("artifacts").is_some(),
+                matches!(view, "artifacts" | "details")
+            );
             if view == "prompt" {
                 assert_eq!(turn["user_prompt"], "new exact prompt");
             }
@@ -4556,6 +4587,79 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         drop(history);
         drop(runner);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn patch_249_reset_preserves_empty_partial_delta_and_close_lifecycle() {
+        for finalize_first in [true, false] {
+            let (root, _, runner) = runner_fixture();
+            let opened = dispatch_fixture_with_host_session(
+                &runner,
+                OPEN_REPOSITORY,
+                json!({
+                    "repository":"Fixture", "user_prompt":"Reset must not interrupt my Turn.",
+                    "interaction_id":uuid::Uuid::new_v4().to_string()
+                }),
+                "reset-chat",
+            )
+            .await;
+            let opened = structured_content(&opened);
+            let lease = opened["lease"].as_str().unwrap();
+            let turn = opened["turn_id"].as_str().unwrap();
+            let lease_ref = runner.leases.get(lease).unwrap();
+            let history = repository_history(&runner, &lease_ref).unwrap();
+            history.reset_handoff().unwrap();
+            assert!(apply_repository_handoff_delta(&runner, &lease_ref, &json!({})).is_ok());
+            assert!(history.handoff().unwrap().is_none());
+            assert!(
+                apply_repository_handoff_delta(
+                    &runner,
+                    &lease_ref,
+                    &json!({"verification":["after reset"]})
+                )
+                .is_ok()
+            );
+            assert_eq!(
+                history.handoff().unwrap().unwrap()["verification"],
+                json!(["after reset"])
+            );
+            history.reset_handoff().unwrap();
+            if finalize_first {
+                let result = dispatch_fixture_with_host_session(&runner, "finalize_turn", json!({
+                    "lease":lease,"turn_id":turn,"outcome":"completed","final_summary":"Reset lifecycle verified.",
+                    "handoff_delta":{},"next_action":"Release lease."
+                }), "reset-chat").await;
+                assert_ne!(result.get("isError"), Some(&Value::Bool(true)), "{result}");
+                assert!(history.handoff().unwrap().is_none());
+            }
+            let closed = dispatch_fixture_with_host_session(&runner, CLOSE_REPOSITORY, json!({
+                "lease":lease,"turn_id":turn,"handoff_delta":{},"next_action":"Acceptance complete."
+            }), "reset-chat").await;
+            assert_eq!(structured_content(&closed)["closed"], true, "{closed}");
+            assert!(runner.leases.get(lease).is_none());
+            assert!(history.handoff().unwrap().is_none());
+            assert_ne!(
+                history
+                    .turn(
+                        opened["conversation"]["conversation_id"].as_str().unwrap(),
+                        turn
+                    )
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "active"
+            );
+            drop(history);
+            drop(lease_ref);
+            drop(runner);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn patch_249_owner_details_preserve_lazy_prompt_projection() {
+        owner_repository_history_reads_latest_conversation_without_execution_lease();
     }
 
     #[tokio::test]

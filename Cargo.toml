@@ -6,7 +6,7 @@ members = ["runner", "setup", "xtask"]
 exclude = ["dist/goose", "patches/rmcp-3.10.0"]
 
 [workspace.package]
-version = "2.4.8"
+version = "2.4.9"
 edition = "2024"
 rust-version = "1.96.1"
 publish = false

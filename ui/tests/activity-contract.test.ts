@@ -191,7 +191,7 @@ test('Turn sections request only selected evidence and live refresh never hydrat
   const source = readFileSync('ui/src/app/store.ts', 'utf8');
   const load = source.slice(source.indexOf('  async function loadRepositoryTurn('), source.indexOf('  async function refreshRepositoryTurn('));
   assert.match(load, /view\?: 'prompt' \| 'logs' \| 'artifacts' \| 'final_state'/);
-  assert.match(load, /turnId,\s+view,/);
+  assert.match(load, /turnId,\s+view: view \?\? 'details'/);
   const refresh = source.slice(source.indexOf('  async function refreshRepositoryTurn('), source.indexOf('  async function reloadRepositoryHistoryAfterMutation('));
   assert.match(refresh, /view: 'logs'/);
   assert.match(refresh, /existing.log_items === undefined/);
@@ -201,4 +201,70 @@ test('Turn sections request only selected evidence and live refresh never hydrat
   assert.match(panel, /open\(\) && turn.hydrated/);
   assert.match(panel, /Load 20 older · lazy/);
   assert.match(panel, /Show more/);
+});
+
+function consoleFunction(name: string, bindings: Record<string, unknown>) {
+  const source = ts.createSourceFile('ConsolePanel.tsx', readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let body = '';
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) body = node.getText(source);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert(body, name);
+  const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function(...Object.keys(bindings), `${js}; return ${name};`)(...Object.values(bindings));
+}
+
+test('prompt preview stays bounded and exact prompt loads only on Show more, then collapses without refetch', async () => {
+  const exact = 'exact long prompt\n'.repeat(10000);
+  const turn: any = { turn_id: 'T', metadata: { prompt_preview: exact.slice(0, 240) } };
+  const preview = consoleFunction('promptPreview', { metaString: (m: any, k: string) => m[k] });
+  assert.equal(preview({ ...turn, user_prompt: exact }), exact.slice(0, 240));
+  let expanded: any = {}, loading: any = {}, calls = 0;
+  const toggle = consoleFunction('togglePrompt', {
+    expandedPrompts: () => expanded, loadingPrompts: () => loading,
+    setExpandedPrompts: (f: any) => { expanded = f(expanded); },
+    setLoadingPrompts: (f: any) => { loading = f(loading); },
+    props: { store: { repositoryTurns: () => [turn], loadRepositoryTurn: async (id: string, view: string) => {
+      assert.equal(id, 'T'); assert.equal(view, 'prompt'); calls++; turn.user_prompt = exact;
+    } } },
+  });
+  assert.equal(calls, 0);
+  await toggle(turn); assert.equal(calls, 1); assert.equal(expanded.T, true); assert.equal(turn.user_prompt, exact);
+  await toggle(turn); assert.equal(expanded.T, false);
+  await toggle(turn); assert.equal(calls, 1); assert.equal(expanded.T, true);
+  const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  assert.match(panel, /expandedPrompts\(\)\[turn.turn_id\] \? turn.user_prompt : promptPreview\(turn\)/);
+  assert(panel.indexOf('aria-label={`Delete Turn') < panel.indexOf('<div class="bodyhost">'));
+});
+
+test('exact Turn deletion uses its own Conversation, protects active Turns and reloads authoritative history', async () => {
+  const target = { turn_id: 'old', conversation_id: 'old-chat', status: 'superseded_unfinalized' };
+  const snapshot = { project: 'repo', conversation: { conversation_id: 'new-chat' }, turn_id: 'live', history: { turns: [target] } };
+  const state: any = { historyRepository: snapshot, selectedRunner: 'arsha', workspacePath: 'repo-path', historyLoading: false };
+  let calls = 0, reloaded = false;
+  const remove = storeFunction('deleteRepositoryHistoryTurn', '  async function clearRepositoryHistoryTurns(', {
+    state, setState: (next: any) => Object.assign(state, next), historyIdentityCurrent: () => true,
+    deleteRepositoryTurn: async (...args: any[]) => { assert.deepEqual(args, ['arsha', 'repo', 'old-chat', 'old']); calls++; return { deleted: 1 }; },
+    reloadRepositoryHistoryAfterMutation: async () => { reloaded = true; state.historyRepository = { ...snapshot, history: { turns: [] } }; },
+  });
+  assert.equal(await remove('old'), 1); assert.equal(calls, 1); assert(reloaded);
+  target.status = 'active'; state.historyRepository = snapshot;
+  await assert.rejects(remove('old'), /Close this active Turn/); assert.equal(calls, 1);
+});
+
+test('Console details are a single prompt-free request and explicit prompt hydration preserves loaded evidence', async () => {
+  const state: any = { selectedRunner: 'arsha', workspacePath: 'path', historyRepository: { project: 'repo', history: { turns: [{ turn_id: 'T', conversation_id: 'chat', hydrated: false }] } } };
+  const requests: any[] = [];
+  const load = storeFunction('loadRepositoryTurn', '  async function refreshRepositoryTurn(', {
+    state, setState: (next: any) => Object.assign(state, next), historyIdentityCurrent: () => true,
+    readRepositoryHistory: async (_r: string, _p: string, query: any) => {
+      requests.push(query); return { history: { turns: [{ turn_id: 'T', conversation_id: 'chat', hydrated: query.view === 'details', ...(query.view === 'prompt' ? { user_prompt: 'exact full prompt' } : { log_items: [{ item_id: 'L' }], artifacts: [] }) }] } };
+    },
+    updateRepositoryTurn: (_s: any, _r: any, _p: any, _id: any, update: any) => { state.historyRepository.history.turns[0] = update(state.historyRepository.history.turns[0]); },
+  });
+  await load('T'); assert.equal(requests[0].view, 'details'); assert.equal(state.historyRepository.history.turns[0].user_prompt, undefined);
+  await load('T', 'prompt'); assert.equal(requests[1].view, 'prompt'); assert.equal(state.historyRepository.history.turns[0].hydrated, true);
+  assert.deepEqual(state.historyRepository.history.turns[0].log_items, [{ item_id: 'L' }]);
 });

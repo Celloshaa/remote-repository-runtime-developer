@@ -2222,6 +2222,9 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
 
         let deleted = match action.as_str() {
             "delete_turn" => {
+                if values.get("confirm").map(String::as_str) != Some("DELETE_TURN") {
+                    anyhow::bail!("owner history delete_turn requires confirm=DELETE_TURN");
+                }
                 let turn_id = values
                     .get("turn_id")
                     .filter(|value| !value.trim().is_empty())
@@ -3602,7 +3605,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owner_handoff_reset_is_repository_scoped_and_preserves_model_turn() {
+    async fn patch_249_owner_reset_and_exact_turn_delete_http() {
         let root = std::env::temp_dir().join(format!("owner-reset-{}", uuid::Uuid::new_v4()));
         let repository = root.join("repository");
         std::fs::create_dir_all(&repository).unwrap();
@@ -3686,6 +3689,77 @@ mod tests {
                 .as_deref(),
             Some(b"exact prompt".as_slice())
         );
+        let (older, _) = history
+            .ensure_turn(
+                "model-chat",
+                Some("delete-target"),
+                Some(b"delete only me"),
+                5,
+                None,
+            )
+            .unwrap();
+        history
+            .append_log_item(crate::repository_history::LogItemWrite {
+                item_id: "delete-exact-log",
+                turn_id: &older.turn_id,
+                ordinal: 0,
+                occurred_at: 6,
+                kind: "ran",
+                tool: Some("fixture"),
+                status: Some("ok"),
+                summary: "deleted evidence",
+                detail: Some(&json!({"output":"exact detail"})),
+                request_preview: None,
+                result_preview: None,
+            })
+            .unwrap();
+        history
+            .append_artifact(crate::repository_history::ArtifactWrite {
+                artifact_id: "delete-exact-artifact",
+                turn_id: &older.turn_id,
+                ordinal: 0,
+                created_at: 6,
+                label: "deleted artifact",
+                uri: "artifact://delete-exact",
+                metadata: None,
+            })
+            .unwrap();
+        history
+            .finalize_turn("model-chat", &older.turn_id, 7, "completed")
+            .unwrap();
+        let delete_url = format!(
+            "{origin}/r/test/history?project=Fixture&conversation_id=model-chat&action=delete_turn&turn_id={}",
+            older.turn_id
+        );
+        assert_eq!(
+            client.delete(&delete_url).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            client
+                .delete(format!("{delete_url}&confirm=DELETE_TURN"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(
+            history
+                .turn("model-chat", &older.turn_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(history.read_log_item("delete-exact-log").unwrap().is_none());
+        assert!(
+            history
+                .artifact_page(&older.turn_id, None, 20)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert!(history.turn("model-chat", &turn.turn_id).unwrap().is_some());
+        assert!(history.handoff().unwrap().is_none());
         shutdown.cancel();
         task.await.unwrap().unwrap();
         drop(history);

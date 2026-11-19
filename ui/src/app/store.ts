@@ -999,7 +999,10 @@ export function createAppStore() {
     setState({ historyError: null });
     try {
       const detail = await readRepositoryLogItem(runner, snapshot.project, itemId);
-      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState('historyDetails', itemId, detail);
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)
+        && state.historyRepository?.history.turns.some(turn => turn.log_items?.some(item => item.item_id === itemId))) {
+        setState('historyDetails', itemId, detail);
+      }
     } catch (cause) {
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Log detail could not be loaded.' });
@@ -1043,7 +1046,7 @@ export function createAppStore() {
       const page = await readRepositoryHistory(runner, snapshot.project, {
         conversationId: existing.conversation_id,
         turnId,
-        view,
+        view: view ?? 'details',
         logLimit: 20,
         artifactLimit: 20,
       });
@@ -1052,7 +1055,7 @@ export function createAppStore() {
       if (!hydrated || hydrated.turn_id !== turnId || hydrated.conversation_id !== existing.conversation_id) {
         throw new Error('Targeted Turn hydration returned inconsistent Conversation/Turn identity.');
       }
-      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, current => ({ ...current, ...hydrated, metadata: { ...current.metadata, ...hydrated.metadata }, hydrated: view === undefined }));
+      updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, current => ({ ...current, ...hydrated, metadata: { ...current.metadata, ...hydrated.metadata }, hydrated: current.hydrated || view === undefined }));
     } catch (cause) {
       if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
         setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turn could not be loaded.' });
@@ -1136,10 +1139,11 @@ export function createAppStore() {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
     const repositoryPath = state.workspacePath;
-    const conversationId = snapshot?.conversation?.conversation_id;
+    const target = snapshot?.history.turns.find(turn => turn.turn_id === turnId);
+    const conversationId = target?.conversation_id;
     if (!snapshot || !runner || !repositoryPath || !conversationId || state.historyLoading) return 0;
-    if (snapshot.turn_id === turnId) {
-      throw new Error('The current live Turn cannot be deleted. End or collapse the live work first.');
+    if (target?.status === 'active') {
+      throw new Error('Close this active Turn before deleting it.');
     }
     setState({ historyLoading: true, historyError: null });
     try {
