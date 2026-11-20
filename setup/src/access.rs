@@ -373,7 +373,10 @@ async fn ensure_runner_service_token(
 fn merged_service_token_include(existing: &[Value], token_id: &str) -> Value {
     let mut token_ids = existing
         .iter()
-        .filter_map(|rule| rule.pointer("/service_token/token_id").and_then(Value::as_str))
+        .filter_map(|rule| {
+            rule.pointer("/service_token/token_id")
+                .and_then(Value::as_str)
+        })
         .map(str::to_owned)
         .collect::<Vec<_>>();
     if !token_ids.iter().any(|existing| existing == token_id) {
@@ -395,10 +398,7 @@ async fn ensure_service_policy(
     runner: &Application,
     token_id: &str,
 ) -> Result<()> {
-    let path = format!(
-        "/accounts/{account_id}/access/apps/{}/policies",
-        runner.id
-    );
+    let path = format!("/accounts/{account_id}/access/apps/{}/policies", runner.id);
     let existing: Vec<Policy> = api
         .get_all(&path, "Runner Access service-token policy discovery")
         .await?;

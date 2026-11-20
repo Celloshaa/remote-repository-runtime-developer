@@ -9,8 +9,23 @@ use std::path::{Component, Path, PathBuf};
 
 const ORIGIN: &str = ".developer-origin.json";
 const CURRENT: &str = ".developer-current.json";
-const SYSTEM: &[&str] = &[];
+const SYSTEM: &[&str] = &["efficient-continuous-delivery"];
 const CORE: &[&str] = &["chrome-devtools", "developer-workflow"];
+
+fn system_source_root(alias: &str) -> Option<PathBuf> {
+    if !SYSTEM.contains(&alias) {
+        return None;
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("skills")
+        .join(alias);
+    path.join("SKILL.md").is_file().then_some(path)
+}
+
+pub(crate) fn system_names() -> &'static [&'static str] {
+    SYSTEM
+}
 
 fn name(value: &str) -> Result<()> {
     if value.is_empty()
@@ -74,6 +89,9 @@ pub(crate) fn active_root(config_dir: &Path, alias: &str) -> Result<PathBuf> {
     if let Some(path) = crate::windows_release::packaged_skill_path(config_dir, alias) {
         return fs::canonicalize(path).context("packaged capability is unavailable");
     }
+    if let Some(path) = system_source_root(alias) {
+        return fs::canonicalize(path).context("system Skill source package is unavailable");
+    }
     if let Some(package) = managed_alias_package(config_dir, alias)? {
         return Ok(package);
     }
@@ -114,7 +132,13 @@ fn files(
 }
 
 pub fn snapshot(config_dir: &Path, enabled: &[String]) -> Result<BTreeMap<String, PathBuf>> {
-    let snapshot: BTreeMap<String, PathBuf> = enabled
+    let mut selected = enabled.to_vec();
+    for system in SYSTEM {
+        if !selected.iter().any(|name| name.as_str() == *system) {
+            selected.push((*system).to_string());
+        }
+    }
+    let snapshot: BTreeMap<String, PathBuf> = selected
         .iter()
         .map(|name| Ok((name.clone(), active_root(config_dir, name)?)))
         .collect::<Result<_>>()?;
@@ -291,9 +315,9 @@ pub fn inventory(config_dir: &Path) -> Result<Value> {
     for alias in aliases {
         let package = installed.get(&alias);
         let class = lifecycle_class(config_dir, &alias, package)?;
-        let removed = config.removed_skills.contains(&alias);
+        let removed = class != "system" && config.removed_skills.contains(&alias);
         let installed_now = !removed && (package.is_some() || class == "system");
-        let enabled_now = installed_now && enabled.contains(&alias);
+        let enabled_now = installed_now && (class == "system" || enabled.contains(&alias));
 
         let dependency = package
             .map(|path| {
@@ -318,7 +342,14 @@ pub fn inventory(config_dir: &Path) -> Result<Value> {
         let mut allowed_actions = Vec::<&str>::new();
         let mut blocked_actions = Vec::<Value>::new();
 
-        if removed {
+        if class == "system" {
+            for action in ["disable", "remove", "reinstall"] {
+                blocked_actions.push(blocked(
+                    action,
+                    "mandatory system Skill is release-owned and always active",
+                ));
+            }
+        } else if removed {
             allowed_actions.push("reinstall");
         } else {
             if enabled_now {
@@ -345,7 +376,7 @@ pub fn inventory(config_dir: &Path) -> Result<Value> {
 
             if class == "imported" {
                 allowed_actions.extend(["update", "reinstall"]);
-            } else if class == "core" || class == "system" {
+            } else if class == "core" {
                 allowed_actions.push("reinstall");
             }
         }
@@ -409,6 +440,11 @@ fn snapshot_paths(config_dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
             installed.insert((*alias).to_string(), fs::canonicalize(path)?);
         }
     }
+    for alias in SYSTEM {
+        if let Ok(path) = active_root(config_dir, alias) {
+            installed.insert((*alias).to_string(), path);
+        }
+    }
     Ok(installed)
 }
 
@@ -446,8 +482,8 @@ fn import_with_mode(
     mode: ImportMode,
 ) -> Result<Value> {
     name(alias)?;
-    if CORE.contains(&alias) {
-        bail!("release-owned core skills cannot be replaced by imports");
+    if CORE.contains(&alias) || SYSTEM.contains(&alias) {
+        bail!("release-owned core/system skills cannot be replaced by imports");
     }
     let url =
         reqwest::Url::parse(source_url).context("source_url must identify the upstream package")?;
@@ -628,6 +664,14 @@ fn removed_stash(config_dir: &Path, alias: &str) -> PathBuf {
 
 fn set_enabled(config_dir: &Path, alias: &str, enabled: bool) -> Result<Value> {
     name(alias)?;
+    if SYSTEM.contains(&alias) {
+        if enabled {
+            return Ok(
+                json!({"changed":false,"membership_effect":"mandatory system Skill is always active for every new lease"}),
+            );
+        }
+        bail!("mandatory system Skill cannot be disabled");
+    }
     let installed = snapshot_paths(config_dir)?;
     let mut config = RuntimeConfig::load(config_dir)?;
     if config.removed_skills.contains(&alias.to_string()) {
@@ -668,6 +712,9 @@ fn set_enabled(config_dir: &Path, alias: &str, enabled: bool) -> Result<Value> {
 
 fn remove_skill(config_dir: &Path, alias: &str) -> Result<Value> {
     name(alias)?;
+    if SYSTEM.contains(&alias) {
+        bail!("mandatory system Skill cannot be removed");
+    }
     let installed = snapshot_paths(config_dir)?;
     let mut config = RuntimeConfig::load(config_dir)?;
     if config.removed_skills.contains(&alias.to_string()) {
@@ -715,6 +762,9 @@ fn remove_skill(config_dir: &Path, alias: &str) -> Result<Value> {
 
 fn reinstall_skill(config_dir: &Path, alias: &str) -> Result<Value> {
     name(alias)?;
+    if SYSTEM.contains(&alias) {
+        bail!("mandatory system Skill is release-owned and cannot be reinstalled independently");
+    }
     let mut config = RuntimeConfig::load(config_dir)?;
     let stash = removed_stash(config_dir, alias);
     let current = config_dir.join(SKILLS_DIR).join(alias);
@@ -921,11 +971,9 @@ mod tests {
         .unwrap();
         let disabled = RuntimeConfig::load(&config_dir).unwrap();
         assert!(disabled.enabled_skills.is_empty());
-        assert!(
-            snapshot(&config_dir, &disabled.enabled_skills)
-                .unwrap()
-                .is_empty()
-        );
+        let disabled_snapshot = snapshot(&config_dir, &disabled.enabled_skills).unwrap();
+        assert_eq!(disabled_snapshot.len(), 1);
+        assert!(disabled_snapshot.contains_key("efficient-continuous-delivery"));
 
         manage(
             &config_dir,
@@ -1087,8 +1135,32 @@ mod tests {
     }
 
     #[test]
+    fn mandatory_system_skill_is_in_every_snapshot_and_not_manageable() {
+        let root =
+            std::env::temp_dir().join(format!("developer-system-skill-{}", uuid::Uuid::new_v4()));
+        let config_dir = root.join("instance");
+        initialize(&config_dir);
+
+        let lease = snapshot(&config_dir, &[]).unwrap();
+        assert!(lease.contains_key("efficient-continuous-delivery"));
+
+        let listed = inventory(&config_dir).unwrap();
+        let skill = listed["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "efficient-continuous-delivery")
+            .unwrap();
+        assert_eq!(skill["enabled"], true);
+        assert_eq!(skill["lifecycle_class"], "system");
+        assert!(set_enabled(&config_dir, "efficient-continuous-delivery", false).is_err());
+        assert!(remove_skill(&config_dir, "efficient-continuous-delivery").is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn release_skill_catalog_is_tool_only() {
-        assert!(SYSTEM.is_empty());
+        assert_eq!(SYSTEM, ["efficient-continuous-delivery"]);
         assert_eq!(CORE, ["chrome-devtools", "developer-workflow"]);
     }
 }

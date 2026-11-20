@@ -1272,7 +1272,10 @@ pub(crate) fn parse_logical_command(command: &str) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn packaged_skill_path(config_dir: &Path, alias: &str) -> Option<PathBuf> {
-    if !matches!(alias, "chrome-devtools" | "developer-workflow") {
+    if !matches!(
+        alias,
+        "chrome-devtools" | "developer-workflow" | "efficient-continuous-delivery"
+    ) {
         return None;
     }
     let path = crate::resource_resolver::Resolver::new(config_dir)

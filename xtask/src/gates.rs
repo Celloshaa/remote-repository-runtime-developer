@@ -2729,11 +2729,23 @@ pub fn run_full_verification(root: &Path) -> Result<()> {
 
 /// A release completion gate for declared observations, not a semantic source analyzer.
 pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
-    if crate::engineering::bootstrap_instructions("")
+    let mandatory_skill = read(root, "skills/efficient-continuous-delivery/SKILL.md")?;
+    if crate::engineering::bootstrap_instructions("", &mandatory_skill)
         .trim()
         .is_empty()
     {
         bail!("release-owned engineering bootstrap is incomplete");
+    }
+    for required in [
+        "gitnexus_readiness",
+        "detect_changes",
+        "repository-owned orchestrator",
+        "one consolidated agent-initiated verification pass",
+        "build-once",
+    ] {
+        if !mandatory_skill.contains(required) {
+            bail!("mandatory delivery Skill is missing required policy invariant: {required}");
+        }
     }
     let agent_policy = read(root, "AGENTS.md")?;
     for required in [
@@ -2766,9 +2778,26 @@ pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
     if !found {
         bail!("release requires declared engineering evidence in EVIDENCE.md");
     }
+    let engineering = read(root, "runner/src/engineering.rs")?;
+    if engineering.contains("include_str!(\"../../skills/efficient-continuous-delivery/SKILL.md\")")
+    {
+        bail!(
+            "mandatory delivery Skill text must remain package/file-backed, not compile-time embedded"
+        );
+    }
     let native = read(root, "runner/src/native.rs")?;
-    if !native.contains("crate::engineering::bootstrap_instructions(&lease.project_instructions)") {
-        bail!("every lease must receive the release-owned engineering bootstrap");
+    if native
+        .matches("skill_text(\"efficient-continuous-delivery\")")
+        .count()
+        < 2
+        || native
+            .matches("crate::engineering::bootstrap_instructions(")
+            .count()
+            < 2
+    {
+        bail!(
+            "every repository and ephemeral lease must load and receive the mandatory delivery Skill"
+        );
     }
     Ok(())
 }

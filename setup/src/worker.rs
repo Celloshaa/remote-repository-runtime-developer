@@ -250,14 +250,11 @@ pub async fn guard_release(
             "Worker custom-domain discovery",
         )
         .await?;
-    if let Some(domain) = domains
-        .iter()
-        .find(|domain| {
-            domain.hostname == plan.public_hostname()
-                && domain.service != *script
-                && allowed_domain_service != Some(domain.service.as_str())
-        })
-    {
+    if let Some(domain) = domains.iter().find(|domain| {
+        domain.hostname == plan.public_hostname()
+            && domain.service != *script
+            && allowed_domain_service != Some(domain.service.as_str())
+    }) {
         bail!(
             "resource collision: {} is already attached to Worker {}; setup will not take it over",
             domain.hostname,
@@ -1116,7 +1113,6 @@ mod tests {
         }
     }
 
-
     fn worker_identity(id: &str, name: &str) -> WorkerIdentity {
         WorkerIdentity {
             id: id.into(),
@@ -1167,7 +1163,6 @@ mod tests {
             retirement_worker_owned(Some(&legacy_settings("https://v7.7x0.ir")), &source).is_err()
         );
     }
-
 
     #[test]
     fn worker_rename_decision_renames_only_the_exact_legacy_identity() {
@@ -1269,10 +1264,7 @@ mod tests {
         let bindings = metadata["bindings"].as_array().unwrap();
         let binding = |name: &str| bindings.iter().find(|entry| entry["name"] == name).unwrap();
         assert_eq!(binding("CLOUDFLARE_ACCOUNT_ID")["text"], "account");
-        assert_eq!(
-            binding("WORKER_SCRIPT")["text"],
-            "developer"
-        );
+        assert_eq!(binding("WORKER_SCRIPT")["text"], "developer");
         assert_eq!(
             binding(DEVELOPER_RELEASE_DIGEST_BINDING)["text"],
             embedded::online_surface_digest()

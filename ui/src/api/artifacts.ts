@@ -51,6 +51,7 @@ export async function indexArtifactRoot(runner: string, root: string): Promise<A
   }));
 }
 
-export function artifactContentUrl(runner: string, artifactId: string): string {
-  return managedPath(runner) + '/artifacts/content?id=' + encodeURIComponent(artifactId);
+export function artifactContentUrl(runner: string, artifactId: string, origin?: string): string {
+  const path = managedPath(runner) + '/artifacts/content?id=' + encodeURIComponent(artifactId);
+  return origin ? origin.replace(/\/+$/, '') + path : path;
 }

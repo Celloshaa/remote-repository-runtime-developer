@@ -504,6 +504,12 @@ fn validate_release_payload(install_root: &Path) -> Result<()> {
         install_root.join("skills").join("developer-workflow"),
         Some(release),
     )?;
+    directory_resource(
+        install_root
+            .join("skills")
+            .join("efficient-continuous-delivery"),
+        Some(release),
+    )?;
     let managed_chrome = install_root.join("browser").join("chrome.exe");
     if managed_chrome.is_file() {
         file_resource(managed_chrome, release)?;
@@ -689,6 +695,15 @@ fn resource_map(
         )?,
     );
     resources.insert(
+        "skill.efficient-continuous-delivery".to_string(),
+        directory_resource(
+            install_root
+                .join("skills")
+                .join("efficient-continuous-delivery"),
+            Some(release),
+        )?,
+    );
+    resources.insert(
         "skill.chrome-devtools".to_string(),
         directory_resource(
             install_root.join("skills").join("chrome-devtools"),
@@ -785,6 +800,7 @@ mod tests {
         fs::create_dir_all(install.join("wwwroot")).unwrap();
         fs::create_dir_all(install.join("skills").join("chrome-devtools")).unwrap();
         fs::create_dir_all(install.join("skills").join("developer-workflow")).unwrap();
+        fs::create_dir_all(install.join("skills").join("efficient-continuous-delivery")).unwrap();
         for file in [
             "Developer.exe",
             "repository-runner.exe",

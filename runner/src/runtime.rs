@@ -959,14 +959,14 @@ impl Runtime {
             .filter(|project| crate::readiness::project_has_gitnexus(&config, project))
             .and_then(|_| config.servers.get("gitnexus").cloned());
         let enabled_skills = &config.enabled_skills;
-        let skill_descriptions = enabled_skills
-            .iter()
+        let skills = crate::skills::snapshot(config_dir, enabled_skills)?;
+        let skill_descriptions = skills
+            .keys()
             .map(|name| {
                 crate::core::runtime_config::skill_description(config_dir, name)
                     .map(|description| (name.clone(), description))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let skills = crate::skills::snapshot(config_dir, enabled_skills)?;
         let skill_identities = skills
             .iter()
             .map(|(name, package)| {
@@ -1030,6 +1030,13 @@ impl Runtime {
         self.execution.instruction(&self.repository)
     }
 
+    pub fn skill_text(&self, name: &str) -> Result<String> {
+        let package = self
+            .skills
+            .get(name)
+            .with_context(|| format!("Skill {name:?} is unavailable in this lease"))?;
+        crate::skills::read(package, "SKILL.md")
+    }
     pub fn owner_server_names(&self) -> BTreeSet<String> {
         self.providers
             .iter()

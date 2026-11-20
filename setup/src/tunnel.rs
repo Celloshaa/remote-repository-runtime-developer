@@ -180,7 +180,6 @@ async fn ensure_tunnel(api: &Cloudflare, account_id: &str, name: &str) -> Result
     .await
 }
 
-
 fn owned_tunnel_name_allowed(actual: &str, expected: &str, alternate: Option<&str>) -> bool {
     actual == expected || alternate == Some(actual)
 }
@@ -577,13 +576,16 @@ mod tests {
         }))));
     }
 
-
     #[test]
     fn owned_tunnel_retry_accepts_only_legacy_or_canonical_name() {
         let legacy = "repository-runtime-8db45476-arsha";
         assert!(owned_tunnel_name_allowed(legacy, legacy, Some("arsha")));
         assert!(owned_tunnel_name_allowed("arsha", legacy, Some("arsha")));
         assert!(!owned_tunnel_name_allowed("arsha", legacy, None));
-        assert!(!owned_tunnel_name_allowed("other-runner", legacy, Some("arsha")));
+        assert!(!owned_tunnel_name_allowed(
+            "other-runner",
+            legacy,
+            Some("arsha")
+        ));
     }
 }

@@ -220,17 +220,23 @@ fn safe_provider_name(value: &str, label: &str) -> Result<String> {
 fn canonical_transport_slug(slug: &str) -> Result<&str> {
     let bytes = slug.as_bytes();
     if bytes.is_empty() || bytes.len() > 63 {
-        bail!("Developer Runner slug must be a DNS-safe label of 1-63 characters before Cloudflare provisioning");
+        bail!(
+            "Developer Runner slug must be a DNS-safe label of 1-63 characters before Cloudflare provisioning"
+        );
     }
     let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     if !alphanumeric(bytes[0]) || !alphanumeric(bytes[bytes.len() - 1]) {
-        bail!("Developer Runner slug must start and end with a lowercase ASCII letter or digit for Cloudflare provisioning");
+        bail!(
+            "Developer Runner slug must start and end with a lowercase ASCII letter or digit for Cloudflare provisioning"
+        );
     }
     if !bytes[1..bytes.len().saturating_sub(1)]
         .iter()
         .all(|&byte| alphanumeric(byte) || byte == b'-')
     {
-        bail!("Developer Runner slug may contain only lowercase ASCII letters, digits and internal hyphens for Cloudflare provisioning");
+        bail!(
+            "Developer Runner slug may contain only lowercase ASCII letters, digits and internal hyphens for Cloudflare provisioning"
+        );
     }
     Ok(slug)
 }
@@ -467,22 +473,15 @@ fn legacy_runner_transport_active(
     let Some(current_tunnel) = identity.tunnel_name.as_deref() else {
         return Ok(false);
     };
-    if identity
-        .tunnel_id
-        .as_deref()
-        .is_none_or(|id| id.is_empty())
-    {
+    if identity.tunnel_id.as_deref().is_none_or(|id| id.is_empty()) {
         return Ok(false);
     }
 
     let legacy_stable = legacy_stable_runner_transport_identity(zone, &identity.slug)?;
     let legacy_phase4 = legacy_phase4_runner_transport_identity(zone)?;
-    Ok([
-        legacy_stable,
-        legacy_phase4,
-    ]
-    .into_iter()
-    .any(|(origin, tunnel)| current_origin == origin && current_tunnel == tunnel))
+    Ok([legacy_stable, legacy_phase4]
+        .into_iter()
+        .any(|(origin, tunnel)| current_origin == origin && current_tunnel == tunnel))
 }
 
 fn enforce_developer_worker_identity(
@@ -655,11 +654,7 @@ async fn candidate_plan(
     }
 
     let public_origin = origin_in_zone(&public_origin, &zone.name, "Public origin")?;
-    let runner_origin = origin_in_zone(
-        &canonical_runner_origin,
-        &zone.name,
-        "Runner origin",
-    )?;
+    let runner_origin = origin_in_zone(&canonical_runner_origin, &zone.name, "Runner origin")?;
     if public_origin == runner_origin {
         bail!("Public origin and Runner origin must be different hostnames");
     }
@@ -683,11 +678,7 @@ async fn candidate_plan(
     let canonical_transport = identity.tunnel_name.as_deref() == Some(plan.tunnel_name.as_str())
         && identity.runner_origin.as_deref() == Some(plan.runner_origin.as_str());
     let persisted_tunnel_id = identity.tunnel_id.clone().filter(|id| !id.is_empty());
-    if same_scope
-        && persisted_tunnel_id.is_some()
-        && !transport_migration
-        && !canonical_transport
-    {
+    if same_scope && persisted_tunnel_id.is_some() && !transport_migration && !canonical_transport {
         bail!(
             "existing Runner transport is neither canonical nor a known migratable Developer transport; setup will not retarget its Tunnel"
         );
@@ -1184,7 +1175,6 @@ mod tests {
         assert_eq!(stable_worker, "developer");
     }
 
-
     #[test]
     fn stable_245_names_migrate_to_canonical_runner_scoped_names() {
         let zone = Zone {
@@ -1210,7 +1200,10 @@ mod tests {
             .unwrap()
             .expect("2.4.5 Worker source");
         assert_eq!(source.public_origin, "https://developer.7x0.ir");
-        assert_eq!(source.worker_script, "repository-runtime-edge-8db45476-developer");
+        assert_eq!(
+            source.worker_script,
+            "repository-runtime-edge-8db45476-developer"
+        );
         assert!(source.rename_in_place);
         assert!(legacy_runner_transport_active(&identity, &zone, true).unwrap());
 
@@ -1221,7 +1214,6 @@ mod tests {
         assert_eq!(origin, "https://runner-office-pc.7x0.ir");
         assert_eq!(tunnel, "office-pc");
     }
-
 
     #[test]
     fn canonical_persisted_names_are_idempotent_on_restart_and_reconcile() {
@@ -1244,13 +1236,20 @@ mod tests {
             tunnel_id: Some("f70ff985-a4ef-4643-bbbc-4a0ed4fc8415".into()),
         };
 
-        assert!(worker_migration_source(&identity, &zone, true).unwrap().is_none());
+        assert!(
+            worker_migration_source(&identity, &zone, true)
+                .unwrap()
+                .is_none()
+        );
         assert!(!legacy_runner_transport_active(&identity, &zone, true).unwrap());
         let (origin, worker) = developer_worker_identity(&zone).unwrap();
         assert_eq!(identity.public_origin.as_deref(), Some(origin.as_str()));
         assert_eq!(identity.worker_script.as_deref(), Some(worker.as_str()));
         let (runner_origin, tunnel) = developer_runner_transport_identity(&zone, "arsha").unwrap();
-        assert_eq!(identity.runner_origin.as_deref(), Some(runner_origin.as_str()));
+        assert_eq!(
+            identity.runner_origin.as_deref(),
+            Some(runner_origin.as_str())
+        );
         assert_eq!(identity.tunnel_name.as_deref(), Some(tunnel.as_str()));
     }
 

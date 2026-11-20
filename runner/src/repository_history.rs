@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 const HISTORY_ROOT: &str = "repository-history";
 const DATABASE_FILE: &str = "history.sqlite3";
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Clone, Debug)]
 pub(crate) struct RepositoryHistory {
@@ -73,6 +73,15 @@ pub(crate) struct ArtifactPageCursor {
     pub artifact_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RepositoryArtifactPageCursor {
+    pub created_at: u64,
+    pub turn_id: String,
+    pub ordinal: u64,
+    pub artifact_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LogItemRecord {
     pub item_id: String,
@@ -98,6 +107,13 @@ pub(crate) struct ArtifactRecord {
     pub uri: String,
     pub stale: bool,
     pub metadata: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RepositoryArtifactRecord {
+    pub artifact: ArtifactRecord,
+    pub conversation_id: String,
+    pub source_turn_deleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -428,7 +444,7 @@ impl RepositoryHistory {
                     "SELECT turn_id, conversation_id, ordinal, started_at,
                             completed_at, status, prompt_bytes, prompt_sha256, title, metadata_json
                      FROM turns
-                     WHERE conversation_id = ?1 AND host_turn_hash = ?2",
+                     WHERE conversation_id = ?1 AND host_turn_hash = ?2 AND deleted_at IS NULL",
                 )?;
                 statement
                     .query_row(params![conversation_id, host_turn_hash], turn_record)
@@ -468,7 +484,8 @@ impl RepositoryHistory {
         // Conversation pointers; never invent a timeout or background janitor.
         let prior_active = {
             let mut statement = transaction.prepare(
-                "SELECT turn_id, conversation_id, metadata_json FROM turns WHERE status = 'active'",
+                "SELECT turn_id, conversation_id, metadata_json
+                 FROM turns WHERE status = 'active' AND deleted_at IS NULL",
             )?;
             let rows = statement.query_map([], |row| {
                 Ok((
@@ -774,7 +791,8 @@ impl RepositoryHistory {
             .query_row(
                 "SELECT turn_id, conversation_id, ordinal, started_at,
                         completed_at, status, prompt_bytes, prompt_sha256, title, metadata_json
-                 FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+                 FROM turns
+                 WHERE conversation_id = ?1 AND turn_id = ?2 AND deleted_at IS NULL",
                 params![conversation_id, turn_id],
                 turn_record,
             )
@@ -997,30 +1015,13 @@ impl RepositoryHistory {
         validate_identity("turn", turn_id)?;
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let changed = transaction.execute(
-            "DELETE FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
-            params![conversation_id, turn_id],
-        )?;
+        let changed = delete_or_tombstone_turn(&transaction, conversation_id, turn_id, deleted_at)?;
         if changed != 1 {
             bail!("repository history turn is unavailable");
         }
-        transaction.execute(
-            "UPDATE conversations
-             SET updated_at = MAX(updated_at, ?2),
-                 turn_count = (
-                    SELECT COUNT(*) FROM turns WHERE conversation_id = ?1
-                 ),
-                 current_turn_id = (
-                    SELECT turn_id FROM turns
-                    WHERE conversation_id = ?1
-                    ORDER BY ordinal DESC
-                    LIMIT 1
-                 )
-             WHERE conversation_id = ?1",
-            params![conversation_id, sql_i64(deleted_at)?],
-        )?;
+        recompute_visible_conversation(&transaction, conversation_id, deleted_at)?;
         transaction.commit()?;
-        Ok(changed as u64)
+        Ok(changed)
     }
 
     pub(crate) fn delete_turns_except(
@@ -1035,34 +1036,15 @@ impl RepositoryHistory {
         }
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let changed = match protected_turn_id {
-            Some(turn_id) => transaction.execute(
-                "DELETE FROM turns
-                 WHERE conversation_id = ?1 AND turn_id <> ?2",
-                params![conversation_id, turn_id],
-            )?,
-            None => transaction.execute(
-                "DELETE FROM turns WHERE conversation_id = ?1",
-                [conversation_id],
-            )?,
-        };
-        transaction.execute(
-            "UPDATE conversations
-             SET updated_at = MAX(updated_at, ?2),
-                 turn_count = (
-                    SELECT COUNT(*) FROM turns WHERE conversation_id = ?1
-                 ),
-                 current_turn_id = (
-                    SELECT turn_id FROM turns
-                    WHERE conversation_id = ?1
-                    ORDER BY ordinal DESC
-                    LIMIT 1
-                 )
-             WHERE conversation_id = ?1",
-            params![conversation_id, sql_i64(deleted_at)?],
-        )?;
+        let targets = visible_turn_ids(&transaction, conversation_id, protected_turn_id)?;
+        let mut changed = 0_u64;
+        for turn_id in targets {
+            changed +=
+                delete_or_tombstone_turn(&transaction, conversation_id, &turn_id, deleted_at)?;
+        }
+        recompute_visible_conversation(&transaction, conversation_id, deleted_at)?;
         transaction.commit()?;
-        Ok(changed as u64)
+        Ok(changed)
     }
 
     pub(crate) fn purge_repository_except_live(
@@ -1079,8 +1061,11 @@ impl RepositoryHistory {
 
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        let before_turns: i64 =
-            transaction.query_row("SELECT COUNT(*) FROM turns", [], |row| row.get(0))?;
+        let before_turns: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM turns WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
         let before_conversations: i64 =
             transaction.query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))?;
 
@@ -1098,7 +1083,8 @@ impl RepositoryHistory {
             if let Some(turn_id) = turn_id {
                 let turn_exists: Option<i64> = transaction
                     .query_row(
-                        "SELECT 1 FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+                        "SELECT 1 FROM turns
+                         WHERE conversation_id = ?1 AND turn_id = ?2 AND deleted_at IS NULL",
                         params![conversation_id, turn_id],
                         |row| row.get(0),
                     )
@@ -1116,53 +1102,39 @@ impl RepositoryHistory {
         drop(statement);
 
         for conversation_id in conversation_ids {
-            match protected
+            let protected_turn_id = protected
                 .iter()
                 .find(|(candidate, _)| candidate == &conversation_id)
+                .and_then(|(_, turn_id)| turn_id.as_deref());
+            let targets = visible_turn_ids(&transaction, &conversation_id, protected_turn_id)?;
+            for turn_id in targets {
+                delete_or_tombstone_turn(&transaction, &conversation_id, &turn_id, deleted_at)?;
+            }
+            recompute_visible_conversation(&transaction, &conversation_id, deleted_at)?;
+
+            if !protected
+                .iter()
+                .any(|(candidate, _)| candidate == &conversation_id)
             {
-                Some((_, protected_turn_id)) => {
-                    match protected_turn_id {
-                        Some(turn_id) => {
-                            transaction.execute(
-                                "DELETE FROM turns
-                                 WHERE conversation_id = ?1 AND turn_id <> ?2",
-                                params![conversation_id, turn_id],
-                            )?;
-                        }
-                        None => {
-                            transaction.execute(
-                                "DELETE FROM turns WHERE conversation_id = ?1",
-                                [conversation_id.as_str()],
-                            )?;
-                        }
-                    }
-                    transaction.execute(
-                        "UPDATE conversations
-                         SET updated_at = MAX(updated_at, ?2),
-                             turn_count = (
-                                SELECT COUNT(*) FROM turns WHERE conversation_id = ?1
-                             ),
-                             current_turn_id = (
-                                SELECT turn_id FROM turns
-                                WHERE conversation_id = ?1
-                                ORDER BY ordinal DESC
-                                LIMIT 1
-                             )
-                         WHERE conversation_id = ?1",
-                        params![conversation_id, sql_i64(deleted_at)?],
-                    )?;
-                }
-                None => {
+                let remaining_turns: i64 = transaction.query_row(
+                    "SELECT COUNT(*) FROM turns WHERE conversation_id = ?1",
+                    [&conversation_id],
+                    |row| row.get(0),
+                )?;
+                if remaining_turns == 0 {
                     transaction.execute(
                         "DELETE FROM conversations WHERE conversation_id = ?1",
-                        [conversation_id],
+                        [&conversation_id],
                     )?;
                 }
             }
         }
 
-        let after_turns: i64 =
-            transaction.query_row("SELECT COUNT(*) FROM turns", [], |row| row.get(0))?;
+        let after_turns: i64 = transaction.query_row(
+            "SELECT COUNT(*) FROM turns WHERE deleted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
         let after_conversations: i64 =
             transaction.query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))?;
         transaction.commit()?;
@@ -1192,6 +1164,7 @@ impl RepositoryHistory {
                         completed_at, status, prompt_bytes, prompt_sha256, title, metadata_json
                  FROM turns
                  WHERE conversation_id = ?1
+                   AND deleted_at IS NULL
                    AND (started_at < ?2 OR (started_at = ?2 AND turn_id < ?3))
                  ORDER BY started_at DESC, turn_id DESC
                  LIMIT ?4",
@@ -1211,7 +1184,7 @@ impl RepositoryHistory {
                 "SELECT turn_id, conversation_id, ordinal, started_at,
                         completed_at, status, prompt_bytes, prompt_sha256, title, metadata_json
                  FROM turns
-                 WHERE conversation_id = ?1
+                 WHERE conversation_id = ?1 AND deleted_at IS NULL
                  ORDER BY started_at DESC, turn_id DESC
                  LIMIT ?2",
             )?;
@@ -1261,8 +1234,9 @@ impl RepositoryHistory {
                             json_extract(CAST(metadata_json AS TEXT),'$.continuation.state'))) AS BLOB)
                         ELSE NULL END
              FROM turns
-             WHERE (?1 IS NULL OR started_at < ?1 OR (started_at = ?1 AND turn_id < ?2))
-             AND (?4 IS NULL OR conversation_id = ?4)
+             WHERE deleted_at IS NULL
+               AND (?1 IS NULL OR started_at < ?1 OR (started_at = ?1 AND turn_id < ?2))
+               AND (?4 IS NULL OR conversation_id = ?4)
                AND (?5 IS NULL OR turn_id = ?5)
              ORDER BY started_at DESC, turn_id DESC LIMIT ?3",
         )?;
@@ -1488,6 +1462,80 @@ impl RepositoryHistory {
         Ok((items, next))
     }
 
+    pub(crate) fn repository_artifact_page(
+        &self,
+        before: Option<&RepositoryArtifactPageCursor>,
+        limit: usize,
+    ) -> Result<(
+        Vec<RepositoryArtifactRecord>,
+        Option<RepositoryArtifactPageCursor>,
+    )> {
+        if let Some(before) = before {
+            validate_identity("repository artifact turn cursor", &before.turn_id)?;
+            validate_identity("repository artifact id cursor", &before.artifact_id)?;
+        }
+        let limit_i64 = bounded_limit(limit)?;
+        let query_limit = limit_i64
+            .checked_add(1)
+            .context("repository artifact page limit overflow")?;
+        let before_created_at = before
+            .map(|cursor| sql_i64(cursor.created_at))
+            .transpose()?;
+        let before_turn_id = before.map(|cursor| cursor.turn_id.as_str());
+        let before_ordinal = before.map(|cursor| sql_i64(cursor.ordinal)).transpose()?;
+        let before_artifact_id = before.map(|cursor| cursor.artifact_id.as_str());
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT a.artifact_id, a.turn_id, a.ordinal, a.created_at, a.label, a.uri,
+                    a.stale, a.metadata_json, t.conversation_id,
+                    CASE WHEN t.deleted_at IS NULL THEN 0 ELSE 1 END
+             FROM artifacts a
+             JOIN turns t ON t.turn_id = a.turn_id
+             WHERE (
+                ?1 IS NULL
+                OR a.created_at < ?1
+                OR (a.created_at = ?1 AND a.turn_id < ?2)
+                OR (a.created_at = ?1 AND a.turn_id = ?2 AND a.ordinal < ?3)
+                OR (a.created_at = ?1 AND a.turn_id = ?2 AND a.ordinal = ?3 AND a.artifact_id < ?4)
+             )
+             ORDER BY a.created_at DESC, a.turn_id DESC, a.ordinal DESC, a.artifact_id DESC
+             LIMIT ?5",
+        )?;
+        let rows = statement.query_map(
+            params![
+                before_created_at,
+                before_turn_id,
+                before_ordinal,
+                before_artifact_id,
+                query_limit
+            ],
+            |row| {
+                Ok(RepositoryArtifactRecord {
+                    artifact: artifact_record(row)?,
+                    conversation_id: row.get(8)?,
+                    source_turn_deleted: row.get::<_, i64>(9)? != 0,
+                })
+            },
+        )?;
+        let mut items = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let has_more = items.len() > limit;
+        if has_more {
+            items.truncate(limit);
+        }
+        let next = has_more.then(|| {
+            let oldest = items
+                .last()
+                .expect("positive repository artifact page limit");
+            RepositoryArtifactPageCursor {
+                created_at: oldest.artifact.created_at,
+                turn_id: oldest.artifact.turn_id.clone(),
+                ordinal: oldest.artifact.ordinal,
+                artifact_id: oldest.artifact.artifact_id.clone(),
+            }
+        });
+        Ok((items, next))
+    }
+
     pub(crate) fn artifacts_for_turn(&self, turn_id: &str) -> Result<Vec<ArtifactRecord>> {
         validate_identity("turn", turn_id)?;
         let connection = self.connection()?;
@@ -1527,6 +1575,85 @@ impl RepositoryHistory {
         Ok(inserted)
     }
 }
+
+fn visible_turn_ids(
+    transaction: &Transaction<'_>,
+    conversation_id: &str,
+    protected_turn_id: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut statement = transaction.prepare(
+        "SELECT turn_id FROM turns
+         WHERE conversation_id = ?1
+           AND deleted_at IS NULL
+           AND (?2 IS NULL OR turn_id <> ?2)
+         ORDER BY ordinal ASC",
+    )?;
+    let rows = statement.query_map(params![conversation_id, protected_turn_id], |row| {
+        row.get(0)
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn delete_or_tombstone_turn(
+    transaction: &Transaction<'_>,
+    conversation_id: &str,
+    turn_id: &str,
+    deleted_at: u64,
+) -> Result<u64> {
+    let artifact_count: i64 = transaction.query_row(
+        "SELECT COUNT(*) FROM artifacts WHERE turn_id = ?1",
+        [turn_id],
+        |row| row.get(0),
+    )?;
+    if artifact_count == 0 {
+        return Ok(transaction.execute(
+            "DELETE FROM turns
+             WHERE conversation_id = ?1 AND turn_id = ?2 AND deleted_at IS NULL",
+            params![conversation_id, turn_id],
+        )? as u64);
+    }
+
+    transaction.execute("DELETE FROM log_items WHERE turn_id = ?1", [turn_id])?;
+    let changed = transaction.execute(
+        "UPDATE turns
+         SET completed_at = COALESCE(completed_at, ?3),
+             status = 'deleted',
+             prompt_bytes = NULL,
+             prompt_sha256 = NULL,
+             host_turn_hash = NULL,
+             title = NULL,
+             metadata_json = NULL,
+             deleted_at = ?3
+         WHERE conversation_id = ?1 AND turn_id = ?2 AND deleted_at IS NULL",
+        params![conversation_id, turn_id, sql_i64(deleted_at)?],
+    )?;
+    Ok(changed as u64)
+}
+
+fn recompute_visible_conversation(
+    transaction: &Transaction<'_>,
+    conversation_id: &str,
+    changed_at: u64,
+) -> Result<()> {
+    transaction.execute(
+        "UPDATE conversations
+         SET updated_at = MAX(updated_at, ?2),
+             turn_count = (
+                SELECT COUNT(*) FROM turns
+                WHERE conversation_id = ?1 AND deleted_at IS NULL
+             ),
+             current_turn_id = (
+                SELECT turn_id FROM turns
+                WHERE conversation_id = ?1 AND deleted_at IS NULL
+                ORDER BY ordinal DESC
+                LIMIT 1
+             )
+         WHERE conversation_id = ?1",
+        params![conversation_id, sql_i64(changed_at)?],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn encode_turn_cursor(cursor: &TurnPageCursor) -> Result<String> {
     let bytes = serde_json::to_vec(cursor)?;
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -1599,6 +1726,37 @@ pub(crate) fn decode_artifact_cursor(value: &str) -> Result<ArtifactPageCursor> 
     let cursor: ArtifactPageCursor =
         serde_json::from_slice(&bytes).context("invalid repository artifact cursor")?;
     validate_identity("artifact cursor", &cursor.artifact_id)?;
+    Ok(cursor)
+}
+
+pub(crate) fn encode_repository_artifact_cursor(
+    cursor: &RepositoryArtifactPageCursor,
+) -> Result<String> {
+    let bytes = serde_json::to_vec(cursor)?;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut encoded, "{byte:02x}")?;
+    }
+    Ok(encoded)
+}
+
+pub(crate) fn decode_repository_artifact_cursor(
+    value: &str,
+) -> Result<RepositoryArtifactPageCursor> {
+    if value.is_empty() || value.len() > 4096 || !value.len().is_multiple_of(2) {
+        bail!("invalid repository-wide artifact cursor");
+    }
+    let mut bytes = Vec::with_capacity(value.len() / 2);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let pair = std::str::from_utf8(pair).context("invalid repository-wide artifact cursor")?;
+        bytes
+            .push(u8::from_str_radix(pair, 16).context("invalid repository-wide artifact cursor")?);
+    }
+    let cursor: RepositoryArtifactPageCursor =
+        serde_json::from_slice(&bytes).context("invalid repository-wide artifact cursor")?;
+    validate_identity("repository artifact turn cursor", &cursor.turn_id)?;
+    validate_identity("repository artifact id cursor", &cursor.artifact_id)?;
     Ok(cursor)
 }
 
@@ -1708,7 +1866,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
             "repository history schema version {existing_version} is newer than supported {SCHEMA_VERSION}"
         );
     }
-    if existing_version > 0 && existing_version < SCHEMA_VERSION {
+    if existing_version > 0 && existing_version < 5 {
         let has_artifacts: i64 = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifacts')",
             [],
@@ -1779,6 +1937,15 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
                  );",
         )?;
     }
+    if (1..=5).contains(&existing_version) {
+        connection.execute_batch(
+            "ALTER TABLE turns ADD COLUMN deleted_at INTEGER;
+             CREATE INDEX IF NOT EXISTS idx_turns_newest_visible
+               ON turns(started_at DESC, turn_id DESC) WHERE deleted_at IS NULL;
+             CREATE INDEX IF NOT EXISTS idx_turns_conversation_visible
+               ON turns(conversation_id, ordinal DESC) WHERE deleted_at IS NULL;",
+        )?;
+    }
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS conversations(
             conversation_id TEXT PRIMARY KEY NOT NULL,
@@ -1811,6 +1978,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
             host_turn_hash TEXT,
             title TEXT,
             metadata_json BLOB,
+            deleted_at INTEGER,
             UNIQUE(conversation_id, ordinal),
             CHECK(
               (prompt_bytes IS NULL AND prompt_sha256 IS NULL)
@@ -1819,8 +1987,12 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_turns_newest
            ON turns(started_at DESC, turn_id DESC);
+         CREATE INDEX IF NOT EXISTS idx_turns_newest_visible
+           ON turns(started_at DESC, turn_id DESC) WHERE deleted_at IS NULL;
          CREATE INDEX IF NOT EXISTS idx_turns_conversation
            ON turns(conversation_id, ordinal DESC);
+         CREATE INDEX IF NOT EXISTS idx_turns_conversation_visible
+           ON turns(conversation_id, ordinal DESC) WHERE deleted_at IS NULL;
          CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_host_turn
            ON turns(conversation_id, host_turn_hash)
            WHERE host_turn_hash IS NOT NULL;
@@ -1861,6 +2033,8 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_artifacts_turn
            ON artifacts(turn_id, ordinal ASC);
+         CREATE INDEX IF NOT EXISTS idx_artifacts_repository_newest
+           ON artifacts(created_at DESC, turn_id DESC, ordinal DESC, artifact_id DESC);
 
          CREATE TABLE IF NOT EXISTS repository_handoff(
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -1870,7 +2044,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );",
     )?;
     match existing_version {
-        0..=4 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
+        0..=5 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
         SCHEMA_VERSION => {}
         _ => bail!("unsupported repository history schema version {existing_version}"),
     }
@@ -2460,7 +2634,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_turns_cascades_payloads_and_repairs_conversation_state() {
+    fn deleting_turns_retains_registered_artifacts_and_repairs_conversation_state() {
         let (root, history) = fixture();
         history
             .ensure_conversation("conversation-delete", 1, "host")
@@ -2533,13 +2707,35 @@ mod tests {
                 .is_none()
         );
         assert!(history.read_log_item("delete-log-1").unwrap().is_none());
-        assert!(
-            history
-                .artifact_page(&first.turn_id, None, 20)
-                .unwrap()
-                .0
-                .is_empty()
-        );
+        let connection = history.connection().unwrap();
+        let tombstone: (String, Option<Vec<u8>>, Option<String>, Option<i64>) = connection
+            .query_row(
+                "SELECT status, prompt_bytes, title, deleted_at
+                 FROM turns WHERE turn_id = ?1",
+                [&first.turn_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(tombstone.0, "deleted");
+        assert!(tombstone.1.is_none());
+        assert!(tombstone.2.is_none());
+        assert_eq!(tombstone.3, Some(40));
+        drop(connection);
+
+        let (retained, retained_next) = history.artifact_page(&first.turn_id, None, 20).unwrap();
+        assert!(retained_next.is_none());
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].artifact_id, "delete-artifact-1");
+
+        let (repository_artifacts, repository_next) =
+            history.repository_artifact_page(None, 20).unwrap();
+        assert!(repository_next.is_none());
+        let retained_repository = repository_artifacts
+            .iter()
+            .find(|item| item.artifact.artifact_id == "delete-artifact-1")
+            .unwrap();
+        assert_eq!(retained_repository.conversation_id, "conversation-delete");
+        assert!(retained_repository.source_turn_deleted);
 
         let conversation = history
             .conversation("conversation-delete")
@@ -2575,6 +2771,64 @@ mod tests {
             conversation.current_turn_id.as_deref(),
             Some(live.turn_id.as_str())
         );
+
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repository_artifact_page_is_stable_without_duplicates_or_gaps() {
+        let (root, history) = fixture();
+        seed_turn(&history, "conversation-a", "turn-a", 1);
+        seed_turn(&history, "conversation-b", "turn-b", 2);
+        seed_turn(&history, "conversation-a", "turn-c", 3);
+
+        for (artifact_id, turn_id, ordinal, created_at) in [
+            ("zeta", "turn-a", 0_u64, 100_u64),
+            ("alpha", "turn-a", 1_u64, 100_u64),
+            ("beta", "turn-b", 0_u64, 100_u64),
+            ("gamma", "turn-c", 0_u64, 101_u64),
+            ("delta", "turn-c", 1_u64, 99_u64),
+        ] {
+            history
+                .append_artifact(ArtifactWrite {
+                    artifact_id,
+                    turn_id,
+                    ordinal,
+                    created_at,
+                    label: artifact_id,
+                    uri: artifact_id,
+                    metadata: None,
+                })
+                .unwrap();
+        }
+
+        let (expected, expected_next) = history.repository_artifact_page(None, 20).unwrap();
+        assert!(expected_next.is_none());
+        assert_eq!(expected.len(), 5);
+
+        let mut cursor = None;
+        let mut actual = Vec::new();
+        loop {
+            let (page, next) = history
+                .repository_artifact_page(cursor.as_ref(), 2)
+                .unwrap();
+            actual.extend(
+                page.into_iter()
+                    .map(|item| (item.artifact.turn_id, item.artifact.artifact_id)),
+            );
+            let Some(next) = next else {
+                break;
+            };
+            let encoded = encode_repository_artifact_cursor(&next).unwrap();
+            cursor = Some(decode_repository_artifact_cursor(&encoded).unwrap());
+        }
+
+        let expected = expected
+            .into_iter()
+            .map(|item| (item.artifact.turn_id, item.artifact.artifact_id))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
 
         drop(history);
         fs::remove_dir_all(root).unwrap();
@@ -3101,6 +3355,71 @@ mod tests {
     }
 
     #[test]
+    fn schema_v5_migrates_to_v6_without_rebuilding_artifacts() {
+        let (root, history) = fixture();
+        seed_turn(&history, "conversation-1", "turn-1", 1);
+        history
+            .append_artifact(ArtifactWrite {
+                artifact_id: "artifact-1",
+                turn_id: "turn-1",
+                ordinal: 0,
+                created_at: 2,
+                label: "artifact",
+                uri: "artifact",
+                metadata: None,
+            })
+            .unwrap();
+
+        let path = history.path().to_path_buf();
+        let connection = history.connection().unwrap();
+        connection
+            .execute_batch(
+                "DROP INDEX idx_turns_newest_visible;
+                 DROP INDEX idx_turns_conversation_visible;
+                 DROP INDEX idx_artifacts_repository_newest;
+                 ALTER TABLE turns DROP COLUMN deleted_at;
+                 CREATE INDEX sentinel_artifact_index ON artifacts(label);
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        drop(connection);
+        drop(history);
+
+        let history = RepositoryHistory::open_key(&root, &"a".repeat(64)).unwrap();
+        let connection = history.connection().unwrap();
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let deleted_at_column: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('turns') WHERE name = 'deleted_at'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(deleted_at_column, 1);
+        let sentinel_index: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'sentinel_artifact_index'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sentinel_index, 1);
+        drop(connection);
+
+        let artifacts = history.artifacts_for_turn("turn-1").unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].artifact_id, "artifact-1");
+
+        drop(history);
+        assert!(path.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn schema_v4_migrates_artifact_identity_to_turn_scope_without_losing_rows() {
         let (root, history) = fixture();
         seed_turn(&history, "conversation-1", "turn-1", 1);
@@ -3120,7 +3439,10 @@ mod tests {
         let connection = history.connection().unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE artifacts RENAME TO artifacts_v5;
+                "DROP INDEX IF EXISTS idx_turns_newest_visible;
+                 DROP INDEX IF EXISTS idx_turns_conversation_visible;
+                 ALTER TABLE turns DROP COLUMN deleted_at;
+                 ALTER TABLE artifacts RENAME TO artifacts_v5;
                  DROP INDEX IF EXISTS idx_artifacts_turn;
                  CREATE TABLE artifacts(
                     artifact_id TEXT PRIMARY KEY NOT NULL,

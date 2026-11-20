@@ -212,6 +212,67 @@ fn artifact_view(record: &ArtifactRecord) -> Value {
     })
 }
 
+pub(crate) fn registered_snapshots(
+    config_dir: &Path,
+) -> Result<BTreeMap<String, RegisteredArtifact>> {
+    let inventory = load(config_dir)?;
+    Ok(inventory
+        .artifacts
+        .into_iter()
+        .map(|record| {
+            let path = PathBuf::from(&record.path);
+            let stale = !path.exists()
+                || record.sha256.as_deref().is_some_and(|expected| {
+                    path.is_file()
+                        && sha256_file(&path)
+                            .map(|actual| actual != expected)
+                            .unwrap_or(true)
+                });
+            (
+                record.id.clone(),
+                RegisteredArtifact {
+                    id: record.id,
+                    path,
+                    sha256: record.sha256,
+                    package_type: record.package_type,
+                    relative_path: record.relative_path,
+                    stale,
+                },
+            )
+        })
+        .collect())
+}
+
+pub(crate) fn registered_snapshot(
+    config_dir: &Path,
+    id: &str,
+) -> Result<Option<RegisteredArtifact>> {
+    let inventory = load(config_dir)?;
+    let record = inventory
+        .artifacts
+        .iter()
+        .find(|record| record.id == id)
+        .cloned();
+    Ok(record.map(|record| {
+        let path = PathBuf::from(&record.path);
+        let stale = !path.exists()
+            || record.sha256.as_deref().is_some_and(|expected| {
+                path.is_file()
+                    && sha256_file(&path)
+                        .map(|actual| actual != expected)
+                        .unwrap_or(true)
+            });
+        RegisteredArtifact {
+            id: record.id,
+            path,
+            sha256: record.sha256,
+            package_type: record.package_type,
+            relative_path: record.relative_path,
+            stale,
+        }
+    }))
+}
+
 pub(crate) fn registered(config_dir: &Path, id: &str) -> Result<Option<RegisteredArtifact>> {
     let mut inventory = load(config_dir)?;
     refresh_known_roots(config_dir, &mut inventory);

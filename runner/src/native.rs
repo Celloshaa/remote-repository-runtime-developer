@@ -911,7 +911,10 @@ fn open_ephemeral_workspace_output(lease: Arc<Lease>) -> Result<Outcome> {
     };
     let instructions = format!(
         "{}\n\n{}.\n\nWorkspace: durable ephemeral {}. Lease capabilities: {}.",
-        crate::engineering::bootstrap_instructions(&lease.project_instructions),
+        crate::engineering::bootstrap_instructions(
+            &lease.project_instructions,
+            &lease.runtime.skill_text("efficient-continuous-delivery")?,
+        ),
         lease.runtime.execution_instruction(),
         lease.workspace.id,
         lease.runtime.capability_summary()
@@ -1083,6 +1086,88 @@ fn compact_log_value(item: crate::repository_history::LogItemRecord) -> Value {
         "result_preview": item.result_preview,
         "detail_available": item.detail_sha256.is_some(),
     })
+}
+
+fn artifact_content_url(origin: &str, runner_slug: &str, artifact_id: &str) -> Result<String> {
+    let mut url = reqwest::Url::parse(&format!(
+        "{}/r/{}/artifacts/content",
+        origin.trim_end_matches('/'),
+        runner_slug
+    ))
+    .context("artifact content origin is invalid")?;
+    url.query_pairs_mut().append_pair("id", artifact_id);
+    Ok(url.into())
+}
+
+fn repository_artifact_value(
+    runner: &Runner,
+    item: crate::repository_history::RepositoryArtifactRecord,
+    registered: Option<&crate::artifacts::RegisteredArtifact>,
+) -> Result<Value> {
+    let content_available =
+        registered.is_some_and(|artifact| !artifact.stale && artifact.path.is_file());
+    let stale = item.artifact.stale || registered.is_none_or(|artifact| artifact.stale);
+
+    let mut value = json!({
+        "artifact_id": item.artifact.artifact_id,
+        "turn_id": item.artifact.turn_id,
+        "conversation_id": item.conversation_id,
+        "ordinal": item.artifact.ordinal,
+        "created_at": item.artifact.created_at,
+        "label": item.artifact.label,
+        "uri": item.artifact.uri,
+        "stale": stale,
+        "metadata": item.artifact.metadata,
+        "source_turn_deleted": item.source_turn_deleted,
+        "preferred_access": "local",
+    });
+
+    if let Some(artifact) = registered {
+        value["local_path"] = json!(artifact.path.to_string_lossy().into_owned());
+        if content_available {
+            value["local_url"] = json!(artifact_content_url(
+                &runner.local_origin(),
+                &runner.slug,
+                &item.artifact.artifact_id,
+            )?);
+            if let Some(public_origin) = runner.public_origin() {
+                value["online_url"] = json!(artifact_content_url(
+                    &public_origin,
+                    &runner.slug,
+                    &item.artifact.artifact_id,
+                )?);
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn repository_artifact_page_value(
+    runner: &Runner,
+    history: &crate::repository_history::RepositoryHistory,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    let cursor = cursor
+        .map(crate::repository_history::decode_repository_artifact_cursor)
+        .transpose()?;
+    let (items, next) = history.repository_artifact_page(cursor.as_ref(), limit)?;
+    let registered = crate::artifacts::registered_snapshots(&runner.config_dir)?;
+    let items = items
+        .into_iter()
+        .map(|item| {
+            let inventory = registered.get(&item.artifact.artifact_id);
+            repository_artifact_value(runner, item, inventory)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({
+        "items": items,
+        "has_more": next.is_some(),
+        "next_cursor": next
+            .as_ref()
+            .map(crate::repository_history::encode_repository_artifact_cursor)
+            .transpose()?,
+    }))
 }
 
 fn conversation_page_value(
@@ -1526,7 +1611,53 @@ fn query_history(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         Err(error) => return Ok(history_error(error)),
     };
 
-    let value = if input.view.as_deref() == Some("conversations") {
+    let value = if input.scope.as_deref() == Some("repository")
+        && input.view.as_deref() == Some("artifacts")
+        && input.turn_id.is_none()
+    {
+        if input.conversation_id.is_some() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "Repository artifact history cannot be combined with conversation_id",
+            ));
+        }
+        if input.log_cursor.is_some()
+            || input.artifact_cursor.is_some()
+            || input.tool.is_some()
+            || input.kind.is_some()
+            || input.status.is_some()
+        {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "Repository artifact history uses cursor plus artifact_limit; Turn evidence filters require turn_id",
+            ));
+        }
+        let artifact_limit =
+            match history_limit(input.artifact_limit, 20, 20, "query_history artifact_limit") {
+                Ok(limit) => limit,
+                Err(outcome) => return Ok(outcome),
+            };
+        let repository_artifacts = match repository_artifact_page_value(
+            runner,
+            &history,
+            input.cursor.as_deref(),
+            artifact_limit,
+        ) {
+            Ok(page) => page,
+            Err(error) => return Ok(history_error(error)),
+        };
+        json!({
+            "kind": "turn_bundles",
+            "conversation": conversation,
+            "turns": [],
+            "has_more": repository_artifacts
+                .get("has_more")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            "next_cursor": repository_artifacts.get("next_cursor").cloned().unwrap_or(Value::Null),
+            "repository_artifacts": repository_artifacts,
+        })
+    } else if input.view.as_deref() == Some("conversations") {
         if input.turn_id.is_some() {
             return Ok(tool_error(
                 ToolErrorContentCode::InvalidConfig,
@@ -2311,6 +2442,10 @@ fn open_repository_output(
         Ok(value) => value,
         Err(error) => return Ok(history_error(error)),
     };
+    let repository_artifacts = match repository_artifact_page_value(runner, &history, None, 20) {
+        Ok(value) => value,
+        Err(error) => return Ok(history_error(error)),
+    };
     let git = match crate::core::projects::compact_git_context(
         &runner.config_dir,
         &lease.canonical_repository,
@@ -2329,8 +2464,11 @@ fn open_repository_output(
     };
     history.record_turn_git_before(&session.id, &turn.turn_id, &git)?;
     let instructions = format!(
-        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Use query_history scope=repository for paged headers or explicitly selected prompt/log/artifact/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Carry the prior linked_event_id as review_of with independent structured review, changed handoff_delta fields and next_action. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
-        crate::engineering::bootstrap_instructions(&lease.project_instructions),
+        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Carry the prior linked_event_id as review_of with independent structured review, changed handoff_delta fields and next_action. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
+        crate::engineering::bootstrap_instructions(
+            &lease.project_instructions,
+            &lease.runtime.skill_text("efficient-continuous-delivery")?,
+        ),
         lease.runtime.execution_instruction(),
         lease.runtime.capability_summary(),
         session.id,
@@ -2347,6 +2485,7 @@ fn open_repository_output(
         "live_execution": live_execution,
         "project": lease.project_name,
         "repository": lease.canonical_repository.to_string_lossy(),
+        "repository_artifacts": repository_artifacts,
         "session_id": session.id,
         "skills": [],
         "tools": tools,
@@ -4021,14 +4160,14 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         ));
     }
 
-    if matches!(status.as_str(), "completed" | "completed_open") {
-        if let Err(error) = publish_turn_documents(runner, &lease, &turn_id) {
-            let message = format!("Turn document publication failed: {error:#}");
-            if let Ok(history) = repository_history(runner, &lease) {
-                let _ = record_publication_blocker(&history, &message);
-            }
-            return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    if matches!(status.as_str(), "completed" | "completed_open")
+        && let Err(error) = publish_turn_documents(runner, &lease, &turn_id)
+    {
+        let message = format!("Turn document publication failed: {error:#}");
+        if let Ok(history) = repository_history(runner, &lease) {
+            let _ = record_publication_blocker(&history, &message);
         }
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
     }
 
     if let Err(error) = repository_history(runner, &lease).and_then(|history| {
@@ -4863,21 +5002,40 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
                 "older exact prompt"
             ]
         );
-        for view in ["logs", "artifacts"] {
-            let result = dispatch_fixture(
-                &runner,
-                QUERY_HISTORY,
-                json!({"lease":lease,"scope":"repository","view":view}),
-            )
-            .await;
-            assert_ne!(result.get("isError"), Some(&Value::Bool(true)), "{result}");
-            let page = structured_content(&result);
-            assert_eq!(page["turns"].as_array().unwrap().len(), 3);
-            for turn in page["turns"].as_array().unwrap() {
-                assert!(turn.get("user_prompt").is_none());
-                assert_eq!(turn.get("log_items").is_some(), view == "logs");
-                assert_eq!(turn.get("artifacts").is_some(), view == "artifacts");
-            }
+        let logs = dispatch_fixture(
+            &runner,
+            QUERY_HISTORY,
+            json!({"lease":lease,"scope":"repository","view":"logs"}),
+        )
+        .await;
+        assert_ne!(logs.get("isError"), Some(&Value::Bool(true)), "{logs}");
+        let logs = structured_content(&logs);
+        assert_eq!(logs["turns"].as_array().unwrap().len(), 3);
+        for turn in logs["turns"].as_array().unwrap() {
+            assert!(turn.get("user_prompt").is_none());
+            assert!(turn.get("log_items").is_some());
+            assert!(turn.get("artifacts").is_none());
+        }
+        let artifacts = dispatch_fixture(
+            &runner,
+            QUERY_HISTORY,
+            json!({"lease":lease,"scope":"repository","view":"artifacts"}),
+        )
+        .await;
+        assert_ne!(
+            artifacts.get("isError"),
+            Some(&Value::Bool(true)),
+            "{artifacts}"
+        );
+        let artifacts = structured_content(&artifacts);
+        assert!(artifacts["turns"].as_array().unwrap().is_empty());
+        let items = artifacts["repository_artifacts"]["items"]
+            .as_array()
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert!(item.get("user_prompt").is_none());
+            assert!(item.get("log_items").is_none());
         }
         let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
         assert_ne!(closed.get("isError"), Some(&Value::Bool(true)), "{closed}");

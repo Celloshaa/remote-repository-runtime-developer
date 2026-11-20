@@ -367,6 +367,18 @@ impl Runner {
         self.external_foreground_count.load(Ordering::Acquire)
     }
 
+    pub(crate) fn local_origin(&self) -> String {
+        format!("http://{}", self.listen)
+    }
+
+    pub(crate) fn public_origin(&self) -> Option<String> {
+        self.origins
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .first()
+            .cloned()
+    }
+
     #[cfg(windows)]
     pub(crate) fn listen(&self) -> &str {
         &self.listen
@@ -1029,8 +1041,9 @@ async fn route(
         }
         return match method {
             Method::GET => owner_history_route(&runner, &request, false),
+            Method::PUT => owner_history_close_turn_route(&runner, &request),
             Method::DELETE => owner_history_delete_route(&runner, &request),
-            _ => not_allowed("GET, DELETE"),
+            _ => not_allowed("GET, PUT, DELETE"),
         };
     }
 
@@ -2306,6 +2319,114 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
     response
 }
 
+fn owner_history_close_turn_route(
+    runner: &Runner,
+    request: &Request<Incoming>,
+) -> Response<HttpBody> {
+    let result = (|| -> Result<Value> {
+        let values = owner_history_query(request)?;
+        let action = values
+            .get("action")
+            .filter(|value| !value.trim().is_empty())
+            .context("owner history close action is required")?;
+        if action != "close_turn" {
+            anyhow::bail!("owner history PUT action is unsupported");
+        }
+        let project = values
+            .get("project")
+            .filter(|value| !value.trim().is_empty())
+            .context("owner history project is required")?;
+        let conversation_id = values
+            .get("conversation_id")
+            .filter(|value| !value.trim().is_empty())
+            .context("owner history conversation_id is required")?;
+        let turn_id = values
+            .get("turn_id")
+            .filter(|value| !value.trim().is_empty())
+            .context("owner history turn_id is required")?;
+
+        let (lease, session) = resolve_owner_live_turn(runner, project, conversation_id, turn_id)?;
+        let transition = lease
+            .execution
+            .begin_repository_transition()
+            .map_err(|conflict| {
+                anyhow::anyhow!("owner history close_turn execution conflict: {conflict:?}")
+            })?;
+        if transition.foreground_count() > 0 {
+            anyhow::bail!("owner history close_turn rejected: foreground invocation is active");
+        }
+        if runner.leases.lease_owns_repository_work(&lease)
+            && runner
+                .leases
+                .repository_has_active_work(&lease.canonical_repository)
+        {
+            anyhow::bail!("owner history close_turn rejected: repository work claim is active");
+        }
+
+        let history = crate::repository_history::RepositoryHistory::open(
+            &runner.config_dir,
+            &lease.canonical_repository,
+        )?;
+        let turn = history
+            .turn(conversation_id, turn_id)?
+            .context("owner history Turn is unavailable")?;
+        if turn.completed_at.is_some() {
+            anyhow::bail!("owner history Turn is already finalized");
+        }
+        let final_state = json!({
+            "outcome":"interrupted",
+            "summary":"Closed manually by repository owner",
+            "reason":"owner_close_turn"
+        });
+        history.finalize_turn_with_state(
+            conversation_id,
+            turn_id,
+            crate::activity::now(),
+            "interrupted",
+            Some(&final_state),
+        )?;
+        session.changed.notify_waiters();
+        lease.activity.changed.notify_waiters();
+
+        Ok(json!({
+            "kind":"repository_history_mutation",
+            "action":"close_turn",
+            "project":project,
+            "conversation_id":conversation_id,
+            "turn_id":turn_id,
+            "status":"interrupted",
+            "closed":true
+        }))
+    })();
+
+    let mut response = match result {
+        Ok(value) => json_response(StatusCode::OK, &value),
+        Err(error) => {
+            let message = error.to_string();
+            let conflict = message.contains("not live")
+                || message.contains("current live Turn")
+                || message.contains("ambiguous")
+                || message.contains("execution conflict")
+                || message.contains("foreground invocation")
+                || message.contains("work claim is active")
+                || message.contains("already finalized");
+            json_response(
+                if conflict {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                &json!({"error":"RepositoryHistoryCloseTurnRejected","message":message}),
+            )
+        }
+    };
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
 async fn owner_projects_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
     if request.method() == Method::GET {
         return match crate::core::owner_projects(&runner.config_dir, &runner.leases) {
@@ -3327,6 +3448,47 @@ fn history_change_sse(project: &str, conversation_id: &str, turn_id: &str) -> By
     ))
 }
 
+fn resolve_owner_live_turn(
+    runner: &Runner,
+    project: &str,
+    conversation_id: &str,
+    turn_id: &str,
+) -> Result<(Arc<crate::lease::Lease>, Arc<crate::activity::Session>)> {
+    let repository = core::resolve_repository(&runner.config_dir, project)
+        .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?
+        .canonical_repository;
+    let mut conversation_matches = Vec::new();
+    for lease in runner
+        .leases
+        .live_leases()
+        .into_iter()
+        .filter(|lease| lease.canonical_repository == repository)
+    {
+        let session = lease
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(conversation_id)
+            .cloned();
+        if let Some(session) = session {
+            conversation_matches.push((lease, session));
+        }
+    }
+    if conversation_matches.is_empty() {
+        anyhow::bail!("owner history Conversation is not live");
+    }
+
+    let mut turn_matches = conversation_matches
+        .into_iter()
+        .filter(|(_, session)| session.current_turn_id().as_deref() == Some(turn_id));
+    let matched = turn_matches
+        .next()
+        .context("owner history Turn is not the current live Turn")?;
+    if turn_matches.next().is_some() {
+        anyhow::bail!("owner history live Turn is ambiguous");
+    }
+    Ok(matched)
+}
 fn owner_history_stream_route(
     runner: Arc<Runner>,
     request: &Request<Incoming>,
@@ -3349,28 +3511,7 @@ fn owner_history_stream_route(
             .filter(|value| !value.trim().is_empty())
             .cloned()
             .context("owner history turn_id is required")?;
-        let repository = core::resolve_repository(&runner.config_dir, &project)
-            .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?
-            .canonical_repository;
-
-        let session = runner
-            .leases
-            .live_leases()
-            .into_iter()
-            .filter(|lease| lease.canonical_repository == repository)
-            .find_map(|lease| {
-                lease
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .get(&conversation_id)
-                    .cloned()
-            })
-            .context("owner history Conversation is not live")?;
-
-        if session.current_turn_id().as_deref() != Some(turn_id.as_str()) {
-            anyhow::bail!("owner history Turn is not the current live Turn");
-        }
+        let (_, session) = resolve_owner_live_turn(&runner, &project, &conversation_id, &turn_id)?;
         Ok((session, project, conversation_id, turn_id))
     })();
 
@@ -3919,13 +4060,9 @@ mod tests {
                 .is_none()
         );
         assert!(history.read_log_item("delete-exact-log").unwrap().is_none());
-        assert!(
-            history
-                .artifact_page(&older.turn_id, None, 20)
-                .unwrap()
-                .0
-                .is_empty()
-        );
+        let retained_artifacts = history.artifact_page(&older.turn_id, None, 20).unwrap().0;
+        assert_eq!(retained_artifacts.len(), 1);
+        assert_eq!(retained_artifacts[0].artifact_id, "delete-exact-artifact");
         assert!(history.turn("model-chat", &turn.turn_id).unwrap().is_some());
         assert!(history.handoff().unwrap().is_none());
         shutdown.cancel();
@@ -4422,9 +4559,7 @@ mod tests {
         assert!(!routing.contains("'/artifacts/content': 'internal'"));
         assert!(!routing.contains("'/artifacts/content': 'composed'"));
         let worker = include_str!("../../edge/src/worker.ts");
-        assert!(
-            !worker.contains("/artifacts/content"),
-            "artifact bytes must not gain a Worker-side persistence/special-case path"
-        );
+        assert!(worker.contains("return routeOwnerArtifacts(request, env, slug);"));
+        assert!(worker.contains("const content = url.pathname.endsWith('/artifacts/content');"));
     }
 }

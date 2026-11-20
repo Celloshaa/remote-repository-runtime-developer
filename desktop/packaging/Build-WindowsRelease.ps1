@@ -977,6 +977,7 @@ foreach($row in $rows){
   New-Item -ItemType Directory -Force $skillsStage|Out-Null
   Copy-Item (Join-Path $Root "skills/chrome-devtools") (Join-Path $skillsStage "chrome-devtools") -Recurse -Force
   Copy-Item (Join-Path $Root "skills/developer-workflow") (Join-Path $skillsStage "developer-workflow") -Recurse -Force
+  Copy-Item (Join-Path $Root "skills/efficient-continuous-delivery") (Join-Path $skillsStage "efficient-continuous-delivery") -Recurse -Force
 
   $channelFile=switch($Channel){"Preview"{"channel.preview.json"};"V7"{"channel.v7.json"};"V8"{"channel.v8.json"};default{"channel.production.json"}}
   if($Channel -eq "V8"){
@@ -1071,6 +1072,7 @@ foreach($row in $rows){
     "component-catalog.json",
     "skills/chrome-devtools/SKILL.md",
     "skills/developer-workflow/SKILL.md",
+    "skills/efficient-continuous-delivery/SKILL.md",
     "wwwroot/index.html",
     "channel.json"
   )){

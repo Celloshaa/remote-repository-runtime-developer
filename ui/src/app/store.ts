@@ -25,6 +25,7 @@ import {
 } from '../api/onboarding';
 import { readOwnerProjects, writeProjectVisibility, type OwnerActiveSession } from '../api/projects';
 import {
+  closeRepositoryTurn,
   deleteRepositoryTurn,
   deleteRepositoryTurns,
   resetRepositoryHandoff,
@@ -789,13 +790,28 @@ export function createAppStore() {
   }
 
   async function closeActiveRepositoryTurn(turnId: string): Promise<boolean> {
-    const opened = state.repository;
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
     const repositoryPath = state.workspacePath;
-    if (!opened || !repositoryPath || opened.turn_id !== turnId) return false;
-    await closeRepository();
-    if (state.repository) return false;
-    await refreshRepositoryHistory(repositoryPath);
-    return true;
+    const target = snapshot?.history.turns.find(turn => turn.turn_id === turnId);
+    const conversationId = target?.conversation_id;
+    if (!snapshot || !runner || !repositoryPath || !conversationId || state.historyLoading) return false;
+    if (target?.status !== 'active') return false;
+
+    setState({ historyLoading: true, historyError: null });
+    try {
+      await closeRepositoryTurn(runner, snapshot.project, conversationId, turnId);
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return false;
+      await reloadRepositoryHistoryAfterMutation(snapshot, runner, repositoryPath);
+      return true;
+    } catch (cause) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Repository Turn could not be closed.' });
+      }
+      throw cause;
+    } finally {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) setState({ historyLoading: false });
+    }
   }
 
 

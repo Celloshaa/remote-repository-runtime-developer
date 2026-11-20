@@ -100,6 +100,9 @@ impl CoreRuntime {
         self.runtime.execution_instruction()
     }
 
+    pub fn skill_text(&self, name: &str) -> anyhow::Result<String> {
+        self.runtime.skill_text(name)
+    }
     pub fn owner_server_names(&self) -> std::collections::BTreeSet<String> {
         self.runtime.owner_server_names()
     }

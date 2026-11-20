@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: b42150842905f84236706b69db7ad3c3c024c348bedfcf3775b9adc1a76ca58d
+// sha256: 390ad80c5cad61e1536def961cb2918719f7808cfe654d232e7b664fe5f855db
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "b42150842905f84236706b69db7ad3c3c024c348bedfcf3775b9adc1a76ca58d";
-pub const RELEASE_VERSION: &str = "2.4.10";
+    "390ad80c5cad61e1536def961cb2918719f7808cfe654d232e7b664fe5f855db";
+pub const RELEASE_VERSION: &str = "2.4.11";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -207,6 +207,12 @@ pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
     "title": "Integrations & MCP"
   },
   {
+    "access": "After open_repository, use the top-level query_history tool directly with scope=repository and view=artifacts for lazy registered-artifact history; no discover_tools step is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access.",
+    "description": "Repository semantic history and registered Artifacts stay in the existing repository-history authority. open_repository includes the latest bounded repository Artifact page; query_history pages older registrations without loading Prompt/Log bodies or creating new registrations.",
+    "id": "repository-history-artifacts",
+    "title": "Repository History & Artifacts"
+  },
+  {
     "access": "Use manage_artifacts/manage_credentials/manage_components/onboarding/get_logs as dedicated owner controls.",
     "description": "Owner-scoped portable artifacts, credentials, components, onboarding and Runner observability remain dedicated top-level controls rather than project or task state.",
     "id": "owner-operations",
@@ -217,7 +223,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.4.10"
+      "version": "2.4.11"
     }
   },
   "cacheScope": "private",
@@ -225,9 +231,9 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "b42150842905f84236706b69db7ad3c3c024c348bedfcf3775b9adc1a76ca58d",
+        "contract_sha256": "390ad80c5cad61e1536def961cb2918719f7808cfe654d232e7b664fe5f855db",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.4.10"
+        "release_version": "2.4.11"
       }
     },
     "tools": {}
@@ -580,7 +586,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, and Owner Operations. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
+    "description": "High-level Developer capability map. Shows the stable capability categories models should know without blind search: Runner Memory, Browser, Execution, Terminals, Files, Code Intelligence, Shrimp Task Planning & Authority, Skills, Projects & Workspaces, Integrations & MCP, Repository History & Artifacts, and Owner Operations. Repository artifact retrieval uses the top-level query_history tool directly; no discover_tools step is required. This is navigation only; detailed child tools remain lazy through discover_tools/invoke.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},
@@ -4294,7 +4300,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier.",
+    "description": "Open one already-registered repository on an explicitly selected Runner and start exactly one Turn for this user interaction. The calling model MUST explicitly copy the current user message into user_prompt; ChatGPT does not supply it automatically. user_prompt is the sole product-level prompt ingress and is persisted immediately in the repository-scoped Conversation before any tool action. The response returns the current Handoff once, a bounded newest-first repository_artifacts page of registered Artifact descriptors with local-first access metadata, current Conversation context, newest 10 Turn headers with only the active Turn hydrated to its latest 20 compact log rows, and non-empty live execution awareness. Older registered Artifacts are paged directly with top-level query_history(scope=repository, view=artifacts); no discover_tools step or Prompt/Log hydration is required. Prefer local_path/local_url on the current Runner and use online_url only for remote access. Raw host conversation identifiers are never stored or exposed. Conversation identity persists independently of leases. Generic hosts must explicitly reuse conversation_id; ChatGPT uses host metadata, never a model-copied session identifier.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4767,6 +4773,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "repository": {
               "type": "string"
             },
+            "repository_artifacts": {
+              "description": "Bounded newest-first registered Artifact page. Each item includes source Turn/Conversation identity plus derived local-first access metadata; URLs are response-only and are never persisted as a second Artifact authority.",
+              "type": "object"
+            },
             "session_id": {
               "description": "Developer-issued opaque semantic session identity for this host conversation. Raw host conversation identifiers are never stored or exposed.",
               "type": "string"
@@ -4865,7 +4875,8 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "turn_id",
             "conversation",
             "git",
-            "history"
+            "history",
+            "repository_artifacts"
           ],
           "type": "object"
         },
@@ -4919,7 +4930,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Browse repository Conversations and ordered Turn headers lazily. Select conversation_id to inspect prior chats. With turn_id, view selects prompt, logs, artifacts or final_state independently; omitted view retains full bounded Turn hydration. view=conversations returns descriptor pages only, using cursor/limit.",
+    "description": "Browse repository Conversations, Turn evidence, and registered Artifacts lazily. Select conversation_id to inspect prior chats. With turn_id, view selects prompt, logs, artifacts or final_state independently and preserves per-Turn artifact_cursor pagination. Without turn_id, scope=repository plus view=artifacts returns a flat repository_artifacts page directly from the existing Artifact history authority using cursor plus artifact_limit; it does not hydrate Prompt/Log bodies and requires no discover_tools step. Prefer local_path/local_url on the current Runner; online_url is secondary remote access. view=conversations returns descriptor pages only.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -4939,6 +4950,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "type": "string"
         },
         "cursor": {
+          "description": "Generic page cursor. For scope=repository, view=artifacts and no turn_id, this is the repository Artifact continuation cursor returned by the previous repository_artifacts page.",
           "minLength": 1,
           "type": "string"
         },
@@ -4971,7 +4983,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "type": "string"
         },
         "scope": {
-          "description": "Default conversation. repository pages Turns across all Conversations in the leased repository; each row retains its Conversation ID/date. Evidence bodies remain explicitly selected and paged.",
+          "description": "Default conversation. repository pages Turns across all Conversations, except scope=repository with view=artifacts and no turn_id, which pages flat registered Artifact history directly without loading Turn Prompt/Log bodies.",
           "pattern": "^(conversation|repository)$",
           "type": "string"
         },
@@ -4988,7 +5000,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
           "type": "string"
         },
         "view": {
-          "description": "Optional lazy selection. conversations lists repository Conversation descriptors. With turn_id selects only that evidence; without turn_id pages selected evidence across conversation or repository scope. Logs/artifacts retain per-Turn continuation cursors.",
+          "description": "Optional lazy selection. conversations lists repository Conversation descriptors. With turn_id selects only that Turn evidence; artifacts then retain per-Turn artifact_cursor continuation. Without turn_id, scope=repository plus artifacts returns the flat repository_artifacts page using cursor plus artifact_limit; other selected evidence remains Turn-paged.",
           "pattern": "^(conversations|prompt|logs|artifacts|final_state)$",
           "type": "string"
         }
@@ -5087,6 +5099,10 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "next_cursor": {
               "minLength": 1,
               "type": "string"
+            },
+            "repository_artifacts": {
+              "description": "Present for scope=repository, view=artifacts. Flat registered Artifact page with source identity and derived local-first access metadata; no Prompt/Log bodies are hydrated.",
+              "type": "object"
             },
             "turns": {
               "items": {
@@ -11240,6 +11256,7 @@ pub struct OpenRepositoryOutput {
     pub live_execution: Option<JsonObject>,
     pub project: String,
     pub repository: String,
+    pub repository_artifacts: JsonObject,
     pub session_id: String,
     pub skills: Vec<OpenRepositoryOutputSkillsItem>,
     pub tools: Vec<OpenRepositoryOutputToolsItem>,
@@ -11593,6 +11610,8 @@ pub struct QueryHistoryOutput {
     pub kind: QueryHistoryOutputKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_artifacts: Option<JsonObject>,
     pub turns: Vec<QueryHistoryOutputTurnsItem>,
 }
 
@@ -13618,8 +13637,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.4.10")]
-    V2410,
+    #[serde(rename = "2.4.11")]
+    V2411,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

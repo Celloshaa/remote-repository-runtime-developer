@@ -115,6 +115,36 @@ export interface RepositoryHistoryMutation {
   protected_turn_id: string | null;
 }
 
+export interface RepositoryHistoryCloseTurnMutation {
+  kind: 'repository_history_mutation';
+  action: 'close_turn';
+  project: string;
+  conversation_id: string;
+  turn_id: string;
+  status: 'interrupted';
+  closed: boolean;
+}
+
+export async function closeRepositoryTurn(
+  runner: string,
+  project: string,
+  conversationId: string,
+  turnId: string,
+): Promise<RepositoryHistoryCloseTurnMutation> {
+  const params = new URLSearchParams({
+    project,
+    conversation_id: conversationId,
+    action: 'close_turn',
+    turn_id: turnId,
+  });
+  const response = await fetch(`${managedPath(runner)}/history?${params}`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  return responseJson<RepositoryHistoryCloseTurnMutation>(response, 'Repository Turn could not be closed.');
+}
+
 export async function deleteRepositoryTurn(
   runner: string,
   project: string,

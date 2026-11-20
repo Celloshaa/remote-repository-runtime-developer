@@ -4,8 +4,8 @@ use serde_json::Value;
 
 const BOOTSTRAP: &str = "Developer engineering kernel: current user requirements, repository authorities, and verified provider/protocol evidence govern. For nontrivial changes, use evidence before mutation. Keep Shrimp as task-state authority. Preserve user work and credentials, keep unsupported constraints explicit, and run appropriate verification before completion.";
 
-pub fn bootstrap_instructions(project: &str) -> String {
-    [BOOTSTRAP, project.trim()]
+pub fn bootstrap_instructions(project: &str, mandatory_skill: &str) -> String {
+    [BOOTSTRAP, mandatory_skill.trim(), project.trim()]
         .into_iter()
         .filter(|section| !section.is_empty())
         .collect::<Vec<_>>()
@@ -224,10 +224,12 @@ mod tests {
         assert!(verify(&value).is_err());
     }
     #[test]
-    fn bootstrap_is_independent_of_skill_packages() {
-        let bootstrap = bootstrap_instructions("project instructions");
+    fn bootstrap_hydrates_mandatory_delivery_skill() {
+        let mandatory_skill = "# Efficient Continuous Delivery\n\nmandatory policy";
+        let bootstrap = bootstrap_instructions("project instructions", mandatory_skill);
         assert!(bootstrap.contains("project instructions"));
-        assert!(!bootstrap.contains("discover_tools"));
+        assert!(bootstrap.contains("# Efficient Continuous Delivery"));
+        assert!(bootstrap.contains("mandatory policy"));
         assert!(bootstrap.contains("Shrimp"));
     }
     #[test]

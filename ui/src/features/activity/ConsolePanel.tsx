@@ -8,6 +8,7 @@ import type {
   ReadLogItemOutput,
 } from '../../types/contract';
 import type { AppStore } from '../../app/store';
+import { desktopAvailable, readDesktopCredentialStatus } from '../../app/desktop';
 
 type Props = {
   store: AppStore;
@@ -129,12 +130,23 @@ export function ConsolePanel(props: Props) {
   const [expandedPrompts, setExpandedPrompts] = createSignal<Record<string, boolean>>({});
   const [loadingPrompts, setLoadingPrompts] = createSignal<Record<string, boolean>>({});
   const [closingTurnId, setClosingTurnId] = createSignal<string | null>(null);
+  const [desktopLocalOrigin, setDesktopLocalOrigin] = createSignal<string | null>(null);
   const [clearingTurns, setClearingTurns] = createSignal(false);
   const [clock, setClock] = createSignal(Date.now());
   let liveObserver: RepositoryTurnObserver | undefined;
   let liveObserverKey = '';
   let liveObserverGeneration = 0;
   let repositoryIdentity = '';
+
+  createEffect(() => {
+    if (!desktopAvailable()) return;
+    void readDesktopCredentialStatus()
+      .then(status => {
+        const listen = status.metadata.listen.trim();
+        setDesktopLocalOrigin(listen ? `http://${listen}` : '');
+      })
+      .catch(() => setDesktopLocalOrigin(''));
+  });
 
   const repository = () => state.historyRepository;
   const turns = () => props.store.repositoryTurns();
@@ -379,9 +391,19 @@ export function ConsolePanel(props: Props) {
     await navigator.clipboard.writeText(value);
   }
 
+  function openArtifact(runner: string, artifactId: string): void {
+    const localOrigin = desktopAvailable() ? desktopLocalOrigin() : null;
+    if (desktopAvailable() && !localOrigin) return;
+    window.open(
+      artifactContentUrl(runner, artifactId, localOrigin || undefined),
+      '_blank',
+      'noopener,noreferrer',
+    );
+  }
+
   async function closeTurn(turnId: string): Promise<void> {
     if (closingTurnId() || deletingTurnId() || clearingTurns()) return;
-    if (!window.confirm('Close this active Turn? The current repository work session will end, but its prompt, logs, artifacts, and Conversation history will be preserved.')) return;
+    if (!window.confirm('Close this active Turn? It will be finalized as interrupted. The repository work session will remain available, and its prompt, logs, artifacts, and Conversation history will be preserved.')) return;
     setClosingTurnId(turnId);
     try {
       await props.store.closeActiveRepositoryTurn(turnId);
@@ -703,11 +725,11 @@ export function ConsolePanel(props: Props) {
                                         <span class="state">{artifact.stale ? 'stale' : 'ready'}</span>
                                         <button
                                           type="button"
-                                          disabled={artifact.stale || !state.selectedRunner}
+                                          disabled={artifact.stale || !state.selectedRunner || (desktopAvailable() && !desktopLocalOrigin())}
                                           onClick={() => {
                                             const runner = state.selectedRunner;
                                             if (!runner) return;
-                                            window.open(artifactContentUrl(runner, artifact.artifact_id), '_blank', 'noopener,noreferrer');
+                                            openArtifact(runner, artifact.artifact_id);
                                           }}
                                         >
                                           Open
