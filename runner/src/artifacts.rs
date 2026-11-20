@@ -51,6 +51,16 @@ struct ArtifactRecord {
     registered_at: u64,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct RegisteredArtifact {
+    pub id: String,
+    pub path: PathBuf,
+    pub sha256: Option<String>,
+    pub package_type: String,
+    pub relative_path: Option<String>,
+    pub stale: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct PortableManifest {
     schema: u32,
@@ -200,6 +210,35 @@ fn artifact_view(record: &ArtifactRecord) -> Value {
         "relative_path": record.relative_path,
         "stale": stale,
     })
+}
+
+pub(crate) fn registered(config_dir: &Path, id: &str) -> Result<Option<RegisteredArtifact>> {
+    let mut inventory = load(config_dir)?;
+    refresh_known_roots(config_dir, &mut inventory);
+    let record = inventory
+        .artifacts
+        .iter()
+        .find(|record| record.id == id)
+        .cloned();
+    save(config_dir, &inventory)?;
+    Ok(record.map(|record| {
+        let path = PathBuf::from(&record.path);
+        let stale = !path.exists()
+            || record.sha256.as_deref().is_some_and(|expected| {
+                path.is_file()
+                    && sha256_file(&path)
+                        .map(|actual| actual != expected)
+                        .unwrap_or(true)
+            });
+        RegisteredArtifact {
+            id: record.id,
+            path,
+            sha256: record.sha256,
+            package_type: record.package_type,
+            relative_path: record.relative_path,
+            stale,
+        }
+    }))
 }
 
 fn upsert(inventory: &mut Inventory, record: ArtifactRecord) -> bool {

@@ -5,7 +5,8 @@ use anyhow::{Context, Result};
 use rmcp::model::{TaskPayload, TaskStatus};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -268,13 +269,174 @@ async fn manage_projects(
 async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     let mut arguments = call.arguments.clone();
     arguments.remove("runner");
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let linkage_arguments = arguments.clone();
+    arguments.remove("lease");
+    arguments.remove("work_session");
+    arguments.remove("turn_id");
     match crate::artifacts::manage(&runner.config_dir, &arguments) {
-        Ok(value) => structured(value),
+        Ok(mut value) => {
+            if action == "register" {
+                let linkage = artifact_turn_linkage(runner, &linkage_arguments);
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("turn_linkage".into(), linkage);
+                }
+            }
+            structured(value)
+        }
         Err(error) => Ok(tool_error(
             ToolErrorContentCode::InvalidConfig,
             &error.to_string(),
         )),
     }
+}
+
+fn artifact_registration_log_id(turn_id: &str, artifact_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"artifact-registration\0");
+    hash.update(turn_id.as_bytes());
+    hash.update(b"\0");
+    hash.update(artifact_id.as_bytes());
+    let digest = hash.finalize();
+    let hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("artifact-registration-{hex}")
+}
+
+fn artifact_turn_linkage(runner: &Runner, arguments: &Map<String, Value>) -> Value {
+    let lease_id = arguments
+        .get("lease")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let work_session = arguments
+        .get("work_session")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let turn_id = arguments
+        .get("turn_id")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let requested = lease_id.is_some() || work_session.is_some() || turn_id.is_some();
+    if !requested {
+        return json!({"requested":false,"linked":false,"reason":"machine_inventory_only"});
+    }
+    let (Some(lease_id), Some(turn_id)) = (
+        lease_id.filter(|v| !v.is_empty()),
+        turn_id.filter(|v| !v.is_empty()),
+    ) else {
+        return json!({"requested":true,"linked":false,"reason":"Turn attribution requires lease and turn_id; inventory registration succeeded"});
+    };
+    let Some(lease) = runner.leases.get(lease_id) else {
+        return json!({"requested":true,"linked":false,"reason":"lease is not live; inventory registration succeeded"});
+    };
+    let session = match resolve_work_session(&lease, work_session.filter(|v| !v.is_empty())) {
+        Ok(session) => session,
+        Err(_) => {
+            return json!({"requested":true,"linked":false,"reason":"work_session is stale, unknown, or belongs to another lease; inventory registration succeeded"});
+        }
+    };
+    if session.current_turn_id().as_deref() != Some(turn_id) {
+        return json!({"requested":true,"linked":false,"reason":"turn_id is not the exact active Turn for this repository lease; inventory registration succeeded"});
+    }
+    let Some(artifact_id) = arguments
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return json!({"requested":true,"linked":false,"reason":"registered artifact id is unavailable; inventory registration succeeded"});
+    };
+    let artifact = match crate::artifacts::registered(&runner.config_dir, artifact_id) {
+        Ok(Some(artifact)) => artifact,
+        Ok(None) => {
+            return json!({"requested":true,"linked":false,"reason":"registered artifact cannot be resolved; inventory registration succeeded"});
+        }
+        Err(error) => {
+            return json!({"requested":true,"linked":false,"reason":format!("registered artifact lookup failed: {error:#}")});
+        }
+    };
+    if artifact.stale || !artifact.path.is_file() {
+        return json!({"requested":true,"linked":false,"reason":"registered artifact is stale, missing, or not a file; inventory registration succeeded"});
+    }
+    let canonical_path = match std::fs::canonicalize(&artifact.path) {
+        Ok(path) => path,
+        Err(error) => {
+            return json!({"requested":true,"linked":false,"reason":format!("registered artifact path cannot be canonicalized: {error}")});
+        }
+    };
+    let relative = match canonical_path.strip_prefix(&lease.canonical_repository) {
+        Ok(path) if !path.as_os_str().is_empty() => path.to_string_lossy().replace('\\', "/"),
+        _ => {
+            return json!({"requested":true,"linked":false,"reason":"registered artifact is outside the leased repository; inventory registration succeeded"});
+        }
+    };
+    let label = canonical_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(artifact_id)
+        .to_string();
+    let metadata = json!({
+        "inventory_artifact_id": artifact.id,
+        "repository_relative_path": relative,
+        "sha256": artifact.sha256,
+        "package_type": artifact.package_type,
+        "source_turn": turn_id,
+    });
+    let history = match repository_history(runner, &lease) {
+        Ok(history) => history,
+        Err(error) => {
+            return json!({"requested":true,"linked":false,"reason":format!("repository history is unavailable: {error:#}")});
+        }
+    };
+    let created_at = crate::activity::now();
+    let inserted = match history.append_artifact_once(
+        crate::repository_history::AutoArtifactWrite {
+            artifact_id,
+            turn_id,
+            created_at,
+            label: &label,
+            uri: &relative,
+            metadata: Some(&metadata),
+        },
+    ) {
+        Ok(inserted) => inserted,
+        Err(error) => {
+            return json!({"requested":true,"linked":false,"reason":format!("Turn artifact linkage failed: {error:#}")});
+        }
+    };
+    let log_id = artifact_registration_log_id(turn_id, artifact_id);
+    let summary = format!("Artifact registered: {label}");
+    let detail = json!({"inventory_artifact_id":artifact_id,"repository_relative_path":relative});
+    if let Err(error) = history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+        item_id: &log_id,
+        turn_id,
+        occurred_at: created_at,
+        kind: "artifact_registered",
+        tool: Some(MANAGE_ARTIFACTS),
+        summary: &summary,
+        status: Some("success"),
+        request_preview: None,
+        result_preview: None,
+        detail: Some(&detail),
+    }) {
+        return json!({"requested":true,"linked":true,"created":inserted,"chronology":false,"reason":format!("Turn artifact linked but chronology append failed: {error:#}")});
+    }
+    session.changed.notify_waiters();
+    json!({
+        "requested": true,
+        "linked": true,
+        "created": inserted,
+        "chronology": true,
+        "artifact_id": artifact_id,
+        "turn_id": turn_id,
+        "repository_relative_path": relative,
+    })
 }
 
 async fn runner_memory(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
@@ -3489,6 +3651,208 @@ async fn execute(
     }
 }
 
+fn git_output(repository: &std::path::Path, args: &[String]) -> Result<std::process::Output> {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(repository)
+        .output()
+        .with_context(|| format!("cannot run git {}", args.join(" ")))
+}
+
+fn git_text(repository: &std::path::Path, args: &[String]) -> Result<String> {
+    let output = git_output(repository, args)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        anyhow::bail!(
+            "git {} failed{}",
+            args.join(" "),
+            if stderr.is_empty() {
+                String::new()
+            } else {
+                format!(": {stderr}")
+            }
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn record_publication_blocker(
+    history: &crate::repository_history::RepositoryHistory,
+    message: &str,
+) -> Result<()> {
+    let mut handoff = history.handoff()?.unwrap_or_else(|| {
+        json!({
+            "goal":"",
+            "current_state":"",
+            "completed":[],
+            "verification":[],
+            "changed_areas":[],
+            "relevant_artifacts":[],
+            "blockers":[],
+            "next_actions":[]
+        })
+    });
+    if let Some(object) = handoff.as_object_mut() {
+        let blockers = object
+            .entry("blockers")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .context("repository Handoff blockers must be an array")?;
+        if !blockers.iter().any(|value| value.as_str() == Some(message)) {
+            blockers.push(json!(message));
+        }
+        let previous = object
+            .get("current_state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let state = if previous.is_empty() {
+            format!("Turn document publication blocked; local work preserved. {message}")
+        } else {
+            format!("{previous} Turn document publication blocked; local work preserved. {message}")
+        };
+        object.insert("current_state".into(), json!(state));
+    }
+    history
+        .replace_handoff(&handoff, crate::activity::now())
+        .map(|_| ())
+}
+
+fn publish_turn_documents(
+    runner: &Runner,
+    lease: &Arc<Lease>,
+    turn_id: &str,
+) -> Result<Option<String>> {
+    let history = repository_history(runner, lease)?;
+    let mut paths = std::collections::BTreeSet::new();
+    for artifact in history.artifacts_for_turn(turn_id)? {
+        let Some(relative) = artifact
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("repository_relative_path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let relative_path = std::path::Path::new(relative);
+        if relative_path.is_absolute()
+            || relative_path.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            anyhow::bail!("Turn artifact repository path is unsafe: {relative}");
+        }
+        let absolute = lease.canonical_repository.join(relative_path);
+        let canonical = std::fs::canonicalize(&absolute)
+            .with_context(|| format!("Turn artifact document is unavailable: {relative}"))?;
+        if !canonical.starts_with(&lease.canonical_repository) || !canonical.is_file() {
+            anyhow::bail!(
+                "Turn artifact document escapes the repository or is not a file: {relative}"
+            );
+        }
+        paths.insert(relative.replace('\\', "/"));
+    }
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let paths = paths.into_iter().collect::<Vec<_>>();
+    let mut add_args = vec!["add".to_owned(), "--".to_owned()];
+    add_args.extend(paths.iter().cloned());
+    let add = git_output(&lease.canonical_repository, &add_args)?;
+    if !add.status.success() {
+        anyhow::bail!(
+            "git add of Turn-owned documents failed: {}",
+            String::from_utf8_lossy(&add.stderr).trim()
+        );
+    }
+
+    let mut diff_args = vec![
+        "diff".to_owned(),
+        "--cached".to_owned(),
+        "--quiet".to_owned(),
+        "--".to_owned(),
+    ];
+    diff_args.extend(paths.iter().cloned());
+    let diff = std::process::Command::new("git")
+        .args(&diff_args)
+        .current_dir(&lease.canonical_repository)
+        .status()
+        .context("cannot inspect staged Turn documents")?;
+    let has_changes = match diff.code() {
+        Some(0) => false,
+        Some(1) => true,
+        _ => anyhow::bail!("git diff --cached failed while checking Turn-owned documents"),
+    };
+    if has_changes {
+        let short_turn = turn_id.chars().take(12).collect::<String>();
+        let mut commit_args = vec![
+            "commit".to_owned(),
+            "--only".to_owned(),
+            "-m".to_owned(),
+            format!("docs: publish Turn artifacts {short_turn}"),
+            "--".to_owned(),
+        ];
+        commit_args.extend(paths.iter().cloned());
+        let commit = git_output(&lease.canonical_repository, &commit_args)?;
+        if !commit.status.success() {
+            anyhow::bail!(
+                "local Turn document commit failed: {}",
+                String::from_utf8_lossy(&commit.stderr).trim()
+            );
+        }
+    }
+
+    let head = git_text(
+        &lease.canonical_repository,
+        &["rev-parse".to_owned(), "HEAD".to_owned()],
+    )?;
+    for relative in &paths {
+        git_text(
+            &lease.canonical_repository,
+            &[
+                "cat-file".to_owned(),
+                "-e".to_owned(),
+                format!("HEAD:{relative}"),
+            ],
+        )
+        .with_context(|| format!("Turn document is not present in committed HEAD: {relative}"))?;
+    }
+    git_text(
+        &lease.canonical_repository,
+        &[
+            "rev-parse".to_owned(),
+            "--abbrev-ref".to_owned(),
+            "--symbolic-full-name".to_owned(),
+            "@{u}".to_owned(),
+        ],
+    )
+    .context("tracking remote is unavailable for Turn document publication")?;
+
+    let push = git_output(&lease.canonical_repository, &["push".to_owned()])?;
+    if !push.status.success() {
+        anyhow::bail!(
+            "Turn document push failed; local commit is preserved: {}",
+            String::from_utf8_lossy(&push.stderr).trim()
+        );
+    }
+    let contains = std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", "HEAD", "@{u}"])
+        .current_dir(&lease.canonical_repository)
+        .status()
+        .context("cannot verify tracking remote contains Turn document commit")?;
+    if !contains.success() {
+        anyhow::bail!("tracking remote does not contain the Turn document commit {head}");
+    }
+    Ok(Some(head))
+}
+
 async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     let input: CloseRepositoryInput = match input(call) {
         Ok(input) => input,
@@ -3655,6 +4019,16 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             ToolErrorContentCode::ExecutionInProgress,
             "this repository work claim still owns an active call",
         ));
+    }
+
+    if matches!(status.as_str(), "completed" | "completed_open") {
+        if let Err(error) = publish_turn_documents(runner, &lease, &turn_id) {
+            let message = format!("Turn document publication failed: {error:#}");
+            if let Ok(history) = repository_history(runner, &lease) {
+                let _ = record_publication_blocker(&history, &message);
+            }
+            return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+        }
     }
 
     if let Err(error) = repository_history(runner, &lease).and_then(|history| {
@@ -3977,14 +4351,20 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     #[cfg(windows)]
     async fn dispatch_fixture(runner: &Runner, name: &str, mut arguments: Value) -> Value {
         if name == INVOKE && arguments.get("turn_id").is_none() {
-            arguments["turn_id"] = json!(
-                arguments
-                    .get("lease")
-                    .and_then(Value::as_str)
-                    .and_then(|token| runner.leases.get(token))
-                    .and_then(|lease| lease.activity.current_turn_id())
-                    .unwrap_or_else(|| "00000000-0000-4000-8000-000000000000".into())
-            );
+            let turn_id = arguments
+                .get("lease")
+                .and_then(Value::as_str)
+                .and_then(|token| runner.leases.get(token))
+                .and_then(|lease| {
+                    resolve_work_session(
+                        &lease,
+                        arguments.get("work_session").and_then(Value::as_str),
+                    )
+                    .ok()
+                })
+                .and_then(|session| session.current_turn_id())
+                .unwrap_or_else(|| "00000000-0000-4000-8000-000000000000".into());
+            arguments["turn_id"] = json!(turn_id);
         }
         if name == OPEN_REPOSITORY
             && let Some(object) = arguments.as_object_mut()
@@ -4557,7 +4937,14 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             .unwrap();
         assert_eq!(headers.len(), 10);
         for header in headers {
-            assert!(header.metadata.is_none());
+            if let Some(metadata) = header.metadata.as_ref() {
+                assert!(metadata.get("large_review").is_none());
+                assert!(
+                    metadata
+                        .as_object()
+                        .is_some_and(|object| { object.keys().all(|key| key == "continuation") })
+                );
+            }
             assert!(
                 header
                     .prompt_bytes
@@ -5702,17 +6089,19 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let (second_turns, _) = history.turn_page(&second_session, None, 20).unwrap();
         assert_eq!(first_turns.len(), 1);
         assert_eq!(second_turns.len(), 1);
+        assert_eq!(first_turns[0].status, "superseded_unfinalized");
+        assert_eq!(second_turns[0].status, "active");
 
         let read_only = dispatch_fixture_with_host_session(
             &runner,
             INVOKE,
             json!({
-                "lease":first_lease,
-                "work_session":first_session,
+                "lease":second_lease,
+                "work_session":second_session,
                 "tool":"discover_tools",
                 "arguments":{"name":"shell"}
             }),
-            "chat-owner",
+            "chat-other",
         )
         .await;
         assert_ne!(
@@ -5720,9 +6109,6 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             Some(&Value::Bool(true)),
             "{read_only}"
         );
-        let (first_turns, _) = history.turn_page(&first_session, None, 20).unwrap();
-        assert_eq!(first_turns.len(), 1);
-        assert_eq!(first_turns[0].conversation_id, first_session);
 
         let first_live = runner.leases.get(&first_lease).unwrap();
         let active = runner
@@ -5784,10 +6170,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         )
         .await;
         assert_eq!(stale.get("isError"), Some(&Value::Bool(true)));
-        assert_eq!(
-            structured_content(&stale)["code"],
-            "RepositoryWorkSuperseded"
-        );
+        assert_eq!(structured_content(&stale)["code"], "NoActiveTurn");
 
         let foreign_close = dispatch_fixture_with_host_session(
             &runner,
@@ -5823,6 +6206,546 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         let encoded = serde_json::to_string(&second).unwrap();
         assert!(!encoded.contains("chat-owner"));
         assert!(!encoded.contains("chat-other"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn durable_existing_job_control_survives_reopen_and_is_repository_scoped() {
+        let (root, _repository, initial_runner) = runner_fixture();
+        drop(initial_runner);
+
+        let other_repository = root.join("repository-other");
+        std::fs::create_dir_all(&other_repository).unwrap();
+        let other_repository = std::fs::canonicalize(other_repository).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "--quiet", "--initial-branch=main"])
+                .current_dir(&other_repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Developer Fixture",
+                    "-c",
+                    "user.email=fixture@localhost",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "Fixture other",
+                ])
+                .current_dir(&other_repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let runtime_path = root.join("runtime.json");
+        let mut runtime: Value =
+            serde_json::from_slice(&std::fs::read(&runtime_path).unwrap()).unwrap();
+        runtime["projects"]["FixtureOther"] = json!({"repository":other_repository});
+        std::fs::write(&runtime_path, serde_json::to_vec(&runtime).unwrap()).unwrap();
+        let runner = Runner::load(root.clone()).unwrap();
+
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Durable A"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let lease = structured_content(&opened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let run_job = |key: &str| {
+            json!({
+                "lease":lease,
+                "tool":"manage_execution",
+                "arguments":{
+                    "action":"run",
+                    "command":"powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 120\"",
+                    "idempotency_key":key
+                }
+            })
+        };
+        let first = dispatch_fixture(&runner, INVOKE, run_job("durable-a")).await;
+        let second = dispatch_fixture(&runner, INVOKE, run_job("durable-b")).await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let first_ref = structured_content(&first)["operation_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let second_ref = structured_content(&second)["operation_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let released = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
+        assert_eq!(structured_content(&released)["closed"], true);
+
+        let reopened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Durable B"}),
+        )
+        .await;
+        assert_ne!(
+            reopened.get("isError"),
+            Some(&Value::Bool(true)),
+            "{reopened}"
+        );
+        let new_lease = structured_content(&reopened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let stopped = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"stop","operation_ref":first_ref}
+            }),
+        )
+        .await;
+        assert_ne!(
+            stopped.get("isError"),
+            Some(&Value::Bool(true)),
+            "{stopped}"
+        );
+        let terminal = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"wait_terminal","operation_ref":first_ref}
+            }),
+        )
+        .await;
+        assert_ne!(
+            terminal.get("isError"),
+            Some(&Value::Bool(true)),
+            "{terminal}"
+        );
+        assert_eq!(structured_content(&terminal)["state"], "complete");
+
+        let second_running = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"wait","operation_ref":second_ref,"timeout_secs":1}
+            }),
+        )
+        .await;
+        assert_ne!(
+            second_running.get("isError"),
+            Some(&Value::Bool(true)),
+            "{second_running}"
+        );
+        assert_eq!(structured_content(&second_running)["state"], "running");
+
+        let other = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"FixtureOther","runner":"fixture","work_title":"Other workspace"}),
+        )
+        .await;
+        assert_ne!(other.get("isError"), Some(&Value::Bool(true)), "{other}");
+        let other_lease = structured_content(&other)["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let foreign_stop = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":other_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"stop","operation_ref":second_ref}
+            }),
+        )
+        .await;
+        assert_eq!(foreign_stop.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&foreign_stop)["code"], "InvalidConfig");
+
+        let stop_second = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"stop","operation_ref":second_ref}
+            }),
+        )
+        .await;
+        assert_ne!(
+            stop_second.get("isError"),
+            Some(&Value::Bool(true)),
+            "{stop_second}"
+        );
+        let terminal_second = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"wait_terminal","operation_ref":second_ref}
+            }),
+        )
+        .await;
+        assert_ne!(
+            terminal_second.get("isError"),
+            Some(&Value::Bool(true)),
+            "{terminal_second}"
+        );
+
+        let cleanup_other =
+            dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":other_lease})).await;
+        assert_eq!(structured_content(&cleanup_other)["closed"], true);
+        let cleanup_new =
+            dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":new_lease})).await;
+        assert_eq!(structured_content(&cleanup_new)["closed"], true);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn explicit_artifact_registration_links_exact_turn_once_and_never_guesses_context() {
+        let (root, repository, runner) = runner_fixture();
+        let document = repository.join("report.md");
+        std::fs::write(&document, "# report\nexact bytes\n").unwrap();
+        let outside = root.join("outside.md");
+        std::fs::write(&outside, "outside").unwrap();
+
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Artifact turn"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap().to_owned();
+        let session = opened["session_id"].as_str().unwrap().to_owned();
+        let turn = opened["turn_id"].as_str().unwrap().to_owned();
+        let live_lease = runner.leases.get(&lease).unwrap();
+        let history = repository_history(&runner, &live_lease).unwrap();
+        let handoff = json!({
+            "goal":"keep bounded handoff",
+            "current_state":"artifact test",
+            "completed":[],
+            "verification":[],
+            "changed_areas":[],
+            "relevant_artifacts":["only-continuation-item"],
+            "blockers":[],
+            "next_actions":[]
+        });
+        history
+            .replace_handoff(&handoff, crate::activity::now())
+            .unwrap();
+
+        let register = |id: &str, path: &std::path::Path, context: Option<Value>| {
+            let mut value = json!({
+                "runner":"fixture",
+                "action":"register",
+                "id":id,
+                "path":path,
+                "package_type":"document"
+            });
+            if let Some(context) = context {
+                let object = value.as_object_mut().unwrap();
+                for (key, value) in context.as_object().unwrap() {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+            value
+        };
+        let exact_context = json!({"lease":lease,"work_session":session,"turn_id":turn});
+
+        let first = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register("report-doc", &document, Some(exact_context.clone())),
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        assert_eq!(first["turn_linkage"]["linked"], true);
+        assert_eq!(first["turn_linkage"]["created"], true);
+
+        let retry = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register("report-doc", &document, Some(exact_context.clone())),
+        )
+        .await;
+        assert_ne!(retry.get("isError"), Some(&Value::Bool(true)), "{retry}");
+        assert_eq!(structured_content(&retry)["turn_linkage"]["linked"], true);
+        assert_eq!(structured_content(&retry)["turn_linkage"]["created"], false);
+
+        let artifacts = history.artifacts_for_turn(&turn).unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].artifact_id, "report-doc");
+        assert_eq!(artifacts[0].uri, "report.md");
+        let metadata = artifacts[0].metadata.as_ref().unwrap();
+        assert_eq!(metadata["repository_relative_path"], "report.md");
+        assert_eq!(metadata["inventory_artifact_id"], "report-doc");
+        assert!(
+            !serde_json::to_string(metadata)
+                .unwrap()
+                .contains(&repository.to_string_lossy().to_string())
+        );
+
+        let chronology = history
+            .log_items(&turn)
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.kind == "artifact_registered")
+            .collect::<Vec<_>>();
+        assert_eq!(chronology.len(), 1);
+        assert_eq!(chronology[0].summary, "Artifact registered: report.md");
+
+        let machine_only = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register("machine-only", &document, None),
+        )
+        .await;
+        assert_ne!(
+            machine_only.get("isError"),
+            Some(&Value::Bool(true)),
+            "{machine_only}"
+        );
+        assert_eq!(
+            structured_content(&machine_only)["turn_linkage"]["requested"],
+            false
+        );
+        assert_eq!(history.artifacts_for_turn(&turn).unwrap().len(), 1);
+
+        let wrong_turn = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register(
+                "wrong-turn",
+                &document,
+                Some(json!({
+                    "lease":lease,
+                    "work_session":session,
+                    "turn_id":"00000000-0000-4000-8000-000000000001"
+                })),
+            ),
+        )
+        .await;
+        assert_ne!(
+            wrong_turn.get("isError"),
+            Some(&Value::Bool(true)),
+            "{wrong_turn}"
+        );
+        assert_eq!(
+            structured_content(&wrong_turn)["turn_linkage"]["linked"],
+            false
+        );
+        assert_eq!(history.artifacts_for_turn(&turn).unwrap().len(), 1);
+
+        let outside_registration = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register("outside-doc", &outside, Some(exact_context)),
+        )
+        .await;
+        assert_ne!(
+            outside_registration.get("isError"),
+            Some(&Value::Bool(true)),
+            "{outside_registration}"
+        );
+        assert_eq!(
+            structured_content(&outside_registration)["turn_linkage"]["linked"],
+            false
+        );
+        assert_eq!(history.artifacts_for_turn(&turn).unwrap().len(), 1);
+        assert_eq!(history.handoff().unwrap(), Some(handoff));
+
+        let released = dispatch_fixture(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease,"work_session":session}),
+        )
+        .await;
+        assert_eq!(structured_content(&released)["closed"], true);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn successful_close_publishes_only_turn_owned_documents_and_preserves_unrelated_dirty_work()
+     {
+        let (root, repository, runner) = runner_fixture();
+        let git = crate::platform::git_program(None);
+        for args in [
+            vec!["config", "user.name", "Developer Fixture"],
+            vec!["config", "user.email", "fixture@localhost"],
+        ] {
+            assert!(
+                std::process::Command::new(&git)
+                    .args(args)
+                    .current_dir(&repository)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let remote = root.join("remote.git");
+        assert!(
+            std::process::Command::new(&git)
+                .args(["init", "--bare", "--quiet"])
+                .arg(&remote)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new(&git)
+                .args(["remote", "add", "origin"])
+                .arg(&remote)
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(repository.join("B.md"), "B baseline\n").unwrap();
+        for args in [
+            vec!["add", "--", "B.md"],
+            vec!["commit", "--quiet", "-m", "baseline B"],
+            vec!["push", "--quiet", "-u", "origin", "main"],
+        ] {
+            assert!(
+                std::process::Command::new(&git)
+                    .args(args)
+                    .current_dir(&repository)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        std::fs::write(repository.join("A.md"), "A turn document\n").unwrap();
+        std::fs::write(repository.join("B.md"), "B updated by turn\n").unwrap();
+        std::fs::write(repository.join("C.md"), "C unrelated dirty\n").unwrap();
+
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Publish documents"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap().to_owned();
+        let session = opened["session_id"].as_str().unwrap().to_owned();
+        let turn = opened["turn_id"].as_str().unwrap().to_owned();
+
+        for (id, file) in [("doc-a", "A.md"), ("doc-b", "B.md")] {
+            let registered = dispatch_fixture(
+                &runner,
+                MANAGE_ARTIFACTS,
+                json!({
+                    "runner":"fixture",
+                    "action":"register",
+                    "id":id,
+                    "path":repository.join(file),
+                    "package_type":"document",
+                    "lease":lease,
+                    "work_session":session,
+                    "turn_id":turn
+                }),
+            )
+            .await;
+            assert_ne!(
+                registered.get("isError"),
+                Some(&Value::Bool(true)),
+                "{registered}"
+            );
+            assert_eq!(
+                structured_content(&registered)["turn_linkage"]["linked"],
+                true
+            );
+        }
+
+        let closed = dispatch_fixture(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":lease,
+                "work_session":session,
+                "outcome":"completed",
+                "final_summary":"Published A and B only."
+            }),
+        )
+        .await;
+        assert_ne!(closed.get("isError"), Some(&Value::Bool(true)), "{closed}");
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let head = std::process::Command::new(&git)
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repository)
+            .output()
+            .unwrap();
+        assert!(head.status.success());
+        for file in ["A.md", "B.md"] {
+            assert!(
+                std::process::Command::new(&git)
+                    .args(["cat-file", "-e", &format!("HEAD:{file}")])
+                    .current_dir(&repository)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        assert!(
+            !std::process::Command::new(&git)
+                .args(["cat-file", "-e", "HEAD:C.md"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new(&git)
+                .args(["merge-base", "--is-ancestor", "HEAD", "@{u}"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let status = std::process::Command::new(&git)
+            .args(["status", "--porcelain"])
+            .current_dir(&repository)
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        let status = String::from_utf8(status.stdout).unwrap();
+        assert!(
+            status.lines().any(|line| line.ends_with("C.md")),
+            "{status}"
+        );
+        assert!(!status.contains("A.md"), "{status}");
+        assert!(!status.contains("B.md"), "{status}");
+
+        drop(runner);
         std::fs::remove_dir_all(root).unwrap();
     }
 

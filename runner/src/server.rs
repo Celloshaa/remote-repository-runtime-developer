@@ -14,13 +14,14 @@ use anyhow::{Context, Result};
 use futures_util::stream;
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::{Bytes, Frame, Incoming};
-use hyper::header::{ACCEPT, ALLOW, CONTENT_TYPE, ORIGIN};
+use hyper::header::{ACCEPT, ALLOW, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, ORIGIN};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
@@ -798,6 +799,20 @@ async fn route(
         return components_route(Arc::clone(&runner), request).await;
     }
 
+    if path == format!("{mcp_path}/artifacts/content") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        if !runner.origin_allowed(
+            request
+                .headers()
+                .get(ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+        ) {
+            return forbidden();
+        }
+        return artifact_content_route(&runner, request).await;
+    }
     if path == format!("{mcp_path}/artifacts") {
         if method != Method::GET && method != Method::PUT {
             return not_allowed("GET, PUT");
@@ -2734,6 +2749,104 @@ async fn artifacts_route(runner: Arc<Runner>, request: Request<Incoming>) -> Res
     }
 }
 
+fn artifact_content_type(path: &Path) -> (&'static str, bool) {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "txt" | "md" | "log" => ("text/plain; charset=utf-8", true),
+        "json" => ("application/json", true),
+        "pdf" => ("application/pdf", true),
+        "png" => ("image/png", true),
+        "jpg" | "jpeg" => ("image/jpeg", true),
+        "gif" => ("image/gif", true),
+        "webp" => ("image/webp", true),
+        "html" | "htm" => ("text/html; charset=utf-8", false),
+        _ => ("application/octet-stream", false),
+    }
+}
+
+async fn artifact_content_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+    let url = match reqwest::Url::parse(&format!("http://localhost{}", request.uri())) {
+        Ok(url) => url,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Invalid artifact content request"}),
+            );
+        }
+    };
+    let mut id = None;
+    for (key, value) in url.query_pairs() {
+        if key != "id" || id.is_some() {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({"error":"Artifact content accepts exactly one id parameter"}),
+            );
+        }
+        id = Some(value.into_owned());
+    }
+    let Some(id) = id.filter(|value| !value.trim().is_empty()) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({"error":"Artifact content id is required"}),
+        );
+    };
+    let artifact = match crate::artifacts::registered(&runner.config_dir, &id) {
+        Ok(Some(artifact)) => artifact,
+        Ok(None) => return not_found(),
+        Err(_) => {
+            return json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error":"Artifact inventory unavailable"}),
+            );
+        }
+    };
+    if artifact.stale || !artifact.path.is_file() {
+        return json_response(
+            StatusCode::GONE,
+            &json!({"error":"Artifact content is stale or missing"}),
+        );
+    }
+    let file = match tokio::fs::File::open(&artifact.path).await {
+        Ok(file) => file,
+        Err(_) => {
+            return json_response(
+                StatusCode::GONE,
+                &json!({"error":"Artifact content is unavailable"}),
+            );
+        }
+    };
+    let (content_type, inline_safe) = artifact_content_type(&artifact.path);
+    let stream = stream::unfold(file, |mut file| async move {
+        let mut buffer = vec![0_u8; 64 * 1024];
+        match file.read(&mut buffer).await {
+            Ok(0) => None,
+            Ok(read) => {
+                buffer.truncate(read);
+                Some((
+                    Ok::<Frame<Bytes>, Infallible>(Frame::data(Bytes::from(buffer))),
+                    file,
+                ))
+            }
+            Err(_) => None,
+        }
+    });
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CACHE_CONTROL, "no-store")
+        .header("x-content-type-options", "nosniff");
+    if !inline_safe {
+        builder = builder.header(CONTENT_DISPOSITION, "attachment");
+    }
+    builder
+        .body(StreamBody::new(stream).boxed_unsync())
+        .expect("artifact content response is constructible")
+}
+
 async fn capabilities_route(
     runner: Arc<Runner>,
     request: Request<Incoming>,
@@ -3335,11 +3448,11 @@ mod tests {
     #[cfg(any(target_os = "linux", windows))]
     use tokio::io::AsyncWriteExt;
 
-    fn protocol_test_runner() -> Arc<Runner> {
+    fn protocol_test_runner_at(config_dir: std::path::PathBuf) -> Arc<Runner> {
         let (owner_change_revision, _) =
             tokio::sync::watch::channel(OwnerChangeRevisions::default());
         Arc::new(Runner {
-            config_dir: std::env::temp_dir(),
+            config_dir,
             origins: std::sync::RwLock::new(vec!["https://example.test".into()]),
             slug: "test".into(),
             lease_owner: "fixture-user".into(),
@@ -3354,6 +3467,61 @@ mod tests {
             event_changed: tokio::sync::Notify::new(),
             owner_change_revision,
         })
+    }
+
+    fn protocol_test_runner() -> Arc<Runner> {
+        protocol_test_runner_at(std::env::temp_dir())
+    }
+
+    async fn artifact_http_get(
+        runner: Arc<Runner>,
+        target: &str,
+        origin: Option<&str>,
+    ) -> (u16, Option<String>, Option<String>, Bytes) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_runner = Arc::clone(&runner);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(
+                    TokioIo::new(stream),
+                    service_fn(move |request| {
+                        let runner = Arc::clone(&server_runner);
+                        async move {
+                            let cancellation = CancellationToken::new();
+                            let shutdown = CancellationToken::new();
+                            Ok::<_, Infallible>(
+                                route(runner, request, &cancellation, &shutdown).await,
+                            )
+                        }
+                    }),
+                )
+                .await
+                .unwrap();
+        });
+        let url = format!("http://{address}{target}");
+        let client = reqwest::Client::new();
+        let mut request = client.get(url).header(reqwest::header::CONNECTION, "close");
+        if let Some(origin) = origin {
+            request = request.header(reqwest::header::ORIGIN, origin);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let disposition = response
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let bytes = response.bytes().await.unwrap();
+        server.await.unwrap();
+        (status, content_type, disposition, bytes)
     }
 
     #[tokio::test]
@@ -4126,5 +4294,137 @@ mod tests {
             .await
             .unwrap();
         monitor.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn artifact_content_route_streams_only_registered_local_artifacts() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-artifact-content-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let runner = protocol_test_runner_at(root.clone());
+        let markdown = root.join("known.md");
+        let expected = b"# known\nexact bytes\n";
+        std::fs::write(&markdown, expected).unwrap();
+        crate::artifacts::manage(
+            &root,
+            json!({
+                "action":"register",
+                "id":"known-doc",
+                "path":markdown,
+                "package_type":"document"
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+
+        let base = runner.mcp_path();
+        let (status, content_type, disposition, body) = artifact_http_get(
+            Arc::clone(&runner),
+            &format!("{base}/artifacts/content?id=known-doc"),
+            Some("https://example.test"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(content_type.as_deref(), Some("text/plain; charset=utf-8"));
+        assert!(disposition.is_none());
+        assert_eq!(body.as_ref(), expected);
+
+        let (unknown, _, _, _) = artifact_http_get(
+            Arc::clone(&runner),
+            &format!("{base}/artifacts/content?id=missing"),
+            Some("https://example.test"),
+        )
+        .await;
+        assert_eq!(unknown, 404);
+
+        let (raw_path, _, _, _) = artifact_http_get(
+            Arc::clone(&runner),
+            &format!("{base}/artifacts/content?path=C%3A%5Csecret.txt"),
+            Some("https://example.test"),
+        )
+        .await;
+        assert_eq!(raw_path, 400);
+
+        let (traversal, _, _, _) = artifact_http_get(
+            Arc::clone(&runner),
+            &format!("{base}/artifacts/content?id=..%2Fsecret.txt"),
+            Some("https://example.test"),
+        )
+        .await;
+        assert_eq!(traversal, 404);
+
+        let (cross_origin, _, _, _) = artifact_http_get(
+            Arc::clone(&runner),
+            &format!("{base}/artifacts/content?id=known-doc"),
+            Some("https://evil.example"),
+        )
+        .await;
+        assert_eq!(cross_origin, 403);
+
+        let stale = root.join("stale.md");
+        std::fs::write(&stale, "stale").unwrap();
+        crate::artifacts::manage(
+            &root,
+            json!({
+                "action":"register",
+                "id":"stale-doc",
+                "path":stale,
+                "package_type":"document"
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(root.join("stale.md")).unwrap();
+        let (stale_status, _, _, _) = artifact_http_get(
+            Arc::clone(&runner),
+            &format!("{base}/artifacts/content?id=stale-doc"),
+            Some("https://example.test"),
+        )
+        .await;
+        assert_eq!(stale_status, 410);
+
+        let html = root.join("unsafe.html");
+        std::fs::write(&html, "<script>unsafe</script>").unwrap();
+        crate::artifacts::manage(
+            &root,
+            json!({
+                "action":"register",
+                "id":"unsafe-html",
+                "path":html,
+                "package_type":"document"
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+        let (html_status, html_type, html_disposition, html_body) = artifact_http_get(
+            Arc::clone(&runner),
+            &format!("{base}/artifacts/content?id=unsafe-html"),
+            Some("https://example.test"),
+        )
+        .await;
+        assert_eq!(html_status, 200);
+        assert_eq!(html_type.as_deref(), Some("text/html; charset=utf-8"));
+        assert_eq!(html_disposition.as_deref(), Some("attachment"));
+        assert_eq!(html_body.as_ref(), b"<script>unsafe</script>");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn artifact_content_is_edge_proxy_only_without_cloud_persistence_route() {
+        let routing = include_str!("../../edge/src/routing.ts");
+        assert!(routing.contains("'/artifacts/content': 'proxied'"));
+        assert!(!routing.contains("'/artifacts/content': 'internal'"));
+        assert!(!routing.contains("'/artifacts/content': 'composed'"));
+        let worker = include_str!("../../edge/src/worker.ts");
+        assert!(
+            !worker.contains("/artifacts/content"),
+            "artifact bytes must not gain a Worker-side persistence/special-case path"
+        );
     }
 }

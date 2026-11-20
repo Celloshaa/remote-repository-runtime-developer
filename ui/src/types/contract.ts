@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 3d61268caca24fa70d2e2e4c6a8ed77205fb1034aec79304e2d3138f9b610ef2
+// sha256: eb77ecb9b3566fdfb904b4984d7d365739a4ef0acfc360d4330148f0c4fa8c19
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "3d61268caca24fa70d2e2e4c6a8ed77205fb1034aec79304e2d3138f9b610ef2";
+export const CONTRACT_SHA256 = "eb77ecb9b3566fdfb904b4984d7d365739a4ef0acfc360d4330148f0c4fa8c19";
 export const RELEASE_VERSION = "2.4.9";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -139,14 +139,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "3d61268caca24fa70d2e2e4c6a8ed77205fb1034aec79304e2d3138f9b610ef2",
+        "contract_sha256": "eb77ecb9b3566fdfb904b4984d7d365739a4ef0acfc360d4330148f0c4fa8c19",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.9"
       }
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities then discover_tools; search runner_memory before machine-specific trial-and-error. Each request: open_repository with exact user_prompt and fresh interaction_id (retry: reuse ID); generic hosts resume via conversation_id. Pass turn_id to invoke. Before answering, finalize_turn with truthful outcome/summary and Handoff; close_repository releases the lease, not Conversation. Long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Discover tools/skills lazily. Browser is Developer-owned; use page tools only. Consoles: manage_terminal/terminal. Shrimp owns plans; Octofs owns files. MCP cannot record uninvoked messages.",
+  "instructions": "Developer is local-first. Start with capabilities then discover_tools; search runner_memory before machine-specific trial-and-error. Each request: open_repository with exact user_prompt and fresh interaction_id (retry: reuse ID); generic hosts resume via conversation_id. Pass turn_id to invoke. Before answering, finalize_turn with truthful outcome/summary and Handoff; close_repository releases the lease, not Conversation. Long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Discover tools/skills lazily. Browser is Developer-owned; use page tools only. Consoles: manage_terminal/terminal. Shrimp owns plans; Octofs owns files. MCP cannot record uninvoked messages. Whenever a Turn creates or materially updates a persistent user-facing document/evidence deliverable, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id so the Turn owns one Artifact reference; do not register ordinary source/temp/build/cache/dependency/log/lock/binary changes. Before a successful Turn close, persistent repository documents owned by that Turn must be safely published by staging only those Turn-owned document paths, committing and pushing without unrelated dirty work, and verifying the tracking remote contains the commit; if publication cannot be verified, preserve local work and report the exact blocker instead of claiming portable completion.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -1957,7 +1957,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Machine-scoped portable Artifact Inventory. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder; remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
+    "description": "Machine-scoped portable Artifact Inventory plus optional exact-Turn attribution for explicit register. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder and, only when lease plus turn_id (and optional work_session) identify the exact live repository Turn, appends one idempotent Turn Artifact reference and chronology row. Registration without Turn context remains machine-inventory-only; invalid context never guesses or cross-links and reports partial success. remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1978,6 +1978,11 @@ export const PUBLIC_TOOLS = [
           "type": "string"
         },
         "id": {
+          "type": "string"
+        },
+        "lease": {
+          "description": "Optional live repository lease used only by action=register for exact Turn attribution. Registration still succeeds machine-globally if attribution validation fails.",
+          "minLength": 1,
           "type": "string"
         },
         "package_type": {
@@ -2003,7 +2008,17 @@ export const PUBLIC_TOOLS = [
         "sha256": {
           "type": "string"
         },
+        "turn_id": {
+          "description": "Optional exact active Turn used only by action=register together with lease.",
+          "minLength": 1,
+          "type": "string"
+        },
         "version": {
+          "type": "string"
+        },
+        "work_session": {
+          "description": "Optional repository work_session to validate for action=register Turn attribution; when omitted the lease current work session is used.",
+          "minLength": 1,
           "type": "string"
         }
       },
@@ -7928,7 +7943,7 @@ export const EDGE_PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Machine-scoped portable Artifact Inventory. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder; remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
+    "description": "Machine-scoped portable Artifact Inventory plus optional exact-Turn attribution for explicit register. Check this before acquiring Developer-managed artifacts. list/search inspect known artifacts and roots; register records an explicit local file/folder and, only when lease plus turn_id (and optional work_session) identify the exact live repository Turn, appends one idempotent Turn Artifact reference and chronology row. Registration without Turn context remains machine-inventory-only; invalid context never guesses or cross-links and reports partial success. remove forgets metadata only; index-root remembers a selected portable/media folder and indexes its artifacts/manifest.json when present; consolidate-export copies known artifacts into one movable folder with relative manifest paths and digest deduplication; rebase rebuilds paths after moving that folder. Exact healthy local artifacts are preferred before network acquisition.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7949,6 +7964,11 @@ export const EDGE_PUBLIC_TOOLS = [
           "type": "string"
         },
         "id": {
+          "type": "string"
+        },
+        "lease": {
+          "description": "Optional live repository lease used only by action=register for exact Turn attribution. Registration still succeeds machine-globally if attribution validation fails.",
+          "minLength": 1,
           "type": "string"
         },
         "package_type": {
@@ -7975,7 +7995,17 @@ export const EDGE_PUBLIC_TOOLS = [
         "sha256": {
           "type": "string"
         },
+        "turn_id": {
+          "description": "Optional exact active Turn used only by action=register together with lease.",
+          "minLength": 1,
+          "type": "string"
+        },
         "version": {
+          "type": "string"
+        },
+        "work_session": {
+          "description": "Optional repository work_session to validate for action=register Turn attribution; when omitted the lease current work session is used.",
+          "minLength": 1,
           "type": "string"
         }
       },
@@ -12479,6 +12509,7 @@ export interface ManageArtifactsInput {
   "action": ManageArtifactsInputAction;
   "destination"?: string;
   "id"?: string;
+  "lease"?: string;
   "package_type"?: string;
   "path"?: string;
   "provenance"?: string;
@@ -12486,7 +12517,9 @@ export interface ManageArtifactsInput {
   "root"?: string;
   "runner"?: string;
   "sha256"?: string;
+  "turn_id"?: string;
   "version"?: string;
+  "work_session"?: string;
 }
 
 export interface ManageArtifactsOutput {

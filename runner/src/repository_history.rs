@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 const HISTORY_ROOT: &str = "repository-history";
 const DATABASE_FILE: &str = "history.sqlite3";
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Clone, Debug)]
 pub(crate) struct RepositoryHistory {
@@ -147,6 +147,15 @@ pub(crate) struct ArtifactWrite<'a> {
     pub artifact_id: &'a str,
     pub turn_id: &'a str,
     pub ordinal: u64,
+    pub created_at: u64,
+    pub label: &'a str,
+    pub uri: &'a str,
+    pub metadata: Option<&'a Value>,
+}
+
+pub(crate) struct AutoArtifactWrite<'a> {
+    pub artifact_id: &'a str,
+    pub turn_id: &'a str,
     pub created_at: u64,
     pub label: &'a str,
     pub uri: &'a str,
@@ -657,6 +666,62 @@ impl RepositoryHistory {
         Ok(())
     }
 
+    pub(crate) fn append_artifact_once(&self, artifact: AutoArtifactWrite<'_>) -> Result<bool> {
+        validate_identity("artifact", artifact.artifact_id)?;
+        validate_identity("turn", artifact.turn_id)?;
+        if artifact.label.trim().is_empty() || artifact.uri.trim().is_empty() {
+            bail!("repository history artifact label/uri is empty");
+        }
+        let metadata_json = artifact.metadata.map(serde_json::to_vec).transpose()?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<i64> = transaction
+            .query_row(
+                "SELECT ordinal FROM artifacts WHERE turn_id = ?1 AND artifact_id = ?2",
+                params![artifact.turn_id, artifact.artifact_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            transaction.execute(
+                "UPDATE artifacts
+                 SET created_at = ?3, label = ?4, uri = ?5, stale = 0, metadata_json = ?6
+                 WHERE turn_id = ?1 AND artifact_id = ?2",
+                params![
+                    artifact.turn_id,
+                    artifact.artifact_id,
+                    sql_i64(artifact.created_at)?,
+                    artifact.label,
+                    artifact.uri,
+                    metadata_json
+                ],
+            )?;
+            transaction.commit()?;
+            return Ok(false);
+        }
+        let ordinal: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM artifacts WHERE turn_id = ?1",
+            [artifact.turn_id],
+            |row| row.get(0),
+        )?;
+        transaction.execute(
+            "INSERT INTO artifacts(
+                artifact_id, turn_id, ordinal, created_at, label, uri, stale, metadata_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+            params![
+                artifact.artifact_id,
+                artifact.turn_id,
+                ordinal,
+                sql_i64(artifact.created_at)?,
+                artifact.label,
+                artifact.uri,
+                metadata_json
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
     pub(crate) fn mark_artifact_stale(&self, artifact_id: &str, stale: bool) -> Result<()> {
         validate_identity("artifact", artifact_id)?;
         let connection = self.connection()?;
@@ -664,7 +729,7 @@ impl RepositoryHistory {
             "UPDATE artifacts SET stale = ?2 WHERE artifact_id = ?1",
             params![artifact_id, if stale { 1_i64 } else { 0_i64 }],
         )?;
-        if changed != 1 {
+        if changed == 0 {
             bail!("repository history artifact is unavailable");
         }
         Ok(())
@@ -1423,6 +1488,17 @@ impl RepositoryHistory {
         Ok((items, next))
     }
 
+    pub(crate) fn artifacts_for_turn(&self, turn_id: &str) -> Result<Vec<ArtifactRecord>> {
+        validate_identity("turn", turn_id)?;
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT artifact_id, turn_id, ordinal, created_at, label, uri, stale, metadata_json
+             FROM artifacts WHERE turn_id = ?1 ORDER BY ordinal ASC, artifact_id ASC",
+        )?;
+        let rows = statement.query_map([turn_id], artifact_record)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub(crate) fn handoff(&self) -> Result<Option<Value>> {
         let connection = self.connection()?;
         let bytes: Option<Vec<u8>> = connection
@@ -1632,6 +1708,37 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
             "repository history schema version {existing_version} is newer than supported {SCHEMA_VERSION}"
         );
     }
+    if existing_version > 0 && existing_version < SCHEMA_VERSION {
+        let has_artifacts: i64 = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'artifacts')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_artifacts != 0 {
+            connection.execute_batch(
+                "ALTER TABLE artifacts RENAME TO artifacts_v4;
+                 DROP INDEX IF EXISTS idx_artifacts_turn;
+                 CREATE TABLE artifacts(
+                    artifact_id TEXT NOT NULL,
+                    turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                    created_at INTEGER NOT NULL,
+                    label TEXT NOT NULL,
+                    uri TEXT NOT NULL,
+                    stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN (0, 1)),
+                    metadata_json BLOB,
+                    PRIMARY KEY(turn_id, artifact_id),
+                    UNIQUE(turn_id, ordinal)
+                 );
+                 INSERT INTO artifacts(
+                    artifact_id, turn_id, ordinal, created_at, label, uri, stale, metadata_json
+                 ) SELECT artifact_id, turn_id, ordinal, created_at, label, uri, stale, metadata_json
+                   FROM artifacts_v4;
+                 DROP TABLE artifacts_v4;
+                 CREATE INDEX idx_artifacts_turn ON artifacts(turn_id, ordinal ASC);"
+            )?;
+        }
+    }
     if existing_version == 1 {
         connection.execute_batch("ALTER TABLE turns ADD COLUMN host_turn_hash TEXT;")?;
     }
@@ -1741,7 +1848,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
            ON log_items(turn_id, ordinal DESC);
 
          CREATE TABLE IF NOT EXISTS artifacts(
-            artifact_id TEXT PRIMARY KEY NOT NULL,
+            artifact_id TEXT NOT NULL,
             turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
             ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
             created_at INTEGER NOT NULL,
@@ -1749,6 +1856,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
             uri TEXT NOT NULL,
             stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN (0, 1)),
             metadata_json BLOB,
+            PRIMARY KEY(turn_id, artifact_id),
             UNIQUE(turn_id, ordinal)
          );
          CREATE INDEX IF NOT EXISTS idx_artifacts_turn
@@ -1762,7 +1870,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );",
     )?;
     match existing_version {
-        0..=3 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
+        0..=4 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
         SCHEMA_VERSION => {}
         _ => bail!("unsupported repository history schema version {existing_version}"),
     }
@@ -2673,6 +2781,65 @@ mod tests {
     }
 
     #[test]
+    fn artifact_reference_is_idempotent_per_turn_and_reusable_in_later_turns() {
+        let (root, history) = fixture();
+        seed_turn(&history, "conversation-1", "turn-1", 1);
+        seed_turn(&history, "conversation-1", "turn-2", 2);
+        let first_metadata = json!({"sha256":"aaa","repository_relative_path":"reports/report.md"});
+        assert!(
+            history
+                .append_artifact_once(AutoArtifactWrite {
+                    artifact_id: "inventory-report",
+                    turn_id: "turn-1",
+                    created_at: 3,
+                    label: "report.md",
+                    uri: "reports/report.md",
+                    metadata: Some(&first_metadata),
+                })
+                .unwrap()
+        );
+        let updated_metadata =
+            json!({"sha256":"bbb","repository_relative_path":"reports/report.md"});
+        assert!(
+            !history
+                .append_artifact_once(AutoArtifactWrite {
+                    artifact_id: "inventory-report",
+                    turn_id: "turn-1",
+                    created_at: 4,
+                    label: "report.md",
+                    uri: "reports/report.md",
+                    metadata: Some(&updated_metadata),
+                })
+                .unwrap()
+        );
+        assert!(
+            history
+                .append_artifact_once(AutoArtifactWrite {
+                    artifact_id: "inventory-report",
+                    turn_id: "turn-2",
+                    created_at: 5,
+                    label: "report.md",
+                    uri: "reports/report.md",
+                    metadata: Some(&updated_metadata),
+                })
+                .unwrap()
+        );
+
+        let turn_1 = history.artifacts_for_turn("turn-1").unwrap();
+        let turn_2 = history.artifacts_for_turn("turn-2").unwrap();
+        assert_eq!(turn_1.len(), 1);
+        assert_eq!(turn_2.len(), 1);
+        assert_eq!(turn_1[0].artifact_id, "inventory-report");
+        assert_eq!(turn_2[0].artifact_id, "inventory-report");
+        assert_eq!(turn_1[0].ordinal, 0);
+        assert_eq!(turn_2[0].ordinal, 0);
+        assert_eq!(turn_1[0].metadata, Some(updated_metadata));
+
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn handoff_is_one_current_repository_singleton() {
         let (root, history) = fixture();
         history
@@ -2928,6 +3095,85 @@ mod tests {
         let turns = history.latest_turns("legacy-conversation", 20).unwrap();
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].turn_id, "legacy-turn");
+
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn schema_v4_migrates_artifact_identity_to_turn_scope_without_losing_rows() {
+        let (root, history) = fixture();
+        seed_turn(&history, "conversation-1", "turn-1", 1);
+        seed_turn(&history, "conversation-1", "turn-2", 2);
+        history
+            .append_artifact(ArtifactWrite {
+                artifact_id: "shared-artifact",
+                turn_id: "turn-1",
+                ordinal: 0,
+                created_at: 3,
+                label: "report.md",
+                uri: "reports/report.md",
+                metadata: Some(&json!({"sha256":"abc"})),
+            })
+            .unwrap();
+
+        let connection = history.connection().unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE artifacts RENAME TO artifacts_v5;
+                 DROP INDEX IF EXISTS idx_artifacts_turn;
+                 CREATE TABLE artifacts(
+                    artifact_id TEXT PRIMARY KEY NOT NULL,
+                    turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+                    created_at INTEGER NOT NULL,
+                    label TEXT NOT NULL,
+                    uri TEXT NOT NULL,
+                    stale INTEGER NOT NULL DEFAULT 0 CHECK(stale IN (0, 1)),
+                    metadata_json BLOB,
+                    UNIQUE(turn_id, ordinal)
+                 );
+                 INSERT INTO artifacts(
+                    artifact_id, turn_id, ordinal, created_at, label, uri, stale, metadata_json
+                 ) SELECT artifact_id, turn_id, ordinal, created_at, label, uri, stale, metadata_json
+                   FROM artifacts_v5;
+                 DROP TABLE artifacts_v5;
+                 CREATE INDEX idx_artifacts_turn ON artifacts(turn_id, ordinal ASC);
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        drop(connection);
+        drop(history);
+
+        let history = RepositoryHistory::open_key(&root, &"a".repeat(64)).unwrap();
+        let connection = history.connection().unwrap();
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        drop(connection);
+
+        let first_turn = history.artifacts_for_turn("turn-1").unwrap();
+        assert_eq!(first_turn.len(), 1);
+        assert_eq!(first_turn[0].artifact_id, "shared-artifact");
+        assert_eq!(first_turn[0].label, "report.md");
+
+        let metadata = json!({"sha256":"def"});
+        assert!(
+            history
+                .append_artifact_once(AutoArtifactWrite {
+                    artifact_id: "shared-artifact",
+                    turn_id: "turn-2",
+                    created_at: 4,
+                    label: "report.md",
+                    uri: "reports/report.md",
+                    metadata: Some(&metadata),
+                })
+                .unwrap()
+        );
+        let second_turn = history.artifacts_for_turn("turn-2").unwrap();
+        assert_eq!(second_turn.len(), 1);
+        assert_eq!(second_turn[0].artifact_id, "shared-artifact");
 
         drop(history);
         fs::remove_dir_all(root).unwrap();

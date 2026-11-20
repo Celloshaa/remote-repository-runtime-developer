@@ -268,3 +268,37 @@ test('Console details are a single prompt-free request and explicit prompt hydra
   await load('T', 'prompt'); assert.equal(requests[1].view, 'prompt'); assert.equal(state.historyRepository.history.turns[0].hydrated, true);
   assert.deepEqual(state.historyRepository.history.turns[0].log_items, [{ item_id: 'L' }]);
 });
+
+
+test('Turn artifact UI shows exhaustive count, stable refs, Open actions and unchanged empty state', () => {
+  const count = consoleFunction('turnArtifactCount', {
+    metaNumber: (metadata: any, key: string) => {
+      const value = metadata?.[key];
+      return typeof value === 'number' ? value : undefined;
+    },
+  });
+  const turn: any = {
+    metadata: {},
+    artifacts: [
+      { artifact_id: 'doc-a', label: 'A.md', uri: 'docs/A.md', stale: false },
+      { artifact_id: 'doc-b', label: 'B.md', uri: 'docs/B.md', stale: false },
+    ],
+  };
+  assert.equal(count(turn), 2);
+
+  const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
+  const artifactApi = readFileSync('ui/src/api/artifacts.ts', 'utf8');
+  const routing = readFileSync('edge/src/routing.ts', 'utf8');
+  assert.match(panel, /Artifacts · \{turnArtifactCount\(turn\)\}/);
+  assert.match(panel, /<strong>\{artifact\.label\}<\/strong>/);
+  assert.match(panel, /<code>\{artifact\.uri\}<\/code>/);
+  assert.match(panel, /artifact\.stale \? 'stale' : 'ready'/);
+  assert.match(panel, /window\.open\(artifactContentUrl\(runner, artifact\.artifact_id\)/);
+  assert.match(panel, />\s*Open\s*<\/button>/);
+  assert.match(panel, /No artifacts produced in this turn\./);
+  assert.doesNotMatch(panel, /artifact\.path/);
+
+  assert.match(artifactApi, /managedPath\(runner\) \+ '\/artifacts\/content\?id='/);
+  assert.match(artifactApi, /encodeURIComponent\(artifactId\)/);
+  assert.match(routing, /'\/artifacts\/content': 'proxied'/);
+});

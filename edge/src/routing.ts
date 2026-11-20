@@ -85,6 +85,7 @@ export const OWNER_ROUTE_MANIFEST = {
   '/memory': 'proxied',
   '/components': 'proxied',
   '/artifacts': 'proxied',
+  '/artifacts/content': 'proxied',
   '/capabilities': 'proxied',
   '/credentials': 'proxied',
   '/workers-ai': 'proxied',

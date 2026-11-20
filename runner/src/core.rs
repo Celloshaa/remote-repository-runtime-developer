@@ -370,7 +370,15 @@ fn map_execution_failure(failure: runtime::ExecutionFailure) -> CoreFailure {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn server_instructions_keep_discovery_guidance() {
-        assert!(super::server_instructions().contains("discover_tools"));
+    fn server_instructions_keep_discovery_and_document_lifecycle_guidance() {
+        let instructions = super::server_instructions();
+        assert!(instructions.contains("discover_tools"));
+        assert!(
+            instructions.contains("register it with manage_artifacts before Turn finalization")
+        );
+        assert!(instructions.contains("exact live lease/work_session/turn_id"));
+        assert!(instructions.contains("staging only those Turn-owned document paths"));
+        assert!(instructions.contains("verifying the tracking remote contains the commit"));
+        assert!(instructions.contains("preserve local work and report the exact blocker"));
     }
 }

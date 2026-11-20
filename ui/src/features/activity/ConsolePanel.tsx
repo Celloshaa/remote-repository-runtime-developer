@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { observeRepositoryTurn, type RepositoryTurnObserver } from '../../api/history';
+import { artifactContentUrl } from '../../api/artifacts';
 import type {
   JsonObject,
   OpenRepositoryOutputHistoryTurnsItem,
@@ -700,6 +701,17 @@ export function ConsolePanel(props: Props) {
                                           <code>{artifact.uri}</code>
                                         </div>
                                         <span class="state">{artifact.stale ? 'stale' : 'ready'}</span>
+                                        <button
+                                          type="button"
+                                          disabled={artifact.stale || !state.selectedRunner}
+                                          onClick={() => {
+                                            const runner = state.selectedRunner;
+                                            if (!runner) return;
+                                            window.open(artifactContentUrl(runner, artifact.artifact_id), '_blank', 'noopener,noreferrer');
+                                          }}
+                                        >
+                                          Open
+                                        </button>
                                       </div>
                                     )}
                                   </For>

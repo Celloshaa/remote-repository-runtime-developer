@@ -50,3 +50,7 @@ export async function indexArtifactRoot(runner: string, root: string): Promise<A
     body: JSON.stringify({ action: 'index-root', root }),
   }));
 }
+
+export function artifactContentUrl(runner: string, artifactId: string): string {
+  return managedPath(runner) + '/artifacts/content?id=' + encodeURIComponent(artifactId);
+}

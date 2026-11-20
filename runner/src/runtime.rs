@@ -1060,8 +1060,10 @@ impl Runtime {
             return Ok(true);
         }
         if tool == "manage_execution" {
+            // Existing-job observation/control must reach the scoped durable job even when
+            // generic repository work is owned elsewhere. `stop` mutates only that job.
             return match arguments.get("action").and_then(Value::as_str) {
-                Some("status" | "wait" | "output") => Ok(true),
+                Some("status" | "wait" | "wait_terminal" | "output" | "stop") => Ok(true),
                 Some("run") => {
                     let Some(idempotency_key) =
                         arguments.get("idempotency_key").and_then(Value::as_str)
@@ -4420,7 +4422,9 @@ Start-Sleep -Seconds 600
         assert!(managed_description.contains("operation_ref=job:<id>"));
         assert!(managed_description.contains("operation_ref=bridge:<id>"));
         assert!(managed_description.contains("ordinary MCP tools/call result"));
-        assert!(managed_description.contains("wait/output/stop/update"));
+        assert!(managed_description.contains("wait for a bounded diagnostic observation"));
+        assert!(managed_description.contains("wait_terminal"));
+        assert!(managed_description.contains("output/stop/update"));
         assert!(!managed_description.contains("rejected before job creation"));
         assert!(!managed_description.contains("immediate running result"));
 
