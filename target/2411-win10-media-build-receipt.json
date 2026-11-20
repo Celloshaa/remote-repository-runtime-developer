@@ -1,0 +1,12 @@
+{
+    "release":  "2.4.11",
+    "package_version":  "9.0.13.28",
+    "source_commit":  "8e9b26dda863b4fafb97d9f4a902cb61d1bb2986",
+    "windows_target":  "Windows10",
+    "output":  "D:\\Developer\\Repositories\\p3b-v7\\dist\\windows\\Developer-2.4.11-WIN10-USB-FINAL",
+    "payload_files":  32,
+    "minimum_windows_version":  "10.0.19041.0",
+    "original_win10_sha256_json":  "cab25afed4cec05dfdc51b6f56ebc844910f7311c3a59544a430edb70f9569cc",
+    "setup_sha256":  "73925c4d8d20bbc5525d23970ae0d1a5cc6ccb7b89b8b96a23f9152951f74de9",
+    "identity_sha256":  "44c45e8ab5502fce9fdcc73af591b6d13a7cb00b6f62ef795caa5c87261d1119"
+}
