@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: eb77ecb9b3566fdfb904b4984d7d365739a4ef0acfc360d4330148f0c4fa8c19
+// sha256: b42150842905f84236706b69db7ad3c3c024c348bedfcf3775b9adc1a76ca58d
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "eb77ecb9b3566fdfb904b4984d7d365739a4ef0acfc360d4330148f0c4fa8c19";
-pub const RELEASE_VERSION: &str = "2.4.9";
+    "b42150842905f84236706b69db7ad3c3c024c348bedfcf3775b9adc1a76ca58d";
+pub const RELEASE_VERSION: &str = "2.4.10";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -217,7 +217,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.4.9"
+      "version": "2.4.10"
     }
   },
   "cacheScope": "private",
@@ -225,14 +225,14 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "eb77ecb9b3566fdfb904b4984d7d365739a4ef0acfc360d4330148f0c4fa8c19",
+        "contract_sha256": "b42150842905f84236706b69db7ad3c3c024c348bedfcf3775b9adc1a76ca58d",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.4.9"
+        "release_version": "2.4.10"
       }
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Start with capabilities then discover_tools; search runner_memory before machine-specific trial-and-error. Each request: open_repository with exact user_prompt and fresh interaction_id (retry: reuse ID); generic hosts resume via conversation_id. Pass turn_id to invoke. Before answering, finalize_turn with truthful outcome/summary and Handoff; close_repository releases the lease, not Conversation. Long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Discover tools/skills lazily. Browser is Developer-owned; use page tools only. Consoles: manage_terminal/terminal. Shrimp owns plans; Octofs owns files. MCP cannot record uninvoked messages. Whenever a Turn creates or materially updates a persistent user-facing document/evidence deliverable, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id so the Turn owns one Artifact reference; do not register ordinary source/temp/build/cache/dependency/log/lock/binary changes. Before a successful Turn close, persistent repository documents owned by that Turn must be safely published by staging only those Turn-owned document paths, committing and pushing without unrelated dirty work, and verifying the tracking remote contains the commit; if publication cannot be verified, preserve local work and report the exact blocker instead of claiming portable completion.",
+  "instructions": "Developer is local-first. Use capabilities then discover_tools; search runner_memory before machine trials. Open each request with exact user_prompt and fresh interaction_id; pass turn_id to invoke. Finalize truthfully; close_repository releases only the lease. Long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Browser is Developer-owned. Shrimp plans; Octofs files. For a persistent Turn document/evidence, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id; publish by staging only those Turn-owned document paths, commit/push, verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -13618,8 +13618,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.4.9")]
-    V249,
+    #[serde(rename = "2.4.10")]
+    V2410,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
