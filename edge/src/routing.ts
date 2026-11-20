@@ -513,6 +513,16 @@ async function routeOwnerSimple(
   }
 }
 
+export function routeOwnerArtifacts(
+  request: Request,
+  env: RoutingEnvironment,
+  slug: string,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const suffix = url.pathname.endsWith('/artifacts/content') ? '/artifacts/content' : '/artifacts';
+  return routeOwnerSimple(request, env, slug, `${suffix}${url.search}`);
+}
+
 export function routeOwnerComponents(
   request: Request,
   env: RoutingEnvironment,
