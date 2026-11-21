@@ -1,0 +1,17 @@
+<Window
+    x:Class="Developer.Desktop.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls"
+    Title="Developer">
+  <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    <controls:WebView2 x:Name="OwnerWebView" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+    <Grid x:Name="ShellError" Visibility="Collapsed" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+      <StackPanel MaxWidth="560" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <TextBlock Text="Developer Desktop couldn't start" FontSize="24" FontWeight="SemiBold"/>
+        <TextBlock x:Name="ShellErrorText" TextWrapping="Wrap" Opacity="0.72"/>
+        <Button Content="Try again" Click="RetryShell_Click" HorizontalAlignment="Left"/>
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>

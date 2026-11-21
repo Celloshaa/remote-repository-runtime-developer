@@ -1,0 +1,107 @@
+import { SLUG_PATTERN } from './contract';
+
+const SLUG_RE = new RegExp(SLUG_PATTERN);
+const LEASE_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+
+export interface RunnerEnvironment {
+  RUNNERS: string;
+}
+
+export interface RunnerBinding {
+  slug: string;
+  lease_owner: string;
+  origin: string;
+  tunnel_id: string;
+}
+
+export function isSlug(value: unknown): value is string {
+  return typeof value === 'string' && SLUG_RE.test(value);
+}
+
+export function isLeaseOwner(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 64 && LEASE_OWNER_RE.test(value);
+}
+
+function isExactHttpsOrigin(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === 'https:' &&
+      url.username === '' &&
+      url.password === '' &&
+      url.port === '' &&
+      url.pathname === '/' &&
+      url.search === '' &&
+      url.hash === '' &&
+      url.origin === value
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function runnerMappings(env: RunnerEnvironment): RunnerBinding[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(env.RUNNERS);
+  } catch (error) {
+    throw new Error(`RUNNERS is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!Array.isArray(parsed)) throw new Error('RUNNERS must be a JSON array');
+
+  const runners: RunnerBinding[] = [];
+  const slugs = new Set<string>();
+  const leaseOwners = new Set<string>();
+  const tunnels = new Set<string>();
+  for (const entry of parsed) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new Error('RUNNERS entries must be objects');
+    }
+    const candidate = entry as Record<string, unknown>;
+    if (Object.keys(candidate).sort().join(',') !== 'lease_owner,origin,slug,tunnel_id') {
+      throw new Error('RUNNERS entries must contain exactly slug, lease_owner, origin and tunnel_id');
+    }
+    if (
+      !isSlug(candidate.slug) ||
+      !isLeaseOwner(candidate.lease_owner) ||
+      !isExactHttpsOrigin(candidate.origin) ||
+      typeof candidate.tunnel_id !== 'string' ||
+      candidate.tunnel_id === ''
+    ) {
+      throw new Error('RUNNERS contains an invalid slug, lease_owner, origin or tunnel_id');
+    }
+    if (candidate.slug !== candidate.lease_owner) {
+      throw new Error('RUNNERS slug and lease_owner must both equal the exact OS username');
+    }
+    if (
+      slugs.has(candidate.slug)
+      || leaseOwners.has(candidate.lease_owner)
+      || tunnels.has(candidate.tunnel_id)
+    ) {
+      throw new Error('RUNNERS must contain unique slug, lease_owner and tunnel_id values');
+    }
+    slugs.add(candidate.slug);
+    leaseOwners.add(candidate.lease_owner);
+    tunnels.add(candidate.tunnel_id);
+    runners.push({
+      slug: candidate.slug,
+      lease_owner: candidate.lease_owner,
+      origin: candidate.origin,
+      tunnel_id: candidate.tunnel_id,
+    });
+  }
+  return runners;
+}
+
+export function registeredRunners(env: RunnerEnvironment): string[] {
+  return runnerMappings(env).map((runner) => runner.slug);
+}
+
+export function runnerOrigin(env: RunnerEnvironment, slug: string): string | null {
+  return runnerMappings(env).find((runner) => runner.slug === slug)?.origin ?? null;
+}
+
+export function runnerSlugForLeaseOwner(env: RunnerEnvironment, leaseOwner: string): string | null {
+  return runnerMappings(env).find((runner) => runner.lease_owner === leaseOwner)?.slug ?? null;
+}

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Efficient Continuous Delivery"
+  short_description: "Low-redundancy, build-once software delivery workflow"

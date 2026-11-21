@@ -1,0 +1,7803 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use rmcp::model::{TaskPayload, TaskStatus};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::contract::{
+    CloseRepositoryInput, CloseRepositoryOutput, InvokeInput, JsonObject, LiteralTrue,
+    ManageComponentsInput, ManageExecutionInput, ManageMcpInput, ManageProjectsInput,
+    ManageRunnersInput, ManageRunnersOutput, ManageRunnersOutputRunnerRestartRequested,
+    ManageRunnersOutputRunnerRestartRequestedKind, ManageSkillsInput, ManageWorkspacesInput,
+    OpenEphemeralWorkspaceInput, OpenRepositoryInput, OpenRepositoryOutput, QueryHistoryInput,
+    QueryHistoryOutput, ReadLogItemInput, ReadLogItemOutput, ToolErrorContentCode,
+};
+use crate::lease::{self, InsertRefusal, Lease, RepositoryInsert};
+use crate::mcp::{self, ToolCall};
+use crate::server::Runner;
+use crate::{core, core::CoreFailure};
+
+const CAPABILITIES: &str = "capabilities";
+const MANAGE_PROJECTS: &str = "manage_projects";
+const MANAGE_RUNNERS: &str = "manage_runners";
+const MANAGE_ARTIFACTS: &str = "manage_artifacts";
+const MANAGE_MCP: &str = "manage_mcp";
+const MANAGE_WORKSPACES: &str = "manage_workspaces";
+const OPEN_REPOSITORY: &str = "open_repository";
+const QUERY_HISTORY: &str = "query_history";
+const READ_LOG_ITEM: &str = "read_log_item";
+const OPEN_EPHEMERAL_WORKSPACE: &str = "open_ephemeral_workspace";
+const RUNNER_MEMORY: &str = "runner_memory";
+
+pub enum Outcome {
+    Tool(JsonObject),
+    /// Internal cancellation provenance; serialized public result is unchanged.
+    Cancelled(JsonObject),
+}
+
+tokio::task_local! {
+    pub(crate) static POST_TOOL_CORRELATION: Arc<Mutex<Option<Value>>>;
+}
+
+fn publish_post_tool_correlation(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    linked_event_id: &str,
+    tool: &str,
+) {
+    let value = json!({
+        "runner": runner.slug,
+        "project": lease.project_name,
+        "repository": lease.canonical_repository.to_string_lossy(),
+        "session_id": session.id,
+        "turn_id": session.current_turn_id(),
+        "linked_event_id": linked_event_id,
+        "tool": tool,
+    });
+    let _ = POST_TOOL_CORRELATION.try_with(|slot| {
+        *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(value);
+    });
+}
+
+fn invocation_linked_event_id(session: &crate::activity::Session, input: &InvokeInput) -> String {
+    let Ok(request_id) = crate::activity::REQUEST_ID.try_with(Clone::clone) else {
+        return Uuid::new_v4().to_string();
+    };
+    let identity = json!({
+        "session_id": &session.id,
+        "turn_id": session.current_turn_id(),
+        "request_id": request_id,
+        "tool": &input.tool,
+        "arguments": &input.arguments,
+        "review_of": &input.review_of,
+    });
+    serde_json::to_vec(&identity)
+        .map(|bytes| format!("request:{}", crate::activity::hash(&bytes)))
+        .unwrap_or_else(|_| Uuid::new_v4().to_string())
+}
+
+const INVOKE: &str = "invoke";
+const CLOSE_REPOSITORY: &str = "close_repository";
+
+enum InvocationPermit {
+    Foreground(lease::ForegroundPermit),
+}
+
+impl InvocationPermit {
+    fn keep_alive(&self) {
+        match self {
+            Self::Foreground(permit) => {
+                let _ = permit;
+            }
+        }
+    }
+}
+
+fn execution_conflict(conflict: lease::ExecutionConflict, operation: &str) -> Outcome {
+    match conflict {
+        lease::ExecutionConflict::LeaseClosed => tool_error(
+            ToolErrorContentCode::LeaseInvalid,
+            "lease is closing or no longer accepts new execution",
+        ),
+        lease::ExecutionConflict::RepositoryTransition => tool_error(
+            ToolErrorContentCode::ExecutionInProgress,
+            &format!("repository has a conflicting state transition during {operation}"),
+        ),
+    }
+}
+
+fn routed_runner_mismatch(call: &ToolCall, runner_slug: Option<&str>) -> Option<Outcome> {
+    let expected = runner_slug?;
+    let Value::String(selected) = call.arguments.get("runner")? else {
+        return None;
+    };
+    (selected != expected).then(|| {
+        tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "runner routing identity does not match this Runner",
+        )
+    })
+}
+
+pub async fn dispatch_native(
+    runner: &Runner,
+    call: &ToolCall,
+    runner_slug: Option<&str>,
+    colab_offload_enabled: bool,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    if let Some(mismatch) = routed_runner_mismatch(call, runner_slug) {
+        return Ok(mismatch);
+    }
+    match call.name.as_str() {
+        CAPABILITIES => capabilities(),
+        MANAGE_PROJECTS => manage_projects(runner, call, cancellation).await,
+        MANAGE_RUNNERS => manage_runners(runner, call),
+        MANAGE_ARTIFACTS => manage_artifacts(runner, call).await,
+        MANAGE_MCP => manage_mcp(runner, call, cancellation).await,
+        "manage_skills" | "manage_components" => global_package_control(runner, call).await,
+        MANAGE_WORKSPACES => manage_workspaces(runner, call).await,
+        OPEN_REPOSITORY => open_repository(runner, call, runner_slug, cancellation).await,
+        QUERY_HISTORY => query_history(runner, call),
+        READ_LOG_ITEM => read_log_item(runner, call),
+        OPEN_EPHEMERAL_WORKSPACE => {
+            open_ephemeral_workspace(runner, call, runner_slug, cancellation).await
+        }
+        RUNNER_MEMORY => runner_memory(runner, call).await,
+        INVOKE => invoke(runner, call, colab_offload_enabled, cancellation).await,
+        CLOSE_REPOSITORY | "finalize_turn" => close_repository(runner, call).await,
+        _ => Ok(tool_error(
+            ToolErrorContentCode::ToolNotFound,
+            "public tool is not implemented by the native Runner",
+        )),
+    }
+}
+
+fn capabilities() -> Result<Outcome> {
+    let capabilities: Value = serde_json::from_str(crate::contract::CAPABILITY_TAXONOMY_JSON)
+        .context("generated Developer capability taxonomy is invalid")?;
+    structured(json!({
+        "kind":"developer_capabilities",
+        "capabilities":capabilities
+    }))
+}
+
+fn manage_runners(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let input: ManageRunnersInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    let ManageRunnersInput::RestartRunner(request) = input else {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "list and diagnose_runner are Edge-owned manage_runners actions",
+        ));
+    };
+    if request.runner != runner.slug {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "restart_runner routing identity does not match this Runner",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let (active_repositories, running_jobs) = crate::agent_lifecycle::restart_blockers(runner);
+        if active_repositories != 0 || running_jobs != 0 {
+            return Ok(tool_error(
+                ToolErrorContentCode::ExecutionInProgress,
+                &format!(
+                    "Runner restart refused because real work is active ({active_repositories} repositories with foreground work, {running_jobs} durable managed jobs). Idle repository access leases do not block restart."
+                ),
+            ));
+        }
+        // The transport owns restart after this response; starting it here races
+        // the reply and duplicates the generation-host/legacy restart path.
+        if runner.generation_token().is_none() {
+            crate::resource_resolver::Resolver::new(&runner.config_dir).startup("core.desktop")?;
+        }
+        let output = ManageRunnersOutput::RunnerRestartRequested(
+            ManageRunnersOutputRunnerRestartRequested {
+                accepted: LiteralTrue,
+                kind: ManageRunnersOutputRunnerRestartRequestedKind::RunnerRestartRequested,
+                message: "Safe Runner restart accepted; the verified Developer Desktop lifecycle owner is restarting the internal Runner after this response drains. Developer Desktop and Tunnel remain running.".into(),
+                runner: runner.slug.clone(),
+            },
+        );
+        structured(output)
+    }
+    #[cfg(not(windows))]
+    Ok(tool_error(
+        ToolErrorContentCode::InvalidConfig,
+        "restart_runner is supported only by the Windows Developer lifecycle",
+    ))
+}
+
+async fn manage_projects(
+    runner: &Runner,
+    call: &ToolCall,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: ManageProjectsInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    if let ManageProjectsInput::Plan(plan) = &input
+        && let Some(after) = &plan.after
+    {
+        return match crate::plan::observe(
+            &runner.config_dir,
+            &plan.project,
+            plan.plan.as_deref(),
+            after,
+            cancellation,
+        )
+        .await
+        {
+            Ok(snapshot) => structured(snapshot),
+            Err(error) => Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &error.to_string(),
+            )),
+        };
+    }
+    match core::manage_projects(
+        &runner.config_dir,
+        input,
+        &runner.leases,
+        runner.project_transition.as_ref(),
+    )
+    .await
+    {
+        Ok(output) => structured(output),
+        Err(failure) => core_failure(failure),
+    }
+}
+
+async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let mut arguments = call.arguments.clone();
+    arguments.remove("runner");
+    let action = arguments
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let linkage_arguments = arguments.clone();
+    arguments.remove("lease");
+    arguments.remove("work_session");
+    arguments.remove("turn_id");
+    match crate::artifacts::manage(&runner.config_dir, &arguments) {
+        Ok(mut value) => {
+            if action == "register" {
+                let linkage = artifact_turn_linkage(runner, &linkage_arguments);
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("turn_linkage".into(), linkage);
+                }
+            }
+            structured(value)
+        }
+        Err(error) => Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &error.to_string(),
+        )),
+    }
+}
+
+fn artifact_registration_log_id(turn_id: &str, artifact_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"artifact-registration\0");
+    hash.update(turn_id.as_bytes());
+    hash.update(b"\0");
+    hash.update(artifact_id.as_bytes());
+    let digest = hash.finalize();
+    let hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("artifact-registration-{hex}")
+}
+
+fn artifact_turn_linkage(runner: &Runner, arguments: &Map<String, Value>) -> Value {
+    let lease_id = arguments
+        .get("lease")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let work_session = arguments
+        .get("work_session")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let turn_id = arguments
+        .get("turn_id")
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let requested = lease_id.is_some() || work_session.is_some() || turn_id.is_some();
+    if !requested {
+        return json!({"requested":false,"linked":false,"reason":"machine_inventory_only"});
+    }
+    let (Some(lease_id), Some(turn_id)) = (
+        lease_id.filter(|v| !v.is_empty()),
+        turn_id.filter(|v| !v.is_empty()),
+    ) else {
+        return json!({"requested":true,"linked":false,"reason":"Turn attribution requires lease and turn_id; inventory registration succeeded"});
+    };
+    let Some(lease) = runner.leases.get(lease_id) else {
+        return json!({"requested":true,"linked":false,"reason":"lease is not live; inventory registration succeeded"});
+    };
+    let session = match resolve_work_session(&lease, work_session.filter(|v| !v.is_empty())) {
+        Ok(session) => session,
+        Err(_) => {
+            return json!({"requested":true,"linked":false,"reason":"work_session is stale, unknown, or belongs to another lease; inventory registration succeeded"});
+        }
+    };
+    if session.current_turn_id().as_deref() != Some(turn_id) {
+        return json!({"requested":true,"linked":false,"reason":"turn_id is not the exact active Turn for this repository lease; inventory registration succeeded"});
+    }
+    let Some(artifact_id) = arguments
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return json!({"requested":true,"linked":false,"reason":"registered artifact id is unavailable; inventory registration succeeded"});
+    };
+    let artifact = match crate::artifacts::registered(&runner.config_dir, artifact_id) {
+        Ok(Some(artifact)) => artifact,
+        Ok(None) => {
+            return json!({"requested":true,"linked":false,"reason":"registered artifact cannot be resolved; inventory registration succeeded"});
+        }
+        Err(error) => {
+            return json!({"requested":true,"linked":false,"reason":format!("registered artifact lookup failed: {error:#}")});
+        }
+    };
+    if artifact.stale || !artifact.path.is_file() {
+        return json!({"requested":true,"linked":false,"reason":"registered artifact is stale, missing, or not a file; inventory registration succeeded"});
+    }
+    let canonical_path = match std::fs::canonicalize(&artifact.path) {
+        Ok(path) => path,
+        Err(error) => {
+            return json!({"requested":true,"linked":false,"reason":format!("registered artifact path cannot be canonicalized: {error}")});
+        }
+    };
+    let relative = match canonical_path.strip_prefix(&lease.canonical_repository) {
+        Ok(path) if !path.as_os_str().is_empty() => path.to_string_lossy().replace('\\', "/"),
+        _ => {
+            return json!({"requested":true,"linked":false,"reason":"registered artifact is outside the leased repository; inventory registration succeeded"});
+        }
+    };
+    let label = canonical_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(artifact_id)
+        .to_string();
+    let metadata = json!({
+        "inventory_artifact_id": artifact.id,
+        "repository_relative_path": relative,
+        "sha256": artifact.sha256,
+        "package_type": artifact.package_type,
+        "source_turn": turn_id,
+    });
+    let history = match repository_history(runner, &lease) {
+        Ok(history) => history,
+        Err(error) => {
+            return json!({"requested":true,"linked":false,"reason":format!("repository history is unavailable: {error:#}")});
+        }
+    };
+    let created_at = crate::activity::now();
+    let inserted = match history.append_artifact_once(
+        crate::repository_history::AutoArtifactWrite {
+            artifact_id,
+            turn_id,
+            created_at,
+            label: &label,
+            uri: &relative,
+            metadata: Some(&metadata),
+        },
+    ) {
+        Ok(inserted) => inserted,
+        Err(error) => {
+            return json!({"requested":true,"linked":false,"reason":format!("Turn artifact linkage failed: {error:#}")});
+        }
+    };
+    let log_id = artifact_registration_log_id(turn_id, artifact_id);
+    let summary = format!("Artifact registered: {label}");
+    let detail = json!({"inventory_artifact_id":artifact_id,"repository_relative_path":relative});
+    if let Err(error) = history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+        item_id: &log_id,
+        turn_id,
+        occurred_at: created_at,
+        kind: "artifact_registered",
+        tool: Some(MANAGE_ARTIFACTS),
+        summary: &summary,
+        status: Some("success"),
+        request_preview: None,
+        result_preview: None,
+        detail: Some(&detail),
+    }) {
+        return json!({"requested":true,"linked":true,"created":inserted,"chronology":false,"reason":format!("Turn artifact linked but chronology append failed: {error:#}")});
+    }
+    session.changed.notify_waiters();
+    json!({
+        "requested": true,
+        "linked": true,
+        "created": inserted,
+        "chronology": true,
+        "artifact_id": artifact_id,
+        "turn_id": turn_id,
+        "repository_relative_path": relative,
+    })
+}
+
+async fn runner_memory(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let mut arguments = call.arguments.clone();
+    arguments.remove("runner");
+    let outcome = if arguments.get("action").and_then(Value::as_str) == Some("search") {
+        crate::runner_memory::search(&runner.config_dir, &runner.slug, &arguments).await
+    } else {
+        crate::runner_memory::manage(&runner.config_dir, &runner.slug, &arguments)
+    };
+    match outcome {
+        Ok(value) => structured(value),
+        Err(crate::runner_memory::Failure::Invalid(message)) => {
+            Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
+        }
+        Err(crate::runner_memory::Failure::Internal(error)) => Err(error),
+    }
+}
+
+async fn global_package_control(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let mut operation = if call.name == "manage_skills" {
+        let parsed: ManageSkillsInput = match input(call) {
+            Ok(value) => value,
+            Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+        };
+        if let Err(message) = parsed.validate() {
+            return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+        }
+        serde_json::to_value(parsed)?
+    } else {
+        let parsed: ManageComponentsInput = match input(call) {
+            Ok(value) => value,
+            Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+        };
+        if let Err(message) = parsed.validate() {
+            return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+        }
+        serde_json::to_value(parsed)?
+    };
+    operation
+        .as_object_mut()
+        .context("Global operation must be an object")?
+        .remove("runner");
+    let result = if call.name == "manage_components" {
+        crate::server::component_operation(runner, serde_json::from_value(operation)?).await
+    } else {
+        let action = operation["action"]
+            .as_str()
+            .context("Skill action is missing")?;
+        if action == "list" {
+            let _transition = runner.project_transition.read().await;
+            crate::skills::manage(&runner.config_dir, operation.as_object().unwrap())
+        } else {
+            let _transition = runner.project_transition.write().await;
+            crate::skills::manage(&runner.config_dir, operation.as_object().unwrap())
+        }
+    };
+    match result {
+        Ok(value) => structured(value),
+        Err(error) => Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &error.to_string(),
+        )),
+    }
+}
+
+async fn manage_mcp(
+    runner: &Runner,
+    call: &ToolCall,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: ManageMcpInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+
+    let mut operation = serde_json::to_value(&input)
+        .context("failed to serialize manage_mcp input")?
+        .as_object()
+        .cloned()
+        .context("manage_mcp input must serialize to an object")?;
+    operation.remove("runner");
+    let action = operation
+        .get("action")
+        .and_then(Value::as_str)
+        .context("manage_mcp action is missing")?
+        .to_string();
+
+    if action == "list" {
+        let _transition = match runner.project_transition.try_read() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::ExecutionInProgress,
+                    "Runner configuration is changing; retry the same manage_mcp action",
+                ));
+            }
+        };
+        return match crate::mcp_lifecycle::inventory(&runner.config_dir) {
+            Ok(servers) => structured(json!({"kind":"mcp_inventory","servers":servers})),
+            Err(error) => Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &error.to_string(),
+            )),
+        };
+    }
+
+    let name = operation
+        .get("name")
+        .and_then(Value::as_str)
+        .context("manage_mcp name is missing")?
+        .to_string();
+    let project = operation
+        .get("project")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    let result = match action.as_str() {
+        "install" => {
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::install_npm(&runner.config_dir, &operation, cancellation).await
+        }
+        "test" => {
+            operation.insert("action".into(), json!("test-mcp"));
+            let _transition = match runner.project_transition.try_read() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::ExecutionInProgress,
+                        "Runner configuration is changing; retry the same manage_mcp action",
+                    ));
+                }
+            };
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "register" => {
+            operation.insert("action".into(), json!("add-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "edit" => {
+            operation.insert("action".into(), json!("edit-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "enable" => {
+            operation.insert("action".into(), json!("enable-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "disable" => {
+            operation.insert("action".into(), json!("disable-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "remove" => {
+            operation.insert("action".into(), json!("remove-mcp"));
+            let _transition = runner.project_transition.write().await;
+            crate::mcp_lifecycle::manage(&runner.config_dir, &project, &operation).await
+        }
+        "repair" | "reinstall" => {
+            let _transition = runner.project_transition.write().await;
+            let providers = runner
+                .leases
+                .live_leases()
+                .into_iter()
+                .flat_map(|lease| lease.runtime.owner_server_names().into_iter())
+                .collect::<std::collections::BTreeSet<_>>();
+            crate::mcp_lifecycle::repair_or_reinstall(
+                &runner.config_dir,
+                &name,
+                action == "reinstall",
+                &providers,
+                cancellation,
+            )
+            .await
+        }
+        _ => unreachable!("validated manage_mcp action"),
+    };
+
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            let code = if action == "install" {
+                ToolErrorContentCode::InstallFailed
+            } else {
+                ToolErrorContentCode::InvalidConfig
+            };
+            return Ok(tool_error(code, &error.to_string()));
+        }
+    };
+    let requires_lease_reopen =
+        result.changed && !runner.leases.repositories().is_empty() && action != "test";
+    let mut response = json!({
+        "kind":"mcp_operation",
+        "changed":result.changed,
+        "requires_lease_reopen":requires_lease_reopen
+    });
+    if let Some(test) = result.test {
+        response["test"] = test;
+    }
+    if action != "remove" {
+        let config = match crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir) {
+            Ok(config) => config,
+            Err(error) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    &error.to_string(),
+                ));
+            }
+        };
+        if let Some(server) = config.servers.get(&name) {
+            response["server"] = crate::mcp_lifecycle::safe_inventory(&name, Some(server));
+        }
+    }
+    structured(response)
+}
+
+fn workspace_busy(runner: &Runner, workspace: &crate::workspace::Workspace) -> Result<bool> {
+    if runner.leases.holds_workspace(&workspace.id) {
+        return Ok(true);
+    }
+    crate::host_job::has_running(&runner.config_dir, &workspace.root)
+}
+
+async fn manage_workspaces(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let input: ManageWorkspacesInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    let _transition = if matches!(&input, ManageWorkspacesInput::List(_)) {
+        None
+    } else {
+        match runner.project_transition.try_write() {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::ExecutionInProgress,
+                    "Runner configuration is changing; retry the same Workspace action",
+                ));
+            }
+        }
+    };
+    match input {
+        ManageWorkspacesInput::List(_) => match crate::workspace::list(&runner.config_dir) {
+            Ok(workspaces) => structured(json!({"kind":"workspace_list","workspaces":workspaces})),
+            Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        },
+        ManageWorkspacesInput::Archive(input) => {
+            let workspace = input.workspace;
+            let target = match crate::workspace::ephemeral_any(&runner.config_dir, &workspace) {
+                Ok((workspace, _)) => workspace,
+                Err(error) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        &error.to_string(),
+                    ));
+                }
+            };
+            match workspace_busy(runner, &target) {
+                Ok(true) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::ExecutionInProgress,
+                        "workspace has a live lease or managed execution",
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+            match crate::workspace::archive(&runner.config_dir, &workspace) {
+                Ok(()) => structured(json!({"kind":"workspace_archived","workspace":workspace})),
+                Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+        ManageWorkspacesInput::Delete(input) => {
+            let workspace = input.workspace;
+            let confirm_workspace = input.confirm_workspace;
+            if confirm_workspace != workspace {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "delete requires confirm_workspace to exactly match workspace",
+                ));
+            }
+            let target = match crate::workspace::ephemeral_any(&runner.config_dir, &workspace) {
+                Ok((workspace, _)) => workspace,
+                Err(error) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        &error.to_string(),
+                    ));
+                }
+            };
+            match workspace_busy(runner, &target) {
+                Ok(true) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::ExecutionInProgress,
+                        "workspace has a live lease or managed execution",
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+            match crate::workspace::delete(&runner.config_dir, &workspace) {
+                Ok(()) => structured(json!({"kind":"workspace_deleted","workspace":workspace})),
+                Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+        ManageWorkspacesInput::Promote(input) => {
+            let workspace = input.workspace;
+            let project = input.project;
+            let confirm_workspace = input.confirm_workspace;
+            if confirm_workspace != workspace {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "promotion requires confirm_workspace to exactly match workspace",
+                ));
+            }
+            let target = match crate::workspace::ephemeral_any(&runner.config_dir, &workspace) {
+                Ok((workspace, archived)) if !archived => workspace,
+                Ok(_) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        "archived workspace cannot be promoted",
+                    ));
+                }
+                Err(error) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        &error.to_string(),
+                    ));
+                }
+            };
+            match workspace_busy(runner, &target) {
+                Ok(true) => {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::ExecutionInProgress,
+                        "workspace has a live lease or managed execution",
+                    ));
+                }
+                Ok(false) => {}
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+            match core::promote_ephemeral_workspace(&runner.config_dir, &workspace, &project) {
+                Ok(snapshot) => structured(json!({
+                    "kind":"workspace_promoted",
+                    "workspace":workspace,
+                    "project":snapshot.project_name,
+                    "repository":snapshot.canonical_repository,
+                })),
+                Err(failure) => core_failure(failure),
+            }
+        }
+    }
+}
+
+async fn open_ephemeral_workspace(
+    runner: &Runner,
+    call: &ToolCall,
+    runner_slug: Option<&str>,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: OpenEphemeralWorkspaceInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    if let Some(slug) = runner_slug
+        && !lease::is_slug(slug)
+    {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "Runner self slug does not satisfy the frozen slug grammar",
+        ));
+    }
+
+    let project_read = match runner.project_transition.try_read() {
+        Ok(guard) => guard,
+        Err(_) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::ExecutionInProgress,
+                "Runner configuration is changing; retry this Workspace open and do not create another Workspace",
+            ));
+        }
+    };
+    let workspace = match input.workspace.as_deref() {
+        Some(id) => match crate::workspace::ephemeral(&runner.config_dir, id) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    &error.to_string(),
+                ));
+            }
+        },
+        None => {
+            match crate::workspace::create_ephemeral(&runner.config_dir, input.title.as_deref()) {
+                Ok(workspace) => workspace,
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+    };
+
+    if let Some(existing) = runner.leases.get_by_workspace(&workspace.id) {
+        if cancellation.is_cancelled() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InternalError,
+                "open_ephemeral_workspace was cancelled by the client",
+            ));
+        }
+        drop(project_read);
+        return open_ephemeral_workspace_output(existing);
+    }
+
+    if let Err(error) = crate::workspace::preflight_ephemeral_mutation(&workspace) {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &error.to_string(),
+        ));
+    }
+    let build = core::build_runtime(&runner.config_dir, &workspace);
+    let built = tokio::select! {
+        _ = cancellation.cancelled() => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InternalError,
+                "open_ephemeral_workspace was cancelled by the client",
+            ));
+        }
+        result = build => match result {
+            Ok(built) => built,
+            Err(failure) => return core_failure(failure),
+        }
+    };
+    if cancellation.is_cancelled() {
+        drop(project_read);
+        built.runtime.close().await;
+        return Ok(tool_error(
+            ToolErrorContentCode::InternalError,
+            "open_ephemeral_workspace was cancelled by the client",
+        ));
+    }
+    let token = lease::mint(&runner.lease_owner);
+    let entry = Arc::new(Lease::new(token, workspace, built.runtime, None));
+    if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
+    {
+        drop(project_read);
+        entry.runtime.close().await;
+        if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
+            return open_ephemeral_workspace_output(existing);
+        }
+        return Ok(tool_error(
+            ToolErrorContentCode::RepositoryInUse,
+            "workspace lease changed concurrently during open_ephemeral_workspace",
+        ));
+    }
+    drop(project_read);
+    open_ephemeral_workspace_output(entry)
+}
+
+fn open_ephemeral_workspace_output(lease: Arc<Lease>) -> Result<Outcome> {
+    let tools = match lease.runtime.catalog_output() {
+        Ok(tools) => tools,
+        Err(failure) => return core_failure(failure),
+    };
+    let instructions = format!(
+        "{}\n\n{}.\n\nWorkspace: durable ephemeral {}. Lease capabilities: {}.",
+        crate::engineering::bootstrap_instructions(
+            &lease.project_instructions,
+            &lease.runtime.skill_text("efficient-continuous-delivery")?,
+        ),
+        lease.runtime.execution_instruction(),
+        lease.workspace.id,
+        lease.runtime.capability_summary()
+    );
+    structured(json!({
+        "lease": lease.token(),
+        "workspace": lease.workspace.id,
+        "workspace_kind": "ephemeral",
+        "root": lease.workspace.root.to_string_lossy(),
+        "title": lease.workspace.display_title(),
+        "instructions": instructions,
+        "skills": [],
+        "tools": tools,
+    }))
+}
+
+fn history_error(error: anyhow::Error) -> Outcome {
+    let message = error.to_string();
+    let lower = message.to_ascii_lowercase();
+    if [
+        "cursor",
+        "filter",
+        "not present",
+        "invalid",
+        "limit",
+        "requires",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        tool_error(ToolErrorContentCode::InvalidConfig, &message)
+    } else {
+        Outcome::Tool(mcp::internal_tool_error(&error))
+    }
+}
+
+fn history_limit(
+    value: Option<i64>,
+    default: usize,
+    max: usize,
+    label: &str,
+) -> std::result::Result<usize, Outcome> {
+    let value = value.unwrap_or(default as i64);
+    match usize::try_from(value) {
+        Ok(value) if (1..=max).contains(&value) => Ok(value),
+        _ => Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &format!("{label} must be between 1 and {max}"),
+        )),
+    }
+}
+
+fn history_repository_assertion(
+    lease: &Lease,
+    repository: Option<&str>,
+) -> std::result::Result<(), Outcome> {
+    let Some(repository) = repository else {
+        return Ok(());
+    };
+    if repository == lease.project_name
+        || repository == lease.canonical_repository.to_string_lossy()
+    {
+        Ok(())
+    } else {
+        Err(tool_error(
+            ToolErrorContentCode::SessionMismatch,
+            "query_history repository assertion does not match the live lease repository",
+        ))
+    }
+}
+
+fn repository_history_for_repository(
+    runner: &Runner,
+    repository: &std::path::Path,
+) -> Result<crate::repository_history::RepositoryHistory> {
+    let history =
+        crate::repository_history::RepositoryHistory::open(&runner.config_dir, repository)?;
+    if history.is_empty()? {
+        let legacy = crate::activity::history_export(&runner.config_dir, repository)?;
+        if !legacy.is_empty() {
+            history.import_legacy_activity(&legacy)?;
+        }
+    }
+    Ok(history)
+}
+
+fn repository_history(
+    runner: &Runner,
+    lease: &Lease,
+) -> Result<crate::repository_history::RepositoryHistory> {
+    repository_history_for_repository(runner, &lease.canonical_repository)
+}
+
+fn conversation_value(
+    history: &crate::repository_history::RepositoryHistory,
+    conversation_id: &str,
+) -> Result<Value> {
+    let conversation = history
+        .conversation(conversation_id)?
+        .context("repository history Conversation is unavailable")?;
+    Ok(json!({
+        "conversation_id": conversation.conversation_id,
+        "created_at": conversation.created_at,
+        "updated_at": conversation.updated_at,
+        "turn_count": conversation.turn_count,
+        "current_turn_id": conversation.current_turn_id,
+        "metadata": conversation.metadata,
+    }))
+}
+
+fn turn_metadata_value(
+    history: &crate::repository_history::RepositoryHistory,
+    turn: &crate::repository_history::TurnRecord,
+) -> Result<Value> {
+    let (log_count, artifact_count) = history.turn_counts(&turn.turn_id)?;
+    let mut metadata = turn.metadata.clone().unwrap_or_else(|| json!({}));
+    let object = metadata
+        .as_object_mut()
+        .context("Turn metadata must be an object")?;
+    object.insert("log_count".into(), json!(log_count));
+    object.insert("artifact_count".into(), json!(artifact_count));
+    if let Some(prompt_bytes) = turn.prompt_bytes.as_ref() {
+        let prompt = String::from_utf8_lossy(prompt_bytes);
+        let preview = prompt.chars().take(240).collect::<String>();
+        object.insert("prompt_preview".into(), json!(preview));
+    }
+    Ok(metadata)
+}
+
+fn turn_header_value(
+    history: &crate::repository_history::RepositoryHistory,
+    turn: &crate::repository_history::TurnRecord,
+) -> Result<Value> {
+    let (log_count, artifact_count) = history.turn_counts(&turn.turn_id)?;
+    let prompt_preview = turn.prompt_bytes.as_ref().map(|bytes| {
+        String::from_utf8_lossy(bytes)
+            .chars()
+            .take(240)
+            .collect::<String>()
+    });
+    Ok(json!({
+        "turn_id": turn.turn_id,
+        "conversation_id": turn.conversation_id,
+        "ordinal": turn.ordinal,
+        "started_at": turn.started_at,
+        "completed_at": turn.completed_at,
+        "status": turn.status,
+        "hydrated": false,
+        "title": turn.title,
+        "metadata": {
+            "log_count":log_count,"artifact_count":artifact_count,"prompt_preview":prompt_preview,
+            "continuation": turn.metadata.as_ref()
+                .and_then(|metadata| metadata.pointer("/continuation/state"))
+                .map(|state| json!({"state":state})),
+        },
+    }))
+}
+
+fn compact_log_value(item: crate::repository_history::LogItemRecord) -> Value {
+    json!({
+        "item_id": item.item_id,
+        "ordinal": item.ordinal,
+        "occurred_at": item.occurred_at,
+        "kind": item.kind,
+        "tool": item.tool,
+        "summary": item.summary,
+        "status": item.status,
+        "request_preview": item.request_preview,
+        "result_preview": item.result_preview,
+        "detail_available": item.detail_sha256.is_some(),
+    })
+}
+
+fn artifact_content_url(origin: &str, runner_slug: &str, artifact_id: &str) -> Result<String> {
+    let mut url = reqwest::Url::parse(&format!(
+        "{}/r/{}/artifacts/content",
+        origin.trim_end_matches('/'),
+        runner_slug
+    ))
+    .context("artifact content origin is invalid")?;
+    url.query_pairs_mut().append_pair("id", artifact_id);
+    Ok(url.into())
+}
+
+fn repository_artifact_value(
+    runner: &Runner,
+    item: crate::repository_history::RepositoryArtifactRecord,
+    registered: Option<&crate::artifacts::RegisteredArtifact>,
+) -> Result<Value> {
+    let content_available =
+        registered.is_some_and(|artifact| !artifact.stale && artifact.path.is_file());
+    let stale = item.artifact.stale || registered.is_none_or(|artifact| artifact.stale);
+
+    let mut value = json!({
+        "artifact_id": item.artifact.artifact_id,
+        "turn_id": item.artifact.turn_id,
+        "conversation_id": item.conversation_id,
+        "ordinal": item.artifact.ordinal,
+        "created_at": item.artifact.created_at,
+        "label": item.artifact.label,
+        "uri": item.artifact.uri,
+        "stale": stale,
+        "metadata": item.artifact.metadata,
+        "source_turn_deleted": item.source_turn_deleted,
+        "preferred_access": "local",
+    });
+
+    if let Some(artifact) = registered {
+        value["local_path"] = json!(artifact.path.to_string_lossy().into_owned());
+        if content_available {
+            value["local_url"] = json!(artifact_content_url(
+                &runner.local_origin(),
+                &runner.slug,
+                &item.artifact.artifact_id,
+            )?);
+            if let Some(public_origin) = runner.public_origin() {
+                value["online_url"] = json!(artifact_content_url(
+                    &public_origin,
+                    &runner.slug,
+                    &item.artifact.artifact_id,
+                )?);
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn repository_artifact_page_value(
+    runner: &Runner,
+    history: &crate::repository_history::RepositoryHistory,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    let cursor = cursor
+        .map(crate::repository_history::decode_repository_artifact_cursor)
+        .transpose()?;
+    let (items, next) = history.repository_artifact_page(cursor.as_ref(), limit)?;
+    let registered = crate::artifacts::registered_snapshots(&runner.config_dir)?;
+    let items = items
+        .into_iter()
+        .map(|item| {
+            let inventory = registered.get(&item.artifact.artifact_id);
+            repository_artifact_value(runner, item, inventory)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({
+        "items": items,
+        "has_more": next.is_some(),
+        "next_cursor": next
+            .as_ref()
+            .map(crate::repository_history::encode_repository_artifact_cursor)
+            .transpose()?,
+    }))
+}
+
+fn conversation_page_value(
+    history: &crate::repository_history::RepositoryHistory,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    let (values, next) = history.conversation_page(cursor, limit)?;
+    Ok(json!({
+        "conversations": values.into_iter().map(|value| json!({
+            "conversation_id":value.conversation_id,"created_at":value.created_at,
+            "updated_at":value.updated_at,"turn_count":value.turn_count,
+            "current_turn_id":value.current_turn_id,"metadata":value.metadata,
+        })).collect::<Vec<_>>(),
+        "turns":[],"has_more":next.is_some(),"next_cursor":next,
+    }))
+}
+
+fn selected_turn_value(
+    history: &crate::repository_history::RepositoryHistory,
+    turn: crate::repository_history::TurnRecord,
+    view: &str,
+    query: TurnHydrationQuery<'_>,
+) -> Result<Value> {
+    // Do not build the full Turn bundle and discard fields: each branch reads only its evidence.
+    let mut value = turn_header_value(history, &turn)?;
+    value.as_object_mut().unwrap().remove("metadata");
+    match view {
+        "details" => {
+            // Owner Console expansion must not read the prompt body. Keep one bounded
+            // request for execution evidence; the prompt has its own explicit view.
+            for evidence in ["logs", "artifacts"] {
+                let selected = selected_turn_value(history, turn.clone(), evidence, query)?;
+                for (key, field) in selected.as_object().unwrap() {
+                    if key.starts_with("log_") || key.starts_with("artifact") {
+                        value[key] = field.clone();
+                    }
+                }
+            }
+            value["metadata"] = json!({"final_state": turn.metadata
+                .as_ref().and_then(|metadata| metadata.get("final_state"))});
+            value["hydrated"] = json!(true);
+        }
+        "prompt" => {
+            value["user_prompt"] = json!(
+                turn.prompt_bytes
+                    .map(String::from_utf8)
+                    .transpose()
+                    .context("Turn prompt is not UTF-8")?
+            )
+        }
+        "logs" => {
+            let cursor = query
+                .log_cursor
+                .map(crate::repository_history::decode_log_cursor)
+                .transpose()?;
+            let (items, next) = history.log_page(
+                &turn.turn_id,
+                cursor.as_ref(),
+                query.log_limit,
+                query.tool,
+                query.kind,
+                query.status,
+            )?;
+            value["log_items"] =
+                json!(items.into_iter().map(compact_log_value).collect::<Vec<_>>());
+            value["log_has_more"] = json!(next.is_some());
+            value["log_next_cursor"] = json!(
+                next.as_ref()
+                    .map(crate::repository_history::encode_log_cursor)
+                    .transpose()?
+            );
+        }
+        "artifacts" => {
+            let cursor = query
+                .artifact_cursor
+                .map(crate::repository_history::decode_artifact_cursor)
+                .transpose()?;
+            let (items, next) =
+                history.artifact_page(&turn.turn_id, cursor.as_ref(), query.artifact_limit)?;
+            value["artifacts"] = json!(items.into_iter().map(|item| json!({
+                "artifact_id":item.artifact_id,"ordinal":item.ordinal,"created_at":item.created_at,
+                "label":item.label,"uri":item.uri,"stale":item.stale,"metadata":item.metadata,
+            })).collect::<Vec<_>>());
+            value["artifact_has_more"] = json!(next.is_some());
+            value["artifact_next_cursor"] = json!(
+                next.as_ref()
+                    .map(crate::repository_history::encode_artifact_cursor)
+                    .transpose()?
+            );
+        }
+        "final_state" => {
+            value["metadata"] = json!({"final_state":turn.metadata
+            .as_ref().and_then(|metadata| metadata.get("final_state"))})
+        }
+        _ => anyhow::bail!("Unsupported Turn history view"),
+    }
+    Ok(value)
+}
+
+#[derive(Clone, Copy)]
+struct TurnHydrationQuery<'a> {
+    log_cursor: Option<&'a str>,
+    log_limit: usize,
+    artifact_cursor: Option<&'a str>,
+    artifact_limit: usize,
+    tool: Option<&'a str>,
+    kind: Option<&'a str>,
+    status: Option<&'a str>,
+}
+
+fn hydrated_turn_value(
+    history: &crate::repository_history::RepositoryHistory,
+    turn: crate::repository_history::TurnRecord,
+    query: TurnHydrationQuery<'_>,
+) -> Result<Value> {
+    let cursor = query
+        .log_cursor
+        .map(crate::repository_history::decode_log_cursor)
+        .transpose()?;
+    let (log_items, next) = history.log_page(
+        &turn.turn_id,
+        cursor.as_ref(),
+        query.log_limit,
+        query.tool,
+        query.kind,
+        query.status,
+    )?;
+    let next_cursor = next
+        .as_ref()
+        .map(crate::repository_history::encode_log_cursor)
+        .transpose()?;
+    let artifact_cursor = query
+        .artifact_cursor
+        .map(crate::repository_history::decode_artifact_cursor)
+        .transpose()?;
+    let (artifacts, artifact_next) = history.artifact_page(
+        &turn.turn_id,
+        artifact_cursor.as_ref(),
+        query.artifact_limit,
+    )?;
+    let artifact_next_cursor = artifact_next
+        .as_ref()
+        .map(crate::repository_history::encode_artifact_cursor)
+        .transpose()?;
+    let metadata = turn_metadata_value(history, &turn)?;
+    let user_prompt = turn
+        .prompt_bytes
+        .map(String::from_utf8)
+        .transpose()
+        .context("repository history prompt bytes are not UTF-8")?;
+    let artifacts = artifacts
+        .into_iter()
+        .map(|artifact| {
+            json!({
+                "artifact_id": artifact.artifact_id,
+                "ordinal": artifact.ordinal,
+                "created_at": artifact.created_at,
+                "label": artifact.label,
+                "uri": artifact.uri,
+                "stale": artifact.stale,
+                "metadata": artifact.metadata,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "turn_id": turn.turn_id,
+        "conversation_id": turn.conversation_id,
+        "ordinal": turn.ordinal,
+        "started_at": turn.started_at,
+        "completed_at": turn.completed_at,
+        "status": turn.status,
+        "hydrated": true,
+        "user_prompt": user_prompt,
+        "title": turn.title,
+        "metadata": metadata,
+        "log_items": log_items.into_iter().map(compact_log_value).collect::<Vec<_>>(),
+        "log_next_cursor": next_cursor,
+        "log_has_more": next.is_some(),
+        "artifact_next_cursor": artifact_next_cursor,
+        "artifact_has_more": artifact_next.is_some(),
+        "artifacts": artifacts,
+    }))
+}
+
+fn turn_header_page_value(
+    history: &crate::repository_history::RepositoryHistory,
+    conversation_id: &str,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    let cursor = cursor
+        .map(crate::repository_history::decode_turn_cursor)
+        .transpose()?;
+    let (turns, next) =
+        history.evidence_turn_page(Some(conversation_id), None, None, cursor.as_ref(), limit)?;
+    let next_cursor = next
+        .as_ref()
+        .map(crate::repository_history::encode_turn_cursor)
+        .transpose()?;
+    let turns = turns
+        .iter()
+        .map(|turn| turn_header_value(history, turn))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({
+        "turns": turns,
+        "next_cursor": next_cursor,
+        "has_more": next.is_some(),
+    }))
+}
+
+fn repository_turn_header_page_value(
+    history: &crate::repository_history::RepositoryHistory,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
+    let cursor = cursor
+        .map(crate::repository_history::decode_turn_cursor)
+        .transpose()?;
+    let (turns, next) = history.evidence_turn_page(None, None, None, cursor.as_ref(), limit)?;
+    let next_cursor = next
+        .as_ref()
+        .map(crate::repository_history::encode_turn_cursor)
+        .transpose()?;
+    let turns = turns
+        .iter()
+        .map(|turn| turn_header_value(history, turn))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({
+        "turns": turns,
+        "next_cursor": next_cursor,
+        "has_more": next.is_some(),
+    }))
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OwnerRepositoryHistoryQuery {
+    pub view: Option<String>,
+    pub scope: Option<String>,
+    pub conversation_id: Option<String>,
+    pub cursor: Option<String>,
+    pub turn_id: Option<String>,
+    pub log_cursor: Option<String>,
+    pub log_limit: Option<i64>,
+    pub artifact_cursor: Option<String>,
+    pub artifact_limit: Option<i64>,
+    pub tool: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+fn owner_history_limit(
+    value: Option<i64>,
+    default: usize,
+    max: usize,
+    label: &str,
+) -> Result<usize> {
+    let value = value.unwrap_or(default as i64);
+    match usize::try_from(value) {
+        Ok(value) if (1..=max).contains(&value) => Ok(value),
+        _ => anyhow::bail!("{label} must be between 1 and {max}"),
+    }
+}
+
+pub(crate) fn owner_repository_history(
+    runner: &Runner,
+    project: &str,
+    query: &OwnerRepositoryHistoryQuery,
+) -> Result<Value> {
+    let resolved = crate::core::resolve_repository(&runner.config_dir, project)
+        .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
+    let history = repository_history_for_repository(runner, &resolved.canonical_repository)?;
+    let scope = query.scope.as_deref().unwrap_or("conversation");
+    if !matches!(scope, "conversation" | "repository") {
+        anyhow::bail!("owner history scope must be conversation or repository");
+    }
+    if scope == "repository" && query.conversation_id.is_some() {
+        anyhow::bail!("owner repository scope cannot be combined with conversation_id");
+    }
+    if scope == "repository" && query.turn_id.is_some() {
+        anyhow::bail!(
+            "owner repository scope is header-only; hydrate a Turn with its conversation_id"
+        );
+    }
+    if query.view.as_deref() == Some("conversations") {
+        let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
+        let mut page = conversation_page_value(&history, query.cursor.as_deref(), limit)?;
+        page["kind"] = json!("repository_conversations");
+        page["project"] = json!(project);
+        return Ok(page);
+    }
+    let selected = match query.conversation_id.as_deref() {
+        Some(conversation_id) => history.conversation(conversation_id)?,
+        None if scope == "repository" => {
+            // Supersession touches both Conversations at the same timestamp. The newest
+            // repository Turn, rather than that timestamp tie, owns the current identity.
+            let (turns, _) = history.evidence_turn_page(None, None, None, None, 1)?;
+            match turns.first() {
+                Some(turn) => history.conversation(&turn.conversation_id)?,
+                None => history.latest_conversation()?,
+            }
+        }
+        None => history.latest_conversation()?,
+    };
+    let handoff = history.handoff()?;
+    let Some(selected) = selected else {
+        if query.conversation_id.is_some() {
+            anyhow::bail!("Selected repository Conversation is unavailable");
+        }
+        return Ok(json!({
+            "kind": "repository_history",
+            "project": project,
+            "repository": resolved.canonical_repository.to_string_lossy(),
+            "conversation": Value::Null,
+            "turn_id": Value::Null,
+            "handoff": handoff,
+            "history": {"turns": [], "has_more": false}
+        }));
+    };
+    let conversation_id = selected.conversation_id.clone();
+    let current_turn_id = selected.current_turn_id.clone();
+    let conversation = conversation_value(&history, &conversation_id)?;
+
+    let history_value = if let Some(turn_id) = query.turn_id.as_deref() {
+        if query.cursor.is_some() {
+            anyhow::bail!("owner repository history cursor cannot be combined with turn_id");
+        }
+        let log_limit = owner_history_limit(query.log_limit, 20, 20, "owner history log_limit")?;
+        let artifact_limit =
+            owner_history_limit(query.artifact_limit, 20, 20, "owner history artifact_limit")?;
+        let turn = if let Some(view) = query.view.as_deref() {
+            history
+                .evidence_turn_page(Some(&conversation_id), Some(turn_id), Some(view), None, 1)?
+                .0
+                .into_iter()
+                .next()
+        } else {
+            history.turn(&conversation_id, turn_id)?
+        }
+        .context("owner repository history turn is unavailable in the selected Conversation")?;
+        let hydration = TurnHydrationQuery {
+            log_cursor: query.log_cursor.as_deref(),
+            log_limit,
+            artifact_cursor: query.artifact_cursor.as_deref(),
+            artifact_limit,
+            tool: query.tool.as_deref(),
+            kind: query.kind.as_deref(),
+            status: query.status.as_deref(),
+        };
+        let turn = match query.view.as_deref() {
+            Some(view) => selected_turn_value(&history, turn, view, hydration)?,
+            None => hydrated_turn_value(&history, turn, hydration)?,
+        };
+        json!({"turns":[turn],"has_more":false})
+    } else {
+        if query.view.is_some() {
+            anyhow::bail!("A Turn evidence view requires turn_id");
+        }
+        if query.log_cursor.is_some()
+            || query.log_limit.is_some()
+            || query.artifact_cursor.is_some()
+            || query.artifact_limit.is_some()
+            || query.tool.is_some()
+            || query.kind.is_some()
+            || query.status.is_some()
+        {
+            anyhow::bail!("owner repository history log/artifact filters require turn_id");
+        }
+        let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
+        if scope == "repository" {
+            repository_turn_header_page_value(&history, query.cursor.as_deref(), limit)?
+        } else {
+            turn_header_page_value(&history, &conversation_id, query.cursor.as_deref(), limit)?
+        }
+    };
+
+    Ok(json!({
+        "kind": "repository_history",
+        "project": project,
+        "repository": resolved.canonical_repository.to_string_lossy(),
+        "conversation": conversation,
+        "turn_id": current_turn_id,
+        "handoff": handoff,
+        "history": history_value
+    }))
+}
+
+pub(crate) fn owner_repository_log_item(
+    runner: &Runner,
+    project: &str,
+    item_id: &str,
+) -> Result<Value> {
+    let resolved = crate::core::resolve_repository(&runner.config_dir, project)
+        .map_err(|_| anyhow::anyhow!("repository history project is unavailable"))?;
+    let history = repository_history_for_repository(runner, &resolved.canonical_repository)?;
+    let detail = history
+        .log_item_detail(item_id)?
+        .context("repository log item is unavailable")?;
+    Ok(json!({
+        "item_id": detail.item.item_id,
+        "turn_id": detail.item.turn_id,
+        "ordinal": detail.item.ordinal,
+        "occurred_at": detail.item.occurred_at,
+        "kind": detail.item.kind,
+        "summary": detail.item.summary,
+        "status": detail.item.status,
+        "detail": detail.detail,
+    }))
+}
+
+fn query_history(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let input: QueryHistoryInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    let Some(lease) = runner.leases.get(&input.lease) else {
+        return Ok(lease_not_live());
+    };
+    let host_session_hash = crate::activity::transport::current_host_session_hash();
+    if lease.conversation_conflicts(host_session_hash.as_deref()) {
+        return Ok(tool_error(
+            ToolErrorContentCode::SessionMismatch,
+            "repository lease belongs to another host conversation",
+        ));
+    }
+    if let Err(outcome) = history_repository_assertion(&lease, input.repository.as_deref()) {
+        return Ok(outcome);
+    }
+    let session = current_work_session(&lease);
+    let history = match repository_history(runner, &lease) {
+        Ok(history) => history,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let conversation_id = input.conversation_id.as_deref().unwrap_or(&session.id);
+    let conversation = match conversation_value(&history, conversation_id) {
+        Ok(value) => value,
+        Err(error) => return Ok(history_error(error)),
+    };
+
+    let value = if input.scope.as_deref() == Some("repository")
+        && input.view.as_deref() == Some("artifacts")
+        && input.turn_id.is_none()
+    {
+        if input.conversation_id.is_some() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "Repository artifact history cannot be combined with conversation_id",
+            ));
+        }
+        if input.log_cursor.is_some()
+            || input.artifact_cursor.is_some()
+            || input.tool.is_some()
+            || input.kind.is_some()
+            || input.status.is_some()
+        {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "Repository artifact history uses cursor plus artifact_limit; Turn evidence filters require turn_id",
+            ));
+        }
+        let artifact_limit =
+            match history_limit(input.artifact_limit, 20, 20, "query_history artifact_limit") {
+                Ok(limit) => limit,
+                Err(outcome) => return Ok(outcome),
+            };
+        let repository_artifacts = match repository_artifact_page_value(
+            runner,
+            &history,
+            input.cursor.as_deref(),
+            artifact_limit,
+        ) {
+            Ok(page) => page,
+            Err(error) => return Ok(history_error(error)),
+        };
+        json!({
+            "kind": "turn_bundles",
+            "conversation": conversation,
+            "turns": [],
+            "has_more": repository_artifacts
+                .get("has_more")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            "next_cursor": repository_artifacts.get("next_cursor").cloned().unwrap_or(Value::Null),
+            "repository_artifacts": repository_artifacts,
+        })
+    } else if input.view.as_deref() == Some("conversations") {
+        if input.turn_id.is_some() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "Conversation listing cannot be combined with turn_id",
+            ));
+        }
+        let limit = match history_limit(input.limit, 10, 10, "query_history limit") {
+            Ok(limit) => limit,
+            Err(outcome) => return Ok(outcome),
+        };
+        let mut page = match conversation_page_value(&history, input.cursor.as_deref(), limit) {
+            Ok(page) => page,
+            Err(error) => return Ok(history_error(error)),
+        };
+        page["kind"] = json!("turn_bundles");
+        page["conversation"] = conversation;
+        page
+    } else if let Some(turn_id) = input.turn_id.as_deref() {
+        if input.cursor.is_some() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "query_history cursor cannot be combined with turn_id",
+            ));
+        }
+        let log_limit = match history_limit(input.log_limit, 20, 20, "query_history log_limit") {
+            Ok(limit) => limit,
+            Err(outcome) => return Ok(outcome),
+        };
+        let artifact_limit =
+            match history_limit(input.artifact_limit, 20, 20, "query_history artifact_limit") {
+                Ok(limit) => limit,
+                Err(outcome) => return Ok(outcome),
+            };
+        let selected = if let Some(view) = input.view.as_deref() {
+            history
+                .evidence_turn_page(Some(conversation_id), Some(turn_id), Some(view), None, 1)
+                .map(|(turns, _)| turns.into_iter().next())
+        } else {
+            history.turn(conversation_id, turn_id)
+        };
+        let turn = match selected {
+            Ok(Some(turn)) => turn,
+            Ok(None) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "query_history turn_id is unavailable in the current Conversation",
+                ));
+            }
+            Err(error) => return Ok(history_error(error)),
+        };
+        let query = TurnHydrationQuery {
+            log_cursor: input.log_cursor.as_deref(),
+            log_limit,
+            artifact_cursor: input.artifact_cursor.as_deref(),
+            artifact_limit,
+            tool: input.tool.as_deref(),
+            kind: input.kind.as_deref(),
+            status: input.status.as_deref(),
+        };
+        let turn = match input.view.as_deref().map_or_else(
+            || hydrated_turn_value(&history, turn.clone(), query),
+            |view| selected_turn_value(&history, turn.clone(), view, query),
+        ) {
+            Ok(turn) => turn,
+            Err(error) => return Ok(history_error(error)),
+        };
+        json!({
+            "kind": "turn_bundles",
+            "conversation": conversation,
+            "turns": [turn],
+            "has_more": false,
+        })
+    } else if input.view.is_some() || input.scope.as_deref() == Some("repository") {
+        if input.scope.as_deref() == Some("repository") && input.conversation_id.is_some() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "Repository scope cannot be combined with conversation_id",
+            ));
+        }
+        if input.log_cursor.is_some() || input.artifact_cursor.is_some() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "Evidence continuation cursors require turn_id and conversation_id",
+            ));
+        }
+        let limit = match history_limit(input.limit, 10, 10, "query_history limit") {
+            Ok(limit) => limit,
+            Err(outcome) => return Ok(outcome),
+        };
+        let cursor = match input
+            .cursor
+            .as_deref()
+            .map(crate::repository_history::decode_turn_cursor)
+            .transpose()
+        {
+            Ok(cursor) => cursor,
+            Err(error) => return Ok(history_error(error)),
+        };
+        let page = if input.scope.as_deref() == Some("repository") {
+            history.evidence_turn_page(None, None, input.view.as_deref(), cursor.as_ref(), limit)
+        } else {
+            history.evidence_turn_page(
+                Some(conversation_id),
+                None,
+                input.view.as_deref(),
+                cursor.as_ref(),
+                limit,
+            )
+        };
+        let (turns, next) = match page {
+            Ok(page) => page,
+            Err(error) => return Ok(history_error(error)),
+        };
+        let query = TurnHydrationQuery {
+            log_cursor: None,
+            artifact_cursor: None,
+            log_limit: match history_limit(input.log_limit, 20, 20, "query_history log_limit") {
+                Ok(limit) => limit,
+                Err(outcome) => return Ok(outcome),
+            },
+            artifact_limit: match history_limit(
+                input.artifact_limit,
+                20,
+                20,
+                "query_history artifact_limit",
+            ) {
+                Ok(limit) => limit,
+                Err(outcome) => return Ok(outcome),
+            },
+            tool: input.tool.as_deref(),
+            kind: input.kind.as_deref(),
+            status: input.status.as_deref(),
+        };
+        let turns = match turns
+            .into_iter()
+            .map(|turn| match input.view.as_deref() {
+                Some(view) => selected_turn_value(&history, turn, view, query),
+                None => turn_header_value(&history, &turn),
+            })
+            .collect::<Result<Vec<_>>>()
+        {
+            Ok(turns) => turns,
+            Err(error) => return Ok(history_error(error)),
+        };
+        json!({"kind":"turn_bundles", "conversation":conversation, "turns":turns,
+            "has_more":next.is_some(),
+            "next_cursor":next.as_ref().map(crate::repository_history::encode_turn_cursor).transpose()?})
+    } else {
+        if input.view.is_some() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "A Turn evidence view requires turn_id",
+            ));
+        }
+        if input.log_cursor.is_some()
+            || input.log_limit.is_some()
+            || input.artifact_cursor.is_some()
+            || input.artifact_limit.is_some()
+            || input.tool.is_some()
+            || input.kind.is_some()
+            || input.status.is_some()
+        {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "query_history log_cursor/log_limit/artifact_cursor/artifact_limit/tool/kind/status require turn_id",
+            ));
+        }
+        let limit = match history_limit(input.limit, 10, 10, "query_history limit") {
+            Ok(limit) => limit,
+            Err(outcome) => return Ok(outcome),
+        };
+        let mut page =
+            match turn_header_page_value(&history, conversation_id, input.cursor.as_deref(), limit)
+            {
+                Ok(value) => value,
+                Err(error) => return Ok(history_error(error)),
+            };
+        let object = page
+            .as_object_mut()
+            .context("query_history page is not an object")?;
+        object.insert("kind".into(), json!("turn_bundles"));
+        object.insert("conversation".into(), conversation);
+        page
+    };
+    let output: QueryHistoryOutput =
+        serde_json::from_value(value).context("failed to construct query_history output")?;
+    structured(output)
+}
+
+fn read_log_item(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let input: ReadLogItemInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    let Some(lease) = runner.leases.get(&input.lease) else {
+        return Ok(lease_not_live());
+    };
+    let host_session_hash = crate::activity::transport::current_host_session_hash();
+    if lease.conversation_conflicts(host_session_hash.as_deref()) {
+        return Ok(tool_error(
+            ToolErrorContentCode::SessionMismatch,
+            "repository lease belongs to another host conversation",
+        ));
+    }
+    if let Err(outcome) = history_repository_assertion(&lease, input.repository.as_deref()) {
+        return Ok(outcome);
+    }
+    let history = match repository_history(runner, &lease) {
+        Ok(history) => history,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let detail = match history.log_item_detail(&input.item_id) {
+        Ok(Some(detail)) => detail,
+        Ok(None) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "repository log item is unavailable",
+            ));
+        }
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let value = json!({
+        "item_id": detail.item.item_id,
+        "turn_id": detail.item.turn_id,
+        "ordinal": detail.item.ordinal,
+        "occurred_at": detail.item.occurred_at,
+        "kind": detail.item.kind,
+        "summary": detail.item.summary,
+        "status": detail.item.status,
+        "detail": detail.detail,
+    });
+    let output: ReadLogItemOutput =
+        serde_json::from_value(value).context("failed to construct read_log_item output")?;
+    structured(output)
+}
+
+async fn open_repository(
+    runner: &Runner,
+    call: &ToolCall,
+    runner_slug: Option<&str>,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: OpenRepositoryInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    if let Some(slug) = runner_slug
+        && !lease::is_slug(slug)
+    {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "Runner self slug does not satisfy the frozen slug grammar",
+        ));
+    }
+
+    let project_read = match runner.project_transition.try_read() {
+        Ok(guard) => guard,
+        Err(_) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::ExecutionInProgress,
+                "Runner configuration is changing; retry this open_repository call and do not switch to an Ephemeral Workspace",
+            ));
+        }
+    };
+    let snapshot = match core::resolve_repository(&runner.config_dir, &input.repository) {
+        Ok(snapshot) => snapshot,
+        Err(failure) => return core_failure(failure),
+    };
+    let workspace = match crate::workspace::repository(
+        &runner.config_dir,
+        &snapshot.project_name,
+        &snapshot.canonical_repository,
+    ) {
+        Ok(workspace) => workspace,
+        Err(error) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &error.to_string(),
+            ));
+        }
+    };
+    let conversation_owner_hash = crate::activity::transport::current_host_session_hash();
+    let conversation =
+        match repository_history_for_repository(runner, &snapshot.canonical_repository).and_then(
+            |history| {
+                history.resolve_conversation(
+                    conversation_owner_hash.as_deref(),
+                    input.conversation_id.as_deref(),
+                    crate::activity::now(),
+                )
+            },
+        ) {
+            Ok(conversation) => conversation,
+            Err(error) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::SessionMismatch,
+                    &error.to_string(),
+                ));
+            }
+        };
+    let conversation_owner_hash = Some(
+        conversation_owner_hash
+            .unwrap_or_else(|| format!("explicit:{}", conversation.conversation_id)),
+    );
+    if let Some(existing) = runner.leases.get_by_repository_for_conversation(
+        &snapshot.canonical_repository,
+        conversation_owner_hash.as_deref(),
+    ) {
+        if cancellation.is_cancelled() {
+            return Ok(tool_error(
+                ToolErrorContentCode::InternalError,
+                "open_repository was cancelled by the client",
+            ));
+        }
+        drop(project_read);
+        return open_repository_output(
+            runner,
+            existing,
+            input.work_title.as_deref(),
+            input.work_objective.as_deref(),
+            input.interaction_id.as_deref(),
+            &input.user_prompt,
+            input.known_handoff_sha256.as_deref(),
+        );
+    }
+
+    let build = core::build_runtime(&runner.config_dir, &workspace);
+    let built = tokio::select! {
+        _ = cancellation.cancelled() => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InternalError,
+                "open_repository was cancelled by the client",
+            ));
+        }
+        result = build => match result {
+            Ok(built) => built,
+            Err(failure) => return core_failure(failure),
+        }
+    };
+    if cancellation.is_cancelled() {
+        drop(project_read);
+        built.runtime.close().await;
+        return Ok(tool_error(
+            ToolErrorContentCode::InternalError,
+            "open_repository was cancelled by the client",
+        ));
+    }
+    let restored_activity = match crate::activity::restore_conversation(
+        &runner.config_dir,
+        &snapshot.canonical_repository,
+        &conversation.conversation_id,
+        conversation.created_at,
+    ) {
+        Ok(session) => Some(session),
+        Err(error) => {
+            drop(project_read);
+            built.runtime.close().await;
+            return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+        }
+    };
+    let token = lease::mint(&runner.lease_owner);
+    let entry = Arc::new(Lease::new_with_activity(
+        token,
+        workspace,
+        built.runtime,
+        conversation_owner_hash.clone(),
+        restored_activity,
+    ));
+    match runner.leases.insert_repository(Arc::clone(&entry)) {
+        RepositoryInsert::Inserted => {}
+        RepositoryInsert::Existing(existing) => {
+            drop(project_read);
+            entry.runtime.close().await;
+            return open_repository_output(
+                runner,
+                existing,
+                input.work_title.as_deref(),
+                input.work_objective.as_deref(),
+                input.interaction_id.as_deref(),
+                &input.user_prompt,
+                input.known_handoff_sha256.as_deref(),
+            );
+        }
+    }
+
+    drop(project_read);
+    open_repository_output(
+        runner,
+        entry,
+        input.work_title.as_deref(),
+        input.work_objective.as_deref(),
+        input.interaction_id.as_deref(),
+        &input.user_prompt,
+        input.known_handoff_sha256.as_deref(),
+    )
+}
+
+fn running_jobs(lease: &Lease) -> Result<Vec<Value>> {
+    Ok(
+        crate::host_job::running_jobs(lease.runtime.config_dir(), &lease.canonical_repository)?
+            .into_iter()
+            .map(|job| {
+                json!({
+                    "operation_ref": format!("job:{}", job.job_id),
+                    "job_id": job.job_id,
+                    "status": "running",
+                    "started_at": job.started_at,
+                    "result_available": false,
+                    "output_via": "manage_execution output",
+                })
+            })
+            .collect(),
+    )
+}
+
+fn bridged_task_awareness_debts(lease: &Lease) -> Result<Vec<Value>> {
+    crate::task_bridge::reconcile_stale(lease.runtime.config_dir(), &lease.canonical_repository)?;
+    Ok(crate::task_bridge::pending_awareness(
+        lease.runtime.config_dir(),
+        &lease.canonical_repository,
+    )?
+    .into_iter()
+    .map(|record| {
+        let status = serde_json::to_value(record.task.status())
+            .unwrap_or_else(|_| Value::String("unknown".into()));
+        let result_available = matches!(
+            record.task.payload,
+            rmcp::model::TaskPayload::Completed { .. }
+        );
+        let input_required = record.task.status() == rmcp::model::TaskStatus::InputRequired;
+        json!({
+            "operation_ref": crate::task_bridge::operation_ref(&record),
+            "provider": record.provider,
+            "status": status,
+            "result_available": result_available,
+            "input_required": input_required,
+            "acknowledgement": "pending"
+        })
+    })
+    .collect())
+}
+
+fn live_execution_awareness(lease: &Lease) -> Result<Option<JsonObject>> {
+    let jobs = running_jobs(lease)?;
+    let bridged_tasks = bridged_task_awareness_debts(lease)?;
+    if jobs.is_empty() && bridged_tasks.is_empty() {
+        return Ok(None);
+    }
+    Ok(json!({
+        "managed_jobs": jobs,
+        "bridged_tasks": bridged_tasks,
+    })
+    .as_object()
+    .cloned())
+}
+
+fn current_work_session(lease: &Arc<Lease>) -> Arc<crate::activity::Session> {
+    let current = lease
+        .current_session
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let Some(current) = current else {
+        return Arc::clone(&lease.activity);
+    };
+    lease
+        .sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&current)
+        .cloned()
+        .unwrap_or_else(|| Arc::clone(&lease.activity))
+}
+
+fn resolve_work_session(
+    lease: &Arc<Lease>,
+    requested: Option<&str>,
+) -> std::result::Result<Arc<crate::activity::Session>, Outcome> {
+    let Some(id) = requested else {
+        return Ok(current_work_session(lease));
+    };
+    if id == lease.activity.id {
+        return Ok(Arc::clone(&lease.activity));
+    }
+    lease
+        .sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(id)
+        .cloned()
+        .ok_or_else(|| {
+            tool_error(
+                ToolErrorContentCode::SessionMismatch,
+                "work_session is stale, unknown, or belongs to another repository lease; reopen the repository and use the returned work_session",
+            )
+        })
+}
+
+fn open_access_session(
+    lease: &Arc<Lease>,
+    title: Option<&str>,
+) -> Result<Arc<crate::activity::Session>> {
+    let title = title.map(str::trim);
+    if title.is_some_and(|title| title.is_empty() || title.chars().any(char::is_control)) {
+        anyhow::bail!(
+            "work_title must be non-empty human-readable text without control characters"
+        );
+    }
+
+    let current_id = lease
+        .current_session
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let session = if let Some(current_id) = current_id {
+        lease
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&current_id)
+            .cloned()
+            .unwrap_or_else(|| Arc::clone(&lease.activity))
+    } else {
+        let session = Arc::new(match title {
+            Some(title) => crate::activity::Session::titled(title.to_owned()),
+            None => crate::activity::Session::new(),
+        });
+        lease
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(session.id.clone(), Arc::clone(&session));
+        *lease
+            .current_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session.id.clone());
+        session
+    };
+
+    Ok(session)
+}
+
+fn ensure_request_turn(
+    runner: &Runner,
+    lease: &Lease,
+    session: &Arc<crate::activity::Session>,
+    interaction_id: Option<&str>,
+    explicit_prompt: Option<&str>,
+    title: Option<&str>,
+    objective: Option<&str>,
+) -> std::result::Result<crate::repository_history::TurnRecord, Outcome> {
+    let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    history
+        .ensure_conversation(&session.id, session.started_at, "host")
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+
+    let ingress = crate::activity::transport::current_turn_ingress()
+        .map_err(|message| tool_error(ToolErrorContentCode::InvalidConfig, &message))?;
+    let host_prompt = ingress
+        .as_ref()
+        .and_then(|value| value.prompt_bytes.as_deref());
+    if let (Some(host_prompt), Some(explicit)) = (host_prompt, explicit_prompt)
+        && host_prompt != explicit.as_bytes()
+    {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "host user prompt metadata conflicts with explicit user_prompt",
+        ));
+    }
+    let prompt_bytes = explicit_prompt
+        .map(|value| value.as_bytes().to_vec())
+        .or_else(|| host_prompt.map(ToOwned::to_owned));
+    let turn_identity_hash = interaction_id
+        .map(|value| crate::activity::hash(value.as_bytes()))
+        .or_else(|| ingress.as_ref().map(|value| value.host_turn_hash.clone()));
+
+    if turn_identity_hash.is_some() && prompt_bytes.is_none() {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "user-message identity is present but exact user prompt is missing",
+        ));
+    }
+
+    if turn_identity_hash.is_none() && prompt_bytes.is_none() {
+        let Some(current_turn_id) = session.current_turn_id() else {
+            return Err(tool_error(
+                ToolErrorContentCode::NoActiveTurn,
+                "No active Turn; call open_repository with the exact user_prompt first",
+            ));
+        };
+        return history
+            .turn(&session.id, &current_turn_id)
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+            .filter(|turn| turn.status == "active")
+            .ok_or_else(|| {
+                tool_error(
+                    ToolErrorContentCode::NoActiveTurn,
+                    "No active Turn; call open_repository with the exact user_prompt first",
+                )
+            });
+    }
+
+    let now = crate::activity::now();
+    let (turn, created) = history
+        .ensure_turn(
+            &session.id,
+            turn_identity_hash.as_deref(),
+            prompt_bytes.as_deref(),
+            now,
+            title,
+        )
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+
+    let previous_turn = session.current_turn_id();
+    if previous_turn.as_deref() != Some(turn.turn_id.as_str())
+        && (created || turn.status == "active" || previous_turn.is_none())
+    {
+        // ensure_turn atomically classified an unfinished prior interaction.
+        session
+            .resume_turn(turn.turn_id.clone(), objective.map(str::to_owned))
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    } else if objective.is_some() && turn.status == "active" {
+        session
+            .resume_turn(turn.turn_id.clone(), objective.map(str::to_owned))
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    }
+
+    Ok(turn)
+}
+
+fn critical_path_from_continuity(continuity: &Value) -> Option<Value> {
+    let plan_revision = continuity.get("plan_revision")?.as_str()?.to_owned();
+    let bounded = |text: &str, max: usize| text.chars().take(max).collect::<String>();
+    let mut remaining_gates = Vec::new();
+    if let Some(items) = continuity.get("unresolved_items").and_then(Value::as_array) {
+        for item in items.iter().filter_map(Value::as_str).take(6) {
+            let value = bounded(item, 480);
+            if !value.trim().is_empty() {
+                remaining_gates.push(value);
+            }
+        }
+    }
+    if remaining_gates.len() < 6
+        && let Some(tasks) = continuity.get("ready_tasks").and_then(Value::as_array)
+    {
+        for task in tasks {
+            if remaining_gates.len() >= 6 {
+                break;
+            }
+            if let Some(name) = task.get("name").and_then(Value::as_str) {
+                let value = bounded(name, 480);
+                if !value.trim().is_empty() {
+                    remaining_gates.push(value);
+                }
+            }
+        }
+    }
+    let next_action = continuity
+        .get("next_action")
+        .and_then(Value::as_str)
+        .map(|value| bounded(value, 480))
+        .unwrap_or_default();
+    let mut value = json!({
+        "plan_revision": plan_revision,
+        "remaining_gates": remaining_gates,
+        "next_action": next_action,
+    });
+    if let Some(task) = continuity.get("current_task").and_then(Value::as_object)
+        && let (Some(id), Some(name), Some(status)) = (
+            task.get("id").and_then(Value::as_str),
+            task.get("name").and_then(Value::as_str),
+            task.get("status").and_then(Value::as_str),
+        )
+    {
+        value["current_task"] = json!({
+            "id": bounded(id, 128),
+            "name": bounded(name, 240),
+            "status": bounded(status, 64),
+        });
+    }
+    Some(value)
+}
+
+fn critical_path_value(runner: &Runner, lease: &Lease) -> Option<Value> {
+    let continuity = crate::plan::continuity(&runner.config_dir, &lease.project_name).ok()?;
+    critical_path_from_continuity(&continuity)
+}
+fn open_repository_output(
+    runner: &Runner,
+    lease: Arc<Lease>,
+    work_title: Option<&str>,
+    work_objective: Option<&str>,
+    interaction_id: Option<&str>,
+    user_prompt: &str,
+    known_handoff_sha256: Option<&str>,
+) -> Result<Outcome> {
+    let tools = match lease.runtime.catalog_output() {
+        Ok(tools) => tools,
+        Err(failure) => return core_failure(failure),
+    };
+    let session = match open_access_session(&lease, work_title) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let history = match repository_history(runner, &lease) {
+        Ok(history) => history,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let turn = match ensure_request_turn(
+        runner,
+        &lease,
+        &session,
+        interaction_id,
+        Some(user_prompt),
+        work_title,
+        work_objective,
+    ) {
+        Ok(turn) => turn,
+        Err(outcome) => return Ok(outcome),
+    };
+    let handoff = match history.handoff() {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    let handoff_sha256 = handoff
+        .as_ref()
+        .map(|value| serde_json::to_vec(value).map(|bytes| crate::activity::hash(&bytes)))
+        .transpose()?;
+    let handoff =
+        if known_handoff_sha256.is_some() && known_handoff_sha256 == handoff_sha256.as_deref() {
+            None
+        } else {
+            handoff
+        };
+    let mut history_value = match turn_header_page_value(&history, &session.id, None, 10) {
+        Ok(value) => value,
+        Err(error) => return Ok(history_error(error)),
+    };
+    let active_turn = match if turn.status == "active" {
+        hydrated_turn_value(
+            &history,
+            turn.clone(),
+            TurnHydrationQuery {
+                log_cursor: None,
+                log_limit: 20,
+                artifact_cursor: None,
+                artifact_limit: 20,
+                tool: None,
+                kind: None,
+                status: None,
+            },
+        )
+    } else {
+        turn_header_value(&history, &turn)
+    } {
+        Ok(value) => value,
+        Err(error) => return Ok(history_error(error)),
+    };
+    let Some(turns) = history_value
+        .as_object_mut()
+        .and_then(|object| object.get_mut("turns"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "open_repository history page is invalid"
+        ))));
+    };
+    if let Some(active) = turns
+        .iter_mut()
+        .find(|value| value.get("turn_id").and_then(Value::as_str) == Some(turn.turn_id.as_str()))
+    {
+        *active = active_turn;
+    }
+    let conversation = match conversation_value(&history, &session.id) {
+        Ok(value) => value,
+        Err(error) => return Ok(history_error(error)),
+    };
+    let repository_artifacts = match repository_artifact_page_value(runner, &history, None, 20) {
+        Ok(value) => value,
+        Err(error) => return Ok(history_error(error)),
+    };
+    let git = match crate::core::projects::compact_git_context(
+        &runner.config_dir,
+        &lease.canonical_repository,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &format!("compact Git context is unavailable: {error:?}"),
+            ));
+        }
+    };
+    let live_execution = match live_execution_awareness(&lease) {
+        Ok(value) => value,
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    };
+    history.record_turn_git_before(&session.id, &turn.turn_id, &git)?;
+    let instructions = format!(
+        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Carry the prior linked_event_id as review_of with independent structured review, changed handoff_delta fields and next_action. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
+        crate::engineering::bootstrap_instructions(
+            &lease.project_instructions,
+            &lease.runtime.skill_text("efficient-continuous-delivery")?,
+        ),
+        lease.runtime.execution_instruction(),
+        lease.runtime.capability_summary(),
+        session.id,
+    );
+
+    let mut value = json!({
+        "conversation": conversation,
+        "git": git,
+        "handoff": handoff,
+        "handoff_sha256": handoff_sha256,
+        "history": history_value,
+        "instructions": instructions,
+        "lease": lease.token(),
+        "live_execution": live_execution,
+        "project": lease.project_name,
+        "repository": lease.canonical_repository.to_string_lossy(),
+        "repository_artifacts": repository_artifacts,
+        "session_id": session.id,
+        "skills": [],
+        "tools": tools,
+        "turn_id": turn.turn_id,
+        "work_objective": work_objective,
+        "work_session": session.id,
+        "work_title": work_title.map(str::to_owned).or_else(|| session.title.clone()),
+        "workspace": lease.workspace.id,
+        "workspace_kind": "repository",
+    });
+
+    if let Some(critical_path) = critical_path_value(runner, &lease) {
+        value["critical_path"] = critical_path;
+    }
+    let output: OpenRepositoryOutput =
+        serde_json::from_value(value).context("failed to construct open_repository R7 output")?;
+    structured(output)
+}
+
+fn apply_repository_handoff_delta<T: Serialize>(
+    runner: &Runner,
+    lease: &Lease,
+    delta: &T,
+) -> std::result::Result<(), Outcome> {
+    let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    let delta = serde_json::to_value(delta).map_err(|error| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "failed to serialize Handoff delta: {error}"
+        )))
+    })?;
+    let delta_object = delta.as_object().ok_or_else(|| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "Handoff delta is not an object"
+        )))
+    })?;
+    // Reset affects only the document. An unchanged document must never become
+    // a prerequisite for continuing, finalizing or releasing a live Turn.
+    if delta_object.is_empty() {
+        return Ok(());
+    }
+    let mut current = history
+        .handoff()
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+        .unwrap_or_else(|| {
+            json!({
+                "goal":"", "current_state":"", "completed":[], "next_actions":[],
+                "blockers":[], "verification":[], "changed_areas":[], "relevant_artifacts":[]
+            })
+        });
+    let current_object = current.as_object_mut().ok_or_else(|| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "repository Handoff is not an object"
+        )))
+    })?;
+    for (key, value) in delta_object {
+        current_object.insert(key.clone(), value.clone());
+    }
+    for required in [
+        "goal",
+        "current_state",
+        "completed",
+        "next_actions",
+        "blockers",
+        "verification",
+        "changed_areas",
+        "relevant_artifacts",
+    ] {
+        if !current_object.contains_key(required) {
+            return Err(Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+                "initial Handoff delta must establish {required}"
+            ))));
+        }
+    }
+    history
+        .replace_handoff(&current, crate::activity::now())
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    lease.activity.changed.notify_waiters();
+    Ok(())
+}
+
+fn apply_invoke_handoff(
+    runner: &Runner,
+    lease: &Lease,
+    input: &InvokeInput,
+) -> std::result::Result<(), Outcome> {
+    apply_repository_handoff_delta(runner, lease, &input.handoff_delta)
+}
+
+fn apply_close_handoff(
+    runner: &Runner,
+    lease: &Lease,
+    input: &CloseRepositoryInput,
+) -> std::result::Result<(), Outcome> {
+    apply_repository_handoff_delta(runner, lease, &input.handoff_delta)
+}
+
+struct ReviewValidationContext<'a> {
+    current_event_id: Option<&'a str>,
+    expected_finalization: &'a str,
+}
+
+fn validate_review<T: Serialize, D: Serialize>(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    review_of: Option<&str>,
+    review: Option<&T>,
+    handoff_delta: &D,
+    context: ReviewValidationContext<'_>,
+) -> std::result::Result<Option<Value>, Outcome> {
+    let Some(turn_id) = session.current_turn_id() else {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "current Work Session has no active Turn",
+        ));
+    };
+    let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    let expected = history
+        .latest_log_item_id_excluding(&turn_id, context.current_event_id)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+
+    let review_value = match (expected.as_deref(), review_of, review) {
+        (None, None, None) => return Ok(None),
+        (None, _, _) => {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "review and review_of must be omitted before the current Turn has a linked tool result",
+            ));
+        }
+        (Some(expected), Some(actual), Some(review)) if expected == actual => {
+            serde_json::to_value(review).map_err(|error| {
+                Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+                    "failed to serialize post-tool review: {error}"
+                )))
+            })?
+        }
+        (Some(_), None, _) | (Some(_), _, None) => {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "review and review_of are both required after the current Turn has a linked tool result",
+            ));
+        }
+        (Some(_), Some(_), Some(_)) => {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "review_of does not match the latest linked_event_id for the current Turn",
+            ));
+        }
+    };
+
+    if review_value
+        .get("turn_finalization")
+        .and_then(Value::as_str)
+        != Some(context.expected_finalization)
+    {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &format!(
+                "review.turn_finalization must be {:?} for this operation",
+                context.expected_finalization
+            ),
+        ));
+    }
+
+    for field in [
+        "finding",
+        "decision",
+        "milestone",
+        "verification",
+        "blocker",
+        "continuation",
+    ] {
+        let Some(text) = review_value.get(field).and_then(Value::as_str) else {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &format!("review.{field} must be a string"),
+            ));
+        };
+        if text.chars().count() > 480 {
+            return Err(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                &format!("review.{field} exceeds 480 characters"),
+            ));
+        }
+    }
+
+    let delta = serde_json::to_value(handoff_delta).map_err(|error| {
+        Outcome::Tool(mcp::internal_tool_error(&anyhow::anyhow!(
+            "failed to serialize Handoff delta for review validation: {error}"
+        )))
+    })?;
+    let delta_changed = delta.as_object().is_some_and(|object| !object.is_empty());
+    let reported_changed =
+        review_value.get("handoff_update").and_then(Value::as_str) == Some("changed");
+    if delta_changed != reported_changed {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "review.handoff_update must match whether handoff_delta contains changed fields",
+        ));
+    }
+
+    Ok(Some(review_value))
+}
+
+fn persist_semantic_review(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    review_of: &str,
+    review: &Value,
+) -> std::result::Result<(), Outcome> {
+    let Some(turn_id) = session.current_turn_id() else {
+        return Err(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "current Work Session has no active Turn",
+        ));
+    };
+    let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    let item_id = format!("review:{review_of}");
+    if history
+        .log_item_detail(&item_id)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let summary = review
+        .get("decision")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            review
+                .get("finding")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or("Structured post-tool review");
+    let detail = json!({
+        "review_of": review_of,
+        "review": review,
+    });
+    history
+        .append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+            item_id: &item_id,
+            turn_id: &turn_id,
+            occurred_at: crate::activity::now(),
+            kind: "review",
+            tool: None,
+            summary,
+            status: Some("success"),
+            request_preview: None,
+            result_preview: None,
+            detail: Some(&detail),
+        })
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    session.changed.notify_waiters();
+    Ok(())
+}
+
+fn bounded_preview(text: String) -> String {
+    const MAX_CHARS: usize = 480;
+    if text.chars().count() <= MAX_CHARS {
+        return text;
+    }
+    let mut preview = text.chars().take(MAX_CHARS).collect::<String>();
+    preview.push('…');
+    preview
+}
+
+fn preview_value(value: &Value) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    let text = match value {
+        Value::String(value) => value.clone(),
+        _ => serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
+    };
+    Some(bounded_preview(text))
+}
+
+fn history_request_preview(detail: &Value) -> Option<String> {
+    let arguments = detail.get("arguments")?;
+    if let Some(command) = arguments.get("command").and_then(Value::as_str) {
+        return Some(bounded_preview(command.to_owned()));
+    }
+    preview_value(arguments)
+}
+
+fn history_result_preview(detail: &Value) -> Option<String> {
+    preview_value(detail.get("result")?)
+}
+
+fn history_log_kind(tool: &str) -> &'static str {
+    if tool.starts_with("octofs__view") || tool.starts_with("octofs__extract") {
+        "viewed"
+    } else if tool.starts_with("octofs__text_editor") || tool.starts_with("octofs__batch_edit") {
+        "edited"
+    } else if tool == "shell" || tool == "manage_execution" {
+        "ran"
+    } else if tool.contains("verify") || tool.contains("test") {
+        "verified"
+    } else {
+        "called"
+    }
+}
+
+fn history_log_detail(input: &InvokeInput, result: &Result<Outcome>) -> Value {
+    if input.tool == "manage_credentials" {
+        return json!({
+            "tool": input.tool,
+            "arguments": {"redacted": "credential operation"},
+            "result": {"redacted": "credential operation"},
+        });
+    }
+    let result = match result {
+        Ok(Outcome::Tool(value)) | Ok(Outcome::Cancelled(value)) => {
+            crate::activity::transport::redact_value(Value::Object(value.clone()))
+        }
+        Err(_) => json!({"error": "internal execution error"}),
+    };
+    json!({
+        "tool": input.tool,
+        "arguments": crate::activity::transport::redact_value(Value::Object(input.arguments.clone())),
+        "result": result,
+    })
+}
+
+fn append_history_log(
+    runner: &Runner,
+    lease: &Lease,
+    session: &crate::activity::Session,
+    linked_event_id: &str,
+    input: &InvokeInput,
+    result: &Result<Outcome>,
+) {
+    let Some(turn_id) = session.current_turn_id() else {
+        return;
+    };
+    let status = match result {
+        Ok(Outcome::Cancelled(_)) => "cancelled",
+        Ok(Outcome::Tool(value)) if value.get("isError").and_then(Value::as_bool) == Some(true) => {
+            "failed"
+        }
+        Ok(Outcome::Tool(_)) => "success",
+        Err(_) => "failed",
+    };
+    let kind = history_log_kind(&input.tool);
+    let detail = history_log_detail(input, result);
+    let request_preview = history_request_preview(&detail);
+    let result_preview = history_result_preview(&detail);
+    let observed_at = crate::activity::now();
+    let write = repository_history(runner, lease).and_then(|history| {
+        history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+            item_id: linked_event_id,
+            turn_id: &turn_id,
+            occurred_at: observed_at,
+            kind,
+            tool: Some(&input.tool),
+            summary: &format!("{} · {kind}", input.tool),
+            status: Some(status),
+            request_preview: request_preview.as_deref(),
+            result_preview: result_preview.as_deref(),
+            detail: Some(&detail),
+        })?;
+        history.mark_continuation_pending(
+            &session.id,
+            &turn_id,
+            linked_event_id,
+            &input.tool,
+            observed_at,
+        )
+    });
+    if write.is_err() {
+        session.mark_degraded();
+    } else {
+        session.changed.notify_waiters();
+    }
+}
+
+async fn invoke(
+    runner: &Runner,
+    call: &ToolCall,
+    colab_offload_enabled: bool,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let input: InvokeInput = match invoke_input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    let Some(lease) = runner.leases.get(&input.lease) else {
+        return Ok(lease_not_live());
+    };
+    let host_session_hash = crate::activity::transport::current_host_session_hash();
+    if lease.conversation_conflicts(host_session_hash.as_deref()) {
+        return Ok(tool_error(
+            ToolErrorContentCode::SessionMismatch,
+            "repository lease belongs to another host conversation",
+        ));
+    }
+    let session = match resolve_work_session(&lease, input.work_session.as_deref()) {
+        Ok(session) => session,
+        Err(outcome) => return Ok(outcome),
+    };
+    let history = repository_history(runner, &lease)?;
+    let current = history.turn(&session.id, &input.turn_id)?;
+    let Some(turn) = current.filter(|turn| turn.status == "active") else {
+        return Ok(tool_error(
+            ToolErrorContentCode::NoActiveTurn,
+            "No active Turn; call open_repository with the exact current user_prompt first",
+        ));
+    };
+    if session.current_turn_id().as_deref() != Some(turn.turn_id.as_str()) {
+        return Ok(tool_error(
+            ToolErrorContentCode::SessionMismatch,
+            "turn_id is not the active Work Session Turn",
+        ));
+    }
+    if input
+        .user_prompt
+        .as_deref()
+        .is_some_and(|prompt| turn.prompt_bytes.as_deref() != Some(prompt.as_bytes()))
+    {
+        return Ok(tool_error(
+            ToolErrorContentCode::NoActiveTurn,
+            "A new user prompt requires open_repository before invoke",
+        ));
+    }
+
+    let linked_event_id = invocation_linked_event_id(&session, &input);
+    let review = match validate_review(
+        runner,
+        &lease,
+        &session,
+        input.review_of.as_deref(),
+        input.review.as_ref(),
+        &input.handoff_delta,
+        ReviewValidationContext {
+            current_event_id: Some(&linked_event_id),
+            expected_finalization: "continue",
+        },
+    ) {
+        Ok(review) => review,
+        Err(outcome) => return Ok(outcome),
+    };
+    if let Some(review_of) = input.review_of.as_deref() {
+        match repository_history(runner, &lease).and_then(|history| {
+            history.acknowledge_continuation(
+                &session.id,
+                &turn.turn_id,
+                review_of,
+                crate::activity::now(),
+            )
+        }) {
+            Ok(_) => {}
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        }
+    }
+    if let (Some(review_of), Some(review)) = (input.review_of.as_deref(), review.as_ref())
+        && let Err(outcome) = persist_semantic_review(runner, &lease, &session, review_of, review)
+    {
+        return Ok(outcome);
+    }
+    if let Err(outcome) = apply_invoke_handoff(runner, &lease, &input) {
+        return Ok(outcome);
+    }
+    let read_only = match crate::activity::ACTIVE_SESSION
+        .scope(
+            session.clone(),
+            lease
+                .runtime
+                .invocation_is_read_only(&input.tool, &input.arguments, cancellation),
+        )
+        .await
+    {
+        Ok(value) => value,
+        Err(failure) => return core_failure(failure),
+    };
+    if read_only {
+        publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
+        return crate::activity::ACTIVE_SESSION
+            .scope(session.clone(), async {
+                let result =
+                    invoke_leased(runner, &lease, &input, colab_offload_enabled, cancellation)
+                        .await;
+                append_history_log(runner, &lease, &session, &linked_event_id, &input, &result);
+                result
+            })
+            .await;
+    }
+
+    if let Err(error) = crate::workspace::preflight_ephemeral_mutation(&lease.workspace) {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            &error.to_string(),
+        ));
+    }
+    let durable_job_running =
+        match crate::host_job::has_running(lease.runtime.config_dir(), &lease.canonical_repository)
+        {
+            Ok(value) => value,
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        };
+    let _work_claim = match runner
+        .leases
+        .enter_repository_work(&lease, durable_job_running)
+    {
+        Ok(permit) => permit,
+        Err(crate::lease::WorkClaimFailure::Busy) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::RepositoryWorkBusy,
+                "repository has active work in another session; continue after the active call or durable job finishes",
+            ));
+        }
+        Err(crate::lease::WorkClaimFailure::Superseded) => {
+            return Ok(tool_error(
+                ToolErrorContentCode::RepositoryWorkSuperseded,
+                "this repository work claim was superseded by a newer session; close and reopen the repository before starting more work",
+            ));
+        }
+    };
+    publish_post_tool_correlation(runner, &lease, &session, &linked_event_id, &input.tool);
+    crate::activity::ACTIVE_SESSION
+        .scope(session.clone(), async {
+            let provider_request = json!({
+                "tool": &input.tool,
+                "arguments": &input.arguments,
+            });
+            crate::activity::transport::record(
+                crate::activity::transport::Phase::ProviderRunning,
+                Some(&provider_request),
+                Some(&input.tool),
+            );
+            let result =
+                invoke_leased(runner, &lease, &input, colab_offload_enabled, cancellation).await;
+            let (transport_phase, provider_response) = match &result {
+                Ok(Outcome::Cancelled(value)) => (
+                    crate::activity::transport::Phase::Cancelled,
+                    Some(Value::Object(value.clone())),
+                ),
+                Ok(Outcome::Tool(value))
+                    if value.get("isError").and_then(Value::as_bool) != Some(true) =>
+                {
+                    (
+                        crate::activity::transport::Phase::ProviderCompleted,
+                        Some(Value::Object(value.clone())),
+                    )
+                }
+                Ok(Outcome::Tool(value)) => (
+                    crate::activity::transport::Phase::ProviderFailed,
+                    Some(Value::Object(value.clone())),
+                ),
+                Err(_) => (crate::activity::transport::Phase::ProviderFailed, None),
+            };
+            crate::activity::transport::record(
+                transport_phase,
+                provider_response.as_ref(),
+                Some(&input.tool),
+            );
+            append_history_log(runner, &lease, &session, &linked_event_id, &input, &result);
+            result
+        })
+        .await
+}
+
+async fn invoke_leased(
+    runner: &Runner,
+    lease: &Arc<Lease>,
+    input: &InvokeInput,
+    colab_offload_enabled: bool,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    if !lease.runtime.contains(&input.tool) {
+        return Ok(tool_error(
+            ToolErrorContentCode::ToolNotFound,
+            "tool is not present in this lease's immutable catalog",
+        ));
+    }
+    if input.tool == crate::runner_memory::TOOL_NAME {
+        let arguments = input.arguments.clone();
+        let outcome = if arguments.get("action").and_then(Value::as_str) == Some("search") {
+            crate::runner_memory::search(&runner.config_dir, &runner.slug, &arguments).await
+        } else {
+            crate::runner_memory::manage(&runner.config_dir, &runner.slug, &arguments)
+        };
+        return match outcome {
+            Ok(value) => structured(value),
+            Err(crate::runner_memory::Failure::Invalid(message)) => {
+                Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message))
+            }
+            Err(crate::runner_memory::Failure::Internal(error)) => Err(error),
+        };
+    }
+    if input.tool == core::EXECUTION_TOOL_NAME {
+        return manage_execution(
+            runner,
+            Arc::clone(lease),
+            input,
+            colab_offload_enabled,
+            cancellation,
+        )
+        .await;
+    }
+
+    let execution = match lease.execution.enter_foreground() {
+        Ok(permit) => InvocationPermit::Foreground(permit),
+        Err(conflict) => return Ok(execution_conflict(conflict, "invoke")),
+    };
+
+    if !runner.leases.contains_lease(lease) {
+        return Ok(lease_not_live());
+    }
+
+    execution.keep_alive();
+    execute(lease.as_ref(), input, cancellation).await
+}
+
+fn current_managed_job_correlation() -> Option<crate::host_job::ToolCorrelation> {
+    POST_TOOL_CORRELATION
+        .try_with(|slot| {
+            let guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let value = guard.as_ref()?;
+            Some(crate::host_job::ToolCorrelation {
+                session_id: value.get("session_id")?.as_str()?.to_owned(),
+                turn_id: value
+                    .get("turn_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                linked_event_id: value.get("linked_event_id")?.as_str()?.to_owned(),
+            })
+        })
+        .ok()
+        .flatten()
+}
+
+fn managed_execution_wait_timeout(timeout_secs: i64) -> Option<Duration> {
+    u64::try_from(timeout_secs)
+        .ok()
+        .filter(|value| *value > 0)
+        .map(Duration::from_secs)
+}
+
+fn acknowledge_terminal_output(lease: &Lease, job_id: &str, done: bool) -> Result<()> {
+    if done {
+        crate::host_job::mark_terminal_delivered(
+            lease.runtime.config_dir(),
+            &lease.canonical_repository,
+            job_id,
+        )?;
+    }
+    Ok(())
+}
+
+enum ManagedExecutionRef<'a> {
+    Job(&'a str),
+    Bridge(&'a str),
+}
+
+fn managed_execution_ref(value: &str) -> Option<ManagedExecutionRef<'_>> {
+    if let Some(job_id) = value.strip_prefix("job:").filter(|value| !value.is_empty()) {
+        return Some(ManagedExecutionRef::Job(job_id));
+    }
+    crate::task_bridge::bridge_id(value).map(ManagedExecutionRef::Bridge)
+}
+
+fn bridge_execution_outcome(record: &crate::task_bridge::BridgeRecord) -> Result<Outcome> {
+    let operation_ref = crate::task_bridge::operation_ref(record);
+    let state = match record.task.status() {
+        TaskStatus::Working => "working",
+        TaskStatus::InputRequired => "input_required",
+        TaskStatus::Completed => "complete",
+        TaskStatus::Failed => "failed",
+        TaskStatus::Cancelled => "cancelled",
+        _ => "unknown",
+    };
+    structured(json!({
+        "state": state,
+        "operation_ref": operation_ref,
+        "provider": record.provider,
+        "task": record.task,
+    }))
+}
+
+fn acknowledge_bridge_observation(
+    lease: &Lease,
+    record: &crate::task_bridge::BridgeRecord,
+) -> Result<()> {
+    if record.task.status() != TaskStatus::Working {
+        crate::task_bridge::mark_delivered(
+            lease.runtime.config_dir(),
+            &lease.canonical_repository,
+            &record.bridge_id,
+        )?;
+    }
+    Ok(())
+}
+
+fn bridge_record(
+    lease: &Lease,
+    bridge_id: &str,
+) -> Result<Option<crate::task_bridge::BridgeRecord>> {
+    crate::task_bridge::get(
+        lease.runtime.config_dir(),
+        &lease.canonical_repository,
+        bridge_id,
+    )
+}
+
+async fn managed_bridge_wait(
+    lease: &Lease,
+    bridge_id: &str,
+    timeout: Duration,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let deadline = tokio::time::Instant::now()
+        .checked_add(timeout)
+        .context("manage_execution wait timeout exceeds the platform clock range")?;
+    loop {
+        let Some(record) = bridge_record(lease, bridge_id)? else {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "manage_execution operation_ref is unknown",
+            ));
+        };
+        if record.task.status() != TaskStatus::Working {
+            acknowledge_bridge_observation(lease, &record)?;
+            return bridge_execution_outcome(&record);
+        }
+        tokio::select! {
+            result = crate::task_bridge::wait_change(
+                lease.runtime.config_dir(),
+                &lease.canonical_repository,
+                bridge_id,
+            ) => {
+                if let Err(error) = result {
+                    return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => return bridge_execution_outcome(&record),
+            _ = cancellation.cancelled() => {
+                return Ok(cancelled(
+                    "manage_execution wait was cancelled; asynchronous work continues",
+                ));
+            }
+        }
+    }
+}
+
+async fn managed_bridge_wait_terminal(
+    lease: &Lease,
+    bridge_id: &str,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    loop {
+        let Some(record) = bridge_record(lease, bridge_id)? else {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "manage_execution operation_ref is unknown",
+            ));
+        };
+        if record.task.status() != TaskStatus::Working {
+            acknowledge_bridge_observation(lease, &record)?;
+            return bridge_execution_outcome(&record);
+        }
+        tokio::select! {
+            result = crate::task_bridge::wait_change(
+                lease.runtime.config_dir(),
+                &lease.canonical_repository,
+                bridge_id,
+            ) => {
+                if let Err(error) = result {
+                    return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+                }
+            }
+            _ = cancellation.cancelled() => {
+                return Ok(cancelled(
+                    "manage_execution wait_terminal was cancelled; asynchronous work continues",
+                ));
+            }
+        }
+    }
+}
+
+fn child_execution_failure_outcome(error: CoreFailure) -> Outcome {
+    match error {
+        CoreFailure::Cancelled => cancelled("child MCP operation was cancelled"),
+        CoreFailure::Tool {
+            code,
+            message,
+            details,
+        } => Outcome::Tool(mcp::tool_error_result(code, &message, details)),
+        CoreFailure::Internal(error) => Outcome::Tool(mcp::internal_tool_error(&error)),
+    }
+}
+
+async fn manage_execution(
+    runner: &Runner,
+    lease: Arc<Lease>,
+    invoke: &InvokeInput,
+    colab_offload_enabled: bool,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let action: ManageExecutionInput =
+        match serde_json::from_value(Value::Object(invoke.arguments.clone())) {
+            Ok(action) => action,
+            Err(error) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    &error.to_string(),
+                ));
+            }
+        };
+    if let Err(message) = action.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+
+    match action {
+        ManageExecutionInput::Status(status) => {
+            let offset = match status.offset {
+                Some(value) => match usize::try_from(value) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution status offset must be >= 0",
+                        ));
+                    }
+                },
+                None => 0,
+            };
+            let limit = match status.limit {
+                Some(value) => match usize::try_from(value) {
+                    Ok(value) if (1..=50).contains(&value) => value,
+                    _ => {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution status limit must be between 1 and 50",
+                        ));
+                    }
+                },
+                None => 10,
+            };
+            managed_execution_status(lease.as_ref(), offset, limit)
+        }
+        ManageExecutionInput::Wait(wait) => {
+            let Some(timeout) = managed_execution_wait_timeout(wait.timeout_secs) else {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution wait timeout_secs must be positive",
+                ));
+            };
+            match managed_execution_ref(&wait.operation_ref) {
+                Some(ManagedExecutionRef::Job(job_id)) => {
+                    managed_execution_wait(lease.as_ref(), job_id, timeout, cancellation).await
+                }
+                Some(ManagedExecutionRef::Bridge(bridge_id)) => {
+                    managed_bridge_wait(lease.as_ref(), bridge_id, timeout, cancellation).await
+                }
+                None => Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution operation_ref must start with job: or bridge:",
+                )),
+            }
+        }
+        ManageExecutionInput::WaitTerminal(wait) => {
+            match managed_execution_ref(&wait.operation_ref) {
+                Some(ManagedExecutionRef::Job(job_id)) => {
+                    managed_execution_wait_terminal(lease.as_ref(), job_id, cancellation).await
+                }
+                Some(ManagedExecutionRef::Bridge(bridge_id)) => {
+                    managed_bridge_wait_terminal(lease.as_ref(), bridge_id, cancellation).await
+                }
+                None => Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution operation_ref must start with job: or bridge:",
+                )),
+            }
+        }
+        ManageExecutionInput::Output(output) => {
+            match managed_execution_ref(&output.operation_ref) {
+                Some(ManagedExecutionRef::Bridge(bridge_id)) => {
+                    let Some(record) = bridge_record(lease.as_ref(), bridge_id)? else {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution operation_ref is unknown",
+                        ));
+                    };
+                    acknowledge_bridge_observation(lease.as_ref(), &record)?;
+                    bridge_execution_outcome(&record)
+                }
+                Some(ManagedExecutionRef::Job(job_id)) => {
+                    let offset = match output.offset {
+                        Some(value) => match u64::try_from(value) {
+                            Ok(value) => value,
+                            Err(_) => {
+                                return Ok(tool_error(
+                                    ToolErrorContentCode::InvalidConfig,
+                                    "manage_execution output offset must be >= 0",
+                                ));
+                            }
+                        },
+                        None => 0,
+                    };
+                    let max_bytes = match output.max_bytes {
+                        Some(value) => match usize::try_from(value) {
+                            Ok(value) if (1..=65_536).contains(&value) => value,
+                            _ => {
+                                return Ok(tool_error(
+                                    ToolErrorContentCode::InvalidConfig,
+                                    "manage_execution output max_bytes must be between 1 and 65536",
+                                ));
+                            }
+                        },
+                        None => 16_384,
+                    };
+                    let running = match crate::host_job::status(
+                        lease.runtime.config_dir(),
+                        &lease.canonical_repository,
+                        job_id,
+                    ) {
+                        Ok(Some(crate::host_job::Status::Running { .. })) => true,
+                        Ok(Some(crate::host_job::Status::Complete { .. })) => false,
+                        Ok(Some(crate::host_job::Status::Idle)) | Ok(None) => {
+                            return Ok(tool_error(
+                                ToolErrorContentCode::InvalidConfig,
+                                "manage_execution operation_ref is unknown",
+                            ));
+                        }
+                        Err(error) => {
+                            return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+                        }
+                    };
+                    match crate::host_job::read_log_with_limit(
+                        lease.runtime.config_dir(),
+                        &lease.canonical_repository,
+                        job_id,
+                        offset,
+                        max_bytes,
+                    ) {
+                        Ok(Some(chunk)) => {
+                            let done = !running && chunk.at_end;
+                            if let Err(error) =
+                                acknowledge_terminal_output(lease.as_ref(), job_id, done)
+                            {
+                                return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+                            }
+                            structured(serde_json::json!({
+                                "state": "output",
+                                "operation_ref": output.operation_ref,
+                                "offset": chunk.offset,
+                                "next_offset": chunk.next_offset,
+                                "done": done,
+                                "output": chunk.data,
+                            }))
+                        }
+                        Ok(None) => Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution operation_ref is unknown",
+                        )),
+                        Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+                    }
+                }
+                None => Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution operation_ref must start with job: or bridge:",
+                )),
+            }
+        }
+        ManageExecutionInput::Stop(stop) => match managed_execution_ref(&stop.operation_ref) {
+            Some(ManagedExecutionRef::Job(job_id)) => {
+                match crate::host_job::request_stop(
+                    lease.runtime.config_dir(),
+                    &lease.canonical_repository,
+                    job_id,
+                ) {
+                    Ok(Some(status)) => managed_execution_outcome(status),
+                    Ok(None) => Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        "manage_execution operation_ref is unknown",
+                    )),
+                    Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+                }
+            }
+            Some(ManagedExecutionRef::Bridge(bridge_id)) => {
+                let Some(record) = bridge_record(lease.as_ref(), bridge_id)? else {
+                    return Ok(tool_error(
+                        ToolErrorContentCode::InvalidConfig,
+                        "manage_execution operation_ref is unknown",
+                    ));
+                };
+                if record.task.status().is_terminal() {
+                    acknowledge_bridge_observation(lease.as_ref(), &record)?;
+                    return bridge_execution_outcome(&record);
+                }
+                match lease
+                    .runtime
+                    .cancel_child_task(&record.provider, &record.downstream_task_id, cancellation)
+                    .await
+                {
+                    Ok(()) => structured(json!({
+                        "state": "cancelling",
+                        "operation_ref": stop.operation_ref,
+                        "provider": record.provider,
+                    })),
+                    Err(error) => Ok(child_execution_failure_outcome(error)),
+                }
+            }
+            None => Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "manage_execution operation_ref must start with job: or bridge:",
+            )),
+        },
+        ManageExecutionInput::Update(update) => {
+            let Some(ManagedExecutionRef::Bridge(bridge_id)) =
+                managed_execution_ref(&update.operation_ref)
+            else {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution update requires a bridge: operation_ref",
+                ));
+            };
+            let Some(record) = bridge_record(lease.as_ref(), bridge_id)? else {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution operation_ref is unknown",
+                ));
+            };
+            let TaskPayload::InputRequired { input_requests } = &record.task.payload else {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution update requires input_required child work",
+                ));
+            };
+            let expected = input_requests
+                .keys()
+                .collect::<std::collections::BTreeSet<_>>();
+            let supplied = update
+                .input_responses
+                .keys()
+                .collect::<std::collections::BTreeSet<_>>();
+            if expected != supplied {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution update responses must match outstanding input request keys exactly",
+                ));
+            }
+            match lease
+                .runtime
+                .update_child_task(
+                    &record.provider,
+                    &record.downstream_task_id,
+                    update.input_responses.into_iter().collect(),
+                    cancellation,
+                )
+                .await
+            {
+                Ok(()) => structured(json!({
+                    "state": "updating",
+                    "operation_ref": update.operation_ref,
+                    "provider": record.provider,
+                })),
+                Err(error) => Ok(child_execution_failure_outcome(error)),
+            }
+        }
+        ManageExecutionInput::Run(run) => {
+            let timeout_secs = match run.timeout_secs {
+                Some(value) => match u64::try_from(value) {
+                    Ok(value) if value > 0 => value,
+                    _ => {
+                        return Ok(tool_error(
+                            ToolErrorContentCode::InvalidConfig,
+                            "manage_execution run timeout_secs must be positive when supplied",
+                        ));
+                    }
+                },
+                None => 0,
+            };
+            if runner.leases.get(&invoke.lease).is_none() {
+                return Ok(lease_not_live());
+            }
+            match crate::host_job::start_with_correlation(
+                lease.runtime.config_dir(),
+                &lease.canonical_repository,
+                lease.runtime.execution_target(),
+                &run.command,
+                timeout_secs,
+                colab_offload_enabled,
+                run.idempotency_key.as_deref(),
+                current_managed_job_correlation(),
+            ) {
+                Ok(crate::host_job::Start::Started { job }) => {
+                    // Job creation is itself an owner-state change. Wake the existing shared
+                    // observer path directly so idle reconciliation never needs a polling timer.
+                    lease.activity.changed.notify_waiters();
+                    managed_execution_outcome(crate::host_job::Status::Running { job })
+                }
+                Ok(crate::host_job::Start::Existing { status }) => {
+                    managed_execution_outcome(status)
+                }
+                Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            }
+        }
+    }
+}
+
+pub(crate) fn managed_execution_classification(state: &str) -> &'static str {
+    match state {
+        "completed" => "managed_execution_success",
+        "failed" => "source_build_failure",
+        "cancelled" => "managed_execution_cancelled",
+        "timed_out" => "managed_execution_timed_out",
+        "interrupted" => "managed_execution_interrupted",
+        _ => "managed_execution_unknown",
+    }
+}
+pub(crate) fn managed_execution_outcome(status: crate::host_job::Status) -> Result<Outcome> {
+    match status {
+        crate::host_job::Status::Idle => Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "managed execution job has no initialized state",
+        )),
+        crate::host_job::Status::Running { job } => {
+            let operation_ref = format!("job:{}", job.job_id);
+            structured(serde_json::json!({
+                "state": "running",
+                "operation_ref": operation_ref,
+                "job": job,
+            }))
+        }
+        crate::host_job::Status::Complete { job, result } => {
+            let classification = managed_execution_classification(&job.state);
+            let command_is_error = job.state != "completed"
+                || result.get("isError").and_then(Value::as_bool) == Some(true);
+            Ok(Outcome::Tool(mcp::structured_result(serde_json::json!({
+                "state": "complete",
+                "classification": classification,
+                "command_is_error": command_is_error,
+                "job": job,
+                "result": result,
+            }))))
+        }
+    }
+}
+
+fn managed_execution_status(lease: &Lease, offset: usize, limit: usize) -> Result<Outcome> {
+    match crate::host_job::jobs_page(
+        lease.runtime.config_dir(),
+        &lease.canonical_repository,
+        offset,
+        limit,
+    ) {
+        Ok((jobs, has_more)) => {
+            let jobs = jobs
+                .into_iter()
+                .filter_map(|job| serde_json::to_value(job).ok())
+                .collect::<Vec<_>>();
+            let next_offset = offset.saturating_add(jobs.len());
+            structured(serde_json::json!({
+                "state":"jobs",
+                "jobs":jobs,
+                "offset":offset,
+                "limit":limit,
+                "next_offset":next_offset,
+                "has_more":has_more
+            }))
+        }
+        Err(error) => Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+    }
+}
+
+async fn managed_execution_wait(
+    lease: &Lease,
+    job_id: &str,
+    timeout: Duration,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let deadline = match tokio::time::Instant::now().checked_add(timeout) {
+        Some(deadline) => deadline,
+        None => {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "manage_execution wait timeout_secs exceeds the platform clock range",
+            ));
+        }
+    };
+    let mut events = None;
+    loop {
+        let status = match crate::host_job::status(
+            lease.runtime.config_dir(),
+            &lease.canonical_repository,
+            job_id,
+        ) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "manage_execution wait job_id is unknown",
+                ));
+            }
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        };
+        if !matches!(&status, crate::host_job::Status::Running { .. }) {
+            return managed_execution_outcome(status);
+        }
+        let crate::host_job::Status::Running { job } = &status else {
+            unreachable!()
+        };
+        if events.is_none() {
+            events = match crate::host_job::JobEvents::new(
+                lease.runtime.config_dir(),
+                &lease.canonical_repository,
+                job_id,
+                job.pid,
+            ) {
+                Ok(events) => Some(events),
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            };
+            // Close the read/register race by reconciling again after registration.
+            continue;
+        }
+        tokio::select! {
+            result = events.as_ref().unwrap().changed() => {
+                if let Err(error) = result { return Ok(Outcome::Tool(mcp::internal_tool_error(&error))); }
+            }
+            _ = tokio::time::sleep_until(deadline) => return managed_execution_outcome(status),
+            _ = cancellation.cancelled() => return Ok(cancelled("manage_execution wait was cancelled; durable job continues")),
+        }
+    }
+}
+
+pub(crate) async fn managed_execution_wait_terminal(
+    lease: &Lease,
+    job_id: &str,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    let mut events = None;
+    loop {
+        let status = match crate::host_job::status(
+            lease.runtime.config_dir(),
+            &lease.canonical_repository,
+            job_id,
+        ) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                return Ok(tool_error(
+                    ToolErrorContentCode::InvalidConfig,
+                    "managed execution job_id is unknown",
+                ));
+            }
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        };
+        if !matches!(&status, crate::host_job::Status::Running { .. }) {
+            return managed_execution_outcome(status);
+        }
+        let crate::host_job::Status::Running { job } = &status else {
+            unreachable!()
+        };
+        if events.is_none() {
+            events = Some(
+                match crate::host_job::JobEvents::new(
+                    lease.runtime.config_dir(),
+                    &lease.canonical_repository,
+                    job_id,
+                    job.pid,
+                ) {
+                    Ok(events) => events,
+                    Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+                },
+            );
+            continue;
+        }
+        tokio::select! {
+            result = events.as_ref().unwrap().changed() => {
+                if let Err(error) = result {
+                    return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+                }
+            }
+            _ = cancellation.cancelled() => {
+                return Ok(cancelled(
+                    "managed execution observation was cancelled; durable job continues and its terminal outcome remains pending for continuity",
+                ));
+            }
+        }
+    }
+}
+
+async fn execute(
+    lease: &Lease,
+    input: &InvokeInput,
+    cancellation: &CancellationToken,
+) -> Result<Outcome> {
+    match core::execute(&lease.runtime, &input.tool, &input.arguments, cancellation).await {
+        Ok(native) => Ok(Outcome::Tool(native)),
+        Err(failure) => core_failure(failure),
+    }
+}
+
+fn git_output(repository: &std::path::Path, args: &[String]) -> Result<std::process::Output> {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(repository)
+        .output()
+        .with_context(|| format!("cannot run git {}", args.join(" ")))
+}
+
+fn git_text(repository: &std::path::Path, args: &[String]) -> Result<String> {
+    let output = git_output(repository, args)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        anyhow::bail!(
+            "git {} failed{}",
+            args.join(" "),
+            if stderr.is_empty() {
+                String::new()
+            } else {
+                format!(": {stderr}")
+            }
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn record_publication_blocker(
+    history: &crate::repository_history::RepositoryHistory,
+    message: &str,
+) -> Result<()> {
+    let mut handoff = history.handoff()?.unwrap_or_else(|| {
+        json!({
+            "goal":"",
+            "current_state":"",
+            "completed":[],
+            "verification":[],
+            "changed_areas":[],
+            "relevant_artifacts":[],
+            "blockers":[],
+            "next_actions":[]
+        })
+    });
+    if let Some(object) = handoff.as_object_mut() {
+        let blockers = object
+            .entry("blockers")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .context("repository Handoff blockers must be an array")?;
+        if !blockers.iter().any(|value| value.as_str() == Some(message)) {
+            blockers.push(json!(message));
+        }
+        let previous = object
+            .get("current_state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let state = if previous.is_empty() {
+            format!("Turn document publication blocked; local work preserved. {message}")
+        } else {
+            format!("{previous} Turn document publication blocked; local work preserved. {message}")
+        };
+        object.insert("current_state".into(), json!(state));
+    }
+    history
+        .replace_handoff(&handoff, crate::activity::now())
+        .map(|_| ())
+}
+
+fn publish_turn_documents(
+    runner: &Runner,
+    lease: &Arc<Lease>,
+    turn_id: &str,
+) -> Result<Option<String>> {
+    let history = repository_history(runner, lease)?;
+    let mut paths = std::collections::BTreeSet::new();
+    for artifact in history.artifacts_for_turn(turn_id)? {
+        let Some(relative) = artifact
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("repository_relative_path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let relative_path = std::path::Path::new(relative);
+        if relative_path.is_absolute()
+            || relative_path.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            anyhow::bail!("Turn artifact repository path is unsafe: {relative}");
+        }
+        let absolute = lease.canonical_repository.join(relative_path);
+        let canonical = std::fs::canonicalize(&absolute)
+            .with_context(|| format!("Turn artifact document is unavailable: {relative}"))?;
+        if !canonical.starts_with(&lease.canonical_repository) || !canonical.is_file() {
+            anyhow::bail!(
+                "Turn artifact document escapes the repository or is not a file: {relative}"
+            );
+        }
+        paths.insert(relative.replace('\\', "/"));
+    }
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let paths = paths.into_iter().collect::<Vec<_>>();
+    let mut add_args = vec!["add".to_owned(), "--".to_owned()];
+    add_args.extend(paths.iter().cloned());
+    let add = git_output(&lease.canonical_repository, &add_args)?;
+    if !add.status.success() {
+        anyhow::bail!(
+            "git add of Turn-owned documents failed: {}",
+            String::from_utf8_lossy(&add.stderr).trim()
+        );
+    }
+
+    let mut diff_args = vec![
+        "diff".to_owned(),
+        "--cached".to_owned(),
+        "--quiet".to_owned(),
+        "--".to_owned(),
+    ];
+    diff_args.extend(paths.iter().cloned());
+    let diff = std::process::Command::new("git")
+        .args(&diff_args)
+        .current_dir(&lease.canonical_repository)
+        .status()
+        .context("cannot inspect staged Turn documents")?;
+    let has_changes = match diff.code() {
+        Some(0) => false,
+        Some(1) => true,
+        _ => anyhow::bail!("git diff --cached failed while checking Turn-owned documents"),
+    };
+    if has_changes {
+        let short_turn = turn_id.chars().take(12).collect::<String>();
+        let mut commit_args = vec![
+            "commit".to_owned(),
+            "--only".to_owned(),
+            "-m".to_owned(),
+            format!("docs: publish Turn artifacts {short_turn}"),
+            "--".to_owned(),
+        ];
+        commit_args.extend(paths.iter().cloned());
+        let commit = git_output(&lease.canonical_repository, &commit_args)?;
+        if !commit.status.success() {
+            anyhow::bail!(
+                "local Turn document commit failed: {}",
+                String::from_utf8_lossy(&commit.stderr).trim()
+            );
+        }
+    }
+
+    let head = git_text(
+        &lease.canonical_repository,
+        &["rev-parse".to_owned(), "HEAD".to_owned()],
+    )?;
+    for relative in &paths {
+        git_text(
+            &lease.canonical_repository,
+            &[
+                "cat-file".to_owned(),
+                "-e".to_owned(),
+                format!("HEAD:{relative}"),
+            ],
+        )
+        .with_context(|| format!("Turn document is not present in committed HEAD: {relative}"))?;
+    }
+    git_text(
+        &lease.canonical_repository,
+        &[
+            "rev-parse".to_owned(),
+            "--abbrev-ref".to_owned(),
+            "--symbolic-full-name".to_owned(),
+            "@{u}".to_owned(),
+        ],
+    )
+    .context("tracking remote is unavailable for Turn document publication")?;
+
+    let push = git_output(&lease.canonical_repository, &["push".to_owned()])?;
+    if !push.status.success() {
+        anyhow::bail!(
+            "Turn document push failed; local commit is preserved: {}",
+            String::from_utf8_lossy(&push.stderr).trim()
+        );
+    }
+    let contains = std::process::Command::new("git")
+        .args(["merge-base", "--is-ancestor", "HEAD", "@{u}"])
+        .current_dir(&lease.canonical_repository)
+        .status()
+        .context("cannot verify tracking remote contains Turn document commit")?;
+    if !contains.success() {
+        anyhow::bail!("tracking remote does not contain the Turn document commit {head}");
+    }
+    Ok(Some(head))
+}
+
+async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
+    let input: CloseRepositoryInput = match input(call) {
+        Ok(input) => input,
+        Err(message) => return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message)),
+    };
+    if let Err(message) = input.validate() {
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+    let Some(lease) = runner.leases.get(&input.lease) else {
+        return Ok(lease_not_live());
+    };
+    let host_session_hash = crate::activity::transport::current_host_session_hash();
+    if lease.conversation_conflicts(host_session_hash.as_deref()) {
+        return Ok(tool_error(
+            ToolErrorContentCode::SessionMismatch,
+            "repository lease belongs to another host conversation",
+        ));
+    }
+    let session = match resolve_work_session(&lease, input.work_session.as_deref()) {
+        Ok(session) => session,
+        Err(outcome) => return Ok(outcome),
+    };
+    let finalize_only = call.name == "finalize_turn";
+    if input
+        .turn_id
+        .as_deref()
+        .is_some_and(|id| session.current_turn_id().as_deref() != Some(id))
+    {
+        return Ok(tool_error(
+            ToolErrorContentCode::SessionMismatch,
+            "turn_id does not match the current Turn",
+        ));
+    }
+    if finalize_only
+        && (input.turn_id.is_none() || input.outcome.is_none() || input.final_summary.is_none())
+    {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "finalize_turn requires turn_id, outcome and final_summary",
+        ));
+    }
+    if !finalize_only {
+        let release_only = match session.current_turn_id() {
+            None => true,
+            Some(turn_id) => match repository_history(runner, &lease)
+                .and_then(|history| history.turn(&session.id, &turn_id))
+            {
+                Ok(Some(turn)) => turn.completed_at.is_some(),
+                Ok(None) => false,
+                Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+            },
+        };
+        if release_only {
+            let transition = match lease.execution.begin_repository_transition() {
+                Ok(permit) => permit,
+                Err(conflict) => return Ok(execution_conflict(conflict, "close_repository")),
+            };
+            if transition.foreground_count() > 0 {
+                return Ok(tool_error(
+                    ToolErrorContentCode::ExecutionInProgress,
+                    "repository has active foreground invocations",
+                ));
+            }
+            if runner.leases.lease_owns_repository_work(&lease)
+                && runner
+                    .leases
+                    .repository_has_active_work(&lease.canonical_repository)
+            {
+                return Ok(tool_error(
+                    ToolErrorContentCode::ExecutionInProgress,
+                    "this repository work claim still owns an active call",
+                ));
+            }
+            let final_owner = transition.release_owner();
+            if !final_owner {
+                lease.activity.changed.notify_waiters();
+                return structured(CloseRepositoryOutput {
+                    closed: LiteralTrue,
+                });
+            }
+            transition.mark_closing();
+            lease.runtime.close().await;
+            if runner.leases.remove(&input.lease).is_none() {
+                return Ok(lease_not_live());
+            }
+            lease.activity.changed.notify_waiters();
+            return structured(CloseRepositoryOutput {
+                closed: LiteralTrue,
+            });
+        }
+    }
+    let review = match validate_review(
+        runner,
+        &lease,
+        &session,
+        input.review_of.as_deref(),
+        input.review.as_ref(),
+        &input.handoff_delta,
+        ReviewValidationContext {
+            current_event_id: None,
+            expected_finalization: "close",
+        },
+    ) {
+        Ok(review) => review,
+        Err(outcome) => return Ok(outcome),
+    };
+    if let Some(review_of) = input.review_of.as_deref() {
+        let Some(turn_id) = session.current_turn_id() else {
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "close_repository requires an active Turn",
+            ));
+        };
+        match repository_history(runner, &lease).and_then(|history| {
+            history.acknowledge_continuation(
+                &session.id,
+                &turn_id,
+                review_of,
+                crate::activity::now(),
+            )
+        }) {
+            Ok(_) => {}
+            Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
+        }
+    }
+    if let (Some(review_of), Some(review)) = (input.review_of.as_deref(), review.as_ref())
+        && let Err(outcome) = persist_semantic_review(runner, &lease, &session, review_of, review)
+    {
+        return Ok(outcome);
+    }
+    if let Err(outcome) = apply_close_handoff(runner, &lease, &input) {
+        return Ok(outcome);
+    }
+
+    let Some(turn_id) = session.current_turn_id() else {
+        return Ok(tool_error(
+            ToolErrorContentCode::InvalidConfig,
+            "close_repository requires an active Turn",
+        ));
+    };
+    let status = match input.outcome.as_ref() {
+        Some(outcome) => serde_json::to_value(outcome)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "closed".to_owned()),
+        None => "interrupted".to_owned(),
+    };
+    let transition = match lease.execution.begin_repository_transition() {
+        Ok(permit) => permit,
+        Err(conflict) => return Ok(execution_conflict(conflict, "close_repository")),
+    };
+    if transition.foreground_count() > 0 {
+        return Ok(tool_error(
+            ToolErrorContentCode::ExecutionInProgress,
+            "repository has active foreground invocations",
+        ));
+    }
+    if runner.leases.lease_owns_repository_work(&lease)
+        && runner
+            .leases
+            .repository_has_active_work(&lease.canonical_repository)
+    {
+        return Ok(tool_error(
+            ToolErrorContentCode::ExecutionInProgress,
+            "this repository work claim still owns an active call",
+        ));
+    }
+
+    if matches!(status.as_str(), "completed" | "completed_open")
+        && let Err(error) = publish_turn_documents(runner, &lease, &turn_id)
+    {
+        let message = format!("Turn document publication failed: {error:#}");
+        if let Ok(history) = repository_history(runner, &lease) {
+            let _ = record_publication_blocker(&history, &message);
+        }
+        return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+    }
+
+    if let Err(error) = repository_history(runner, &lease).and_then(|history| {
+        let turn = history
+            .turn(&session.id, &turn_id)?
+            .context("Turn is unavailable")?;
+        if !finalize_only && input.outcome.is_none() && turn.completed_at.is_some() {
+            return Ok(());
+        }
+        let state = input.final_summary.as_ref().map(|summary| {
+            let previous = turn
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("final_state"));
+            let git_after = previous
+                .and_then(|state| state.get("git_after"))
+                .cloned()
+                .unwrap_or_else(|| {
+                    crate::core::projects::compact_git_context(
+                        &runner.config_dir,
+                        &lease.canonical_repository,
+                    )
+                    .unwrap_or_else(|_| json!({"unavailable":true}))
+                });
+            json!({
+                "outcome":status,"summary":summary,"next_action":input.next_action,
+                "verification":input.review.as_ref().map(|review| &review.verification),
+                "git_before":turn.metadata.as_ref().and_then(|metadata| metadata.get("git_before")),
+                "git_after":git_after,
+            })
+        });
+        history.finalize_turn_with_state(
+            &session.id,
+            &turn_id,
+            crate::activity::now(),
+            &status,
+            state.as_ref(),
+        )
+    }) {
+        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+    }
+
+    if finalize_only {
+        lease.activity.changed.notify_waiters();
+        return structured(CloseRepositoryOutput {
+            closed: LiteralTrue,
+        });
+    }
+
+    let final_owner = transition.release_owner();
+    if !final_owner {
+        lease.activity.changed.notify_waiters();
+        return structured(CloseRepositoryOutput {
+            closed: LiteralTrue,
+        });
+    }
+
+    transition.mark_closing();
+    lease.runtime.close().await;
+    if runner.leases.remove(&input.lease).is_none() {
+        return Ok(lease_not_live());
+    }
+    lease.activity.changed.notify_waiters();
+    structured(CloseRepositoryOutput {
+        closed: LiteralTrue,
+    })
+}
+
+fn invoke_input(call: &ToolCall) -> std::result::Result<InvokeInput, String> {
+    input(call)
+}
+
+fn input<T: DeserializeOwned>(call: &ToolCall) -> std::result::Result<T, String> {
+    serde_json::from_value(Value::Object(call.arguments.clone())).map_err(|error| error.to_string())
+}
+
+fn structured<T: Serialize>(value: T) -> Result<Outcome> {
+    Ok(Outcome::Tool(mcp::structured_result(
+        serde_json::to_value(value).context("failed to serialize contract output")?,
+    )))
+}
+
+fn tool_error(code: ToolErrorContentCode, message: &str) -> Outcome {
+    Outcome::Tool(mcp::tool_error_result(code, message, None))
+}
+
+fn lease_not_live() -> Outcome {
+    tool_error(
+        ToolErrorContentCode::LeaseInvalid,
+        "lease is not live on this Runner",
+    )
+}
+
+fn core_failure(failure: CoreFailure) -> Result<Outcome> {
+    match failure {
+        CoreFailure::Cancelled => Ok(cancelled("tool invocation was cancelled")),
+        CoreFailure::Tool {
+            code,
+            message,
+            details,
+        } => Ok(Outcome::Tool(mcp::tool_error_result(
+            code, &message, details,
+        ))),
+        CoreFailure::Internal(error) => Err(error),
+    }
+}
+
+fn cancelled(message: &str) -> Outcome {
+    match tool_error(ToolErrorContentCode::InternalError, message) {
+        Outcome::Tool(value) | Outcome::Cancelled(value) => Outcome::Cancelled(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_execution_run_accepts_a_stable_caller_idempotency_key() {
+        let input = serde_json::json!({
+            "action":"run", "command":"echo once", "idempotency_key":"required-build"
+        });
+        assert!(
+            serde_json::from_value::<ManageExecutionInput>(input).is_ok(),
+            "a retried request needs a stable durable identity before it can safely resume"
+        );
+    }
+    #[test]
+    fn managed_execution_wait_is_diagnostic_and_not_capped_at_ten_seconds() {
+        let input = serde_json::json!({
+            "action": "wait",
+            "operation_ref": "job:job-1",
+            "timeout_secs": 10
+        });
+        let parsed = serde_json::from_value::<ManageExecutionInput>(input)
+            .expect("diagnostic wait action should deserialize from the contract");
+        assert!(matches!(parsed, ManageExecutionInput::Wait(_)));
+        assert_eq!(
+            managed_execution_wait_timeout(10),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(
+            managed_execution_wait_timeout(11),
+            Some(Duration::from_secs(11))
+        );
+        assert_eq!(
+            managed_execution_wait_timeout(3_600),
+            Some(Duration::from_secs(3_600))
+        );
+
+        let terminal = serde_json::from_value::<ManageExecutionInput>(json!({
+            "action": "wait_terminal",
+            "operation_ref": "job:job-1"
+        }))
+        .expect("terminal wait action should deserialize from the contract");
+        assert!(matches!(terminal, ManageExecutionInput::WaitTerminal(_)));
+    }
+
+    #[test]
+    fn critical_path_projection_is_bounded_and_preserves_authoritative_fields() {
+        let long = "x".repeat(600);
+        let continuity = json!({
+            "plan_revision": "a".repeat(64),
+            "current_task": {
+                "id": "task-1",
+                "name": long,
+                "status": "in_progress"
+            },
+            "unresolved_items": [
+                "gate-1", "gate-2", "gate-3", "gate-4", "gate-5", "gate-6", "gate-7"
+            ],
+            "ready_tasks": [
+                {"name":"ready-1"},
+                {"name":"ready-2"}
+            ],
+            "next_action": "n".repeat(600)
+        });
+        let projected = critical_path_from_continuity(&continuity).unwrap();
+        assert_eq!(projected["plan_revision"].as_str().unwrap().len(), 64);
+        assert_eq!(projected["remaining_gates"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            projected["current_task"]["name"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            240
+        );
+        assert_eq!(
+            projected["next_action"].as_str().unwrap().chars().count(),
+            480
+        );
+    }
+
+    fn outcome_value(outcome: Outcome) -> Value {
+        match outcome {
+            Outcome::Tool(value) | Outcome::Cancelled(value) => Value::Object(value),
+        }
+    }
+
+    #[cfg(windows)]
+    fn runner_fixture() -> (std::path::PathBuf, std::path::PathBuf, Runner) {
+        let root =
+            std::env::temp_dir().join(format!("developer-close-reopen-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "--quiet", "--initial-branch=main"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Developer Fixture",
+                    "-c",
+                    "user.email=fixture@localhost",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "Fixture",
+                ])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(
+            root.join("install.json"),
+            serde_json::to_vec(&json!({
+                "slug":"fixture",
+                "lease_owner":"fixture-user",
+                "listen":"127.0.0.1:57123"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let octofs_script = root.join("octofs-fixture.ps1");
+        std::fs::write(
+            &octofs_script,
+            r#"
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+    try {
+        $request = $line | ConvertFrom-Json
+        if ($null -eq $request.id) { continue }
+        if ($request.method -eq 'initialize') {
+            $result = @{
+                protocolVersion = $request.params.protocolVersion
+                capabilities = @{ tools = @{} }
+                serverInfo = @{ name = 'octofs-fixture'; version = '1' }
+            }
+        } elseif ($request.method -eq 'tools/list') {
+            $result = @{
+                tools = @(
+                    @{ name='view'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='text_editor'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='batch_edit'; description='fixture'; inputSchema=@{type='object'} },
+                    @{ name='extract_lines'; description='fixture'; inputSchema=@{type='object'} }
+                )
+            }
+        } elseif ($request.method -eq 'tools/call') {
+            $result = @{ content = @(@{ type = 'text'; text = 'octofs-ok' }) }
+        } else {
+            $result = @{}
+        }
+        [Console]::Out.WriteLine((@{
+            jsonrpc = '2.0'
+            id = $request.id
+            result = $result
+        } | ConvertTo-Json -Depth 20 -Compress))
+        [Console]::Out.Flush()
+    } catch {
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("runtime.json"),
+            serde_json::to_vec(&json!({
+                "servers":{
+                    "octofs":{
+                        "lifecycle":"owner",
+                        "enabled":true,
+                        "execution_binding":"host",
+                        "command":"powershell.exe",
+                        "args":[
+                            "-NoLogo",
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            octofs_script
+                        ],
+                        "tools":["view","text_editor","batch_edit","extract_lines"]
+                    }
+                },
+                "projects":{
+                    "Fixture":{
+                        "repository":repository
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let runner = Runner::load(root.clone()).unwrap();
+        (root, repository, runner)
+    }
+
+    #[cfg(windows)]
+    async fn dispatch_fixture(runner: &Runner, name: &str, mut arguments: Value) -> Value {
+        if name == INVOKE && arguments.get("turn_id").is_none() {
+            let turn_id = arguments
+                .get("lease")
+                .and_then(Value::as_str)
+                .and_then(|token| runner.leases.get(token))
+                .and_then(|lease| {
+                    resolve_work_session(
+                        &lease,
+                        arguments.get("work_session").and_then(Value::as_str),
+                    )
+                    .ok()
+                })
+                .and_then(|session| session.current_turn_id())
+                .unwrap_or_else(|| "00000000-0000-4000-8000-000000000000".into());
+            arguments["turn_id"] = json!(turn_id);
+        }
+        if name == OPEN_REPOSITORY
+            && let Some(object) = arguments.as_object_mut()
+            && !object.contains_key("user_prompt")
+        {
+            object.insert("user_prompt".into(), json!("fixture prompt"));
+        }
+        if matches!(name, INVOKE | CLOSE_REPOSITORY | "finalize_turn")
+            && let Some(object) = arguments.as_object_mut()
+            && !object.contains_key("handoff_delta")
+        {
+            object.insert(
+                "handoff_delta".into(),
+                json!({
+                    "goal": "Exercise native lifecycle regression fixtures.",
+                    "current_state": "The fixture reached the requested operation.",
+                    "completed": [],
+                    "next_actions": [],
+                    "blockers": [],
+                    "verification": [],
+                    "changed_areas": [],
+                    "relevant_artifacts": []
+                }),
+            );
+            object.insert("next_action".into(), json!("Continue fixture lifecycle."));
+            if let Some(lease) = object["lease"]
+                .as_str()
+                .and_then(|token| runner.leases.get(token))
+                && let Ok(session) =
+                    resolve_work_session(&lease, object.get("work_session").and_then(Value::as_str))
+                && let Some(turn) = session.current_turn_id()
+                && let Some(link) = repository_history(runner, &lease)
+                    .unwrap()
+                    .latest_log_item_id(&turn)
+                    .unwrap()
+            {
+                object.insert("review_of".into(), json!(link));
+                object.insert(
+                    "review".into(),
+                    json!({
+                        "finding":"Fixture result inspected.",
+                        "decision":"Continue the lifecycle regression.",
+                        "blocker":"", "verification":"Previous fixture result checked.",
+                        "milestone":"", "continuation":"Run the next fixture action.",
+                    "handoff_update":"changed", "runner_memory":"none",
+                        "turn_finalization":if matches!(name, CLOSE_REPOSITORY | "finalize_turn") {"close"} else {"continue"}
+                    }),
+                );
+            }
+        }
+        outcome_value(
+            dispatch_native(
+                runner,
+                &ToolCall {
+                    name: name.into(),
+                    arguments: arguments.as_object().unwrap().clone(),
+                },
+                Some(&runner.slug),
+                false,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap(),
+        )
+    }
+    #[cfg(windows)]
+    async fn dispatch_fixture_with_host_session(
+        runner: &Runner,
+        name: &str,
+        arguments: Value,
+        host_session: &str,
+    ) -> Value {
+        let body = serde_json::to_vec(&json!({
+            "jsonrpc":"2.0",
+            "id":1,
+            "params":{"_meta":{"openai/session":host_session}}
+        }))
+        .unwrap();
+        let capture = Arc::new(crate::activity::transport::Capture::new(
+            body.into(),
+            &hyper::HeaderMap::new(),
+        ));
+        crate::activity::transport::REQUEST
+            .scope(capture, dispatch_fixture(runner, name, arguments))
+            .await
+    }
+
+    #[cfg(windows)]
+    fn structured_content(value: &Value) -> &Value {
+        value
+            .get("structuredContent")
+            .expect("tool result must contain structuredContent")
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn owner_repository_history_reads_latest_conversation_without_execution_lease() {
+        let (root, repository, runner) = runner_fixture();
+        let history = repository_history_for_repository(&runner, &repository).unwrap();
+
+        history
+            .ensure_conversation("conversation-old", 1, "host-old")
+            .unwrap();
+        history
+            .ensure_turn(
+                "conversation-old",
+                Some("host-turn-old"),
+                Some(b"older prompt"),
+                2,
+                Some("Older turn"),
+            )
+            .unwrap();
+
+        history
+            .ensure_conversation("conversation-new", 10, "host-new")
+            .unwrap();
+        let (current_turn, created) = history
+            .ensure_turn(
+                "conversation-new",
+                Some("host-turn-new"),
+                Some(b"new exact prompt"),
+                11,
+                Some("Current turn"),
+            )
+            .unwrap();
+        assert!(created);
+        history
+            .append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+                item_id: "owner-log-1",
+                turn_id: &current_turn.turn_id,
+                occurred_at: 12,
+                kind: "tool_result",
+                tool: Some("shell"),
+                summary: "owner history log",
+                status: Some("complete"),
+                request_preview: Some("echo owner-history"),
+                result_preview: Some("ok"),
+                detail: None,
+            })
+            .unwrap();
+        history
+            .mark_continuation_pending(
+                "conversation-new",
+                &current_turn.turn_id,
+                "owner-event",
+                "shell",
+                13,
+            )
+            .unwrap();
+
+        assert!(runner.leases.live_leases().is_empty());
+        let snapshot =
+            owner_repository_history(&runner, "Fixture", &OwnerRepositoryHistoryQuery::default())
+                .unwrap();
+
+        assert_eq!(
+            snapshot
+                .pointer("/conversation/conversation_id")
+                .and_then(Value::as_str),
+            Some("conversation-new")
+        );
+        assert_eq!(
+            snapshot
+                .pointer("/conversation/turn_count")
+                .and_then(Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            snapshot
+                .pointer("/history/turns/0/turn_id")
+                .and_then(Value::as_str),
+            Some(current_turn.turn_id.as_str())
+        );
+        let header = &snapshot["history"]["turns"][0];
+        assert_eq!(header["hydrated"], false);
+        assert!(header.get("user_prompt").is_none());
+        assert!(header.get("log_items").is_none());
+        let repository_page = owner_repository_history(
+            &runner,
+            "Fixture",
+            &OwnerRepositoryHistoryQuery {
+                scope: Some("repository".into()),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            repository_page["history"]["turns"][0]["conversation_id"],
+            "conversation-new"
+        );
+        assert_eq!(repository_page["history"]["has_more"], true);
+        assert_eq!(
+            repository_page["history"]["turns"][0]["metadata"]["continuation"]["state"],
+            "awaiting_model_continuation"
+        );
+        assert!(
+            repository_page["history"]["turns"][0]["metadata"]["continuation"]
+                .get("linked_event_id")
+                .is_none()
+        );
+        assert!(
+            repository_page["history"]["turns"][0]
+                .get("user_prompt")
+                .is_none()
+        );
+        assert!(
+            repository_page["history"]["turns"][0]
+                .get("log_items")
+                .is_none()
+        );
+        let repository_cursor = repository_page["history"]["next_cursor"]
+            .as_str()
+            .expect("repository history cursor")
+            .to_string();
+        let repository_older_page = owner_repository_history(
+            &runner,
+            "Fixture",
+            &OwnerRepositoryHistoryQuery {
+                scope: Some("repository".into()),
+                cursor: Some(repository_cursor),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            repository_older_page["history"]["turns"][0]["conversation_id"],
+            "conversation-old"
+        );
+        assert_eq!(repository_older_page["history"]["has_more"], false);
+        history
+            .append_artifact(crate::repository_history::ArtifactWrite {
+                artifact_id: "owner-artifact",
+                turn_id: &current_turn.turn_id,
+                ordinal: 0,
+                created_at: 12,
+                label: "Lazy artifact",
+                uri: "artifact://fixture",
+                metadata: None,
+            })
+            .unwrap();
+        for view in ["prompt", "logs", "artifacts", "final_state", "details"] {
+            let selected = owner_repository_history(
+                &runner,
+                "Fixture",
+                &OwnerRepositoryHistoryQuery {
+                    view: Some(view.into()),
+                    turn_id: Some(current_turn.turn_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let turn = &selected["history"]["turns"][0];
+            assert_eq!(turn.get("user_prompt").is_some(), view == "prompt");
+            assert_eq!(
+                turn.get("log_items").is_some(),
+                matches!(view, "logs" | "details")
+            );
+            assert_eq!(
+                turn.get("artifacts").is_some(),
+                matches!(view, "artifacts" | "details")
+            );
+            if view == "prompt" {
+                assert_eq!(turn["user_prompt"], "new exact prompt");
+            }
+            if view == "logs" {
+                assert_eq!(turn["log_items"][0]["summary"], "owner history log");
+            }
+        }
+        let listing = owner_repository_history(
+            &runner,
+            "Fixture",
+            &OwnerRepositoryHistoryQuery {
+                view: Some("conversations".into()),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            listing["conversations"][0]["conversation_id"],
+            "conversation-new"
+        );
+        assert_eq!(listing["has_more"], true);
+        let older = owner_repository_history(
+            &runner,
+            "Fixture",
+            &OwnerRepositoryHistoryQuery {
+                conversation_id: Some("conversation-old".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            older["history"]["turns"][0]["metadata"]["prompt_preview"],
+            "older prompt"
+        );
+        let (resumed, _) = history
+            .ensure_turn(
+                "conversation-old",
+                Some("host-turn-resumed"),
+                Some(b"resume the older Conversation"),
+                20,
+                None,
+            )
+            .unwrap();
+        // Both Conversations are touched by supersession. Creation-time tie breaking
+        // must not make the newer, superseded Conversation look current in the UI.
+        for cursor in [None, repository_page["history"]["next_cursor"].as_str()] {
+            let resumed_page = owner_repository_history(
+                &runner,
+                "Fixture",
+                &OwnerRepositoryHistoryQuery {
+                    scope: Some("repository".into()),
+                    cursor: cursor.map(str::to_owned),
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                resumed_page["conversation"]["conversation_id"],
+                "conversation-old"
+            );
+            assert_eq!(resumed_page["turn_id"], resumed.turn_id);
+            assert!(
+                resumed_page["history"]["turns"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|turn| turn["hydrated"] == false)
+            );
+        }
+        assert!(runner.leases.live_leases().is_empty());
+
+        drop(history);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn global_package_management_works_without_projects_or_leases() {
+        let (root, _, runner) = runner_fixture();
+        let mut config =
+            crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir).unwrap();
+        config.projects.clear();
+        config.save(&runner.config_dir).unwrap();
+        let source = root.join("global-example");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(
+            source.join("SKILL.md"),
+            "---\nname: global-example\ndescription: global fixture\n---\nVersion one",
+        )
+        .unwrap();
+        let mut requests = vec![
+            ("manage_skills", json!({"action":"list"})),
+            ("manage_mcp", json!({"action":"list"})),
+            (
+                "manage_skills",
+                json!({"action":"install","name":"global-example","source_path":source,"source_url":"https://example.test/global-example","version":"v1"}),
+            ),
+            (
+                "manage_skills",
+                json!({"action":"disable","name":"global-example"}),
+            ),
+            (
+                "manage_skills",
+                json!({"action":"enable","name":"global-example"}),
+            ),
+        ];
+        for (tool, args) in requests.drain(..) {
+            let result = dispatch_fixture(&runner, tool, args).await;
+            assert_ne!(
+                result.get("isError"),
+                Some(&Value::Bool(true)),
+                "{tool}: {result}"
+            );
+            assert!(runner.leases.live_leases().is_empty());
+            assert!(
+                crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir)
+                    .unwrap()
+                    .projects
+                    .is_empty()
+            );
+        }
+        // This fixture has no signed startup/catalog authority. Reach the same backend error
+        // without a Project/lease prerequisite rather than fabricating a healthy inventory.
+        let components =
+            dispatch_fixture(&runner, "manage_components", json!({"action":"list"})).await;
+        assert_eq!(components.get("isError"), Some(&Value::Bool(true)));
+        assert!(
+            structured_content(&components)["message"]
+                .as_str()
+                .unwrap()
+                .contains("startup.json")
+        );
+        assert!(
+            crate::core::runtime_config::RuntimeConfig::load(&runner.config_dir)
+                .unwrap()
+                .enabled_skills
+                .contains(&"global-example".to_owned())
+        );
+        std::fs::write(
+            source.join("SKILL.md"),
+            "---\nname: global-example\ndescription: global fixture\n---\nVersion two",
+        )
+        .unwrap();
+        let update=dispatch_fixture(&runner,"manage_skills",json!({"action":"update","name":"global-example","source_path":source,"source_url":"https://example.test/global-example","version":"v2"})).await;
+        assert_ne!(update.get("isError"), Some(&Value::Bool(true)), "{update}");
+        let rejected = dispatch_fixture(
+            &runner,
+            "manage_skills",
+            json!({"action":"list","project":"made-up"}),
+        )
+        .await;
+        assert_eq!(rejected.get("isError"), Some(&Value::Bool(true)));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn repository_evidence_views_page_across_conversations_without_cross_hydration() {
+        let (root, repository, runner) = runner_fixture();
+        let history = repository_history_for_repository(&runner, &repository).unwrap();
+        for (id, prompt, time) in [
+            ("older-chat", "older exact prompt", 1),
+            ("other-chat", "other exact prompt", 3),
+        ] {
+            history.ensure_conversation(id, time, id).unwrap();
+            let (turn, _) = history
+                .ensure_turn(id, Some(id), Some(prompt.as_bytes()), time + 1, None)
+                .unwrap();
+            history
+                .append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+                    item_id: id,
+                    turn_id: &turn.turn_id,
+                    occurred_at: time + 1,
+                    kind: "tool_result",
+                    tool: Some("shell"),
+                    summary: prompt,
+                    status: Some("complete"),
+                    request_preview: None,
+                    result_preview: None,
+                    detail: None,
+                })
+                .unwrap();
+            history
+                .append_artifact(crate::repository_history::ArtifactWrite {
+                    artifact_id: id,
+                    turn_id: &turn.turn_id,
+                    ordinal: 0,
+                    created_at: time + 1,
+                    label: prompt,
+                    uri: "artifact://lazy",
+                    metadata: None,
+                })
+                .unwrap();
+        }
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","user_prompt":"current exact prompt"}),
+        )
+        .await;
+        let lease = structured_content(&opened)["lease"].clone();
+        let mut cursor = None;
+        let mut prompts = Vec::new();
+        loop {
+            let mut args = json!({"lease":lease,"scope":"repository","view":"prompt","limit":1});
+            if let Some(value) = &cursor {
+                args["cursor"] = json!(value);
+            }
+            let result = dispatch_fixture(&runner, QUERY_HISTORY, args).await;
+            assert_ne!(result.get("isError"), Some(&Value::Bool(true)), "{result}");
+            let page = structured_content(&result);
+            let rows = page["turns"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            let turn = &rows[0];
+            assert!(turn["conversation_id"].is_string());
+            assert!(turn["started_at"].is_number());
+            assert!(turn.get("log_items").is_none());
+            assert!(turn.get("artifacts").is_none());
+            prompts.push(turn["user_prompt"].as_str().unwrap().to_owned());
+            if page["has_more"] == false {
+                break;
+            }
+            cursor = Some(page["next_cursor"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(
+            prompts,
+            [
+                "current exact prompt",
+                "other exact prompt",
+                "older exact prompt"
+            ]
+        );
+        let logs = dispatch_fixture(
+            &runner,
+            QUERY_HISTORY,
+            json!({"lease":lease,"scope":"repository","view":"logs"}),
+        )
+        .await;
+        assert_ne!(logs.get("isError"), Some(&Value::Bool(true)), "{logs}");
+        let logs = structured_content(&logs);
+        assert_eq!(logs["turns"].as_array().unwrap().len(), 3);
+        for turn in logs["turns"].as_array().unwrap() {
+            assert!(turn.get("user_prompt").is_none());
+            assert!(turn.get("log_items").is_some());
+            assert!(turn.get("artifacts").is_none());
+        }
+        let artifacts = dispatch_fixture(
+            &runner,
+            QUERY_HISTORY,
+            json!({"lease":lease,"scope":"repository","view":"artifacts"}),
+        )
+        .await;
+        assert_ne!(
+            artifacts.get("isError"),
+            Some(&Value::Bool(true)),
+            "{artifacts}"
+        );
+        let artifacts = structured_content(&artifacts);
+        assert!(artifacts["turns"].as_array().unwrap().is_empty());
+        let items = artifacts["repository_artifacts"]["items"]
+            .as_array()
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert!(item.get("user_prompt").is_none());
+            assert!(item.get("log_items").is_none());
+        }
+        let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
+        assert_ne!(closed.get("isError"), Some(&Value::Bool(true)), "{closed}");
+        drop(history);
+        drop(runner);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn large_history_bootstrap_scales_with_headers_not_evidence() {
+        let (root, repository, runner) = runner_fixture();
+        let history = repository_history_for_repository(&runner, &repository).unwrap();
+        history
+            .ensure_conversation("large-chat", 1, "host")
+            .unwrap();
+        let prompt = "P".repeat(32_768);
+        let mut last_turn = String::new();
+        for index in 0..100 {
+            last_turn = history
+                .ensure_turn("large-chat", None, Some(prompt.as_bytes()), index + 2, None)
+                .unwrap()
+                .0
+                .turn_id;
+        }
+        let before = owner_repository_history(&runner, "Fixture", &Default::default()).unwrap();
+        let database = rusqlite::Connection::open(history.path()).unwrap();
+        database
+            .execute(
+                "UPDATE turns SET metadata_json=?1 WHERE turn_id=?2",
+                rusqlite::params![
+                    serde_json::to_vec(&json!({"large_review":"F".repeat(1_048_576)})).unwrap(),
+                    &last_turn
+                ],
+            )
+            .unwrap();
+        database.execute(
+            "WITH RECURSIVE records(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM records WHERE n<10000)
+             INSERT INTO log_items(item_id,turn_id,ordinal,occurred_at,kind,summary)
+             SELECT 'large-log-'||n,?1,n,n,'tool_result','large history evidence' FROM records",
+            [&last_turn],
+        ).unwrap();
+        history
+            .append_artifact(crate::repository_history::ArtifactWrite {
+                artifact_id: "large-artifact",
+                turn_id: &last_turn,
+                ordinal: 1,
+                created_at: 200,
+                label: "Large artifact",
+                uri: "artifact://large",
+                metadata: Some(&json!({"body":"A".repeat(1_048_576)})),
+            })
+            .unwrap();
+        let after = owner_repository_history(&runner, "Fixture", &Default::default()).unwrap();
+        let (headers, _) = history
+            .evidence_turn_page(Some("large-chat"), None, None, None, 10)
+            .unwrap();
+        assert_eq!(headers.len(), 10);
+        for header in headers {
+            if let Some(metadata) = header.metadata.as_ref() {
+                assert!(metadata.get("large_review").is_none());
+                assert!(
+                    metadata
+                        .as_object()
+                        .is_some_and(|object| { object.keys().all(|key| key == "continuation") })
+                );
+            }
+            assert!(
+                header
+                    .prompt_bytes
+                    .as_ref()
+                    .is_none_or(|bytes| String::from_utf8_lossy(bytes).chars().count() <= 240)
+            );
+        }
+        assert_eq!(after["conversation"]["turn_count"], 100);
+        assert_eq!(after["history"]["turns"].as_array().unwrap().len(), 10);
+        assert!(
+            after["history"]["turns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|turn| turn.get("log_items").is_none()
+                    && turn.get("artifacts").is_none()
+                    && turn.get("user_prompt").is_none())
+        );
+        let before_bytes = serde_json::to_vec(&before).unwrap().len();
+        let after_bytes = serde_json::to_vec(&after).unwrap().len();
+        // Only the decimal log/artifact counters grow: 0 -> 10000 and 0 -> 1.
+        assert_eq!(after_bytes, before_bytes + 4);
+        eprintln!(
+            "history budget: 100 Turns / 10000 logs / 1MiB artifact; bootstrap {after_bytes} bytes"
+        );
+        drop(database);
+        drop(history);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn patch_249_reset_preserves_empty_partial_delta_and_close_lifecycle() {
+        for finalize_first in [true, false] {
+            let (root, _, runner) = runner_fixture();
+            let opened = dispatch_fixture_with_host_session(
+                &runner,
+                OPEN_REPOSITORY,
+                json!({
+                    "repository":"Fixture", "user_prompt":"Reset must not interrupt my Turn.",
+                    "interaction_id":uuid::Uuid::new_v4().to_string()
+                }),
+                "reset-chat",
+            )
+            .await;
+            let opened = structured_content(&opened);
+            let lease = opened["lease"].as_str().unwrap();
+            let turn = opened["turn_id"].as_str().unwrap();
+            let lease_ref = runner.leases.get(lease).unwrap();
+            let history = repository_history(&runner, &lease_ref).unwrap();
+            history.reset_handoff().unwrap();
+            assert!(apply_repository_handoff_delta(&runner, &lease_ref, &json!({})).is_ok());
+            assert!(history.handoff().unwrap().is_none());
+            assert!(
+                apply_repository_handoff_delta(
+                    &runner,
+                    &lease_ref,
+                    &json!({"verification":["after reset"]})
+                )
+                .is_ok()
+            );
+            assert_eq!(
+                history.handoff().unwrap().unwrap()["verification"],
+                json!(["after reset"])
+            );
+            history.reset_handoff().unwrap();
+            if finalize_first {
+                let result = dispatch_fixture_with_host_session(&runner, "finalize_turn", json!({
+                    "lease":lease,"turn_id":turn,"outcome":"completed","final_summary":"Reset lifecycle verified.",
+                    "handoff_delta":{},"next_action":"Release lease."
+                }), "reset-chat").await;
+                assert_ne!(result.get("isError"), Some(&Value::Bool(true)), "{result}");
+                assert!(history.handoff().unwrap().is_none());
+            }
+            let closed = dispatch_fixture_with_host_session(&runner, CLOSE_REPOSITORY, json!({
+                "lease":lease,"turn_id":turn,"handoff_delta":{},"next_action":"Acceptance complete."
+            }), "reset-chat").await;
+            assert_eq!(structured_content(&closed)["closed"], true, "{closed}");
+            assert!(runner.leases.get(lease).is_none());
+            assert!(history.handoff().unwrap().is_none());
+            assert_ne!(
+                history
+                    .turn(
+                        opened["conversation"]["conversation_id"].as_str().unwrap(),
+                        turn
+                    )
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "active"
+            );
+            drop(history);
+            drop(lease_ref);
+            drop(runner);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn patch_249_owner_details_preserve_lazy_prompt_projection() {
+        owner_repository_history_reads_latest_conversation_without_execution_lease();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn finalized_turn_can_release_lease_without_review() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "user_prompt":"exact request",
+                "interaction_id":"33333333-3333-4333-8333-333333333333"
+            }),
+            "release-chat",
+        )
+        .await;
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap();
+        let turn = opened["turn_id"].as_str().unwrap();
+        let finalized = dispatch_fixture_with_host_session(
+            &runner,
+            "finalize_turn",
+            json!({
+                "lease":lease,
+                "turn_id":turn,
+                "outcome":"completed",
+                "final_summary":"Verified request."
+            }),
+            "release-chat",
+        )
+        .await;
+        assert_ne!(
+            finalized.get("isError"),
+            Some(&Value::Bool(true)),
+            "{finalized}"
+        );
+        assert!(runner.leases.get(lease).is_some());
+
+        let released = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":lease,
+                "handoff_delta":{},
+                "next_action":"Release finalized lease."
+            }),
+            "release-chat",
+        )
+        .await;
+        assert_ne!(
+            released.get("isError"),
+            Some(&Value::Bool(true)),
+            "{released}"
+        );
+        assert_eq!(structured_content(&released)["closed"], true);
+        assert!(runner.leases.get(lease).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn retried_mcp_request_reuses_event_and_original_review_anchor() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "user_prompt":"retry exact request",
+                "interaction_id":"44444444-4444-4444-8444-444444444444"
+            }),
+            "retry-chat",
+        )
+        .await;
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap();
+        let turn = opened["turn_id"].as_str().unwrap();
+
+        let anchor = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("anchor-request".into()),
+                dispatch_fixture_with_host_session(
+                    &runner,
+                    INVOKE,
+                    json!({
+                        "lease":lease,
+                        "turn_id":turn,
+                        "tool":"discover_tools",
+                        "arguments":{"name":"shell"}
+                    }),
+                    "retry-chat",
+                ),
+            )
+            .await;
+        assert_ne!(anchor.get("isError"), Some(&Value::Bool(true)), "{anchor}");
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        let anchor_event = history.latest_log_item_id(turn).unwrap().unwrap();
+        drop(history);
+        drop(lease_ref);
+
+        let retry_arguments = json!({
+            "lease":lease,
+            "turn_id":turn,
+            "tool":"discover_tools",
+            "arguments":{"name":"shell"},
+            "handoff_delta":{},
+            "next_action":"Continue retry regression.",
+            "review_of":anchor_event,
+            "review":{
+                "finding":"Anchor result inspected.",
+                "decision":"Exercise exact MCP retry.",
+                "milestone":"",
+                "verification":"Anchor event is available.",
+                "blocker":"",
+                "continuation":"Retry the same request.",
+                "handoff_update":"unchanged",
+                "runner_memory":"none",
+                "turn_finalization":"continue"
+            }
+        });
+        let first = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("retry-request".into()),
+                dispatch_fixture_with_host_session(
+                    &runner,
+                    INVOKE,
+                    retry_arguments.clone(),
+                    "retry-chat",
+                ),
+            )
+            .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        let first_event = history.latest_log_item_id(turn).unwrap().unwrap();
+        drop(history);
+        drop(lease_ref);
+
+        let second = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("retry-request".into()),
+                dispatch_fixture_with_host_session(&runner, INVOKE, retry_arguments, "retry-chat"),
+            )
+            .await;
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        assert_eq!(
+            history.latest_log_item_id(turn).unwrap().as_deref(),
+            Some(first_event.as_str())
+        );
+        let (logs, _) = history.log_page(turn, None, 50, None, None, None).unwrap();
+        assert_eq!(logs.iter().filter(|item| item.tool.is_some()).count(), 2);
+
+        assert_eq!(
+            logs.iter().filter(|item| item.kind == "review").count(),
+            1,
+            "one semantic review must persist as one structured chronology row"
+        );
+        let review = history
+            .log_item_detail(&format!("review:{anchor_event}"))
+            .unwrap()
+            .expect("structured review row");
+        assert_eq!(
+            review
+                .detail
+                .as_ref()
+                .and_then(|value| value.pointer("/review/decision"))
+                .and_then(Value::as_str),
+            Some("Exercise exact MCP retry.")
+        );
+        drop(history);
+        drop(lease_ref);
+
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease}),
+            "retry-chat",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn same_host_request_distinct_invokes_get_distinct_review_anchors() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "user_prompt":"same host request distinct invokes",
+                "interaction_id":"55555555-5555-4555-8555-555555555555"
+            }),
+            "same-host-chat",
+        )
+        .await;
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap();
+        let turn = opened["turn_id"].as_str().unwrap();
+
+        let first = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("same-host-request".into()),
+                dispatch_fixture_with_host_session(
+                    &runner,
+                    INVOKE,
+                    json!({
+                        "lease":lease,
+                        "turn_id":turn,
+                        "tool":"discover_tools",
+                        "arguments":{"name":"shell"}
+                    }),
+                    "same-host-chat",
+                ),
+            )
+            .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        let first_event = history.latest_log_item_id(turn).unwrap().unwrap();
+        drop(history);
+        drop(lease_ref);
+
+        let second = crate::activity::REQUEST_ID
+            .scope(
+                rmcp::model::RequestId::String("same-host-request".into()),
+                dispatch_fixture_with_host_session(
+                    &runner,
+                    INVOKE,
+                    json!({
+                        "lease":lease,
+                        "turn_id":turn,
+                        "tool":"discover_tools",
+                        "arguments":{"query":"shell"},
+                        "handoff_delta":{},
+                        "next_action":"Continue same-host request regression.",
+                        "review_of":first_event.clone(),
+                        "review":{
+                            "finding":"First result inspected.",
+                            "decision":"Run a distinct invoke under the same host request.",
+                            "milestone":"",
+                            "verification":"The first linked event is persisted.",
+                            "blocker":"",
+                            "continuation":"Verify a new review anchor is created.",
+                            "handoff_update":"unchanged",
+                            "runner_memory":"none",
+                            "turn_finalization":"continue"
+                        }
+                    }),
+                    "same-host-chat",
+                ),
+            )
+            .await;
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let lease_ref = runner.leases.get(lease).unwrap();
+        let history = repository_history(&runner, &lease_ref).unwrap();
+        let second_event = history.latest_log_item_id(turn).unwrap().unwrap();
+        assert_ne!(second_event, first_event);
+        let (logs, _) = history.log_page(turn, None, 50, None, None, None).unwrap();
+        assert_eq!(logs.iter().filter(|item| item.tool.is_some()).count(), 2);
+        drop(history);
+        drop(lease_ref);
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease}),
+            "same-host-chat",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn finalization_keeps_lease_but_blocks_work_until_next_turn() {
+        let (root, _, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","user_prompt":"first exact request","interaction_id":"11111111-1111-4111-8111-111111111111"}), "finalize-chat").await;
+        let first = structured_content(&first);
+        let lease = first["lease"].as_str().unwrap();
+        let turn = first["turn_id"].as_str().unwrap();
+        let finalized = dispatch_fixture_with_host_session(&runner, "finalize_turn",
+            json!({"lease":lease,"turn_id":turn,"outcome":"completed","final_summary":"Verified first request."}), "finalize-chat").await;
+        assert_ne!(
+            finalized.get("isError"),
+            Some(&Value::Bool(true)),
+            "{finalized}"
+        );
+        assert!(runner.leases.get(lease).is_some());
+        let rejected = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({"lease":lease,"turn_id":turn,"tool":"discover_tools","arguments":{}}),
+            "finalize-chat",
+        )
+        .await;
+        assert_eq!(rejected["structuredContent"]["code"], "NoActiveTurn");
+        let second = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","user_prompt":"second exact request","interaction_id":"22222222-2222-4222-8222-222222222222"}), "finalize-chat").await;
+        let second = structured_content(&second);
+        assert_eq!(second["lease"], lease);
+        assert_eq!(
+            second["conversation"]["conversation_id"],
+            first["conversation"]["conversation_id"]
+        );
+        assert_ne!(second["turn_id"], turn);
+        let cached = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","user_prompt":"second exact request","interaction_id":"22222222-2222-4222-8222-222222222222",
+                "known_handoff_sha256":second["handoff_sha256"]}), "finalize-chat").await;
+        assert_ne!(cached.get("isError"), Some(&Value::Bool(true)), "{cached}");
+        assert!(
+            structured_content(&cached)
+                .get("handoff")
+                .is_none_or(Value::is_null)
+        );
+        assert_eq!(
+            structured_content(&cached)["handoff_sha256"],
+            second["handoff_sha256"]
+        );
+        let retry = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY,
+            json!({"repository":"Fixture","user_prompt":"first exact request","interaction_id":"11111111-1111-4111-8111-111111111111"}), "finalize-chat").await;
+        assert_ne!(retry.get("isError"), Some(&Value::Bool(true)), "{retry}");
+        assert_eq!(structured_content(&retry)["turn_id"], turn);
+        assert_eq!(
+            runner
+                .leases
+                .get(lease)
+                .unwrap()
+                .activity
+                .current_turn_id()
+                .as_deref(),
+            second["turn_id"].as_str()
+        );
+        let continued = dispatch_fixture_with_host_session(&runner, INVOKE,
+            json!({"lease":lease,"turn_id":second["turn_id"],"tool":"discover_tools","arguments":{"name":"shell"}}), "finalize-chat").await;
+        assert_ne!(
+            continued.get("isError"),
+            Some(&Value::Bool(true)),
+            "{continued}"
+        );
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease}),
+            "finalize-chat",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        assert!(runner.leases.get(lease).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn same_host_chat_reuses_repository_lease_and_work_session_with_child_turns() {
+        let (root, _, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"First turn",
+                "work_objective":"Establish the conversation-owned repository."
+            }),
+            "chat-a",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        let lease_token = first["lease"].as_str().unwrap().to_owned();
+        let session = first["work_session"].as_str().unwrap().to_owned();
+        let first_activity = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output first-turn","timeout_secs":5}
+            }),
+            "chat-a",
+        )
+        .await;
+        assert_ne!(
+            first_activity.get("isError"),
+            Some(&Value::Bool(true)),
+            "{first_activity}"
+        );
+
+        let second = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "interaction_id":"22222222-2222-4222-8222-222222222222",
+                "repository":"Fixture",
+                "runner":"fixture",
+                "user_prompt":"second fixture prompt",
+                "work_title":"Second turn",
+                "work_objective":"Continue the same chat without a new Work Session."
+            }),
+            "chat-a",
+        )
+        .await;
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let second = structured_content(&second);
+        assert_eq!(second["lease"], lease_token);
+        assert_eq!(second["work_session"], session);
+        let second_activity = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "interaction_id":"22222222-2222-4222-8222-222222222222",
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "user_prompt":"second fixture prompt",
+                "arguments":{"command":"Write-Output second-turn","timeout_secs":5}
+            }),
+            "chat-a",
+        )
+        .await;
+        assert_ne!(
+            second_activity.get("isError"),
+            Some(&Value::Bool(true)),
+            "{second_activity}"
+        );
+        let lease = runner.leases.get(&lease_token).unwrap();
+        let history = repository_history(&runner, &lease).unwrap();
+        let handoff = history.handoff().unwrap().unwrap();
+        assert_eq!(
+            handoff["goal"],
+            "Exercise native lifecycle regression fixtures."
+        );
+        assert_eq!(
+            handoff["current_state"],
+            "The fixture reached the requested operation."
+        );
+        assert!(handoff.get("kind").is_none());
+        assert!(handoff.get("text").is_none());
+
+        let (turns, next) = history.turn_page(&session, None, 20).unwrap();
+        assert!(next.is_none());
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].title.as_deref(), Some("Second turn"));
+        assert_eq!(turns[1].title.as_deref(), Some("First turn"));
+        assert_eq!(turns[0].conversation_id, session);
+        assert_eq!(turns[1].conversation_id, session);
+        assert_ne!(turns[0].turn_id, turns[1].turn_id);
+        assert!(
+            turns
+                .iter()
+                .all(|turn| !history.log_items(&turn.turn_id).unwrap().is_empty()),
+            "each invoked Turn must contain its real tool log item"
+        );
+
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease_token,"work_session":session,"outcome":"completed"}),
+            "chat-a",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        let finalized = history
+            .turn(&session, &turns[0].turn_id)
+            .unwrap()
+            .expect("closed Turn remains in repository history");
+        assert_eq!(finalized.status, "completed");
+        assert!(finalized.completed_at.is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn invoke_registers_next_user_prompt_without_reopening_repository() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Prompt ingress"
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let opened = structured_content(&opened);
+        let lease_token = opened["lease"].as_str().unwrap().to_owned();
+        let session = opened["work_session"].as_str().unwrap().to_owned();
+
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output first","timeout_secs":5}
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+
+        let same = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output same","timeout_secs":5}
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_ne!(same.get("isError"), Some(&Value::Bool(true)), "{same}");
+
+        let lease = runner.leases.get(&lease_token).unwrap();
+        let history = repository_history(&runner, &lease).unwrap();
+        let (before, _) = history.turn_page(&session, None, 20).unwrap();
+        assert_eq!(
+            before.len(),
+            1,
+            "tool continuations must reuse one interaction Turn"
+        );
+
+        let next = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "interaction_id":"33333333-3333-4333-8333-333333333333",
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "user_prompt":"next user prompt without reopen",
+                "arguments":{"command":"Write-Output next","timeout_secs":5},
+                "handoff_delta":{},
+                "next_action":"Start work for the next user interaction."
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_eq!(next["structuredContent"]["code"], "NoActiveTurn");
+        let reopened = dispatch_fixture_with_host_session(&runner, OPEN_REPOSITORY, json!({"repository":"Fixture","runner":"fixture","interaction_id":"33333333-3333-4333-8333-333333333333","user_prompt":"next user prompt without reopen"}), "chat-prompt-ingress").await;
+        assert_ne!(
+            reopened.get("isError"),
+            Some(&Value::Bool(true)),
+            "{reopened}"
+        );
+        assert_eq!(structured_content(&reopened)["lease"], lease_token);
+
+        let (after, _) = history.turn_page(&session, None, 20).unwrap();
+        assert_eq!(after.len(), 2, "new interaction must create one new Turn");
+        assert_eq!(
+            after[0].prompt_bytes.as_deref(),
+            Some(b"next user prompt without reopen".as_slice())
+        );
+        assert_eq!(after[0].status, "active");
+        assert_eq!(after[1].status, "superseded_unfinalized");
+
+        let conflict = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "interaction_id":"33333333-3333-4333-8333-333333333333",
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "user_prompt":"conflicting prompt bytes",
+                "arguments":{"command":"Write-Output conflict","timeout_secs":5}
+            }),
+            "chat-prompt-ingress",
+        )
+        .await;
+        assert_eq!(conflict.get("isError"), Some(&Value::Bool(true)));
+
+        lease.runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn restart_blockers_ignore_idle_lease_but_detect_foreground_work() {
+        let (root, _repository, runner) = runner_fixture();
+        let opened = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+            "chat-restart-blocker",
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let opened = structured_content(&opened);
+        let lease = runner
+            .leases
+            .get(opened["lease"].as_str().unwrap())
+            .unwrap();
+
+        assert_eq!(crate::agent_lifecycle::restart_blockers(&runner), (0, 0));
+        let foreground = runner.leases.enter_repository_work(&lease, false).unwrap();
+        assert_eq!(crate::agent_lifecycle::restart_blockers(&runner), (1, 0));
+        drop(foreground);
+        assert_eq!(crate::agent_lifecycle::restart_blockers(&runner), (0, 0));
+
+        lease.runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn same_host_chat_starts_new_access_session_after_runner_reload_with_history_continuity()
+    {
+        let (root, _, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Before restart",
+                "work_objective":"Create one persistent conversation Work Session."
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        let session = first["work_session"].as_str().unwrap().to_owned();
+        let lease_token = first["lease"].as_str().unwrap().to_owned();
+
+        let before_restart = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease_token,
+                "work_session":session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output before-restart","timeout_secs":5}
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_ne!(
+            before_restart.get("isError"),
+            Some(&Value::Bool(true)),
+            "{before_restart}"
+        );
+        // A real Runner restart tears down provider children without ending the semantic
+        // Work Session. Mirror that lifecycle so Windows does not retain the fixture script.
+        runner
+            .leases
+            .get(&lease_token)
+            .unwrap()
+            .runtime
+            .close()
+            .await;
+        drop(runner);
+
+        let restarted = Runner::load(root.clone()).unwrap();
+        let reopened = dispatch_fixture_with_host_session(
+            &restarted,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"After restart",
+                "work_objective":"Resume the same host conversation without a new Work Session."
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_ne!(
+            reopened.get("isError"),
+            Some(&Value::Bool(true)),
+            "{reopened}"
+        );
+        let reopened = structured_content(&reopened);
+        let reopened_session = reopened["work_session"].as_str().unwrap().to_owned();
+        assert_eq!(
+            reopened_session, session,
+            "Runner reload must preserve the durable Conversation"
+        );
+        assert_ne!(
+            reopened["lease"], lease_token,
+            "Execution ownership is fresh after restart"
+        );
+        assert!(reopened["turn_id"].as_str().is_some());
+        let bootstrap_turns = reopened["history"]["turns"].as_array().unwrap();
+        assert_eq!(bootstrap_turns.len(), 2);
+        assert_eq!(bootstrap_turns[0]["conversation_id"], reopened_session);
+        assert_eq!(bootstrap_turns[0]["title"], "After restart");
+        let persisted = repository_history(
+            &restarted,
+            &restarted
+                .leases
+                .get(reopened["lease"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let (previous_turns, _) = persisted.turn_page(&session, None, 10).unwrap();
+        assert_eq!(
+            previous_turns.len(),
+            2,
+            "previous Conversation survives restart"
+        );
+        assert_eq!(previous_turns[1].title.as_deref(), Some("Before restart"));
+
+        let reopened_lease = reopened["lease"].as_str().unwrap().to_owned();
+        let after_restart = dispatch_fixture_with_host_session(
+            &restarted,
+            INVOKE,
+            json!({
+                "lease":reopened_lease,
+                "work_session":reopened_session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output after-restart","timeout_secs":5}
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_ne!(
+            after_restart.get("isError"),
+            Some(&Value::Bool(true)),
+            "{after_restart}"
+        );
+
+        let history = dispatch_fixture_with_host_session(
+            &restarted,
+            QUERY_HISTORY,
+            json!({
+                "lease":reopened_lease,
+                "limit":10
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_ne!(
+            history.get("isError"),
+            Some(&Value::Bool(true)),
+            "{history}"
+        );
+        let history = structured_content(&history);
+        let turns = history["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0]["title"], "After restart");
+        assert_eq!(turns[0]["conversation_id"], reopened_session);
+
+        let closed = dispatch_fixture_with_host_session(
+            &restarted,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":reopened_lease,
+                "work_session":reopened_session
+            }),
+            "chat-restart",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+        drop(restarted);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn history_context_reports_same_host_predecessor_session_and_last_turn() {
+        let (root, _, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Predecessor turn",
+                "work_objective":"Establish predecessor context."
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        let first_lease = first["lease"].as_str().unwrap().to_owned();
+        let first_session = first["session_id"].as_str().unwrap().to_owned();
+        assert!(first["turn_id"].as_str().is_some());
+
+        let first_work = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":first_lease,
+                "work_session":first_session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output predecessor","timeout_secs":5}
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_ne!(
+            first_work.get("isError"),
+            Some(&Value::Bool(true)),
+            "{first_work}"
+        );
+        let first_turn = runner
+            .leases
+            .get(&first_lease)
+            .unwrap()
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&first_session)
+            .unwrap()
+            .current_turn_id()
+            .unwrap();
+
+        let closed = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":first_lease,
+                "work_session":first_session,
+                "outcome":"completed"
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let second = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Successor turn",
+                "work_objective":"Verify predecessor context."
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let second = structured_content(&second);
+        let second_lease = second["lease"].as_str().unwrap().to_owned();
+        let second_session = second["session_id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            second_session, first_session,
+            "Lease close must not rotate Conversation identity"
+        );
+        assert_ne!(second_lease, first_lease);
+        assert!(second["turn_id"].as_str().is_some());
+
+        let successor_work = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":second_lease,
+                "work_session":second_session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output successor","timeout_secs":5}
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_ne!(
+            successor_work.get("isError"),
+            Some(&Value::Bool(true)),
+            "{successor_work}"
+        );
+        let successor_turn = runner
+            .leases
+            .get(&second_lease)
+            .unwrap()
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&second_session)
+            .unwrap()
+            .current_turn_id()
+            .unwrap();
+
+        let follow_up = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({
+                "repository":"Fixture",
+                "runner":"fixture",
+                "work_title":"Successor follow-up",
+                "work_objective":"Exercise bounded Turn pagination."
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_ne!(
+            follow_up.get("isError"),
+            Some(&Value::Bool(true)),
+            "{follow_up}"
+        );
+        let follow_up = structured_content(&follow_up);
+        assert_eq!(follow_up["lease"], second_lease);
+        assert_eq!(follow_up["session_id"], second_session);
+        assert!(follow_up["turn_id"].as_str().is_some());
+
+        let follow_up_work = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":second_lease,
+                "work_session":second_session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output follow-up","timeout_secs":5}
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_ne!(
+            follow_up_work.get("isError"),
+            Some(&Value::Bool(true)),
+            "{follow_up_work}"
+        );
+        let follow_up_turn = runner
+            .leases
+            .get(&second_lease)
+            .unwrap()
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&second_session)
+            .unwrap()
+            .current_turn_id()
+            .unwrap();
+        assert_ne!(follow_up_turn, successor_turn);
+
+        let page_one = dispatch_fixture_with_host_session(
+            &runner,
+            QUERY_HISTORY,
+            json!({
+                "lease":second_lease,
+                "repository":"Fixture",
+                "limit":1
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_ne!(
+            page_one.get("isError"),
+            Some(&Value::Bool(true)),
+            "{page_one}"
+        );
+        let page_one = structured_content(&page_one);
+        assert_eq!(page_one["kind"], "turn_bundles");
+        assert_eq!(page_one["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(page_one["turns"][0]["turn_id"], follow_up_turn);
+        assert_eq!(page_one["turns"][0]["conversation_id"], second_session);
+        assert_eq!(page_one["has_more"], true);
+        let cursor_one = page_one["next_cursor"].as_str().unwrap().to_owned();
+
+        let page_two = dispatch_fixture_with_host_session(
+            &runner,
+            QUERY_HISTORY,
+            json!({
+                "lease":second_lease,
+                "cursor":cursor_one,
+                "limit":1
+            }),
+            "chat-context",
+        )
+        .await;
+        let page_two = structured_content(&page_two);
+        assert_eq!(page_two["kind"], "turn_bundles");
+        assert_eq!(page_two["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(page_two["turns"][0]["turn_id"], successor_turn);
+        assert_eq!(page_two["turns"][0]["conversation_id"], second_session);
+        assert_eq!(page_two["has_more"], true);
+        let prior =
+            repository_history(&runner, &runner.leases.get(&second_lease).unwrap()).unwrap();
+        let (prior_turns, _) = prior.turn_page(&first_session, None, 10).unwrap();
+        assert_eq!(prior_turns.len(), 3);
+        assert_eq!(prior_turns[2].turn_id, first_turn);
+        let cleanup = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":second_lease,
+                "work_session":second_session,
+                "outcome":"completed"
+            }),
+            "chat-context",
+        )
+        .await;
+        assert_eq!(structured_content(&cleanup)["closed"], true);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn repository_access_is_nonexclusive_but_work_claim_is_single_and_fenced() {
+        let (root, repository, runner) = runner_fixture();
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Owner turn"}),
+            "chat-owner",
+        )
+        .await;
+        let second = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Other turn"}),
+            "chat-other",
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let first = structured_content(&first);
+        let second = structured_content(&second);
+        let first_lease = first["lease"].as_str().unwrap().to_owned();
+        let second_lease = second["lease"].as_str().unwrap().to_owned();
+        let first_session = first["session_id"].as_str().unwrap().to_owned();
+        let second_session = second["session_id"].as_str().unwrap().to_owned();
+
+        assert_ne!(first_lease, second_lease);
+        assert_ne!(first_session, second_session);
+        assert!(first["turn_id"].as_str().is_some());
+        assert!(second["turn_id"].as_str().is_some());
+        assert_eq!(runner.leases.leases_by_repository(&repository).len(), 2);
+
+        let history =
+            repository_history(&runner, &runner.leases.get(&first_lease).unwrap()).unwrap();
+        let (first_turns, _) = history.turn_page(&first_session, None, 20).unwrap();
+        let (second_turns, _) = history.turn_page(&second_session, None, 20).unwrap();
+        assert_eq!(first_turns.len(), 1);
+        assert_eq!(second_turns.len(), 1);
+        assert_eq!(first_turns[0].status, "superseded_unfinalized");
+        assert_eq!(second_turns[0].status, "active");
+
+        let read_only = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":second_lease,
+                "work_session":second_session,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+            "chat-other",
+        )
+        .await;
+        assert_ne!(
+            read_only.get("isError"),
+            Some(&Value::Bool(true)),
+            "{read_only}"
+        );
+
+        let first_live = runner.leases.get(&first_lease).unwrap();
+        let active = runner
+            .leases
+            .enter_repository_work(&first_live, false)
+            .expect("first session should claim repository work");
+        assert!(runner.leases.repository_has_active_work(&repository));
+
+        let blocked = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":second_lease,
+                "work_session":second_session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output blocked","timeout_secs":5}
+            }),
+            "chat-other",
+        )
+        .await;
+        assert_eq!(blocked.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&blocked)["code"], "RepositoryWorkBusy");
+        drop(active);
+        assert!(!runner.leases.repository_has_active_work(&repository));
+
+        let takeover = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":second_lease,
+                "work_session":second_session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output takeover","timeout_secs":5}
+            }),
+            "chat-other",
+        )
+        .await;
+        assert_ne!(
+            takeover.get("isError"),
+            Some(&Value::Bool(true)),
+            "{takeover}"
+        );
+        assert!(!runner.leases.repository_has_active_work(&repository));
+
+        let (second_turns, _) = history.turn_page(&second_session, None, 20).unwrap();
+        assert_eq!(second_turns.len(), 1);
+        assert_eq!(second_turns[0].conversation_id, second_session);
+
+        let stale = dispatch_fixture_with_host_session(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":first_lease,
+                "work_session":first_session,
+                "tool":"shell",
+                "arguments":{"command":"Write-Output stale","timeout_secs":5}
+            }),
+            "chat-owner",
+        )
+        .await;
+        assert_eq!(stale.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&stale)["code"], "NoActiveTurn");
+
+        let foreign_close = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":first_lease,"work_session":first_session}),
+            "chat-other",
+        )
+        .await;
+        assert_eq!(foreign_close.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(
+            structured_content(&foreign_close)["code"],
+            "SessionMismatch"
+        );
+
+        let closed_first = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":first_lease,"work_session":first_session}),
+            "chat-owner",
+        )
+        .await;
+        assert_eq!(structured_content(&closed_first)["closed"], true);
+        let closed_second = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":second_lease,"work_session":second_session}),
+            "chat-other",
+        )
+        .await;
+        assert_eq!(structured_content(&closed_second)["closed"], true);
+        assert!(runner.leases.leases_by_repository(&repository).is_empty());
+
+        let encoded = serde_json::to_string(&second).unwrap();
+        assert!(!encoded.contains("chat-owner"));
+        assert!(!encoded.contains("chat-other"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn durable_existing_job_control_survives_reopen_and_is_repository_scoped() {
+        let (root, _repository, initial_runner) = runner_fixture();
+        drop(initial_runner);
+
+        let other_repository = root.join("repository-other");
+        std::fs::create_dir_all(&other_repository).unwrap();
+        let other_repository = std::fs::canonicalize(other_repository).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "--quiet", "--initial-branch=main"])
+                .current_dir(&other_repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Developer Fixture",
+                    "-c",
+                    "user.email=fixture@localhost",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "Fixture other",
+                ])
+                .current_dir(&other_repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let runtime_path = root.join("runtime.json");
+        let mut runtime: Value =
+            serde_json::from_slice(&std::fs::read(&runtime_path).unwrap()).unwrap();
+        runtime["projects"]["FixtureOther"] = json!({"repository":other_repository});
+        std::fs::write(&runtime_path, serde_json::to_vec(&runtime).unwrap()).unwrap();
+        let runner = Runner::load(root.clone()).unwrap();
+
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Durable A"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let lease = structured_content(&opened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let run_job = |key: &str| {
+            json!({
+                "lease":lease,
+                "tool":"manage_execution",
+                "arguments":{
+                    "action":"run",
+                    "command":"powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 120\"",
+                    "idempotency_key":key
+                }
+            })
+        };
+        let first = dispatch_fixture(&runner, INVOKE, run_job("durable-a")).await;
+        let second = dispatch_fixture(&runner, INVOKE, run_job("durable-b")).await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        assert_ne!(second.get("isError"), Some(&Value::Bool(true)), "{second}");
+        let first_ref = structured_content(&first)["operation_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let second_ref = structured_content(&second)["operation_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let released = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
+        assert_eq!(structured_content(&released)["closed"], true);
+
+        let reopened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Durable B"}),
+        )
+        .await;
+        assert_ne!(
+            reopened.get("isError"),
+            Some(&Value::Bool(true)),
+            "{reopened}"
+        );
+        let new_lease = structured_content(&reopened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let stopped = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"stop","operation_ref":first_ref}
+            }),
+        )
+        .await;
+        assert_ne!(
+            stopped.get("isError"),
+            Some(&Value::Bool(true)),
+            "{stopped}"
+        );
+        let terminal = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"wait_terminal","operation_ref":first_ref}
+            }),
+        )
+        .await;
+        assert_ne!(
+            terminal.get("isError"),
+            Some(&Value::Bool(true)),
+            "{terminal}"
+        );
+        assert_eq!(structured_content(&terminal)["state"], "complete");
+
+        let second_running = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"wait","operation_ref":second_ref,"timeout_secs":1}
+            }),
+        )
+        .await;
+        assert_ne!(
+            second_running.get("isError"),
+            Some(&Value::Bool(true)),
+            "{second_running}"
+        );
+        assert_eq!(structured_content(&second_running)["state"], "running");
+
+        let other = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"FixtureOther","runner":"fixture","work_title":"Other workspace"}),
+        )
+        .await;
+        assert_ne!(other.get("isError"), Some(&Value::Bool(true)), "{other}");
+        let other_lease = structured_content(&other)["lease"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let foreign_stop = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":other_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"stop","operation_ref":second_ref}
+            }),
+        )
+        .await;
+        assert_eq!(foreign_stop.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&foreign_stop)["code"], "InvalidConfig");
+
+        let stop_second = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"stop","operation_ref":second_ref}
+            }),
+        )
+        .await;
+        assert_ne!(
+            stop_second.get("isError"),
+            Some(&Value::Bool(true)),
+            "{stop_second}"
+        );
+        let terminal_second = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"manage_execution",
+                "arguments":{"action":"wait_terminal","operation_ref":second_ref}
+            }),
+        )
+        .await;
+        assert_ne!(
+            terminal_second.get("isError"),
+            Some(&Value::Bool(true)),
+            "{terminal_second}"
+        );
+
+        let cleanup_other =
+            dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":other_lease})).await;
+        assert_eq!(structured_content(&cleanup_other)["closed"], true);
+        let cleanup_new =
+            dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":new_lease})).await;
+        assert_eq!(structured_content(&cleanup_new)["closed"], true);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn explicit_artifact_registration_links_exact_turn_once_and_never_guesses_context() {
+        let (root, repository, runner) = runner_fixture();
+        let document = repository.join("report.md");
+        std::fs::write(&document, "# report\nexact bytes\n").unwrap();
+        let outside = root.join("outside.md");
+        std::fs::write(&outside, "outside").unwrap();
+
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Artifact turn"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap().to_owned();
+        let session = opened["session_id"].as_str().unwrap().to_owned();
+        let turn = opened["turn_id"].as_str().unwrap().to_owned();
+        let live_lease = runner.leases.get(&lease).unwrap();
+        let history = repository_history(&runner, &live_lease).unwrap();
+        let handoff = json!({
+            "goal":"keep bounded handoff",
+            "current_state":"artifact test",
+            "completed":[],
+            "verification":[],
+            "changed_areas":[],
+            "relevant_artifacts":["only-continuation-item"],
+            "blockers":[],
+            "next_actions":[]
+        });
+        history
+            .replace_handoff(&handoff, crate::activity::now())
+            .unwrap();
+
+        let register = |id: &str, path: &std::path::Path, context: Option<Value>| {
+            let mut value = json!({
+                "runner":"fixture",
+                "action":"register",
+                "id":id,
+                "path":path,
+                "package_type":"document"
+            });
+            if let Some(context) = context {
+                let object = value.as_object_mut().unwrap();
+                for (key, value) in context.as_object().unwrap() {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+            value
+        };
+        let exact_context = json!({"lease":lease,"work_session":session,"turn_id":turn});
+
+        let first = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register("report-doc", &document, Some(exact_context.clone())),
+        )
+        .await;
+        assert_ne!(first.get("isError"), Some(&Value::Bool(true)), "{first}");
+        let first = structured_content(&first);
+        assert_eq!(first["turn_linkage"]["linked"], true);
+        assert_eq!(first["turn_linkage"]["created"], true);
+
+        let retry = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register("report-doc", &document, Some(exact_context.clone())),
+        )
+        .await;
+        assert_ne!(retry.get("isError"), Some(&Value::Bool(true)), "{retry}");
+        assert_eq!(structured_content(&retry)["turn_linkage"]["linked"], true);
+        assert_eq!(structured_content(&retry)["turn_linkage"]["created"], false);
+
+        let artifacts = history.artifacts_for_turn(&turn).unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].artifact_id, "report-doc");
+        assert_eq!(artifacts[0].uri, "report.md");
+        let metadata = artifacts[0].metadata.as_ref().unwrap();
+        assert_eq!(metadata["repository_relative_path"], "report.md");
+        assert_eq!(metadata["inventory_artifact_id"], "report-doc");
+        assert!(
+            !serde_json::to_string(metadata)
+                .unwrap()
+                .contains(&repository.to_string_lossy().to_string())
+        );
+
+        let chronology = history
+            .log_items(&turn)
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.kind == "artifact_registered")
+            .collect::<Vec<_>>();
+        assert_eq!(chronology.len(), 1);
+        assert_eq!(chronology[0].summary, "Artifact registered: report.md");
+
+        let machine_only = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register("machine-only", &document, None),
+        )
+        .await;
+        assert_ne!(
+            machine_only.get("isError"),
+            Some(&Value::Bool(true)),
+            "{machine_only}"
+        );
+        assert_eq!(
+            structured_content(&machine_only)["turn_linkage"]["requested"],
+            false
+        );
+        assert_eq!(history.artifacts_for_turn(&turn).unwrap().len(), 1);
+
+        let wrong_turn = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register(
+                "wrong-turn",
+                &document,
+                Some(json!({
+                    "lease":lease,
+                    "work_session":session,
+                    "turn_id":"00000000-0000-4000-8000-000000000001"
+                })),
+            ),
+        )
+        .await;
+        assert_ne!(
+            wrong_turn.get("isError"),
+            Some(&Value::Bool(true)),
+            "{wrong_turn}"
+        );
+        assert_eq!(
+            structured_content(&wrong_turn)["turn_linkage"]["linked"],
+            false
+        );
+        assert_eq!(history.artifacts_for_turn(&turn).unwrap().len(), 1);
+
+        let outside_registration = dispatch_fixture(
+            &runner,
+            MANAGE_ARTIFACTS,
+            register("outside-doc", &outside, Some(exact_context)),
+        )
+        .await;
+        assert_ne!(
+            outside_registration.get("isError"),
+            Some(&Value::Bool(true)),
+            "{outside_registration}"
+        );
+        assert_eq!(
+            structured_content(&outside_registration)["turn_linkage"]["linked"],
+            false
+        );
+        assert_eq!(history.artifacts_for_turn(&turn).unwrap().len(), 1);
+        assert_eq!(history.handoff().unwrap(), Some(handoff));
+
+        let released = dispatch_fixture(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({"lease":lease,"work_session":session}),
+        )
+        .await;
+        assert_eq!(structured_content(&released)["closed"], true);
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn successful_close_publishes_only_turn_owned_documents_and_preserves_unrelated_dirty_work()
+     {
+        let (root, repository, runner) = runner_fixture();
+        let git = crate::platform::git_program(None);
+        for args in [
+            vec!["config", "user.name", "Developer Fixture"],
+            vec!["config", "user.email", "fixture@localhost"],
+        ] {
+            assert!(
+                std::process::Command::new(&git)
+                    .args(args)
+                    .current_dir(&repository)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let remote = root.join("remote.git");
+        assert!(
+            std::process::Command::new(&git)
+                .args(["init", "--bare", "--quiet"])
+                .arg(&remote)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new(&git)
+                .args(["remote", "add", "origin"])
+                .arg(&remote)
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(repository.join("B.md"), "B baseline\n").unwrap();
+        for args in [
+            vec!["add", "--", "B.md"],
+            vec!["commit", "--quiet", "-m", "baseline B"],
+            vec!["push", "--quiet", "-u", "origin", "main"],
+        ] {
+            assert!(
+                std::process::Command::new(&git)
+                    .args(args)
+                    .current_dir(&repository)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        std::fs::write(repository.join("A.md"), "A turn document\n").unwrap();
+        std::fs::write(repository.join("B.md"), "B updated by turn\n").unwrap();
+        std::fs::write(repository.join("C.md"), "C unrelated dirty\n").unwrap();
+
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Publish documents"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let opened = structured_content(&opened);
+        let lease = opened["lease"].as_str().unwrap().to_owned();
+        let session = opened["session_id"].as_str().unwrap().to_owned();
+        let turn = opened["turn_id"].as_str().unwrap().to_owned();
+
+        for (id, file) in [("doc-a", "A.md"), ("doc-b", "B.md")] {
+            let registered = dispatch_fixture(
+                &runner,
+                MANAGE_ARTIFACTS,
+                json!({
+                    "runner":"fixture",
+                    "action":"register",
+                    "id":id,
+                    "path":repository.join(file),
+                    "package_type":"document",
+                    "lease":lease,
+                    "work_session":session,
+                    "turn_id":turn
+                }),
+            )
+            .await;
+            assert_ne!(
+                registered.get("isError"),
+                Some(&Value::Bool(true)),
+                "{registered}"
+            );
+            assert_eq!(
+                structured_content(&registered)["turn_linkage"]["linked"],
+                true
+            );
+        }
+
+        let closed = dispatch_fixture(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":lease,
+                "work_session":session,
+                "outcome":"completed",
+                "final_summary":"Published A and B only."
+            }),
+        )
+        .await;
+        assert_ne!(closed.get("isError"), Some(&Value::Bool(true)), "{closed}");
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let head = std::process::Command::new(&git)
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repository)
+            .output()
+            .unwrap();
+        assert!(head.status.success());
+        for file in ["A.md", "B.md"] {
+            assert!(
+                std::process::Command::new(&git)
+                    .args(["cat-file", "-e", &format!("HEAD:{file}")])
+                    .current_dir(&repository)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        assert!(
+            !std::process::Command::new(&git)
+                .args(["cat-file", "-e", "HEAD:C.md"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new(&git)
+                .args(["merge-base", "--is-ancestor", "HEAD", "@{u}"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let status = std::process::Command::new(&git)
+            .args(["status", "--porcelain"])
+            .current_dir(&repository)
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        let status = String::from_utf8(status.stdout).unwrap();
+        assert!(
+            status.lines().any(|line| line.ends_with("C.md")),
+            "{status}"
+        );
+        assert!(!status.contains("A.md"), "{status}");
+        assert!(!status.contains("B.md"), "{status}");
+
+        drop(runner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn exclusive_repository_mutation_uses_active_work_not_lease_count() {
+        let (root, repository, runner) = runner_fixture();
+        let git = crate::platform::git_program(None);
+        assert!(
+            std::process::Command::new(&git)
+                .current_dir(&repository)
+                .args(["init", "--quiet", "--initial-branch=main"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(repository.join("README.md"), "fixture").unwrap();
+        for args in [
+            vec!["config", "user.name", "Developer Test"],
+            vec!["config", "user.email", "developer@example.invalid"],
+            vec!["add", "README.md"],
+            vec!["commit", "--quiet", "-m", "initial"],
+        ] {
+            assert!(
+                std::process::Command::new(&git)
+                    .current_dir(&repository)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let first = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"First"}),
+            "chat-one",
+        )
+        .await;
+        let second = dispatch_fixture_with_host_session(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture","work_title":"Second"}),
+            "chat-two",
+        )
+        .await;
+        let first = structured_content(&first);
+        let second = structured_content(&second);
+        assert_eq!(runner.leases.leases_by_repository(&repository).len(), 2);
+
+        let idle_switch = crate::core::projects::owner_repository_management(
+            &root,
+            "Fixture",
+            "switch_branch",
+            Some("main"),
+            &runner.leases,
+        );
+        assert!(
+            idle_switch.is_ok(),
+            "idle leases must not block branch switching"
+        );
+
+        let first_live = runner.leases.get(first["lease"].as_str().unwrap()).unwrap();
+        let active = runner
+            .leases
+            .enter_repository_work(&first_live, false)
+            .expect("first lease should claim work");
+        let blocked = crate::core::projects::owner_repository_management(
+            &root,
+            "Fixture",
+            "switch_branch",
+            Some("main"),
+            &runner.leases,
+        )
+        .unwrap_err();
+        match blocked {
+            crate::core::projects::ProjectFailure::InvalidConfig(message) => {
+                assert!(message.contains("active repository work"), "{message}");
+            }
+            other => panic!("unexpected branch-switch result: {other:?}"),
+        }
+        drop(active);
+
+        let closed_first = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":first["lease"].as_str().unwrap(),
+                "work_session":first["session_id"].as_str().unwrap()
+            }),
+            "chat-one",
+        )
+        .await;
+        assert_eq!(structured_content(&closed_first)["closed"], true);
+        let closed_second = dispatch_fixture_with_host_session(
+            &runner,
+            CLOSE_REPOSITORY,
+            json!({
+                "lease":second["lease"].as_str().unwrap(),
+                "work_session":second["session_id"].as_str().unwrap()
+            }),
+            "chat-two",
+        )
+        .await;
+        assert_eq!(structured_content(&closed_second)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn open_repository_fails_fast_during_configuration_transition_without_leaking_lease() {
+        let (root, _, runner) = runner_fixture();
+        let writer = runner.project_transition.write().await;
+        let opened = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            dispatch_fixture(
+                &runner,
+                OPEN_REPOSITORY,
+                json!({"repository":"Fixture","runner":"fixture"}),
+            ),
+        )
+        .await
+        .expect("open_repository must not queue behind a configuration mutation");
+        assert_eq!(opened.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&opened)["code"], "ExecutionInProgress");
+        assert!(runner.leases.live_leases().is_empty());
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn manage_mcp_list_fails_fast_during_configuration_transition() {
+        let (root, _, runner) = runner_fixture();
+        let writer = runner.project_transition.write().await;
+        let listed = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            dispatch_fixture(
+                &runner,
+                MANAGE_MCP,
+                json!({"action":"list","runner":"fixture"}),
+            ),
+        )
+        .await
+        .expect("manage_mcp list must not queue behind a configuration mutation");
+        assert_eq!(listed.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&listed)["code"], "ExecutionInProgress");
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn cancelled_open_repository_does_not_materialize_a_lease() {
+        let (root, _, runner) = runner_fixture();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let opened = outcome_value(
+            dispatch_native(
+                &runner,
+                &ToolCall {
+                    name: OPEN_REPOSITORY.into(),
+                    arguments: json!({"repository":"Fixture","runner":"fixture"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                },
+                Some(&runner.slug),
+                false,
+                &cancellation,
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(opened.get("isError"), Some(&Value::Bool(true)));
+        assert!(runner.leases.live_leases().is_empty());
+        drop(runner);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn open_repository_keeps_terminal_history_out_of_bootstrap_without_replay() {
+        let (root, repository, runner) = runner_fixture();
+        let running = crate::host_job::test_running_job(&root, &repository).unwrap();
+        let job_id = running.job_id().to_string();
+        crate::host_job::request_stop(&root, &repository, &job_id)
+            .unwrap()
+            .expect("fixture job should exist");
+        let mut terminal = false;
+        for _ in 0..40 {
+            if matches!(
+                crate::host_job::status(&root, &repository, &job_id)
+                    .unwrap()
+                    .unwrap(),
+                crate::host_job::Status::Complete { .. }
+            ) {
+                terminal = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(terminal, "fixture job must reach terminal state");
+
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)), "{opened}");
+        let bootstrap = structured_content(&opened);
+        assert!(
+            bootstrap.get("continuity").is_none(),
+            "legacy continuity must stay retired from the R7 open_repository bootstrap"
+        );
+        let turns = bootstrap["history"]["turns"]
+            .as_array()
+            .expect("open must return TurnBundles");
+        assert_eq!(turns.len(), 1, "open must create exactly one current Turn");
+        assert!(
+            turns[0]["log_items"].as_array().is_some_and(Vec::is_empty),
+            "terminal execution history must not be replayed into the new Turn"
+        );
+        assert_eq!(
+            crate::host_job::statuses(&root, &repository)
+                .unwrap()
+                .into_iter()
+                .filter(|status| match status {
+                    crate::host_job::Status::Running { job }
+                    | crate::host_job::Status::Complete { job, .. } => job.job_id == job_id,
+                    crate::host_job::Status::Idle => false,
+                })
+                .count(),
+            1,
+            "continuity must never replay terminal work"
+        );
+
+        drop(running);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn final_close_reopen_keeps_runner_alive_and_invalidates_only_old_lease() {
+        let (root, _, runner) = runner_fixture();
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        assert_ne!(opened.get("isError"), Some(&Value::Bool(true)));
+        let old_lease = structured_content(&opened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let before = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":old_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_ne!(before.get("isError"), Some(&Value::Bool(true)));
+
+        let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":old_lease})).await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let old_rejected = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":old_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_eq!(old_rejected.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(
+            structured_content(&old_rejected)["code"],
+            "LeaseInvalid",
+            "old lease invalidation must not terminate the Runner"
+        );
+
+        let reopened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        assert_ne!(reopened.get("isError"), Some(&Value::Bool(true)));
+        let new_lease = structured_content(&reopened)["lease"].as_str().unwrap();
+        assert_ne!(new_lease, old_lease);
+
+        let after = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_ne!(after.get("isError"), Some(&Value::Bool(true)));
+        let cleanup = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":new_lease})).await;
+        assert_eq!(structured_content(&cleanup)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn close_with_durable_job_invalidates_only_lease_and_does_not_poison_reopen() {
+        let (root, repository, runner) = runner_fixture();
+        let opened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        let lease = structured_content(&opened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let running = crate::host_job::test_running_job(&root, &repository).unwrap();
+        let live_lease = runner.leases.get(&lease).unwrap();
+        let work_owner = runner
+            .leases
+            .enter_repository_work(&live_lease, false)
+            .expect("fixture lease should own repository work before starting its job");
+        drop(work_owner);
+
+        let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let old_rejected = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_eq!(old_rejected.get("isError"), Some(&Value::Bool(true)));
+        assert_eq!(structured_content(&old_rejected)["code"], "LeaseInvalid");
+
+        crate::host_job::request_stop(&root, &repository, running.job_id())
+            .unwrap()
+            .unwrap();
+        let status = crate::host_job::status(&root, &repository, running.job_id())
+            .unwrap()
+            .unwrap();
+        if let crate::host_job::Status::Running { job } = status {
+            crate::host_job::JobEvents::new(&root, &repository, running.job_id(), job.pid)
+                .unwrap()
+                .process_exited()
+                .await
+                .unwrap();
+        }
+
+        let reopened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        assert_ne!(reopened.get("isError"), Some(&Value::Bool(true)));
+        let new_lease = structured_content(&reopened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(new_lease, lease);
+
+        let after = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"shell"}
+            }),
+        )
+        .await;
+        assert_ne!(after.get("isError"), Some(&Value::Bool(true)));
+        let cleanup = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":new_lease})).await;
+        assert_eq!(structured_content(&cleanup)["closed"], true);
+
+        drop(running);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn mcp_refresh_register_test_enable_close_reopen_discovers_and_invokes_new_provider() {
+        let (root, _, runner) = runner_fixture();
+        let script = root.join("refresh-provider.ps1");
+        std::fs::write(
+            &script,
+            r#"
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+    try {
+        $request = $line | ConvertFrom-Json
+        if ($null -eq $request.id) { continue }
+        if ($request.method -eq 'initialize') {
+            $result = @{
+                protocolVersion = $request.params.protocolVersion
+                capabilities = @{ tools = @{} }
+                serverInfo = @{ name = 'refresh-fixture'; version = '1' }
+            }
+        } elseif ($request.method -eq 'tools/list') {
+            $result = @{
+                tools = @(@{
+                    name = 'echo'
+                    description = 'Refresh fixture'
+                    inputSchema = @{ type = 'object' }
+                })
+            }
+        } elseif ($request.method -eq 'tools/call') {
+            $result = @{ content = @(@{ type = 'text'; text = 'refresh-ok' }) }
+        } else {
+            $result = @{}
+        }
+        [Console]::Out.WriteLine((@{
+            jsonrpc = '2.0'
+            id = $request.id
+            result = $result
+        } | ConvertTo-Json -Depth 20 -Compress))
+        [Console]::Out.Flush()
+    } catch {
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let initial = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        let old_lease = structured_content(&initial)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let absent = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":old_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"refresh__echo"}
+            }),
+        )
+        .await;
+        assert!(
+            !serde_json::to_string(&absent)
+                .unwrap()
+                .contains(r#""name":"refresh__echo""#),
+            "existing immutable lease must not gain a provider registered later"
+        );
+
+        let registered = dispatch_fixture(
+            &runner,
+            MANAGE_MCP,
+            json!({
+                "action":"register",
+                "runner":"fixture",
+                "name":"refresh",
+                "transport":"stdio",
+                "binding":"host",
+                "command":"powershell.exe",
+                "args":[
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    script
+                ],
+                "tools":["echo"]
+            }),
+        )
+        .await;
+        assert_eq!(structured_content(&registered)["changed"], true);
+        assert_eq!(
+            structured_content(&registered)["requires_lease_reopen"],
+            true
+        );
+
+        let tested = dispatch_fixture(
+            &runner,
+            MANAGE_MCP,
+            json!({
+                "action":"test",
+                "runner":"fixture",
+                "name":"refresh",
+                "project":"Fixture"
+            }),
+        )
+        .await;
+        assert_eq!(structured_content(&tested)["test"]["state"], "ready");
+        assert_eq!(structured_content(&tested)["test"]["tool_count"], 1);
+        let timing = &structured_content(&tested)["test"]["startup_timing_ms"];
+        for phase in ["prepare", "transport", "initialize", "tools_list", "total"] {
+            assert!(timing[phase].as_u64().is_some(), "missing {phase} timing");
+        }
+        assert!(timing["total"].as_u64() >= timing["initialize"].as_u64());
+        let disabled = dispatch_fixture(
+            &runner,
+            MANAGE_MCP,
+            json!({"action":"disable","runner":"fixture","name":"refresh"}),
+        )
+        .await;
+        assert_eq!(structured_content(&disabled)["changed"], true);
+        let enabled = dispatch_fixture(
+            &runner,
+            MANAGE_MCP,
+            json!({"action":"enable","runner":"fixture","name":"refresh"}),
+        )
+        .await;
+        assert_eq!(structured_content(&enabled)["changed"], true);
+        assert_eq!(structured_content(&enabled)["requires_lease_reopen"], true);
+
+        let still_absent = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":old_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"refresh__echo"}
+            }),
+        )
+        .await;
+        assert!(
+            !serde_json::to_string(&still_absent)
+                .unwrap()
+                .contains(r#""name":"refresh__echo""#)
+        );
+
+        let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":old_lease})).await;
+        assert_eq!(structured_content(&closed)["closed"], true);
+
+        let reopened = dispatch_fixture(
+            &runner,
+            OPEN_REPOSITORY,
+            json!({"repository":"Fixture","runner":"fixture"}),
+        )
+        .await;
+        let new_lease = structured_content(&reopened)["lease"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(new_lease, old_lease);
+
+        let discovered = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"discover_tools",
+                "arguments":{"name":"refresh__echo"}
+            }),
+        )
+        .await;
+        assert!(
+            serde_json::to_string(&discovered)
+                .unwrap()
+                .contains(r#""name":"refresh__echo""#),
+            "reopened lease must materialize the refreshed MCP catalog"
+        );
+
+        let invoked = dispatch_fixture(
+            &runner,
+            INVOKE,
+            json!({
+                "lease":new_lease,
+                "tool":"refresh__echo",
+                "arguments":{}
+            }),
+        )
+        .await;
+        assert_ne!(invoked.get("isError"), Some(&Value::Bool(true)));
+        assert!(
+            serde_json::to_string(&invoked)
+                .unwrap()
+                .contains("refresh-ok")
+        );
+
+        let cleanup = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":new_lease})).await;
+        assert_eq!(structured_content(&cleanup)["closed"], true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn multiple_consecutive_final_reopens_do_not_leak_lease_state() {
+        let (root, _, runner) = runner_fixture();
+        let mut previous = None::<String>;
+        for _ in 0..3 {
+            let opened = dispatch_fixture(
+                &runner,
+                OPEN_REPOSITORY,
+                json!({"repository":"Fixture","runner":"fixture"}),
+            )
+            .await;
+            let lease = structured_content(&opened)["lease"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            if let Some(previous) = previous.as_deref() {
+                assert_ne!(lease, previous);
+            }
+            let invoked = dispatch_fixture(
+                &runner,
+                INVOKE,
+                json!({
+                    "lease":lease,
+                    "tool":"discover_tools",
+                    "arguments":{"name":"shell"}
+                }),
+            )
+            .await;
+            assert_ne!(invoked.get("isError"), Some(&Value::Bool(true)));
+            let closed = dispatch_fixture(&runner, CLOSE_REPOSITORY, json!({"lease":lease})).await;
+            assert_eq!(structured_content(&closed)["closed"], true);
+            previous = Some(lease);
+        }
+        assert!(runner.leases.live_leases().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn execution_wait_fixture() -> (std::path::PathBuf, Lease, crate::host_job::TestRunningJob)
+    {
+        let repository =
+            std::env::temp_dir().join(format!("developer-native-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&repository).unwrap();
+        let runtime_config = serde_json::json!({
+            "projects": {
+                "test": {
+                    "repository": repository.to_string_lossy()
+                }
+            }
+        });
+        std::fs::write(
+            repository.join("runtime.json"),
+            serde_json::to_vec(&runtime_config).unwrap(),
+        )
+        .unwrap();
+        let runtime = crate::core::component_fixture_runtime(&repository, &repository, "test")
+            .await
+            .unwrap();
+        let repository = std::fs::canonicalize(repository).unwrap();
+        let workspace = crate::workspace::repository(&repository, "test", &repository).unwrap();
+        let lease = Lease::new("execution-wait-test".into(), workspace, runtime, None);
+        let running = crate::host_job::test_running_job(&repository, &repository).unwrap();
+        (repository, lease, running)
+    }
+
+    #[test]
+    fn routed_runner_is_optional_but_must_match_self_when_present() {
+        let absent = ToolCall {
+            name: OPEN_REPOSITORY.into(),
+            arguments: JsonObject::new(),
+        };
+        assert!(routed_runner_mismatch(&absent, Some("runner-a")).is_none());
+
+        let mut matching_arguments = JsonObject::new();
+        matching_arguments.insert("runner".into(), Value::String("runner-a".into()));
+        let matching = ToolCall {
+            name: OPEN_REPOSITORY.into(),
+            arguments: matching_arguments,
+        };
+        assert!(routed_runner_mismatch(&matching, Some("runner-a")).is_none());
+
+        let mut foreign_arguments = JsonObject::new();
+        foreign_arguments.insert("runner".into(), Value::String("runner-b".into()));
+        let foreign = ToolCall {
+            name: OPEN_REPOSITORY.into(),
+            arguments: foreign_arguments,
+        };
+        let rejected = outcome_value(routed_runner_mismatch(&foreign, Some("runner-a")).unwrap());
+        assert_eq!(
+            rejected
+                .pointer("/structuredContent/code")
+                .and_then(Value::as_str),
+            Some("InvalidConfig")
+        );
+    }
+    #[test]
+    fn diagnostic_execution_wait_accepts_any_positive_duration() {
+        assert_eq!(
+            managed_execution_wait_timeout(1),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            managed_execution_wait_timeout(11),
+            Some(Duration::from_secs(11))
+        );
+        assert_eq!(
+            managed_execution_wait_timeout(3_600),
+            Some(Duration::from_secs(3_600))
+        );
+        assert_eq!(managed_execution_wait_timeout(0), None);
+        assert_eq!(managed_execution_wait_timeout(-1), None);
+    }
+
+    #[tokio::test]
+    async fn execution_wait_expiry_is_repeatable_and_does_not_duplicate_or_stop_job() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let job_id = running.job_id().to_string();
+        let cancellation = CancellationToken::new();
+
+        for _ in 0..2 {
+            let observed = outcome_value(
+                managed_execution_wait(&lease, &job_id, Duration::from_millis(60), &cancellation)
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(
+                observed
+                    .pointer("/structuredContent/state")
+                    .and_then(Value::as_str),
+                Some("running")
+            );
+        }
+
+        assert!(matches!(
+            crate::host_job::status(&repository, &repository, &job_id).unwrap(),
+            Some(crate::host_job::Status::Running { .. })
+        ));
+        let matching_jobs = crate::host_job::statuses(&repository, &repository)
+            .unwrap()
+            .into_iter()
+            .filter(|status| match status {
+                crate::host_job::Status::Running { job }
+                | crate::host_job::Status::Complete { job, .. } => job.job_id == job_id,
+                crate::host_job::Status::Idle => false,
+            })
+            .count();
+        assert_eq!(matching_jobs, 1);
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[tokio::test]
+    async fn execution_wait_cancellation_returns_control_and_preserves_durable_job() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let job_id = running.job_id().to_string();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let observed = outcome_value(
+            managed_execution_wait(&lease, &job_id, Duration::from_secs(1), &cancellation)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(observed.get("isError").and_then(Value::as_bool), Some(true));
+        assert!(
+            observed
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains("durable job continues"))
+        );
+        assert!(matches!(
+            crate::host_job::status(&repository, &repository, &job_id).unwrap(),
+            Some(crate::host_job::Status::Running { .. })
+        ));
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[tokio::test]
+    async fn execution_wait_rejects_unknown_job_without_starting_work() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let known_job_id = running.job_id().to_string();
+        let observed = outcome_value(
+            managed_execution_wait(
+                &lease,
+                "missing-job",
+                Duration::from_millis(20),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(observed.get("isError").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/code")
+                .and_then(Value::as_str),
+            Some("InvalidConfig")
+        );
+        assert!(matches!(
+            crate::host_job::status(&repository, &repository, &known_job_id).unwrap(),
+            Some(crate::host_job::Status::Running { .. })
+        ));
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+
+    #[tokio::test]
+    async fn execution_wait_observes_completion_of_the_same_job() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let job_id = running.job_id().to_string();
+        crate::host_job::request_stop(&repository, &repository, &job_id)
+            .unwrap()
+            .expect("running job should exist");
+
+        let observed = outcome_value(
+            managed_execution_wait(
+                &lease,
+                &job_id,
+                Duration::from_secs(2),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/state")
+                .and_then(Value::as_str),
+            Some("complete")
+        );
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/job/job_id")
+                .and_then(Value::as_str),
+            Some(job_id.as_str())
+        );
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+    #[tokio::test]
+    async fn attached_terminal_observation_has_no_product_timeout() {
+        let (repository, lease, running) = execution_wait_fixture().await;
+        let job_id = running.job_id().to_string();
+        crate::host_job::request_stop(&repository, &repository, &job_id)
+            .unwrap()
+            .expect("fixture job should exist");
+
+        let observed = outcome_value(
+            managed_execution_wait_terminal(&lease, &job_id, &CancellationToken::new())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/state")
+                .and_then(Value::as_str),
+            Some("complete")
+        );
+        assert_eq!(
+            observed
+                .pointer("/structuredContent/job/job_id")
+                .and_then(Value::as_str),
+            Some(job_id.as_str())
+        );
+        assert_eq!(
+            crate::host_job::pending_terminal_jobs(&repository, &repository)
+                .unwrap()
+                .iter()
+                .filter(|job| job.job_id == job_id)
+                .count(),
+            1,
+            "attached completion does not erase reconnect debt before transport acknowledgement"
+        );
+
+        acknowledge_terminal_output(&lease, &job_id, true).unwrap();
+        assert_eq!(
+            crate::host_job::pending_terminal_jobs(&repository, &repository)
+                .unwrap()
+                .iter()
+                .filter(|job| job.job_id == job_id)
+                .count(),
+            0,
+            "explicit terminal output retrieval acknowledges reconnect debt"
+        );
+
+        drop(running);
+        std::fs::remove_dir_all(repository).unwrap();
+    }
+}

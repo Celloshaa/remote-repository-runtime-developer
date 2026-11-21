@@ -1,0 +1,720 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "node-runtime",
+      "name": "Node runtime",
+      "description": "Shared Windows Node runtime used by Developer-managed JavaScript capabilities.",
+      "class": "baseline",
+      "dependencies": [],
+      "providers": [
+        "gitnexus",
+        "shrimp",
+        "lsp",
+        "chrome-devtools",
+        "terminal"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/node",
+          "relative": "node"
+        }
+      ],
+      "resources": {
+        "node": "node/node.exe"
+      },
+      "path_resources": [
+        "node"
+      ],
+      "upstream": [
+        "https://nodejs.org/dist/"
+      ]
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "description": "Git client used for repository clone, fetch, pull, and product-managed repository operations.",
+      "class": "baseline",
+      "dependencies": [],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/git",
+          "relative": "git"
+        }
+      ],
+      "resources": {
+        "git": "git/cmd/git.exe"
+      },
+      "path_resources": [
+        "git"
+      ],
+      "upstream": [
+        "https://github.com/git-for-windows/git/releases"
+      ]
+    },
+    {
+      "id": "ripgrep",
+      "name": "ripgrep",
+      "description": "Fast recursive text search for Developer model and terminal workflows.",
+      "class": "baseline",
+      "dependencies": [],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/baseline/ripgrep",
+          "relative": "ripgrep"
+        }
+      ],
+      "resources": {
+        "rg": "ripgrep/rg.exe"
+      },
+      "path_resources": [
+        "rg"
+      ],
+      "health": {
+        "resource": "rg",
+        "args": [
+          "--version"
+        ],
+        "version_prefix": "ripgrep ",
+        "min_version": "15.2.0",
+        "max_version_exclusive": "16.0.0"
+      },
+      "upstream": [
+        "https://github.com/BurntSushi/ripgrep/releases"
+      ],
+      "download": {
+        "version_pin": "upstream.ripgrep_release",
+        "stage": "runtime/baseline/ripgrep",
+        "files": [
+          {
+            "find": "rg.exe",
+            "target": "rg.exe"
+          }
+        ],
+        "x64": {
+          "url_template": "https://github.com/BurntSushi/ripgrep/releases/download/{version}/ripgrep-{version}-x86_64-pc-windows-msvc.zip",
+          "sha_pin": "windows.ripgrep_x64_sha256",
+          "archive": "zip"
+        },
+        "arm64": {
+          "url_template": "https://github.com/BurntSushi/ripgrep/releases/download/{version}/ripgrep-{version}-aarch64-pc-windows-msvc.zip",
+          "sha_pin": "windows.ripgrep_arm64_sha256",
+          "archive": "zip"
+        }
+      }
+    },
+    {
+      "id": "fd",
+      "name": "fd",
+      "description": "Fast filesystem discovery for Developer model and terminal workflows.",
+      "class": "baseline",
+      "dependencies": [],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/baseline/fd",
+          "relative": "fd"
+        }
+      ],
+      "resources": {
+        "fd": "fd/fd.exe"
+      },
+      "path_resources": [
+        "fd"
+      ],
+      "health": {
+        "resource": "fd",
+        "args": [
+          "--version"
+        ],
+        "version_prefix": "fd ",
+        "min_version": "10.5.2",
+        "max_version_exclusive": "11.0.0"
+      },
+      "upstream": [
+        "https://github.com/sharkdp/fd/releases"
+      ],
+      "download": {
+        "version_pin": "upstream.fd_release",
+        "stage": "runtime/baseline/fd",
+        "files": [
+          {
+            "find": "fd.exe",
+            "target": "fd.exe"
+          }
+        ],
+        "x64": {
+          "url_template": "https://github.com/sharkdp/fd/releases/download/v{version}/fd-v{version}-x86_64-pc-windows-msvc.zip",
+          "sha_pin": "windows.fd_x64_sha256",
+          "archive": "zip"
+        },
+        "arm64": {
+          "url_template": "https://github.com/sharkdp/fd/releases/download/v{version}/fd-v{version}-aarch64-pc-windows-msvc.zip",
+          "sha_pin": "windows.fd_arm64_sha256",
+          "archive": "zip"
+        }
+      }
+    },
+    {
+      "id": "jq",
+      "name": "jq",
+      "description": "Deterministic JSON processing for Developer model and terminal workflows.",
+      "class": "baseline",
+      "dependencies": [],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/baseline/jq",
+          "relative": "jq"
+        }
+      ],
+      "resources": {
+        "jq": "jq/jq.exe"
+      },
+      "path_resources": [
+        "jq"
+      ],
+      "health": {
+        "resource": "jq",
+        "args": [
+          "--version"
+        ],
+        "version_prefix": "jq-",
+        "min_version": "1.8.2",
+        "max_version_exclusive": "2.0.0"
+      },
+      "upstream": [
+        "https://github.com/jqlang/jq/releases"
+      ],
+      "download": {
+        "version_pin": "upstream.jq_release",
+        "stage": "runtime/baseline/jq",
+        "files": [
+          {
+            "target": "jq.exe"
+          }
+        ],
+        "x64": {
+          "url_template": "https://github.com/jqlang/jq/releases/download/jq-{version}/jq-windows-amd64.exe",
+          "sha_pin": "windows.jq_x64_sha256",
+          "archive": "file"
+        },
+        "arm64": {
+          "url_template": "https://github.com/jqlang/jq/releases/download/jq-{version}/jq-windows-arm64.exe",
+          "sha_pin": "windows.jq_arm64_sha256",
+          "archive": "file"
+        }
+      }
+    },
+    {
+      "id": "git-lfs",
+      "name": "Git LFS",
+      "description": "Git Large File Storage client for repositories using LFS pointers.",
+      "class": "baseline",
+      "dependencies": [
+        "git"
+      ],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/baseline/git-lfs",
+          "relative": "git-lfs"
+        }
+      ],
+      "resources": {
+        "git_lfs": "git-lfs/git-lfs.exe"
+      },
+      "path_resources": [
+        "git_lfs"
+      ],
+      "health": {
+        "resource": "git_lfs",
+        "args": [
+          "version"
+        ],
+        "version_prefix": "git-lfs/3.8.1",
+        "min_version": "3.8.1",
+        "max_version_exclusive": "4.0.0"
+      },
+      "upstream": [
+        "https://github.com/git-lfs/git-lfs/releases"
+      ],
+      "download": {
+        "version_pin": "upstream.git_lfs_release",
+        "stage": "runtime/baseline/git-lfs",
+        "files": [
+          {
+            "find": "git-lfs.exe",
+            "target": "git-lfs.exe"
+          }
+        ],
+        "x64": {
+          "url_template": "https://github.com/git-lfs/git-lfs/releases/download/v{version}/git-lfs-windows-amd64-v{version}.zip",
+          "sha_pin": "windows.git_lfs_x64_sha256",
+          "archive": "zip"
+        },
+        "arm64": {
+          "url_template": "https://github.com/git-lfs/git-lfs/releases/download/v{version}/git-lfs-windows-arm64-v{version}.zip",
+          "sha_pin": "windows.git_lfs_arm64_sha256",
+          "archive": "zip"
+        }
+      }
+    },
+    {
+      "id": "github-cli",
+      "name": "GitHub CLI",
+      "description": "GitHub command-line client available to Developer-managed terminal and model workflows.",
+      "class": "baseline",
+      "dependencies": [
+        "git"
+      ],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/baseline/github-cli",
+          "relative": "github-cli"
+        }
+      ],
+      "resources": {
+        "gh": "github-cli/gh.exe"
+      },
+      "path_resources": [
+        "gh"
+      ],
+      "health": {
+        "resource": "gh",
+        "args": [
+          "--version"
+        ],
+        "version_prefix": "gh version ",
+        "min_version": "2.103.3",
+        "max_version_exclusive": "3.0.0"
+      },
+      "upstream": [
+        "https://github.com/cli/cli/releases"
+      ],
+      "download": {
+        "version_pin": "upstream.github_cli_release",
+        "stage": "runtime/baseline/github-cli",
+        "files": [
+          {
+            "find": "gh.exe",
+            "target": "gh.exe"
+          }
+        ],
+        "x64": {
+          "url_template": "https://github.com/cli/cli/releases/download/v{version}/gh_{version}_windows_amd64.zip",
+          "sha_pin": "windows.github_cli_x64_sha256",
+          "archive": "zip"
+        },
+        "arm64": {
+          "url_template": "https://github.com/cli/cli/releases/download/v{version}/gh_{version}_windows_arm64.zip",
+          "sha_pin": "windows.github_cli_arm64_sha256",
+          "archive": "zip"
+        }
+      }
+    },
+    {
+      "id": "fzf",
+      "name": "fzf",
+      "description": "Fast fuzzy selection utility for Developer-managed terminal and model workflows.",
+      "class": "baseline",
+      "dependencies": [],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/baseline/fzf",
+          "relative": "fzf"
+        }
+      ],
+      "resources": {
+        "fzf": "fzf/fzf.exe"
+      },
+      "path_resources": [
+        "fzf"
+      ],
+      "health": {
+        "resource": "fzf",
+        "args": [
+          "--version"
+        ],
+        "min_version": "0.75.0",
+        "max_version_exclusive": "1.0.0"
+      },
+      "upstream": [
+        "https://github.com/junegunn/fzf/releases"
+      ],
+      "download": {
+        "version_pin": "upstream.fzf_release",
+        "stage": "runtime/baseline/fzf",
+        "files": [
+          {
+            "find": "fzf.exe",
+            "target": "fzf.exe"
+          }
+        ],
+        "x64": {
+          "url_template": "https://github.com/junegunn/fzf/releases/download/v{version}/fzf-{version}-windows_amd64.zip",
+          "sha_pin": "windows.fzf_x64_sha256",
+          "archive": "zip"
+        },
+        "arm64": {
+          "url_template": "https://github.com/junegunn/fzf/releases/download/v{version}/fzf-{version}-windows_arm64.zip",
+          "sha_pin": "windows.fzf_arm64_sha256",
+          "archive": "zip"
+        }
+      }
+    },
+    {
+      "id": "delta",
+      "name": "delta",
+      "description": "Syntax-aware Git diff pager available to Developer-managed workflows.",
+      "class": "baseline",
+      "dependencies": [
+        "git"
+      ],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/baseline/delta",
+          "relative": "delta"
+        }
+      ],
+      "resources": {
+        "delta": "delta/delta.exe"
+      },
+      "path_resources": [
+        "delta"
+      ],
+      "health": {
+        "resource": "delta",
+        "args": [
+          "--version"
+        ],
+        "version_prefix": "delta ",
+        "min_version": "0.20.1",
+        "max_version_exclusive": "1.0.0"
+      },
+      "upstream": [
+        "https://github.com/dandavison/delta/releases"
+      ],
+      "download": {
+        "version_pin": "upstream.delta_release",
+        "stage": "runtime/baseline/delta",
+        "files": [
+          {
+            "find": "delta.exe",
+            "target": "delta.exe"
+          }
+        ],
+        "x64": {
+          "url_template": "https://github.com/dandavison/delta/releases/download/{version}/delta-{version}-x86_64-pc-windows-msvc.zip",
+          "sha_pin": "windows.delta_x64_sha256",
+          "archive": "zip"
+        },
+        "arm64": {
+          "url_template": "https://github.com/dandavison/delta/releases/download/{version}/delta-{version}-x86_64-pc-windows-msvc.zip",
+          "sha_pin": "windows.delta_x64_sha256",
+          "archive": "zip",
+          "emulated_x64": true
+        }
+      }
+    },
+    {
+      "id": "bat",
+      "name": "bat",
+      "description": "Fast syntax-highlighted file viewer available to Developer-managed workflows.",
+      "class": "baseline",
+      "dependencies": [],
+      "providers": [],
+      "mappings": [
+        {
+          "source": "runtime/baseline/bat",
+          "relative": "bat"
+        }
+      ],
+      "resources": {
+        "bat": "bat/bat.exe"
+      },
+      "path_resources": [
+        "bat"
+      ],
+      "health": {
+        "resource": "bat",
+        "args": [
+          "--version"
+        ],
+        "version_prefix": "bat ",
+        "min_version": "0.26.1",
+        "max_version_exclusive": "1.0.0"
+      },
+      "upstream": [
+        "https://github.com/sharkdp/bat/releases"
+      ],
+      "download": {
+        "version_pin": "upstream.bat_release",
+        "stage": "runtime/baseline/bat",
+        "files": [
+          {
+            "find": "bat.exe",
+            "target": "bat.exe"
+          }
+        ],
+        "x64": {
+          "url_template": "https://github.com/sharkdp/bat/releases/download/v{version}/bat-v{version}-x86_64-pc-windows-msvc.zip",
+          "sha_pin": "windows.bat_x64_sha256",
+          "archive": "zip"
+        },
+        "arm64": {
+          "url_template": "https://github.com/sharkdp/bat/releases/download/v{version}/bat-v{version}-aarch64-pc-windows-msvc.zip",
+          "sha_pin": "windows.bat_arm64_sha256",
+          "archive": "zip"
+        }
+      }
+    },
+    {
+      "id": "browser",
+      "name": "Browser automation",
+      "description": "Official Chrome DevTools MCP runtime attached to a Developer-owned Google Chrome Stable process and dedicated persistent profile.",
+      "class": "recommended",
+      "dependencies": [
+        "node-runtime"
+      ],
+      "providers": [
+        "chrome-devtools"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/node-tools/chrome-devtools",
+          "relative": "node-tools"
+        }
+      ],
+      "resources": {
+        "entry": "node-tools/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js"
+      },
+      "upstream": [
+        "https://registry.npmjs.org/chrome-devtools-mcp",
+        "https://developer.chrome.com/docs/devtools/"
+      ]
+    },
+    {
+      "id": "gitnexus",
+      "name": "GitNexus",
+      "description": "Repository graph and code-intelligence provider.",
+      "class": "recommended",
+      "dependencies": [
+        "node-runtime",
+        "git"
+      ],
+      "providers": [
+        "gitnexus"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/node-tools/gitnexus",
+          "relative": "node-tools"
+        }
+      ],
+      "resources": {
+        "entry": "node-tools/node_modules/gitnexus/dist/cli/index.js"
+      },
+      "upstream": [
+        "https://registry.npmjs.org/gitnexus"
+      ]
+    },
+    {
+      "id": "shrimp",
+      "name": "Shrimp task state",
+      "description": "Shrimp task-state provider used by Developer planning workflows.",
+      "class": "recommended",
+      "dependencies": [
+        "node-runtime"
+      ],
+      "providers": [
+        "shrimp"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/node-tools/shrimp",
+          "relative": "node-tools"
+        }
+      ],
+      "resources": {
+        "entry": "node-tools/node_modules/mcp-shrimp-task-manager/dist/index.js"
+      },
+      "upstream": [
+        "https://registry.npmjs.org/mcp-shrimp-task-manager"
+      ]
+    },
+    {
+      "id": "lsp-core",
+      "name": "Language intelligence core",
+      "description": "Windows mcpls broker used by installable language packs.",
+      "class": "recommended",
+      "dependencies": [],
+      "providers": [
+        "lsp"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/mcpls.exe",
+          "relative": "mcpls.exe"
+        }
+      ],
+      "resources": {
+        "mcpls": "mcpls.exe"
+      },
+      "upstream": [
+        "https://github.com/bug-ops/mcpls/releases"
+      ]
+    },
+    {
+      "id": "lsp-python",
+      "name": "Python language pack",
+      "description": "Pyright language server pack for Python repositories.",
+      "class": "recommended",
+      "dependencies": [
+        "lsp-core",
+        "node-runtime"
+      ],
+      "providers": [
+        "lsp"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/node-tools/pyright",
+          "relative": "node-tools"
+        }
+      ],
+      "resources": {
+        "pyright": "node-tools/node_modules/pyright/langserver.index.js"
+      },
+      "upstream": [
+        "https://registry.npmjs.org/pyright"
+      ]
+    },
+
+    {
+      "id": "lsp-typescript",
+      "name": "TypeScript language pack",
+      "description": "Managed typescript-language-server and TypeScript runtime for TypeScript and TSX repositories.",
+      "class": "recommended",
+      "dependencies": [
+        "lsp-core",
+        "node-runtime"
+      ],
+      "providers": [
+        "lsp"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/node-tools/typescript",
+          "relative": "node-tools"
+        }
+      ],
+      "resources": {
+        "typescript_language_server": "node-tools/node_modules/typescript-language-server/lib/cli.mjs",
+        "typescript_tsserver": "node-tools/node_modules/typescript/lib/tsserver.js"
+      },
+      "upstream": [
+        "https://registry.npmjs.org/typescript-language-server",
+        "https://registry.npmjs.org/typescript"
+      ]
+    },
+    {
+      "id": "lsp-rust",
+      "name": "Rust language pack",
+      "description": "Managed rust-analyzer for clean Windows repositories.",
+      "class": "recommended",
+      "dependencies": [
+        "lsp-core"
+      ],
+      "providers": [
+        "lsp"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/rust-analyzer",
+          "relative": "rust-analyzer"
+        }
+      ],
+      "resources": {
+        "rust_analyzer": "rust-analyzer/rust-analyzer.exe"
+      },
+      "upstream": [
+        "https://static.rust-lang.org/"
+      ]
+    },
+    {
+      "id": "octofs",
+      "name": "Host file tools",
+      "description": "Host-native Octofs provider for repository file reads and edits.",
+      "class": "core",
+      "dependencies": [],
+      "providers": [
+        "octofs"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/octofs",
+          "relative": "octofs"
+        }
+      ],
+      "resources": {
+        "exe": "octofs/octofs.exe"
+      },
+      "upstream": [
+        "https://github.com/Muvon/octofs/releases"
+      ]
+    },
+    {
+      "id": "terminal",
+      "name": "Interactive terminal (PTY)",
+      "description": "Interactive PTY provider with the pinned Windows node-pty runtime.",
+      "class": "recommended",
+      "dependencies": [
+        "node-runtime"
+      ],
+      "providers": [
+        "terminal"
+      ],
+      "mappings": [
+        {
+          "source": "runtime/terminal",
+          "relative": "terminal"
+        }
+      ],
+      "resources": {
+        "entry": "terminal/dist/index.js"
+      },
+      "upstream": [
+        "https://registry.npmjs.org/@mako10k/mcp-shell-server",
+        "https://registry.npmjs.org/node-pty"
+      ]
+    },
+    {
+      "id": "remote-access",
+      "name": "Remote access",
+      "description": "Proxy-aware cloudflared runtime used only when remote access is configured.",
+      "class": "optional",
+      "dependencies": [],
+      "providers": [
+        "remote-access"
+      ],
+      "mappings": [
+        {
+          "source": "cloudflared.exe",
+          "relative": "cloudflared.exe"
+        }
+      ],
+      "resources": {
+        "cloudflared": "cloudflared.exe"
+      },
+      "upstream": [
+        "https://github.com/cloudflare/cloudflared"
+      ]
+    }
+  ]
+}

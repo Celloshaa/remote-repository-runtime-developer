@@ -1,0 +1,174 @@
+--- a/dist/mcp/local/local-backend.js
++++ b/dist/mcp/local/local-backend.js
+@@ -2207,7 +2207,62 @@
+      */
+     async resolveSymbolCandidates(repo, query, hints) {
+         const { uid, name, include_content } = query;
+-        const selectClause = `n.id AS id, n.name AS name, labels(n)[0] AS type, n.filePath AS filePath, n.startLine AS startLine, n.endLine AS endLine${include_content ? ', n.content AS content' : ''}`;
++        // The Termux Android/ARM build of @ladybugdb/core 0.18.3 SIGBUSes on
++        // endLine projection and relationship traversal. Keep the adaptation strictly
++        // platform-scoped so upstream behavior is unchanged everywhere else.
++        const armv7AndroidReadUnsafe = process.platform === 'android' && process.arch === 'arm';
++        if (armv7AndroidReadUnsafe) {
++            const cacheDir = path.join(repo.storagePath, 'parse-cache');
++            const entries = await fs.readdir(cacheDir, { withFileTypes: true }).catch(() => []);
++            const candidates = new Map();
++            for (const entry of entries) {
++                if (!entry.isFile() || entry.name === 'index.json' || !entry.name.endsWith('.json'))
++                    continue;
++                let parsed;
++                try {
++                    parsed = JSON.parse(await fs.readFile(path.join(cacheDir, entry.name), 'utf8'));
++                }
++                catch {
++                    continue;
++                }
++                const chunks = Array.isArray(parsed) ? parsed : [parsed];
++                for (const chunk of chunks) {
++                    const nodes = new Map((chunk?.nodes ?? []).map((node) => [node.id, node]));
++                    for (const sym of chunk?.symbols ?? []) {
++                        const matchesIdentity = uid ? sym.nodeId === uid : (sym.name === name || sym.nodeId === name);
++                        if (!matchesIdentity)
++                            continue;
++                        if (hints.file_path && !String(sym.filePath ?? '').includes(hints.file_path))
++                            continue;
++                        if (hints.kind && sym.type !== hints.kind)
++                            continue;
++                        const node = nodes.get(sym.nodeId);
++                        const props = node?.properties ?? {};
++                        candidates.set(sym.nodeId, {
++                            id: sym.nodeId,
++                            name: sym.name,
++                            type: sym.type ?? node?.label ?? '',
++                            filePath: sym.filePath ?? props.filePath ?? '',
++                            startLine: props.startLine,
++                            endLine: props.endLine,
++                            ...(include_content && props.content ? { content: props.content } : {}),
++                        });
++                    }
++                }
++            }
++            const normalized = [...candidates.values()];
++            if (normalized.length === 0)
++                return { kind: 'not_found' };
++            if (normalized.length === 1)
++                return { kind: 'ok', symbol: normalized[0], resolvedLabel: normalized[0].type };
++            const scored = normalized.map((candidate) => ({
++                ...candidate,
++                score: this.scoreCandidate({ kind: candidate.type, filePath: candidate.filePath || '' }, hints),
++            })).sort((a, b) => b.score - a.score || String(a.id).localeCompare(String(b.id)));
++            return { kind: 'ambiguous', candidates: scored };
++        }
++        const endLineProjection = 'n.endLine AS endLine';
++        const selectClause = `n.id AS id, n.name AS name, labels(n)[0] AS type, n.filePath AS filePath, n.startLine AS startLine, ${endLineProjection}${include_content ? ', n.content AS content' : ''}`;
+         // Direct UID — zero-ambiguity path.
+         if (uid) {
+             const rows = await executeParameterized(repo.lbugPath, `MATCH (n {id: $uid}) RETURN ${selectClause} LIMIT 1`, { uid });
+@@ -2358,7 +2413,9 @@
+         }
+     }
+     async _contextImpl(repo, params) {
+-        await this.ensureInitialized(repo);
++        const armv7AndroidTraversalUnsafe = process.platform === 'android' && process.arch === 'arm';
++        if (!armv7AndroidTraversalUnsafe)
++            await this.ensureInitialized(repo);
+         const { name, uid, file_path, kind, include_content } = params;
+         if (!name && !uid) {
+             return { error: 'Either "name" or "uid" parameter is required.' };
+@@ -2385,8 +2442,11 @@
+         const sym = outcome.symbol;
+         const resolvedLabel = outcome.resolvedLabel;
+         const symId = sym.id;
+-        // Categorized incoming refs
+-        const incomingRows = await executeParameterized(repo.lbugPath, `
++        // Categorized incoming refs. Any relationship traversal in the Android/ARM
++        // LadybugDB build can SIGBUS, including otherwise read-only incoming scans.
++        const incomingRows = armv7AndroidTraversalUnsafe
++            ? []
++            : await executeParameterized(repo.lbugPath, `
+       MATCH (caller)-[r:CodeRelation]->(n {id: $symId})
+       WHERE r.type IN ['CALLS', 'IMPORTS', 'EXTENDS', 'IMPLEMENTS', 'USES', 'HAS_METHOD', 'HAS_PROPERTY', 'METHOD_OVERRIDES', 'OVERRIDES', 'METHOD_IMPLEMENTS', 'ACCESSES']
+       RETURN r.type AS relType, caller.id AS uid, caller.name AS name, caller.filePath AS filePath, labels(caller)[0] AS kind
+@@ -2420,7 +2480,7 @@
+         else if (!isClassLike) {
+             isClassLike = symRawType === 'Class' || symRawType === 'Interface';
+         }
+-        if (isClassLike) {
++        if (isClassLike && !armv7AndroidTraversalUnsafe) {
+             try {
+                 // Run incoming-ref queries in parallel — they are independent.
+                 const [ctorIncoming, fileIncoming, typedPropertyIncoming, typedProperties] = await Promise.all([
+@@ -2486,7 +2546,9 @@
+             }
+         }
+         // Categorized outgoing refs
+-        const outgoingRows = await executeParameterized(repo.lbugPath, `
++        const outgoingRows = armv7AndroidTraversalUnsafe
++            ? []
++            : await executeParameterized(repo.lbugPath, `
+       MATCH (n {id: $symId})-[r:CodeRelation]->(target)
+       WHERE r.type IN ['CALLS', 'IMPORTS', 'EXTENDS', 'IMPLEMENTS', 'USES', 'HAS_METHOD', 'HAS_PROPERTY', 'METHOD_OVERRIDES', 'OVERRIDES', 'METHOD_IMPLEMENTS', 'ACCESSES']
+       RETURN r.type AS relType, target.id AS uid, target.name AS name, target.filePath AS filePath, labels(target)[0] AS kind
+@@ -2494,14 +2556,16 @@
+     `, { symId });
+         // Process participation
+         let processRows = [];
+-        try {
+-            processRows = await executeParameterized(repo.lbugPath, `
++        if (!armv7AndroidTraversalUnsafe) {
++            try {
++                processRows = await executeParameterized(repo.lbugPath, `
+         MATCH (n {id: $symId})-[r:CodeRelation {type: 'STEP_IN_PROCESS'}]->(p:Process)
+         RETURN p.id AS pid, p.heuristicLabel AS label, r.step AS step, p.stepCount AS stepCount
+       `, { symId });
+-        }
+-        catch (e) {
+-            logQueryError('context:process-participation', e);
++            }
++            catch (e) {
++                logQueryError('context:process-participation', e);
++            }
+         }
+         // Helper to categorize refs
+         const categorize = (rows) => {
+@@ -2522,7 +2586,7 @@
+         };
+         // Method/Function/Constructor enrichment: fetch method-specific properties
+         const symKind = isClassLike ? resolvedLabel || 'Class' : sym.type || sym[2];
+-        const isMethodLike = symKind === 'Method' || symKind === 'Function' || symKind === 'Constructor';
++        const isMethodLike = !armv7AndroidTraversalUnsafe && (symKind === 'Method' || symKind === 'Function' || symKind === 'Constructor');
+         // #1858 review F2 — start the epistemic boundary probe here (right after
+         // `symKind` is known) so it runs CONCURRENTLY with the methodMetadata fetch
+         // below, mirroring how _runImpactBFS overlaps it with the BFS. It is awaited
+@@ -2539,7 +2603,12 @@
+         // here — mirroring impact()'s `resolvedLabel || symbol.type` derivation. Do not
+         // "fix" enrichment ordering; F3 depends on enrichment-before-early-return.
+         const epistemicSymType = (resolvedLabel || sym.type || symKind || '');
+-        const epistemicPromise = this.computeEpistemicBoundary(repo, symId, epistemicSymType, (sym.name || sym[1]));
++        const epistemicPromise = armv7AndroidTraversalUnsafe
++            ? Promise.resolve({
++                epistemic: 'lower-bound',
++                boundaries: ['LadybugDB relationship/process traversal is unavailable in the Termux Android/ARM build; symbol metadata is resolved from GitNexus parse-cache, so this navigation view is intentionally partial.'],
++            })
++            : this.computeEpistemicBoundary(repo, symId, epistemicSymType, (sym.name || sym[1]));
+         let methodMetadata;
+         if (isMethodLike) {
+             try {
+--- a/dist/core/lbug/lbug-config.js
++++ b/dist/core/lbug/lbug-config.js
+@@ -395,8 +395,14 @@
+         : 'rethrow';
+ };
+ export function createLbugDatabase(lbugModule, databasePath, options = {}) {
++    // The Android/ARMv7 address space cannot reliably sustain LadybugDB's stock
++    // ~512 MiB mmap per database. These repositories are tens of MiB, so cap only
++    // that platform at 128 MiB and preserve upstream auto-sizing everywhere else.
++    const bufferManagerSize = process.platform === 'android' && process.arch === 'arm'
++        ? 128 * 1024 * 1024
++        : 0;
+     // .d.ts declares fewer args than the native constructor accepts.
+-    return new lbugModule.Database(databasePath, 0, // bufferManagerSize
++    return new lbugModule.Database(databasePath, bufferManagerSize, // bufferManagerSize
+     false, // enableCompression (pinned for v0.16.0)
+     options.readOnly ?? false, LBUG_MAX_DB_SIZE, true, // autoCheckpoint (always on)
+     resolveCheckpointThreshold(), // checkpointThreshold (default 64 MiB; override with GITNEXUS_WAL_CHECKPOINT_THRESHOLD; -1 keeps Ladybug stock ~16 MiB)

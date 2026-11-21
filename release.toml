@@ -1,0 +1,85 @@
+# Single build pin source — Remote Repository Runtime
+# Authority: LIFECYCLE.md and CONTRACT.json.constants; this is the only build pin source.
+# Every build/package/verify step, including manifest generation, reads pins from this file only.
+
+[release]
+version = "2.4.11"
+package_version = "9.0.13"
+mcp_revision = "2026-07-28"
+
+[upstream]
+mcp_commit = "594754559cc928eae08e184c74a89508c1235fc2"
+gitnexus_acceptance_release = "1.6.12"
+gitnexus_tag_commit = "c4ecf398de637cf779ab2238e69958cfd5d601ce"
+shrimp_release = "1.0.21"
+mcpls_release = "0.9.1"
+pyright_release = "1.1.414"
+
+typescript_language_server_release = "6.1.0"
+typescript_release = "6.0.3"
+chrome_devtools_mcp_release = "1.12.0"
+chrome_devtools_mcp_commit = "af2834411a564d366f9cab63efb046d9084f4dba"
+octofs_release = "0.20.0"
+octofs_tag_commit = "b912f74726ffe38082d29b79ea61a053273e6033"
+mcp_shell_server_release = "2.8.1"
+mcp_shell_server_tag_commit = "0fc199feec98d86f0bbbd03d697aeb67356ed7fa"
+node_pty_release = "1.0.0"
+skills_cli_release = "1.5.22"
+skills_cli_commit = "a4d243c3d4f86cdf9385dd1b6a0733f6937e70b5"
+
+ripgrep_release = "15.2.0"
+fd_release = "10.5.2"
+jq_release = "1.8.2"
+git_lfs_release = "3.8.1"
+github_cli_release = "2.103.3"
+fzf_release = "0.75.0"
+delta_release = "0.20.1"
+bat_release = "0.26.1"
+[toolchain]
+rust = "1.96.1"
+node_build = "24.18.1"
+node_runtime_minimum = "22"
+pnpm_build = "11.21.0"
+
+[windows]
+release_target = "x86_64-pc-windows-msvc"
+conditional_targets = [
+  "aarch64-pc-windows-msvc",
+]
+windows_app_sdk = "2.5.1"
+webview2_sdk = "1.0.4258.31"
+sdk_build_tools = "10.0.28000.2705"
+git_for_windows = "2.56.0.windows.3"
+git_for_windows_x64_sha256 = "2e5619966e588fde5f8122c5557cad50c0fbafcaed736689f40ec1dfb1d78ea7"
+git_for_windows_arm64_sha256 = "042e7fda964e2072c11435fd0efeb822083c8f5a07c8b00456247bbb5334589d"
+octofs_x64_sha256 = "70534901b8564b8c87220ba8a13ca46fed377bfadd183d2a51a70763496b5a2c"
+octofs_arm64_sha256 = "d162fe024be173e6551b5f5151b042f32bbf9ac9d5f71b1c892d551e7b61e0df"
+mcp_shell_server_sha256 = "aca4243f461ef4bcba84b62227db6ce75781c5452832e766bcf4fd622cb1e9f9"
+terminal_component_x64_sha256 = "8a4fabfaa9ee023329240105a02199ba1bcba47f9641b89c3cab195639ec943a"
+inno_setup = "7.1.0"
+inno_setup_x64_sha256 = "0362a383ed217d4c4239b5933866dd96d3eb2102737da92f80f6057a4b40df2f"
+
+ripgrep_x64_sha256 = "71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5"
+ripgrep_arm64_sha256 = "e4abca10c3a64ebea742667dd7009449d49403db5460dd6873e389fa2945360f"
+fd_x64_sha256 = "7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6"
+fd_arm64_sha256 = "0ee570ad513e6e1909642dbd79bf7177cf3457652e912c27726582c0f49df86e"
+jq_x64_sha256 = "a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627"
+jq_arm64_sha256 = "083b5377392bc57cf27052b6d20a2d927770683bca844632901ff38b4b7b0ac7"
+git_lfs_x64_sha256 = "5bb771c12b3dacc535e912d0270a010c209d4da2e63819c5918e3547c2defed9"
+git_lfs_arm64_sha256 = "7e70990e339efab3e793affb919355b548c9a41c5b6bb52d90267bcb84ba4784"
+github_cli_x64_sha256 = "98d0cfa794721665d7973dd728c78aff7bd836d58f10f6d7a03568eccb0a22e0"
+github_cli_arm64_sha256 = "197211c98687d7770ac331fe8a3b6c198c389108c1536cdbedf659fe4703e484"
+fzf_x64_sha256 = "e3fb809d48094bea7f9f4df03b2fea33ae6e28a6cd32fdad9970cd79e1103901"
+fzf_arm64_sha256 = "56c9465827208bdfb7b8dfee56fdd6a7e5932ff0341a659350a908da885ebdca"
+delta_x64_sha256 = "c9af7484b33f1dbc1312a892fc7d5753a6d3365140a4000d49e575a2de742c25"
+bat_x64_sha256 = "0f729b4b6f5f28d395c641eacc2e9ff68d0096b85aa0eec344aa62425144b69b"
+bat_arm64_sha256 = "af07dd1939e99f7f5892d197fc5653cb8cb6c5999552731135ad156eca7e38a5"
+
+[cloudflared]
+release = "2026.10.3"
+tag_commit = "de6376c5af4a67cbc65258682e5a01781827643d"
+build_go = "1.27.3"
+
+[runner]
+server_name = "repository-runtime"
+binary_name = "repository-runner"

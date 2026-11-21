@@ -1,0 +1,12 @@
+{
+  "instructions": {
+    "items": [
+      "ONBOARDING IS MANDATORY before implementation, review, debugging, build, packaging, installation, deployment, or architecture changes. Active project registration is p3b-v7 on Runner mcp; the current source checkout/path/branch is recorded in HANDOFF.md. Read HANDOFF.md and live Shrimp first, then CONTRACT.json, LIFECYCLE.md, ARCHITECTURE.md, ARCHITECTURE_GOVERNANCE.md, VERIFICATION.md and EVIDENCE.md as needed. Do not use older WSL paths, old handoffs, old start prompts or historical plans as current authority.",
+      "Authority order for active work: explicit owner-approved behavior > HANDOFF.md active execution/state > live Shrimp task state > CONTRACT.json observable wire contract > durable lifecycle/architecture doctrine > verified implementation/provider evidence. Historical review prompts, tests, generated artifacts and old handoffs are evidence only.",
+      "Source/build discipline: preserve the active authoritative checkout and dirty WIP recorded in HANDOFF.md. Never reset, clean, stash or reconstruct current work unless the owner explicitly asks. Generated contract types, UI/Worker dist, setup payload and release metadata are derived output, never source authority.",
+      "Current architecture direction: no global active Runner or fallback routing. Runner remains the protocol authority for Runner-bound MCP through rmcp. P8 owns the Thin Edge migration: standard MCP header routing, one SDK-backed Control MCP for genuine Edge capabilities, owner-route parity, no duplicated hand-written Runner MCP server semantics, and no live cutover.",
+      "Live safety: ordinary development/verification must not stop or replace the running Runner/Desktop/Worker/Tunnel. Use side-by-side candidate validation and reserve any final minimal/atomic cutover for P10 after P9 acceptance.",
+      "Before completion claims, independently verify the exact source/package/deployment scope being claimed. Never expose secrets and never weaken tests/gates merely to accommodate stale architecture assumptions."
+    ]
+  }
+}

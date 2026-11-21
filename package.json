@@ -1,0 +1,19 @@
+{
+  "description": "Remote Repository Runtime — Cloudflare edge, loopback Runner, native Goose authority",
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=22",
+    "pnpm": "11.21.0"
+  },
+  "name": "remote-runtime",
+  "packageManager": "pnpm@11.21.0",
+  "private": true,
+  "scripts": {
+    "dev:edge": "pnpm --filter repository-runtime-edge dev",
+    "dev:ui": "pnpm --filter repository-runtime-ui dev"
+  },
+  "type": "module",
+  "version": "2.4.11"
+}

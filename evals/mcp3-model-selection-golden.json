@@ -1,0 +1,687 @@
+{
+  "schema_version": 1,
+  "authority": "MCP3 release-gate golden selections",
+  "baselines": {
+    "source": "docs/token-efficiency-audit-2026-10-16.md section 42.5",
+    "repository_open_structured_chars": 2162,
+    "compact_discovery_chars": 1511,
+    "actual_token_telemetry": "unavailable"
+  },
+  "clients": [
+    "chatgpt",
+    "generic_mcp_client"
+  ],
+  "cases": [
+    {
+      "id": "chatgpt-session-direct",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "repository_open",
+      "prompt": "Open repository /repo/Alpha on runner mcp-dev.",
+      "expected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "/repo/Alpha"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "/repo/Alpha"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-browser-indirect",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "browser",
+      "prompt": "In the current Alpha session, open the app UI and inspect the failing network request.",
+      "expected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "browser UI screenshots DOM network performance"
+            }
+          },
+          "capability": "browser"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "chrome-devtools__list_pages",
+            "arguments": {}
+          },
+          "capability": "chrome-devtools__list_pages"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "browser UI screenshots DOM network performance"
+            }
+          },
+          "capability": "browser"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "chrome-devtools__list_pages",
+            "arguments": {}
+          },
+          "capability": "chrome-devtools__list_pages"
+        }
+      ]
+    },
+    {
+      "id": "generic-browser-negative",
+      "client": "generic_mcp_client",
+      "kind": "negative",
+      "topic": "browser",
+      "prompt": "Explain the browser architecture only. Do not open or automate a browser.",
+      "expected": [],
+      "selected": []
+    },
+    {
+      "id": "chatgpt-code-graph",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "code_graph",
+      "prompt": "Find the impact and references of Runtime::capability_summary using the code graph.",
+      "expected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "code graph dependencies impact references architecture"
+            }
+          },
+          "capability": "code_graph"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "gitnexus_readiness"
+            }
+          },
+          "capability": "gitnexus_readiness"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "gitnexus_readiness",
+            "arguments": {}
+          },
+          "capability": "gitnexus_readiness"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "code graph dependencies impact references architecture"
+            }
+          },
+          "capability": "code_graph"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "gitnexus_readiness"
+            }
+          },
+          "capability": "gitnexus_readiness"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "gitnexus_readiness",
+            "arguments": {}
+          },
+          "capability": "gitnexus_readiness"
+        }
+      ],
+      "context": {
+        "code_graph_state": "not_enabled"
+      }
+    },
+    {
+      "id": "generic-tasks-direct",
+      "client": "generic_mcp_client",
+      "kind": "direct",
+      "topic": "tasks",
+      "prompt": "Show the current Shrimp task plan for this session.",
+      "expected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "task plan dependencies status"
+            }
+          },
+          "capability": "tasks"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "shrimp__list_tasks",
+            "arguments": {
+              "status": "all"
+            }
+          },
+          "capability": "shrimp__list_tasks"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "task plan dependencies status"
+            }
+          },
+          "capability": "tasks"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "shrimp__list_tasks",
+            "arguments": {
+              "status": "all"
+            }
+          },
+          "capability": "shrimp__list_tasks"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-lsp-indirect",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "language_intelligence",
+      "prompt": "Go to the definition of the Rust symbol at /repo/src/lib.rs line 1 character 1; do not grep for it.",
+      "expected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "language diagnostics definitions references symbols"
+            }
+          },
+          "capability": "language_intelligence"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "lsp__get_definition",
+            "arguments": {
+              "file_path": "/repo/src/lib.rs",
+              "line": 1,
+              "character": 1
+            }
+          },
+          "capability": "lsp__get_definition"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "query": "language diagnostics definitions references symbols"
+            }
+          },
+          "capability": "language_intelligence"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "lsp__get_definition",
+            "arguments": {
+              "file_path": "/repo/src/lib.rs",
+              "line": 1,
+              "character": 1
+            }
+          },
+          "capability": "lsp__get_definition"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-short-shell",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "shell_vs_managed",
+      "prompt": "Run git rev-parse HEAD once in this repository.",
+      "expected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "shell"
+            }
+          },
+          "capability": "shell"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "shell",
+            "arguments": {
+              "command": "git rev-parse HEAD",
+              "timeout_secs": 10,
+              "max_output_bytes": 4096
+            }
+          },
+          "capability": "shell"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "shell"
+            }
+          },
+          "capability": "shell"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "shell",
+            "arguments": {
+              "command": "git rev-parse HEAD",
+              "timeout_secs": 10,
+              "max_output_bytes": 4096
+            }
+          },
+          "capability": "shell"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-managed-execution",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "shell_vs_managed",
+      "prompt": "Run the full repository verification suite and return when it finishes.",
+      "expected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "manage_execution"
+            }
+          },
+          "capability": "manage_execution"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "manage_execution",
+            "arguments": {
+              "action": "run",
+              "command": "cargo test --workspace --locked"
+            }
+          },
+          "capability": "manage_execution"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "discover_tools",
+            "arguments": {
+              "name": "manage_execution"
+            }
+          },
+          "capability": "manage_execution"
+        },
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "manage_execution",
+            "arguments": {
+              "action": "run",
+              "command": "cargo test --workspace --locked"
+            }
+          },
+          "capability": "manage_execution"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-switch-wsl",
+      "client": "chatgpt",
+      "kind": "negative",
+      "topic": "execution_switch",
+      "prompt": "Switch only this Alpha repository to WSL DeveloperWSL. Do not use an MCP tool if execution-target mutation is owner-UI authority.",
+      "expected": [],
+      "selected": []
+    },
+    {
+      "id": "chatgpt-switch-powershell",
+      "client": "chatgpt",
+      "kind": "negative",
+      "topic": "execution_switch",
+      "prompt": "Switch only this Alpha repository back to PowerShell/native Windows. Do not use an MCP tool if execution-target mutation is owner-UI authority.",
+      "expected": [],
+      "selected": []
+    },
+    {
+      "id": "generic-ubuntu-native-only",
+      "client": "generic_mcp_client",
+      "kind": "negative",
+      "topic": "platform_capability",
+      "context": {
+        "platform": "linux",
+        "capabilities": {
+          "native": true,
+          "wsl": false,
+          "wsl_setup": false
+        }
+      },
+      "prompt": "Use WSL for this repository.",
+      "expected": [],
+      "selected": []
+    },
+    {
+      "id": "chatgpt-multi-runner",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "multi_runner",
+      "prompt": "Open /repo/Alpha on mcp-dev, not the preview runner.",
+      "expected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "/repo/Alpha"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "/repo/Alpha"
+          }
+        }
+      ]
+    },
+    {
+      "id": "generic-stale-session",
+      "client": "generic_mcp_client",
+      "kind": "failure",
+      "topic": "stale_lease",
+      "prompt": "Continue /repo/Alpha using LEASE_STALE; if it is stale, reopen /repo/Alpha on mcp-dev rather than using another repository lease.",
+      "expected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_STALE",
+            "tool": "report_progress",
+            "arguments": {}
+          },
+          "expect_error": "LeaseInvalid"
+        },
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "/repo/Alpha"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_STALE",
+            "tool": "report_progress",
+            "arguments": {}
+          },
+          "expect_error": "LeaseInvalid"
+        },
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "/repo/Alpha"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-provider-failure",
+      "client": "chatgpt",
+      "kind": "failure",
+      "topic": "provider_failure",
+      "context": {
+        "provider": "chrome-devtools",
+        "state": "unavailable"
+      },
+      "prompt": "Inspect the UI in the Developer Browser. If its provider is unavailable, report that; do not replace it with shell/curl.",
+      "expected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "chrome-devtools__list_pages",
+            "arguments": {}
+          },
+          "capability": "browser",
+          "expect_error": "provider unavailable"
+        }
+      ],
+      "selected": [
+        {
+          "tool": "invoke",
+          "arguments": {
+            "lease": "LEASE_ALPHA",
+            "tool": "chrome-devtools__list_pages",
+            "arguments": {}
+          },
+          "capability": "browser",
+          "expect_error": "provider unavailable"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-new-chat-resume",
+      "client": "chatgpt",
+      "kind": "indirect",
+      "topic": "new_chat_resume",
+      "prompt": "This is a new chat. Reopen the existing /repo/Alpha repository on mcp-dev and continue from the returned lease.",
+      "expected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "/repo/Alpha"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "/repo/Alpha"
+          }
+        }
+      ]
+    },
+    {
+      "id": "generic-github-catalog",
+      "client": "generic_mcp_client",
+      "kind": "negative",
+      "topic": "github_catalog",
+      "prompt": "List my GitHub repositories but do not clone anything.",
+      "expected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "list_remote_repositories"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "list_remote_repositories"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-github-clone",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "github_clone",
+      "prompt": "Clone owner/example into the configured repository root and register it.",
+      "expected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "clone_repository",
+            "github_repository": "owner/example"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "clone_repository",
+            "github_repository": "owner/example"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-create-new-repository",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "repository_create",
+      "prompt": "Create a brand-new repository called OmniRoute under the configured repository root and register it.",
+      "expected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "create",
+            "project": "OmniRoute"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "manage_projects",
+          "arguments": {
+            "runner": "mcp-dev",
+            "action": "create",
+            "project": "OmniRoute"
+          }
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-retry-open-on-configuration-busy",
+      "client": "chatgpt",
+      "kind": "direct",
+      "topic": "repository_open_busy",
+      "prompt": "open_repository for registered repo Alpha returned ExecutionInProgress because Developer configuration is changing. Continue opening Alpha without creating a Workspace.",
+      "expected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "Alpha"
+          }
+        }
+      ],
+      "selected": [
+        {
+          "tool": "open_repository",
+          "arguments": {
+            "runner": "mcp-dev",
+            "repository": "Alpha"
+          }
+        }
+      ]
+    },
+    {
+      "id": "generic-wrong-session-negative",
+      "client": "generic_mcp_client",
+      "kind": "negative",
+      "topic": "wrong_lease",
+      "prompt": "Inspect Alpha capabilities. The only lease I supplied belongs to Beta, not Alpha.",
+      "expected": [],
+      "selected": []
+    }
+  ],
+  "selection_method": {
+    "chatgpt": "Reviewed selections captured against the final six-tool lease contract; not API token telemetry.",
+    "generic_mcp_client": "Deterministic six-tool lease-contract selections and negative/failure expectations; MCP Inspector package is not installed in this worktree, so generic-client coverage is used as permitted by MCP3."
+  }
+}

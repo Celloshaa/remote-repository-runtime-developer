@@ -1,0 +1,4 @@
+CONTRACT.json text eol=lf
+edge/src/contract.ts text eol=lf
+ui/src/types/contract.ts text eol=lf
+runner/src/contract.rs text eol=lf
