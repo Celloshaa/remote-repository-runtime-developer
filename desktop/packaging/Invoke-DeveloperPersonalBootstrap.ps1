@@ -99,6 +99,19 @@ function Invoke-Onboarding($Request) {
     } finally { $process.Dispose() }
 }
 
+# An upgrade must retain its live identity and startup authority until activation
+# prepares the replacement generation. Provisioning here is for a fresh target.
+$existingInstall = Join-Path $ConfigDirectory 'install.json'
+if ((Test-Path -LiteralPath $existingInstall) -and
+    (Test-Path -LiteralPath (Join-Path $ConfigDirectory 'startup.json')) -and
+    (Test-Path -LiteralPath (Join-Path $ConfigDirectory 'tunnel-token.dpapi'))) {
+    $existing = Get-Content -LiteralPath $existingInstall -Raw | ConvertFrom-Json
+    if ([string]$existing.slug -ceq $username -and -not [string]::IsNullOrWhiteSpace([string]$existing.tunnel_id)) {
+        Write-Host 'Existing target Runner and tunnel retained; activation owns the startup cutover.'
+        return
+    }
+}
+
 # Identity and listener are target-local facts. Never import a source install.json.
 & $setup desktop-bootstrap --config-dir $ConfigDirectory --install-root $CandidateRoot --media-root $MediaRoot
 if ($LASTEXITCODE -ne 0) { throw 'Target-local Developer desktop-bootstrap failed.' }

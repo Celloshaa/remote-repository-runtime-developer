@@ -15,3 +15,17 @@ Observed on Arsham:
 Unchanged signed component bundles and their catalog are reused for this core update. The original publisher private key was absent from the supplied toolchain; this machine's 2.4.12 build uses a newly created local code-signing certificate, rather than claiming the original publisher signature.
 
 Verification evidence and build logs are retained beside the source in `build-2.4.12`. No server or Xray profile changes are part of this repair.
+
+Installed acceptance exposed two additional startup defects. Upgrade bootstrap could replace
+the active startup authority before activation prepared the next generation; it now preserves
+an existing matching Runner identity and leaves cutover to canonical activation. The personal
+wrapper explicitly checks activation rather than trusting a suppressed installer dialog.
+Desktop child processes now normalize the Windows username just as onboarding does. The
+shutdown status probe uses the control client's existing two-second connection budget for
+the full exchange, so an Agent that connects but stops answering cannot hold shutdown open.
+
+The desktop-only recovery build compiled successfully and all 25 annotation objects remain
+unchanged. Final installed acceptance remains pending while Windows denies this unelevated
+maintenance session permission to replace or close the already elevated Desktop process.
+Do not treat the earlier recovery controller's success flag as proof of public MCP health;
+`installed-acceptance.json` contains the actual acceptance result.

@@ -120,6 +120,10 @@ $setupLog = Join-Path $env:TEMP ('Developer-2.4.12-Win10-Setup-' + (Get-Date -Fo
 . (Join-Path $bundle 'bootstrap\Invoke-DeveloperPersonalBootstrap.ps1') -CandidateRoot $bundle -ConfigDirectory $configDir -MediaRoot $bundle -ConfigureProxyOnly
 $installer = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -Wait -PassThru
 if ($installer.ExitCode -ne 0) { throw "Developer Setup returned $($installer.ExitCode). Setup log: $setupLog" }
+$installation = Get-ItemProperty 'HKCU:\Software\OpenAI\Developer\Installations\Developer.D8' -ErrorAction Stop
+$candidateRoot = Join-Path ([string]$installation.InstallDirectory) 'releases\2.4.12'
+& (Join-Path $candidateRoot 'Identity\Activate-DeveloperRelease.ps1') -CandidateRoot $candidateRoot -ConfigDirectory $configDir -MediaRoot $bundle -PackageName 'Developer.D8'
+if ($LASTEXITCODE -ne 0) { throw 'Developer activation did not complete; see the personal installation transcript.' }
 # Verify that the personal install is fully operational, not merely copied.
 $deadline = [DateTime]::UtcNow.AddSeconds(60)
 do {

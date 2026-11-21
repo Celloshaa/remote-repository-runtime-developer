@@ -121,7 +121,11 @@ public static class AgentProcessHost
     {
         try
         {
-            var response = await new AgentControlClient(configuration).SendAsync("status");
+            // Use the control client's existing two-second connection budget for the whole
+            // shutdown probe, including a connected Agent that no longer answers.
+            using var statusTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var response = await new AgentControlClient(configuration).SendAsync(
+                "status", cancellationToken: statusTimeout.Token);
             return response.TryGetProperty("status", out var status)
                 && status.TryGetProperty("service_mode", out var serviceMode)
                 && serviceMode.ValueKind == System.Text.Json.JsonValueKind.True;
@@ -159,6 +163,9 @@ public static class AgentProcessHost
         };
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
+
+        // Runner identity uses the same canonical username as onboarding and activation.
+        start.Environment["USERNAME"] = Environment.UserName.ToLowerInvariant();
 
         return Process.Start(start)
             ?? throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
