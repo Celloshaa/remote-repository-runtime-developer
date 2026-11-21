@@ -23,33 +23,37 @@ public sealed class AgentBootstrapper
         // Desktop owns the visible product lifecycle and starts the Agent directly. Give the
         // newly spawned process a bounded readiness window; ordinary launches complete quickly.
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
-        Exception? last = null;
         while (DateTime.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                _ = await _agent.SendAsync("status", cancellationToken: cancellationToken);
+            AgentProcessHost.ThrowIfStartupFailed();
+            if (await IsReadyAsync(cancellationToken))
                 return;
-            }
-            catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException)
-            {
-                last = error;
-                await Task.Delay(150, cancellationToken);
-            }
+            await Task.Delay(150, cancellationToken);
         }
 
+        AgentProcessHost.ThrowIfStartupFailed();
         throw new InvalidOperationException(
-            "Developer Agent did not become ready after the native startup helper completed.",
-            last);
+            $"Developer Agent did not become ready at {_configuration.LocalRunnerOrigin}. " +
+            "See desktop/transport.log for startup diagnostics.");
     }
 
     private async Task<bool> IsReadyAsync(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!AgentProcessHost.GenerationHostIsReady(_configuration))
+            return false;
+
         try
         {
             _ = await _agent.SendAsync("status", cancellationToken: cancellationToken);
             return true;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // NamedPipeClientStream reports its own connection deadline as cancellation.
+            // Only cancellation requested by our caller should end the startup workflow.
+            return false;
         }
         catch (Exception error) when (
             error is IOException

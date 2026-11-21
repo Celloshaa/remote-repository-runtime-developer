@@ -71,7 +71,9 @@ $releaseHandoffDelivered = $false
 
 function Stop-ExactProcess([int]$ProcessId,[string]$Description) {
   if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
-    & "$env:SystemRoot\System32\taskkill.exe" /PID $ProcessId /T /F | Out-Null
+    # A Desktop may parent the stable generation host and Tunnel. Stop only this PID;
+    # descendant lifetime belongs to generation/affinity gates, not Desktop force drain.
+    & "$env:SystemRoot\System32\taskkill.exe" /PID $ProcessId /F | Out-Null
     if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) {
       throw "Unable to stop $Description ($ProcessId)."
     }

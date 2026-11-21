@@ -18,6 +18,7 @@ public static class AgentProcessHost
         Timeout = TimeSpan.FromMilliseconds(750)
     };
     private static Process? _hostProcess;
+    private static string? _startupError;
     private static bool _releaseHandoff;
 
     public static void EnsureStarted(DesktopConfiguration configuration)
@@ -29,15 +30,20 @@ public static class AgentProcessHost
         {
             if (GenerationHostIsReady(configuration))
             {
-                _hostProcess?.Dispose();
-                _hostProcess = null;
                 return;
             }
+
+            // Program and the WebView bootstrap both request startup. An owned child may still
+            // be reconciling components before it binds the listener; do not replace that child.
+            ThrowIfStartupFailed();
+            if (_hostProcess is not null)
+                return;
 
             // One-time migration from a legacy direct Runner is allowed only when no generation
             // host owns the canonical listener. Exact executable ownership remains resolver-bound.
             DesktopLifecycle.ShutdownOwnedAgent(configuration);
             _hostProcess?.Dispose();
+            _startupError = null;
             _hostProcess = Start(
                 configuration.RunnerExecutable,
                 "generation-host",
@@ -101,7 +107,7 @@ public static class AgentProcessHost
         }
     }
 
-    private static bool GenerationHostIsReady(DesktopConfiguration configuration)
+    internal static bool GenerationHostIsReady(DesktopConfiguration configuration)
     {
         try
         {
@@ -114,6 +120,21 @@ public static class AgentProcessHost
         catch
         {
             return false;
+        }
+    }
+
+    internal static void ThrowIfStartupFailed()
+    {
+        lock (Gate)
+        {
+            if (_hostProcess is not { HasExited: true } process)
+                return;
+
+            // The child has exited; finish draining its redirected diagnostics before reporting.
+            process.WaitForExit();
+            throw new InvalidOperationException(
+                $"Developer Agent exited with code {process.ExitCode} before becoming ready. " +
+                (Volatile.Read(ref _startupError) ?? "See desktop/transport.log for startup diagnostics."));
         }
     }
 
@@ -159,6 +180,8 @@ public static class AgentProcessHost
             FileName = executable,
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
             WindowStyle = ProcessWindowStyle.Hidden
         };
         foreach (var argument in arguments)
@@ -167,7 +190,33 @@ public static class AgentProcessHost
         // Runner identity uses the same canonical username as onboarding and activation.
         start.Environment["USERNAME"] = Environment.UserName.ToLowerInvariant();
 
-        return Process.Start(start)
-            ?? throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
+        var process = new Process { StartInfo = start };
+        var isHost = arguments.FirstOrDefault() == "generation-host";
+        process.OutputDataReceived += (_, args) =>
+        {
+            if (args.Data is not null)
+                DesktopDiagnostics.Transport($"agent-output: {args.Data}");
+        };
+        process.ErrorDataReceived += (_, args) =>
+        {
+            if (args.Data is null)
+                return;
+            if (isHost)
+                Volatile.Write(ref _startupError, args.Data);
+            DesktopDiagnostics.Transport($"agent-error: {args.Data}");
+        };
+        try
+        {
+            if (!process.Start())
+                throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            return process;
+        }
+        catch
+        {
+            process.Dispose();
+            throw;
+        }
     }
 }

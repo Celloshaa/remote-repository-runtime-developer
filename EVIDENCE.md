@@ -1,5 +1,49 @@
 # Evidence — Remote Repository Runtime
 
+## 2026-11-21 Local Agent operational corrections — source acceptance
+
+The configured listener `127.0.0.1:58724` was absent while Desktop remained running. Its latest
+readiness failure was `OperationCanceledException`; the subsequent owner stream repeatedly
+reported connection refused. Directly starting the exact installed generation host restored the
+listener and existing public MCP/Tunnel without restarting Desktop. The original child's exit
+reason was not retained by the previous launcher and cannot be inferred from these logs.
+
+Confirmed source defects: the named-pipe connection deadline escaped as cancellation rather
+than participating in the existing startup window; startup could replace its own initializing
+child; readiness checked only the control pipe; and child startup diagnostics were discarded.
+The correction retains one initializing child, requires the generation listener and control status,
+distinguishes caller cancellation from the pipe's own deadline, and streams child diagnostics
+without retaining an output buffer. The existing 15-second window, 150-ms interval and 750-ms
+listener probe budget are unchanged. Generation and lease semantics are unchanged.
+
+The migration's PowerShell error identifies `Unable to stop previous Developer Desktop (12428)`.
+The installer ran drain as the original user despite the existing full-access Desktop being
+elevated. Drain now uses installer privileges and its exact-PID fallback omits `/T`, preserving
+Agent/Tunnel descendants. Identity registration and candidate Desktop launch remain user-scoped.
+
+`install.json` still records 2.4.12. Existing bootstrap deliberately preserves that field (including
+a regression asserting preservation); Desktop resolves its running release from `startup.json`.
+It is not the localhost refusal's cause, so no metadata or identity rewrite is justified here.
+
+One process snapshot found one Desktop and one WebView2 browser with six subprocesses: 146.5 MiB
+aggregate private bytes and 408.3 MiB aggregate working set (shared pages can be counted more than
+once). Desktop itself used 35.1 MiB private bytes. There was no duplicate Agent or WebView instance
+and no demonstrated memory leak. No memory-specific optimization or service removal was made.
+
+Source verification: Desktop incremental build passed with zero warnings/errors. The linked-source
+bootstrap regression passed startup authority/integrity, delayed listener startup, duplicate-start
+prevention, internal pipe timeout recovery, caller cancellation, normal shutdown/reopen and early
+child failure diagnostics. Its old fixture was updated to include the required WebView state
+resource. PowerShell drain parsing passed. GitNexus individual startup impacts were LOW; combined
+change review was HIGH (nine flows), disclosed before proceeding. No protocol behavior changed.
+
+The canonical version tool advances the patch to 2.4.14 / 9.0.16.0 for a signed side-by-side update;
+this record establishes source acceptance, not installed acceptance. Durable snapshot, logs and
+later release/runtime receipts live in
+`C:\Users\Arsham\Developer\Artifacts\operational-fixes-2413-20261121-151337` and the existing Shrimp
+task `7dde1d39-3d5b-43a6-864e-9f22b2d1e00c`. The historical original lease was lost during the earlier
+interruption; it was not restored or recreated.
+
 Status: V20.6.0 WINDOWS/WSL BROWSER-CAPABLE RELEASE COMPLETE AND VERIFIED. This file records observations only; `CONTRACT.json`, `LIFECYCLE.md`, `ARCHITECTURE.md`, and `ARCHITECTURE_GOVERNANCE.md` remain authoritative. The release source and artifact identities below are frozen facts; later evidence-only commits are not release-source authority.
 
 

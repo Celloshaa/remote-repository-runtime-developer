@@ -246,7 +246,12 @@ begin
     '-InstallRoot "' + ExpandConstant('{app}') + '" ' +
     '-CandidateRoot "' + CandidateRoot + '" ' +
     '-ConfigDirectory "' + ConfigDir + '"';
-  RunOriginalChecked(PowerShell, Params, CandidateRoot, 'Developer previous-release drain');
+  { The existing full-access Desktop can be elevated. Drain needs the installer's
+    privileges; identity registration and candidate launch remain user-scoped. }
+  if not Exec(PowerShell, Params, CandidateRoot, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('Developer previous-release drain could not start: ' + SysErrorMessage(ResultCode));
+  if ResultCode <> 0 then
+    RaiseException('Developer previous-release drain failed with exit code ' + IntToStr(ResultCode) + '.');
 
   Params :=
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +

@@ -3,6 +3,9 @@ using System.Text;
 using System.Text.Json;
 using Developer.Desktop;
 
+if (args.FirstOrDefault() is "generation-host" or "windows-generation")
+    return await AgentStartupRegression.RunChildAsync(args);
+
 static string Sha256(string path)
 {
     using var stream = File.OpenRead(path);
@@ -65,6 +68,12 @@ try
             path = staticRoot,
             version = release
         },
+        ["desktop.webview-profile"] = new
+        {
+            management = "developer",
+            kind = "state-directory",
+            path = Path.Combine(tempRoot, "webview")
+        },
         ["browser.profile"] = new
         {
             management = "developer",
@@ -105,8 +114,10 @@ try
 
     Console.WriteLine("BOOTSTRAP_STARTUP_AUTHORITY=PASS");
     Console.WriteLine("BOOTSTRAP_INTEGRITY_REJECTION=PASS");
+    await AgentStartupRegression.RunAsync();
 }
 finally
 {
     try { Directory.Delete(tempRoot, recursive: true); } catch { }
 }
+return 0;

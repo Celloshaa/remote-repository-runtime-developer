@@ -8,5 +8,8 @@
   <ItemGroup>
     <Compile Include="..\Developer.Desktop\StartupResourceResolver.cs" Link="StartupResourceResolver.cs" />
     <Compile Include="..\Developer.Desktop\DesktopConfiguration.cs" Link="DesktopConfiguration.cs" />
+    <Compile Include="..\Developer.Desktop\AgentProcessHost.cs" Link="AgentProcessHost.cs" />
+    <Compile Include="..\Developer.Desktop\AgentBootstrapper.cs" Link="AgentBootstrapper.cs" />
+    <Compile Include="..\Developer.Desktop\DesktopDiagnostics.cs" Link="DesktopDiagnostics.cs" />
   </ItemGroup>
 </Project>
