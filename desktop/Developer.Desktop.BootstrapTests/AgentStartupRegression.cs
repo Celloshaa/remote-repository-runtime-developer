@@ -82,7 +82,8 @@ internal static class AgentStartupRegression
                 }
                 catch (InvalidOperationException error) when (
                     error.Message.Contains("23", StringComparison.Ordinal)
-                    && error.Message.Contains("fixture-startup-failed", StringComparison.Ordinal)) { }
+                    && error.Message.Contains(configuration.RunnerExecutable, StringComparison.Ordinal)
+                    && error.Message.Contains("PID", StringComparison.Ordinal)) { }
                 await AgentProcessHost.ShutdownOwned(configuration);
                 return;
             }

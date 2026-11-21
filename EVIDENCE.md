@@ -10,10 +10,12 @@ reason was not retained by the previous launcher and cannot be inferred from the
 
 Confirmed source defects: the named-pipe connection deadline escaped as cancellation rather
 than participating in the existing startup window; startup could replace its own initializing
-child; readiness checked only the control pipe; and child startup diagnostics were discarded.
+child; readiness checked only the control pipe; and early child exit was not inspected.
 The correction retains one initializing child, requires the generation listener and control status,
-distinguishes caller cancellation from the pipe's own deadline, and streams child diagnostics
-without retaining an output buffer. The existing 15-second window, 150-ms interval and 750-ms
+distinguishes caller cancellation from the pipe's own deadline, and reports early child PID,
+executable and exit code. Host output remains independent of Desktop-owned pipes so release
+handoff does not depend on the departing Desktop's readers. The existing 15-second window,
+150-ms interval and 750-ms
 listener probe budget are unchanged. Generation and lease semantics are unchanged.
 
 The migration's PowerShell error identifies `Unable to stop previous Developer Desktop (12428)`.

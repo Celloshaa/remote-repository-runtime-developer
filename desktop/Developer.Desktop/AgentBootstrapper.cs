@@ -35,7 +35,7 @@ public sealed class AgentBootstrapper
         AgentProcessHost.ThrowIfStartupFailed();
         throw new InvalidOperationException(
             $"Developer Agent did not become ready at {_configuration.LocalRunnerOrigin}. " +
-            "See desktop/transport.log for startup diagnostics.");
+            "See desktop/recoverable.log for startup failure details.");
     }
 
     private async Task<bool> IsReadyAsync(CancellationToken cancellationToken)

@@ -18,7 +18,6 @@ public static class AgentProcessHost
         Timeout = TimeSpan.FromMilliseconds(750)
     };
     private static Process? _hostProcess;
-    private static string? _startupError;
     private static bool _releaseHandoff;
 
     public static void EnsureStarted(DesktopConfiguration configuration)
@@ -42,8 +41,6 @@ public static class AgentProcessHost
             // One-time migration from a legacy direct Runner is allowed only when no generation
             // host owns the canonical listener. Exact executable ownership remains resolver-bound.
             DesktopLifecycle.ShutdownOwnedAgent(configuration);
-            _hostProcess?.Dispose();
-            _startupError = null;
             _hostProcess = Start(
                 configuration.RunnerExecutable,
                 "generation-host",
@@ -130,11 +127,9 @@ public static class AgentProcessHost
             if (_hostProcess is not { HasExited: true } process)
                 return;
 
-            // The child has exited; finish draining its redirected diagnostics before reporting.
-            process.WaitForExit();
             throw new InvalidOperationException(
-                $"Developer Agent exited with code {process.ExitCode} before becoming ready. " +
-                (Volatile.Read(ref _startupError) ?? "See desktop/transport.log for startup diagnostics."));
+                $"Developer Agent '{process.StartInfo.FileName}' (PID {process.Id}) " +
+                $"exited with code {process.ExitCode} before becoming ready.");
         }
     }
 
@@ -180,8 +175,6 @@ public static class AgentProcessHost
             FileName = executable,
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             WindowStyle = ProcessWindowStyle.Hidden
         };
         foreach (var argument in arguments)
@@ -190,33 +183,9 @@ public static class AgentProcessHost
         // Runner identity uses the same canonical username as onboarding and activation.
         start.Environment["USERNAME"] = Environment.UserName.ToLowerInvariant();
 
-        var process = new Process { StartInfo = start };
-        var isHost = arguments.FirstOrDefault() == "generation-host";
-        process.OutputDataReceived += (_, args) =>
-        {
-            if (args.Data is not null)
-                DesktopDiagnostics.Transport($"agent-output: {args.Data}");
-        };
-        process.ErrorDataReceived += (_, args) =>
-        {
-            if (args.Data is null)
-                return;
-            if (isHost)
-                Volatile.Write(ref _startupError, args.Data);
-            DesktopDiagnostics.Transport($"agent-error: {args.Data}");
-        };
-        try
-        {
-            if (!process.Start())
-                throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            return process;
-        }
-        catch
-        {
-            process.Dispose();
-            throw;
-        }
+        // The stable host can outlive Desktop during release handoff. Do not redirect its
+        // output through pipes whose readers would disappear when Desktop exits.
+        return Process.Start(start)
+            ?? throw new InvalidOperationException($"Could not start {Path.GetFileName(executable)}.");
     }
 }
