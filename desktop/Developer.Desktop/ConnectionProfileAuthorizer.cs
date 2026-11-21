@@ -21,7 +21,7 @@ public sealed class ConnectionProfileAuthorizer : IDisposable
     {
         _store = store;
         _ownsHttp = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _http = httpClient ?? store.CreateHttpClient();
     }
 
     public async Task<ConnectionProfileMetadata> AuthorizeAsync(

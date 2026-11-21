@@ -86,6 +86,7 @@ public sealed class ConnectionProfileStore : IDisposable
     private readonly string _root;
     private readonly string _metadataPath;
     private readonly string _credentialRoot;
+    private readonly DesktopConfiguration _configuration;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly Func<DateTimeOffset> _clock;
@@ -97,13 +98,17 @@ public sealed class ConnectionProfileStore : IDisposable
         HttpClient? httpClient = null,
         Func<DateTimeOffset>? clock = null)
     {
+        _configuration = configuration;
         _root = Path.Combine(configuration.ConfigDirectory, "desktop", "oauth");
         _metadataPath = Path.Combine(_root, "connection-profiles.json");
         _credentialRoot = Path.Combine(_root, "credentials");
         _ownsHttp = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _http = httpClient ?? CreateHttpClient();
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
+
+    internal HttpClient CreateHttpClient() =>
+        DeveloperNetworkProxy.CreateClient(_configuration, TimeSpan.FromSeconds(30));
 
     public IReadOnlyList<ConnectionProfileMetadata> List()
     {

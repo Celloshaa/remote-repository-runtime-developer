@@ -20,7 +20,7 @@ $snapshot = Invoke-RestMethod "$base/components"
 $signedCatalog = Get-Content (Join-Path $MediaRoot 'component-catalog.json') -Raw | ConvertFrom-Json
 $catalog = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signedCatalog.payload)) | ConvertFrom-Json
 $manifest = Get-Content (Join-Path $MediaRoot 'artifacts/manifest.json') -Raw | ConvertFrom-Json
-$needed = @($snapshot.components | Where-Object { $_.class -in @('core','baseline') -or $_.id -eq 'remote-access' })
+$needed = @($snapshot.components)
 foreach ($component in $needed) {
     if ($component.installed_version -and -not $component.update_available) { continue }
     if ($component.status -eq 'provided_by_system') { continue }
@@ -33,7 +33,7 @@ foreach ($component in $needed) {
         throw "Required USB component failed verification: $($component.id)"
     }
 }
-$requests = @(@{action='install-baseline'}) + @($needed | Where-Object { $_.class -eq 'core' -or $_.id -eq 'remote-access' } | ForEach-Object { @{action='install';id=$_.id} })
+$requests = @(@{action='install-baseline'}) + @($needed | Where-Object { $_.class -ne 'baseline' } | ForEach-Object { @{action='install';id=$_.id} })
 foreach ($request in $requests) {
     $mutation = Invoke-RestMethod "$base/components" -Method Put -ContentType 'application/json' -Body ($request | ConvertTo-Json)
     if ($mutation.downloaded -ne 0) { throw 'Personal setup unexpectedly downloaded a component instead of reusing USB media.' }

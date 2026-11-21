@@ -13,7 +13,7 @@ public static class AgentProcessHost
 {
     private const string GenerationHostHeader = "x-developer-generation-host";
     private static readonly object Gate = new();
-    private static readonly HttpClient ProbeClient = new()
+    private static readonly HttpClient ProbeClient = new(new HttpClientHandler { UseProxy = false })
     {
         Timeout = TimeSpan.FromMilliseconds(750)
     };
@@ -71,7 +71,7 @@ public static class AgentProcessHost
         }
     }
 
-    public static void ShutdownOwned(DesktopConfiguration configuration)
+    public static async Task ShutdownOwned(DesktopConfiguration configuration)
     {
         lock (Gate)
         {
@@ -80,12 +80,10 @@ public static class AgentProcessHost
         }
         try
         {
-            if (AgentIsServiceOwned(configuration))
+            if (await AgentIsServiceOwned(configuration))
                 return;
 
-            RunGenerationCommandAsync(configuration, "shutdown")
-                .GetAwaiter()
-                .GetResult();
+            await RunGenerationCommandAsync(configuration, "shutdown");
         }
         catch
         {
@@ -119,14 +117,11 @@ public static class AgentProcessHost
         }
     }
 
-    private static bool AgentIsServiceOwned(DesktopConfiguration configuration)
+    private static async Task<bool> AgentIsServiceOwned(DesktopConfiguration configuration)
     {
         try
         {
-            var response = new AgentControlClient(configuration)
-                .SendAsync("status")
-                .GetAwaiter()
-                .GetResult();
+            var response = await new AgentControlClient(configuration).SendAsync("status");
             return response.TryGetProperty("status", out var status)
                 && status.TryGetProperty("service_mode", out var serviceMode)
                 && serviceMode.ValueKind == System.Text.Json.JsonValueKind.True;

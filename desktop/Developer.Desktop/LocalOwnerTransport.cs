@@ -48,7 +48,7 @@ public sealed class LocalOwnerTransport : IDisposable
     public LocalOwnerTransport(DesktopConfiguration configuration)
     {
         _configuration = configuration;
-        _client = new HttpClient
+        _client = new HttpClient(new HttpClientHandler { UseProxy = false })
         {
             BaseAddress = configuration.LocalRunnerOrigin,
             // Component extraction and workspace tools can legitimately outlive a UI request

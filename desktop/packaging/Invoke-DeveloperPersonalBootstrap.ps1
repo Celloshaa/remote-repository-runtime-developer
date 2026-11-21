@@ -2,15 +2,61 @@
 param(
     [Parameter(Mandatory=$true)][string]$CandidateRoot,
     [Parameter(Mandatory=$true)][string]$ConfigDirectory,
-    [Parameter(Mandatory=$true)][string]$MediaRoot
+    [Parameter(Mandatory=$true)][string]$MediaRoot,
+    [switch]$ConfigureProxyOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.Security
+
+function Set-DeveloperProcessProxy([string]$ConfigDirectory) {
+    $script:DeveloperWebProxy = @{}
+    $settingsPath = Join-Path $ConfigDirectory 'instance-settings.json'
+    if (-not (Test-Path -LiteralPath $settingsPath)) { return }
+    $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+    if (-not $settings.PSObject.Properties['network']) { return }
+    $network = $settings.network
+    if ($network.mode -eq 'system') { return }
+    foreach ($name in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','TUNNEL_EDGE_PROXY')) {
+        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+    }
+    if ($network.mode -eq 'direct') {
+        $env:NO_PROXY = '*'
+        [Net.WebRequest]::DefaultWebProxy = $null
+        return
+    }
+    if ($network.mode -ne 'manual') { throw 'Invalid saved Developer proxy mode.' }
+    $manual = $network.manual
+    $uri = [UriBuilder]::new([string]$manual.scheme,[string]$manual.host,[int]$manual.port)
+    $proxy = [Net.WebProxy]::new($uri.Uri, $true)
+    if ($manual.PSObject.Properties['username'] -and $manual.username) {
+        $vault = Get-Content (Join-Path $ConfigDirectory 'vault.json') -Raw | ConvertFrom-Json
+        $entry = @($vault | Where-Object id -eq 'network.proxy.password')
+        if ($entry.Count -ne 1) { throw 'Saved proxy credential is missing from Developer Vault.' }
+        $plain = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($entry[0].source_path),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        try {
+            $password = [Text.Encoding]::UTF8.GetString($plain)
+            $proxy.Credentials = [Net.NetworkCredential]::new([string]$manual.username,$password)
+            $uri.UserName = [string]$manual.username
+            $uri.Password = $password
+        } finally { [Array]::Clear($plain,0,$plain.Length); $password=$null }
+        $script:DeveloperWebProxy.ProxyCredential = $proxy.Credentials
+    }
+    [Net.WebRequest]::DefaultWebProxy = $proxy
+    $script:DeveloperWebProxy.Proxy = $proxy.Address
+    foreach ($name in @('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY')) {
+        [Environment]::SetEnvironmentVariable($name,$uri.Uri.AbsoluteUri.TrimEnd('/'),'Process')
+    }
+    $env:NO_PROXY = (@('localhost','127.0.0.1','::1') + @($manual.bypass) | Select-Object -Unique) -join ','
+}
+
+Set-DeveloperProcessProxy $ConfigDirectory
+if ($ConfigureProxyOnly) { return }
 $setup = Join-Path $CandidateRoot 'repository-setup.exe'
-$username = [Environment]::UserName
+$username = [Environment]::UserName.ToLowerInvariant()
+$env:USERNAME = $username
 if ($username -cnotmatch '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$') {
-    throw 'The exact Windows username must be a lowercase DNS-safe Runner name. Developer will not alias, hash or suffix it.'
+    throw 'The Windows username must be DNS-safe after case normalization.'
 }
 
 function Read-ProtectedText([string]$Path) {

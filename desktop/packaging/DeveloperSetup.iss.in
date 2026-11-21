@@ -218,6 +218,17 @@ begin
   ConfigDir := ConfigDirectory();
   PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
 
+  if FileExists(AddBackslash(GetArtifactRoot('')) + 'personal-bootstrap.json') then
+  begin
+    Params :=
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+      AddBackslash(CandidateRoot) + 'Identity\Invoke-DeveloperPersonalBootstrap.ps1" ' +
+      '-CandidateRoot "' + CandidateRoot + '" ' +
+      '-ConfigDirectory "' + ConfigDir + '" ' +
+      '-MediaRoot "' + GetArtifactRoot('') + '"';
+    RunOriginalChecked(PowerShell, Params, CandidateRoot, 'Developer personal onboarding');
+  end;
+
   Params :=
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
     AddBackslash(CandidateRoot) + 'Identity\Activate-DeveloperRelease.ps1" ' +

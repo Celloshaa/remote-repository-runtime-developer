@@ -1,15 +1,16 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
-$personalInstallLog = Join-Path $env:TEMP 'Developer-2.4.11-personal-install.log'
+$personalInstallLog = Join-Path $env:TEMP 'Developer-2.4.12-personal-install.log'
 Start-Transcript -Path $personalInstallLog -Force | Out-Null
 try {
 Set-StrictMode -Version Latest
+$env:USERNAME = [Environment]::UserName.ToLowerInvariant()
 $os=[Environment]::OSVersion.Version
-if ($os.Major -lt 10 -or ($os.Major -eq 10 -and $os.Build -lt 19041)) { throw 'Developer 2.4.11 Win10 media requires Windows 10 build 19041 or newer.' }
+if ($os.Major -lt 10 -or ($os.Major -eq 10 -and $os.Build -lt 19041)) { throw 'Developer 2.4.12 Win10 media requires Windows 10 build 19041 or newer.' }
 $bundle = $PSScriptRoot
 $manifest = Get-Content -LiteralPath (Join-Path $bundle 'SHA256.json') -Raw | ConvertFrom-Json
-Write-Host 'Verifying Developer 2.4.11 USB installer files...'
+Write-Host 'Verifying Developer 2.4.12 USB installer files...'
 foreach ($entry in $manifest.files) {
     $path = [IO.Path]::GetFullPath((Join-Path $bundle $entry.path))
     if (-not $path.StartsWith($bundle + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
@@ -20,7 +21,7 @@ foreach ($entry in $manifest.files) {
     }
 }
 
-$publisher = 'ECB51654AC97D9CD02DC636ECC922320065A8B66'
+$publisher = [string](Get-Content (Join-Path $bundle 'release.json') -Raw | ConvertFrom-Json).certificate_thumbprint
 $certificatePath = Join-Path $bundle 'Developer-Publisher.cer'
 $certificate = New-Object Security.Cryptography.X509Certificates.X509Certificate2($certificatePath)
 if ($certificate.Thumbprint -ne $publisher) { throw 'Unexpected Developer publisher certificate.' }
@@ -110,12 +111,13 @@ if ($existingIdentity -and [string]$existingIdentity.Version -eq $identityVersio
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($remainingIdentity) {
-        throw 'Existing Developer.D8 9.0.13.28 sparse identity did not unregister before rebind.'
+        throw 'Existing Developer.D8 current sparse identity did not unregister before rebind.'
     }
 }
 
-Write-Host 'Installing Developer 2.4.11 automatically. Keep this entire USB folder together.'
-$setupLog = Join-Path $env:TEMP ('Developer-2.4.11-Win10-Setup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+Write-Host 'Installing Developer 2.4.12 automatically. Keep this entire USB folder together.'
+$setupLog = Join-Path $env:TEMP ('Developer-2.4.12-Win10-Setup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+. (Join-Path $bundle 'bootstrap\Invoke-DeveloperPersonalBootstrap.ps1') -CandidateRoot $bundle -ConfigDirectory $configDir -MediaRoot $bundle -ConfigureProxyOnly
 $installer = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="' + $setupLog + '"')) -Wait -PassThru
 if ($installer.ExitCode -ne 0) { throw "Developer Setup returned $($installer.ExitCode). Setup log: $setupLog" }
 # Verify that the personal install is fully operational, not merely copied.
@@ -139,13 +141,13 @@ $installDirectory = [string]$installation.InstallDirectory
 if ([string]::IsNullOrWhiteSpace($installDirectory)) {
     throw 'Developer installation directory was not registered.'
 }
-$releaseRoot = Join-Path $installDirectory 'releases\2.4.11'
+$releaseRoot = Join-Path $installDirectory 'releases\2.4.12'
 $runner = Join-Path $releaseRoot 'repository-runner.exe'
 $installedSetupHelper = Join-Path $releaseRoot 'repository-setup.exe'
 $desktopExe = Join-Path $releaseRoot 'Developer.exe'
 foreach ($required in @($runner, $installedSetupHelper, $desktopExe)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
-        throw "Developer 2.4.11 installed payload is incomplete: $required"
+        throw "Developer 2.4.12 installed payload is incomplete: $required"
     }
 }
 
@@ -164,30 +166,30 @@ do {
         } catch {
             $generation = $null
         }
-        if ($generation -and [string]$generation.active_release -eq '2.4.11' -and $null -eq $generation.candidate_generation) {
+        if ($generation -and [string]$generation.active_release -eq '2.4.12' -and $null -eq $generation.candidate_generation) {
             break
         }
     }
     Start-Sleep -Milliseconds 750
 } while ([DateTime]::UtcNow -lt $deadline)
-if (-not $generation -or [string]$generation.active_release -ne '2.4.11' -or $null -ne $generation.candidate_generation) {
-    throw 'Developer generation host did not converge to active release 2.4.11.'
+if (-not $generation -or [string]$generation.active_release -ne '2.4.12' -or $null -ne $generation.candidate_generation) {
+    throw 'Developer generation host did not converge to active release 2.4.12.'
 }
 
 $contractText = (& $runner contract-readiness --config-dir $configDir 2>&1 | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) {
-    throw "Developer 2.4.11 contract readiness failed: $contractText"
+    throw "Developer 2.4.12 contract readiness failed: $contractText"
 }
 $contract = $contractText | ConvertFrom-Json
-if ([string]$contract.release_version -ne '2.4.11') {
+if ([string]$contract.release_version -ne '2.4.12') {
     throw "Developer contract release mismatch after install: $($contract.release_version)"
 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 try {
-    $githubUser = Invoke-RestMethod -Method Get -Uri 'https://api.github.com/user' -Headers @{
+    $githubUser = Invoke-RestMethod @DeveloperWebProxy -Method Get -Uri 'https://api.github.com/user' -Headers @{
         Authorization = ('Bearer ' + $githubToken)
-        'User-Agent' = 'Developer-2.4.11-Installer'
+        'User-Agent' = 'Developer-2.4.12-Installer'
         Accept = 'application/vnd.github+json'
     } -TimeoutSec 30
     if (-not $githubUser -or [string]::IsNullOrWhiteSpace([string]$githubUser.login)) {
@@ -218,12 +220,19 @@ do {
     Start-Sleep -Milliseconds 750
 } while ([DateTime]::UtcNow -lt $deadline)
 if (-not $desktop) {
-    throw 'Developer 2.4.11 Desktop did not become visible after installation.'
+    throw 'Developer 2.4.12 Desktop did not become visible after installation.'
 }
 
 
+$installedIdentity = Get-Content (Join-Path $configDir 'install.json') -Raw | ConvertFrom-Json
+$healthUrl = 'http://' + $installedIdentity.listen + '/r/' + $installedIdentity.slug + '/connection'
+$connection = Invoke-RestMethod $healthUrl -TimeoutSec 30
+if ($connection.layers.mcp.state -ne 'ready') {
+    throw "Developer is installed and onboarded, but public MCP is not online: HTTP $($connection.evidence.mcp_http_status). Check the local proxy and Cloudflare Tunnel connectivity."
+}
+
 $githubToken = $null
-Write-Host 'Developer 2.4.11 is installed, active, onboarded, online-ready, and GitHub/Cloudflare credentials are ready. Repository registration may be done later.'
+Write-Host 'Developer 2.4.12 is installed, active, onboarded, online-ready, and GitHub/Cloudflare credentials are ready. Repository registration may be done later.'
 
 } catch {
     Write-Host ('Personal installation failed: ' + $_.Exception.Message)

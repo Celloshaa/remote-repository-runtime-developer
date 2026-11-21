@@ -1045,17 +1045,40 @@ mod windows {
                     },
                 },
                 ControlAction::NetworkApply => {
+                    let credentials_changed = request.network.as_ref().is_some_and(|mutation| {
+                        mutation.password.is_some() || mutation.clear_password
+                    });
+                    let previous = crate::network::snapshot(&runner.config_dir)
+                        .ok()
+                        .map(|network| serde_json::to_value(network))
+                        .transpose()?;
                     let result = request
                         .network
                         .context("network_apply requires a network settings payload")
                         .and_then(|mutation| crate::network::apply_local(&runner.config_dir, mutation));
                     match result {
-                        Ok(network) => ControlResponse {
-                            ok: true,
+                        Ok(network) => {
+                            let changed = credentials_changed
+                                || previous.as_ref() != Some(&serde_json::to_value(&network)?);
+                            let reconnect = if changed {
+                                let reconnect_tunnel = Arc::clone(&tunnel);
+                                tokio::task::spawn_blocking(move || {
+                                    let mut manager = reconnect_tunnel
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    if manager.configured() { manager.reconnect() } else { Ok(()) }
+                                }).await.context("Tunnel reconnect worker failed")?
+                            } else { Ok(()) };
+                            ControlResponse {
+                            ok: reconnect.is_ok(),
                             action: request.action.name().into(),
-                            message: "Application HTTP proxy settings updated. Tunnel transport and running repository leases were not restarted.".into(),
+                            message: match reconnect {
+                                Ok(()) => "Developer proxy settings updated; changed Tunnel transport was reconnected. Running repository leases were preserved.".into(),
+                                Err(error) => format!("Developer proxy settings were saved, but Tunnel reconnect failed: {error:#}"),
+                            },
                             network: Some(network),
                             ..Default::default()
+                            }
                         },
                         Err(error) => ControlResponse {
                             ok: false,

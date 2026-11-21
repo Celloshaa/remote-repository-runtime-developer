@@ -8,15 +8,20 @@ if (-not (Test-Path -LiteralPath $seedPath -PathType Leaf)) {
     throw 'Personal Developer credential bootstrap is missing from this Win10 media.'
 }
 $seed = Get-Content -LiteralPath $seedPath -Raw | ConvertFrom-Json
-if ($seed.schema -ne 3 -or $seed.release -ne '2.4.11') {
+if ($seed.schema -ne 3 -or $seed.release -ne '2.4.12') {
     throw 'Personal Developer credential bootstrap metadata is invalid.'
 }
-$allowedSeedFields = @('schema','release','cloudflare_api_b64','cloudflare_owner_b64','github_token_b64','workers_ai','cloudflare_accounts')
+$allowedSeedFields = @('schema','release','cloudflare_api_b64','cloudflare_owner_b64','github_token_b64','workers_ai','cloudflare_accounts','network')
 if (@($seed.PSObject.Properties.Name | Where-Object { $_ -notin $allowedSeedFields }).Count) {
     throw 'Personal media must contain shared credentials only, never host identity or tunnel state.'
 }
 Add-Type -AssemblyName System.Security
 $configDir = $ConfigDirectory
+$settingsPath=Join-Path $configDir 'instance-settings.json'
+if(-not(Test-Path -LiteralPath $settingsPath) -and $seed.PSObject.Properties['network']) {
+    New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+    [IO.File]::WriteAllText($settingsPath,(@{network=$seed.network}|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
+}
 $credentialsDir = Join-Path $configDir 'credentials'
 New-Item -ItemType Directory -Force -Path $configDir, $credentialsDir | Out-Null
 

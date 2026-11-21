@@ -13,17 +13,10 @@ namespace Developer.Desktop;
 /// Native credential operations delegate to the same Runner owner endpoint as the shared UI.
 /// No Desktop operation writes a separate Cloudflare Worker secret.
 /// </summary>
-public sealed class CredentialCenterClient
+public sealed class CredentialCenterClient : IDisposable
 {
     private const int SecretLimit = 16 * 1024;
-    private static readonly HttpClient Http = new(new HttpClientHandler
-    {
-        AllowAutoRedirect = false,
-        UseProxy = true
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(12)
-    };
+    private readonly HttpClient _http;
 
     private static readonly HttpClient LocalOwnerHttp = new(new HttpClientHandler
     {
@@ -38,6 +31,7 @@ public sealed class CredentialCenterClient
     {
         _configuration = configuration;
         _agent = agent;
+        _http = DeveloperNetworkProxy.CreateClient(configuration, TimeSpan.FromSeconds(12), allowAutoRedirect: false);
     }
 
     public async Task<object> StatusAsync(CancellationToken cancellationToken = default)
@@ -208,7 +202,7 @@ public sealed class CredentialCenterClient
             $"https://api.cloudflare.com/client/v4/accounts/{Uri.EscapeDataString(install.AccountId)}/tokens/verify";
         using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        using var response = await Http.SendAsync(request, cancellationToken);
+        using var response = await _http.SendAsync(request, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
             return new
@@ -236,14 +230,14 @@ public sealed class CredentialCenterClient
         return new { kind = "cloudflare_api", valid = false, message = "Cloudflare API token could not be verified." };
     }
 
-    private static async Task<dynamic> ValidateGitHubAsync(string token, CancellationToken cancellationToken)
+    private async Task<dynamic> ValidateGitHubAsync(string token, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/user");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.UserAgent.ParseAdd("Developer-Desktop");
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
 
-        using var response = await Http.SendAsync(request, cancellationToken);
+        using var response = await _http.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
             return new
             {
@@ -254,6 +248,8 @@ public sealed class CredentialCenterClient
 
         return new { kind = "github", valid = true, message = "GitHub token verified." };
     }
+
+    public void Dispose() => _http.Dispose();
 
     private static dynamic ValidateTunnel(CredentialInstall install, string token)
     {

@@ -19,7 +19,7 @@ public sealed class ActivityStreamBridge : IDisposable
     public ActivityStreamBridge(DesktopConfiguration configuration)
     {
         _configuration = configuration;
-        _client = new HttpClient
+        _client = new HttpClient(new HttpClientHandler { UseProxy = false })
         {
             BaseAddress = configuration.LocalRunnerOrigin,
             Timeout = Timeout.InfiniteTimeSpan

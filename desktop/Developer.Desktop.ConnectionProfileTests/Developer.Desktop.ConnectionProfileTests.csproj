@@ -6,6 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Developer.Desktop\DeveloperNetworkProxy.cs" Link="DeveloperNetworkProxy.cs" />
+    <Compile Include="..\Developer.Desktop\AgentControlClient.cs" Link="AgentControlClient.cs" />
     <Compile Include="..\Developer.Desktop\ConnectionProfileStore.cs" Link="ConnectionProfileStore.cs" />
     <Compile Include="..\Developer.Desktop\ConnectionProfileAuthorizer.cs" Link="ConnectionProfileAuthorizer.cs" />
     <Compile Include="..\Developer.Desktop\DesktopConfiguration.cs" Link="DesktopConfiguration.cs" />

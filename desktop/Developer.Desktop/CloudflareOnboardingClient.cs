@@ -117,6 +117,7 @@ public sealed class CloudflareOnboardingClient
         start.ArgumentList.Add("desktop-onboarding");
         start.ArgumentList.Add("--config-dir");
         start.ArgumentList.Add(_configuration.ConfigDirectory);
+        new DeveloperNetworkProxy(_configuration).ApplyTo(start);
 
         using var process = new Process { StartInfo = start };
         if (!process.Start())

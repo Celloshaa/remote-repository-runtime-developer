@@ -406,6 +406,7 @@ public sealed class DesktopBridge : IDisposable
 
     public void Dispose()
     {
+        _credentials.Dispose();
         _activity.Dispose();
         _connectionAuthorizer.Dispose();
         _connectionProfiles.Dispose();

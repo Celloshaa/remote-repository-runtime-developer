@@ -23,6 +23,41 @@ try
         Path.Combine(root, "profile"),
         Path.Combine(root, "webview.exe"));
 
+    // Exercise actual HTTP routing while changing the canonical settings under one client.
+    using (var routed = DeveloperNetworkProxy.CreateClient(configuration, TimeSpan.FromSeconds(5)))
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            File.WriteAllText(Path.Combine(root, "instance-settings.json"), JsonSerializer.Serialize(new
+            {
+                network = new { mode = "manual", manual = new { scheme = "http", host = "127.0.0.1", port,
+                    bypass = new[] { "localhost", "127.0.0.1", "::1" } } }
+            }));
+            var responseTask = routed.GetStringAsync("http://developer-proxy-test.invalid/check");
+            using var connection = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            using var stream = connection.GetStream();
+            using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
+            var request = await reader.ReadLineAsync();
+            Check(request == "GET http://developer-proxy-test.invalid/check HTTP/1.1", "Saved proxy must receive the real request without external DNS or environment proxy.");
+            while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
+            await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"));
+            Check(await responseTask == "ok", "Changing saved proxy must route the next request to the new listener.");
+        }
+        var start = new System.Diagnostics.ProcessStartInfo();
+        start.Environment["HTTPS_PROXY"] = "http://unrelated.invalid:1";
+        new DeveloperNetworkProxy(configuration).ApplyTo(start);
+        Check(start.Environment["HTTPS_PROXY"]!.StartsWith("http://127.0.0.1:"), "Onboarding child must use Developer settings instead of inherited proxy.");
+        File.WriteAllText(Path.Combine(root, "instance-settings.json"), "{\"network\":{\"mode\":\"direct\"}}");
+        var policy = new DeveloperNetworkProxy(configuration);
+        policy.ApplyTo(start);
+        Check(!start.Environment.ContainsKey("HTTPS_PROXY") && start.Environment["NO_PROXY"] == "*", "Direct mode must remove inherited proxies from onboarding.");
+        Check(policy.IsBypassed(new Uri("https://example.invalid")), "Direct mode must bypass the proxy.");
+        File.Delete(Path.Combine(root, "instance-settings.json"));
+    }
+
     long now = 1_800_000_000;
     var handler = new RefreshHandler();
     using var http = new HttpClient(handler);

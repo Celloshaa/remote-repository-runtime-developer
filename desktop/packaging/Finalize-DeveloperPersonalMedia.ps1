@@ -1,11 +1,19 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$MediaRoot)
+param(
+ [Parameter(Mandatory=$true)][string]$MediaRoot,
+ [string]$SigningCertificateThumbprint,
+ [string]$SignToolPath,
+ [string]$InnoCompilerPath
+)
 $ErrorActionPreference='Stop'
+if(-not $SigningCertificateThumbprint){$SigningCertificateThumbprint=(Get-Content (Join-Path $MediaRoot 'release.json') -Raw|ConvertFrom-Json).certificate_thumbprint}
+if(-not $SignToolPath){$SignToolPath=(Get-Command signtool.exe -ErrorAction Stop).Source}
+if(-not $InnoCompilerPath){$InnoCompilerPath=(Get-Command ISCC.exe -ErrorAction Stop).Source}
 Add-Type -AssemblyName System.Security
 $config=Join-Path $env:LOCALAPPDATA 'DeveloperD8/instance'
 $vault=Get-Content (Join-Path $config 'vault.json') -Raw | ConvertFrom-Json
 $ai=Get-Content (Join-Path $config 'workers-ai.json') -Raw | ConvertFrom-Json
-$seed=[ordered]@{schema=3;release='2.4.11'}
+$seed=[ordered]@{schema=3;release='2.4.12'}
 foreach($entry in @(
     @{field='cloudflare_api_b64';path=(Join-Path $config 'cloudflare-api.dpapi')},
     @{field='cloudflare_owner_b64';path=(@($vault|Where-Object id -eq 'cloudflare.owner')[0].source_path)},
@@ -28,9 +36,12 @@ foreach($account in (@($ai.primary)+@($ai.backups))) {
 if($accounts.Count -lt 2){throw 'Both configured Cloudflare accounts are required for this personal media.'}
 $seed.workers_ai=@{schema=3;state=$ai.state;primary=$ai.primary;backups=@($ai.backups)}
 $seed.cloudflare_accounts=$accounts
+$network=(Get-Content (Join-Path $config 'instance-settings.json') -Raw|ConvertFrom-Json).network
+$seed.network=$network
 [IO.File]::WriteAllText((Join-Path $MediaRoot 'personal-bootstrap.json'),($seed|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
 New-Item -ItemType Directory -Path (Join-Path $MediaRoot 'bootstrap') -Force | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'Seed-DeveloperPersonalCredentials.ps1') (Join-Path $MediaRoot 'bootstrap/Seed-DeveloperPersonalCredentials.ps1') -Force
+foreach($script in @('Invoke-DeveloperPersonalBootstrap.ps1','Complete-DeveloperPersonalSetup.ps1')){Copy-Item (Join-Path $PSScriptRoot $script) (Join-Path $MediaRoot ('bootstrap/'+$script)) -Force}
 Copy-Item (Join-Path $PSScriptRoot 'Install-DeveloperPersonal.ps1') (Join-Path $MediaRoot 'Install.ps1') -Force
 $core=Join-Path $MediaRoot 'DeveloperCoreSetup.exe'
 if(-not(Test-Path $core)){Move-Item (Join-Path $MediaRoot 'DeveloperSetup.exe') $core}
@@ -40,9 +51,9 @@ New-Item -ItemType Directory -Path $work|Out-Null
 $template=@'
 [Setup]
 AppId=Developer.Personal.Win10.Bootstrap
-AppName=Developer 2.4.11 Personal Installer
-AppVersion=2.4.11
-VersionInfoVersion=9.0.13.30
+AppName=Developer 2.4.12 Personal Installer
+AppVersion=2.4.12
+VersionInfoVersion=9.0.14.0
 CreateAppDir=no
 Uninstallable=no
 PrivilegesRequired=lowest
@@ -67,22 +78,23 @@ begin
     Media, SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
     RaiseException('Could not start personal credential/setup flow: ' + SysErrorMessage(ResultCode));
   if ResultCode <> 0 then
-    RaiseException('Personal installation failed. Details: %TEMP%\Developer-2.4.11-personal-install.log');
+    RaiseException('Personal installation failed. Details: %TEMP%\Developer-2.4.12-personal-install.log');
 end;
 '@
 $iss=Join-Path $work 'Personal.iss'
 [IO.File]::WriteAllText($iss,$template.Replace('__OUTPUT__',$MediaRoot),[Text.UTF8Encoding]::new($false))
-$sig='D:/DeveloperBuild/windows-sdk-buildtools/10.0.28000.2705/package/bin/10.0.28000.0/x64/signtool.exe'
-& 'D:/DeveloperBuild/tools/inno-7.1.0/ISCC.exe' '--no-ide-signtools' ('--signtool=developer='+$sig+' sign /fd SHA256 /sha1 ECB51654AC97D9CD02DC636ECC922320065A8B66 /tr http://timestamp.digicert.com /td SHA256 $f') $iss > (Join-Path $work 'build.log')
+$sig=$SignToolPath
+& $InnoCompilerPath '--no-ide-signtools' ('--signtool=developer='+$sig+' sign /fd SHA256 /sha1 '+$SigningCertificateThumbprint+' /tr http://timestamp.digicert.com /td SHA256 $f') $iss > (Join-Path $work 'build.log')
 if($LASTEXITCODE -ne 0){throw "Personal launcher build failed: $work/build.log"}
 if((Get-AuthenticodeSignature (Join-Path $MediaRoot 'DeveloperSetup.exe')).Status -ne 'Valid'){throw 'Personal launcher signature invalid.'}
 $release=Get-Content (Join-Path $MediaRoot 'release.json') -Raw|ConvertFrom-Json
 $release.installer.sha256=(Get-FileHash (Join-Path $MediaRoot 'DeveloperSetup.exe')).Hash.ToLowerInvariant()
 $release|Add-Member -Force personal_installer_revision 2
 $release|Add-Member -Force core_installer @{file='DeveloperCoreSetup.exe';sha256=(Get-FileHash $core).Hash.ToLowerInvariant();reused=$true}
+if(-not $release.PSObject.Properties['personal_bootstrap']){$release|Add-Member personal_bootstrap ([pscustomobject]@{schema=3})}
 $release.personal_bootstrap.schema=3
 $release.personal_bootstrap|Add-Member -Force cloudflare_account_count $accounts.Count
 [IO.File]::WriteAllText((Join-Path $MediaRoot 'release.json'),($release|ConvertTo-Json -Depth 15),[Text.UTF8Encoding]::new($false))
-$readme="Developer 2.4.11 Win10 personal USB installer - revision 2`r`nRun DeveloperSetup.exe or Install.cmd. Keep this whole folder together.`r`nBoth Cloudflare account IDs/tokens and GitHub credentials are seeded with target-user DPAPI protection.`r`nNo host Runner/Tunnel identity is copied. The target Windows username must be unique and lowercase DNS-safe.`r`nDefault repository folder: %USERPROFILE%\Developer\Repositories. No repositories are registered automatically.`r`nIf setup fails, see %TEMP%\Developer-2.4.11-personal-install.log.`r`nPersonal media contains credentials; keep it private.`r`n"
+$readme="Developer 2.4.12 Win10 personal USB installer - revision 2`r`nRun DeveloperSetup.exe or Install.cmd. Keep this whole folder together.`r`nBoth Cloudflare account IDs/tokens and GitHub credentials are seeded with target-user DPAPI protection.`r`nNo host Runner/Tunnel identity is copied. The target Windows username is normalized to lowercase and must be unique and DNS-safe.`r`nDefault repository folder: %USERPROFILE%\Developer\Repositories. No repositories are registered automatically.`r`nIf setup fails, see %TEMP%\Developer-2.4.12-personal-install.log.`r`nPersonal media contains credentials; keep it private.`r`n"
 [IO.File]::WriteAllText((Join-Path $MediaRoot 'README.txt'),$readme,[Text.UTF8Encoding]::new($false))
 Write-Output "Personal EXE entry point signed; Cloudflare accounts=$($accounts.Count); verified core installer reused."

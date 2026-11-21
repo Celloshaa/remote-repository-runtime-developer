@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Windowing;
 using Microsoft.Web.WebView2.Core;
 using Windows.Storage.Pickers;
 using Windows.System;
@@ -15,6 +16,8 @@ public sealed partial class MainWindow : Window
     private readonly LocalOwnerTransport _transport;
     private readonly DesktopBridge _bridge;
     private bool _webViewInitialized;
+    private bool _shutdownStarted;
+    private bool _shutdownCompleted;
 
     public MainWindow(DesktopConfiguration configuration)
     {
@@ -35,6 +38,7 @@ public sealed partial class MainWindow : Window
         Title = WindowTitle("connecting");
         DesktopDiagnostics.Mark("main-window-standard-chrome");
 
+        AppWindow.Closing += MainWindow_Closing;
         Closed += MainWindow_Closed;
         RootGrid.Loaded += RootGrid_Loaded;
         DesktopDiagnostics.Mark("main-window-constructor-end");
@@ -193,11 +197,35 @@ public sealed partial class MainWindow : Window
         Title = WindowTitle(state);
         return new { state };
     }
+    private async void MainWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_shutdownCompleted)
+            return;
+        args.Cancel = true;
+        if (_shutdownStarted)
+            return;
+        _shutdownStarted = true;
+        try
+        {
+            DesktopDiagnostics.Mark("shutdown-started");
+            await AgentProcessHost.ShutdownOwned(_configuration);
+            DesktopDiagnostics.Mark("shutdown-completed");
+            _shutdownCompleted = true;
+            Close();
+        }
+        catch (Exception error)
+        {
+            _shutdownStarted = false;
+            DesktopDiagnostics.Recoverable("shutdown", error);
+            ShowShellError(error);
+        }
+    }
+
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
-        AgentProcessHost.ShutdownOwned(_configuration);
         _bridge.Dispose();
         _transport.Dispose();
+        Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().UnregisterKey();
     }
 
     public void ShowAndActivate()

@@ -195,7 +195,7 @@ try {
   Check ($scriptText -match '\.WaitOne\(0\)') "Concurrent Windows release builds must fail fast before staging mutation"
   Check ($scriptText -match 'finally\s*\{[\s\S]*ReleaseMutex\(\)[\s\S]*Dispose\(\)') "Windows release mutex must be released and disposed from a script-level finally block"
   Check (([regex]::Matches($scriptText,'ReleaseMutex\(\)')).Count -eq 1) "Windows release mutex release must have one finally-owned authority"
-  Check ($scriptText -match '\$WorkIdentity="\$SourceSnapshotName-r\$PackageRevision"') "Every package revision, including revision 0, must use a deterministic revision-specific staging identity"
+  Check ($scriptText -match '\$WorkIdentity="\$SourceSnapshotName-r\$PackageRevision\$variantSuffix"') "Every package revision and Windows target must use a deterministic revision-specific staging identity"
   Check ($scriptText -match '\("windows-release/"\+\$WorkIdentity\)') "Windows release staging must use the revision-specific Work identity"
   Check ($scriptText -match '\("windows-release-msbuild/"\+\$WorkIdentity\)') "Windows MSBuild staging must use the revision-specific Work identity"
   Check ($scriptText -match '\$PackageVersion=\$pins\["release\.package_version"\]') "Windows packaging must read the monotonic package version from release.toml"

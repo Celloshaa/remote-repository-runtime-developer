@@ -12,6 +12,7 @@ param(
   [string]$BuildRoot=$env:DEVELOPER_BUILD_ROOT,
   [string]$UpdateFromInstallRoot,
   [string]$UpdateFromMediaRoot,
+  [switch]$CreateInstaller,
   [ValidateSet("Windows11","Windows10")][string]$WindowsTarget="Windows11"
 )
 
@@ -722,7 +723,7 @@ $tar=Require "tar.exe"
 $makeappx=Sdk-Tool "makeappx.exe" $WindowsSdkBuildToolsVersion
 $signtool=Sdk-Tool "signtool.exe" $WindowsSdkBuildToolsVersion
 $coreUpdate = -not [string]::IsNullOrWhiteSpace($UpdateFromInstallRoot)
-$iscc=if($coreUpdate){$null}else{Inno-Compiler $InnoSetupVersion $InnoSetupX64Sha}
+$iscc=if($coreUpdate -and -not $CreateInstaller){$null}else{Inno-Compiler $InnoSetupVersion $InnoSetupX64Sha}
 
 if($Architectures.Count -ne 1 -or $Architectures[0] -ne "x64"){
   throw "Commercial DeveloperSetup.exe currently ships one x64-compatible Windows payload; request x64 only."
@@ -1102,6 +1103,7 @@ foreach($row in $rows){
   $setupStage=$stage
   Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Drain-DeveloperForUpdate.ps1") -Destination $identityDir -Force
   Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Activate-DeveloperRelease.ps1") -Destination $identityDir -Force
+  Copy-Item -LiteralPath (Join-Path $Root "desktop/packaging/Invoke-DeveloperPersonalBootstrap.ps1") -Destination $identityDir -Force
 }
 
 if(-not $setupStage -or -not $identityPackage){
@@ -1118,7 +1120,7 @@ if($coreUpdate){
   $updatePath=Join-Path $Dist ("Developer-"+$Version+"-"+$Channel+"-update.json")
   [IO.File]::WriteAllText($updatePath,($update|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
   Write-Host "Signed core update complete: $updatePath"
-  return
+  if(-not $CreateInstaller){return}
 }
 
 $setupTemplate=Get-Content -Raw (Join-Path $Root "desktop/packaging/DeveloperSetup.iss.in")
@@ -1196,7 +1198,7 @@ $release=[ordered]@{
     catalog_uri=($ComponentBaseUri.TrimEnd('/')+"/component-catalog.json")
     distribution_base_uri=$ComponentBaseUri
     catalog_signature="ecdsa-p256-sha256-p1363"
-    catalog_version=$Version
+    catalog_version=$(if($coreUpdate){$catalog.catalog_version}else{$Version})
     packaging="independent-versioned-tar-gz"
   }
   signed=$true
@@ -1215,13 +1217,15 @@ Copy-Item -LiteralPath (Join-Path $setupStage "component-catalog.json") -Destina
 Copy-Item -LiteralPath $releasePath -Destination (Join-Path $mediaRoot "release.json") -Force
 
 $componentSource=Join-Path $Dist ("components/"+$Channel+"/x64")
+if($coreUpdate){$componentSource=Join-Path $UpdateFromMediaRoot "components"}
 if(-not(Test-Path -LiteralPath $componentSource -PathType Container)){
   throw "Portable component media source is missing: $componentSource"
 }
 Get-ChildItem -LiteralPath $componentSource -File |
   Where-Object { $_.Name -ne "artifact-manifest.json" } |
   ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $mediaComponents $_.Name) -Force }
-Copy-Item -LiteralPath (Join-Path $componentSource "artifact-manifest.json") -Destination (Join-Path $mediaArtifacts "manifest.json") -Force
+$artifactManifest=if($coreUpdate){Join-Path $UpdateFromMediaRoot "artifacts/manifest.json"}else{Join-Path $componentSource "artifact-manifest.json"}
+Copy-Item -LiteralPath $artifactManifest -Destination (Join-Path $mediaArtifacts "manifest.json") -Force
 
 Write-Host "Signed commercial Windows release complete:"
 Write-Host "  $setup"
