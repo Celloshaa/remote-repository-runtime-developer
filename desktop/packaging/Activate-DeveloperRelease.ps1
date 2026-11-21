@@ -18,6 +18,14 @@ $register = Join-Path $candidate 'Identity\Register-DeveloperIdentity.ps1'
 $identity = Join-Path $candidate 'Identity\Developer.Identity.msix'
 $startup = Join-Path $config 'startup.json'
 
+# Activation also runs independently of Desktop and the personal wrapper.
+# Project the same saved network settings before invoking remote setup helpers.
+$proxyBootstrap = Join-Path $candidate 'Identity\Invoke-DeveloperPersonalBootstrap.ps1'
+if (Test-Path -LiteralPath $proxyBootstrap -PathType Leaf) {
+  . $proxyBootstrap -CandidateRoot $candidate -ConfigDirectory $config -MediaRoot $media -ConfigureProxyOnly
+}
+$env:USERNAME = [Environment]::UserName.ToLowerInvariant()
+
 foreach ($required in @($desktop,$setup,$runner,$register,$identity)) {
   if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
     throw "Developer candidate activation input is missing: $required"
