@@ -358,7 +358,60 @@ try {
   Check ($agentHostText -match '_releaseHandoff') "ShutdownOwned must preserve the stable host after release ownership detach"
   Check ($agentHostText -notmatch 'CreateJobObject|AssignProcessToJobObject|JobObjectLimitKillOnJobClose') "Desktop must not kill the stable generation host through a Desktop-lifetime Job Object"
 
-  Write-Output "PASS: release script parses; side-by-side generation prepare/commit, startup authority rollback, generation-aware drain, and Desktop/SCM shared host ownership are enforced (zero build/signing)"
+  $personalFinalizerPath=Join-Path $PSScriptRoot "Finalize-DeveloperPersonalMedia.ps1"
+  $personalInstallPath=Join-Path $PSScriptRoot "Install-DeveloperPersonal.ps1"
+  $personalSeedPath=Join-Path $PSScriptRoot "Seed-DeveloperPersonalCredentials.ps1"
+  $personalBootstrapPath=Join-Path $PSScriptRoot "Invoke-DeveloperPersonalBootstrap.ps1"
+  foreach($personalPath in @($personalFinalizerPath,$personalInstallPath,$personalSeedPath)) {
+    $personalTokens=$null; $personalErrors=$null
+    [void][Management.Automation.Language.Parser]::ParseFile($personalPath,[ref]$personalTokens,[ref]$personalErrors)
+    Check ($personalErrors.Count -eq 0) ("Personal media PowerShell script must parse: "+[IO.Path]::GetFileName($personalPath))
+  }
+  $personalFinalizerText=[IO.File]::ReadAllText($personalFinalizerPath)
+  $personalInstallText=[IO.File]::ReadAllText($personalInstallPath)
+  $personalSeedText=[IO.File]::ReadAllText($personalSeedPath)
+  $personalBootstrapText=[IO.File]::ReadAllText($personalBootstrapPath)
+  Check ($personalFinalizerText -match '\$productVersion\s*=\s*\[string\]\$release\.version') "Personal media finalizer must use release.json.version as product-version authority"
+  Check ($personalFinalizerText -match '\$packageVersion\s*=\s*\[string\]\$release\.package_version') "Personal media finalizer must use release.json.package_version as installer file-version authority"
+  Check ($personalFinalizerText -match 'release=\$productVersion') "Personal bootstrap seed must carry the canonical product version"
+  Check ($personalFinalizerText -match 'AppVersion=__PRODUCT_VERSION__') "Personal Inno AppVersion must derive from the canonical product version"
+  Check ($personalFinalizerText -match 'VersionInfoVersion=__PACKAGE_VERSION__') "Personal Inno VersionInfoVersion must derive from the canonical package version"
+  Check ($personalFinalizerText -match '\$template\.Replace\([\s\S]*__PRODUCT_VERSION__[\s\S]*\$productVersion[\s\S]*Replace\([\s\S]*__PACKAGE_VERSION__[\s\S]*\$packageVersion') "Personal Inno template must substitute both canonical release versions"
+  Check ($personalFinalizerText -match '\$readme="Developer \$productVersion') "Personal USB README must report the canonical product version"
+  Check ($personalSeedText -match '\$releaseVersion\s*=\s*\[string\]\$release\.version') "Personal seed must read release.json.version"
+  Check ($personalSeedText -match '\$seedRelease\s*-cne\s*\$releaseVersion') "Personal seed must reject a bootstrap release that does not match release.json"
+  Check ($personalSeedText -match 'ProtectedData\]::Protect') "Personal seed must retain DPAPI protection"
+  Check ($personalSeedText -match 'DataProtectionScope\]::CurrentUser') "Personal seed must protect credentials for the target Windows user"
+  Check ($personalSeedText -match '\$allowedSeedFields\s*=\s*@\(' -and $personalSeedText -match 'cloudflare_api_b64.*cloudflare_owner_b64.*github_token_b64.*workers_ai.*cloudflare_accounts.*network') "Personal media must retain the exact shared-credential allowlist"
+  Check ($personalInstallText -match '\$productVersion\s*=\s*\[string\]\$release\.version') "Personal installer must use release.json.version as product-version authority"
+  Check ($personalInstallText -match '\$packageVersion\s*=\s*\[string\]\$release\.package_version') "Personal installer must validate the canonical package version"
+  Check ($personalInstallText -match '\$candidateRoot\s*=\s*Join-Path[\s\S]*releases\\[\s\S]*\+\s*\$productVersion') "Personal installer must activate the side-by-side release directory selected by release.json.version"
+  Check ($personalInstallText -match '\$generation\.active_release\s*-eq\s*\$productVersion') "Personal installer must verify the active generation against release.json.version"
+  Check ($personalInstallText -match '\$contract\.release_version\s*-ne\s*\$productVersion') "Personal installer must verify contract release_version against release.json.version"
+  Check ($personalInstallText -match 'Developer-\$productVersion-Installer') "Personal installer GitHub User-Agent must use the canonical product version"
+  $existingSeedSkipIndex=$personalInstallText.IndexOf('Existing target credentials and owner state retained; personal media seed skipped.',[StringComparison]::Ordinal)
+  $existingSeedElseIndex=if($existingSeedSkipIndex -ge 0){$personalInstallText.IndexOf('} else {',$existingSeedSkipIndex,[StringComparison]::Ordinal)}else{-1}
+  $seedInvocationIndex=$personalInstallText.IndexOf('$seedResult = & (Join-Path $bundle', [StringComparison]::Ordinal)
+  $existingBranchStart=$personalInstallText.IndexOf('if ($identityMarkerCount -gt 0)',[StringComparison]::Ordinal)
+  Check ($existingSeedSkipIndex -ge 0 -and $existingSeedElseIndex -gt $existingSeedSkipIndex -and $seedInvocationIndex -gt $existingSeedElseIndex) "Existing personal installs must skip the media Seed call; Seed is reserved for fresh targets"
+  Check ($existingBranchStart -ge 0 -and $existingSeedSkipIndex -gt $existingBranchStart) "Existing-target identity detection must run before the Seed decision"
+  $existingBranchText=if($existingBranchStart -ge 0 -and $existingSeedSkipIndex -gt $existingBranchStart){$personalInstallText.Substring($existingBranchStart,$existingSeedSkipIndex-$existingBranchStart)}else{''}
+  Check ($existingBranchText -notmatch 'Seed-DeveloperPersonalCredentials|WriteAllBytes|WriteAllText|Set-Content') "Existing-target preservation branch must not seed or write credential/state files"
+  Check ($personalInstallText -match '\$identityMarkerCount\s*-ne\s*\$identityPaths\.Count[\s\S]*Existing Developer identity is incomplete; refusing to overwrite') "Partial existing identity markers must fail closed before seeding"
+  Check ($personalInstallText -match '\$existingTargetIdentity\.slug\s*-cne\s*\$targetUsername[\s\S]*Existing Developer identity does not match this Windows user') "Existing identity must match the normalized target Windows username"
+  Check ($personalInstallText -match '\$githubPath\s*=\s*\[string\]\$githubOwner\[0\]\.source_path') "Existing target GitHub validation must resolve the current Vault source path"
+  Check ($personalInstallText -match 'ProtectedData\]::Unprotect[\s\S]*\$githubPath[\s\S]*DataProtectionScope\]::CurrentUser') "Existing target GitHub validation must decrypt its current-user DPAPI credential, not the USB seed"
+  foreach($personalText in @($personalFinalizerText,$personalInstallText,$personalSeedText)) {
+    Check ($personalText -notmatch '2\.4\.12|9\.0\.14\.0') "Personal media scripts must not hardcode the previous product or package version"
+  }
+  $existingReturnIndex=$personalBootstrapText.IndexOf("Write-Host 'Existing target Runner and tunnel retained; activation owns the startup cutover.'",[StringComparison]::Ordinal)
+  $existingReturnBodyIndex=-1
+  if($existingReturnIndex -ge 0) {
+    $existingReturnBodyIndex=$personalBootstrapText.IndexOf('return',$existingReturnIndex,[StringComparison]::Ordinal)
+  }
+  $freshTargetBootstrapIndex=$personalBootstrapText.IndexOf('& $setup desktop-bootstrap',[StringComparison]::Ordinal)
+  Check ($existingReturnIndex -ge 0 -and $existingReturnBodyIndex -gt $existingReturnIndex -and $freshTargetBootstrapIndex -gt $existingReturnBodyIndex) "Existing personal installs must return before fresh-target identity/tunnel provisioning"
+  Write-Output "PASS: release script parses; side-by-side generation activation, personal-media release.json version authority, preserve-first credential seeding, and Desktop/SCM shared host ownership are enforced (zero build/signing)"
 } finally {
   Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

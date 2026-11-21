@@ -3,13 +3,24 @@ param([Parameter(Mandatory=$true)][string]$MediaRoot,[Parameter(Mandatory=$true)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $bundle=$MediaRoot
+$releasePath = Join-Path $bundle 'release.json'
+if (-not (Test-Path -LiteralPath $releasePath -PathType Leaf)) {
+    throw 'Canonical media release.json is missing.'
+}
+$release = Get-Content -LiteralPath $releasePath -Raw | ConvertFrom-Json
+$releaseVersion = [string]$release.version
+$packageVersion = [string]$release.package_version
+if ($releaseVersion -notmatch '^\d+(?:\.\d+){2,3}$' -or $packageVersion -notmatch '^\d+(?:\.\d+){3}$') {
+    throw 'Canonical product/package version metadata is invalid.'
+}
 $seedPath = Join-Path $bundle 'personal-bootstrap.json'
 if (-not (Test-Path -LiteralPath $seedPath -PathType Leaf)) {
     throw 'Personal Developer credential bootstrap is missing from this Win10 media.'
 }
 $seed = Get-Content -LiteralPath $seedPath -Raw | ConvertFrom-Json
-if ($seed.schema -ne 3 -or $seed.release -ne '2.4.12') {
-    throw 'Personal Developer credential bootstrap metadata is invalid.'
+$seedRelease = [string]$seed.release
+if ($seed.schema -ne 3 -or $seedRelease -cne $releaseVersion) {
+    throw 'Personal Developer credential bootstrap metadata does not match release.json.'
 }
 $allowedSeedFields = @('schema','release','cloudflare_api_b64','cloudflare_owner_b64','github_token_b64','workers_ai','cloudflare_accounts','network')
 if (@($seed.PSObject.Properties.Name | Where-Object { $_ -notin $allowedSeedFields }).Count) {

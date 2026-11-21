@@ -1050,7 +1050,7 @@ mod windows {
                     });
                     let previous = crate::network::snapshot(&runner.config_dir)
                         .ok()
-                        .map(|network| serde_json::to_value(network))
+                        .map(serde_json::to_value)
                         .transpose()?;
                     let result = request
                         .network

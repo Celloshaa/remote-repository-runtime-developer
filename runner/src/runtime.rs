@@ -2719,6 +2719,19 @@ fn normalize_windows_drive_file_uri(uri: &str) -> Option<String> {
     Some(format!("file:///{}:{}", &rest[..1], &rest[4..]))
 }
 
+#[cfg(windows)]
+fn normalize_windows_extended_drive_path(path: &str) -> String {
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return path.to_owned();
+    };
+    let bytes = rest.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        rest.to_owned()
+    } else {
+        path.to_owned()
+    }
+}
+
 fn provider_call_arguments(
     server_name: &str,
     actual: &str,
@@ -2741,10 +2754,15 @@ fn provider_call_arguments(
         // A newly created interactive terminal is always rooted in the exact repository selected
         // by the lease. The provider may maintain PTY state after creation, but it does not own
         // repository selection or normal command execution.
-        adapted.insert(
-            "working_directory".into(),
-            Value::String(execution.repository_path(repository)),
-        );
+        let working_directory = execution.repository_path(repository);
+        #[cfg(windows)]
+        let working_directory =
+            if matches!(execution, crate::execution_target::ExecutionTarget::Native) {
+                normalize_windows_extended_drive_path(&working_directory)
+            } else {
+                working_directory
+            };
+        adapted.insert("working_directory".into(), Value::String(working_directory));
         #[cfg(windows)]
         if matches!(execution, crate::execution_target::ExecutionTarget::Native)
             && !adapted.contains_key("shell_type")
@@ -3453,6 +3471,45 @@ mod tests {
             "host-native Octofs receives no repository-target argument rewriting"
         );
     }
+    #[cfg(windows)]
+    #[test]
+    fn terminal_new_pty_normalizes_only_extended_drive_working_directory() {
+        let extended = r"\\?\C:\Developer\repo";
+        let ordinary = r"C:\Developer\repo";
+        let unc = r"\\server\share\repo";
+        let extended_unc = r"\\?\UNC\server\share\repo";
+
+        assert_eq!(normalize_windows_extended_drive_path(extended), ordinary);
+        assert_eq!(normalize_windows_extended_drive_path(ordinary), ordinary);
+        assert_eq!(normalize_windows_extended_drive_path(unc), unc);
+        assert_eq!(
+            normalize_windows_extended_drive_path(extended_unc),
+            extended_unc
+        );
+
+        let repository = PathBuf::from(extended);
+        let requested = json!({
+            "working_directory": r"C:\wrong",
+            "shell_type": "cmd"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let adapted = provider_call_arguments(
+            "terminal",
+            "terminal_operate",
+            &requested,
+            &crate::execution_target::ExecutionTarget::Native,
+            &repository,
+        );
+
+        assert_eq!(
+            adapted["working_directory"],
+            Value::String(ordinary.to_owned())
+        );
+        assert_eq!(adapted["shell_type"], "cmd");
+    }
+
     #[cfg(windows)]
     #[test]
     fn lsp_call_hierarchy_arguments_normalize_only_native_windows_drive_colon() {

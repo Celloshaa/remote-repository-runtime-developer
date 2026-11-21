@@ -6,14 +6,20 @@ param(
  [string]$InnoCompilerPath
 )
 $ErrorActionPreference='Stop'
-if(-not $SigningCertificateThumbprint){$SigningCertificateThumbprint=(Get-Content (Join-Path $MediaRoot 'release.json') -Raw|ConvertFrom-Json).certificate_thumbprint}
+$releasePath=Join-Path $MediaRoot 'release.json'
+if(-not(Test-Path -LiteralPath $releasePath -PathType Leaf)){throw 'Canonical media release.json is missing.'}
+$release=Get-Content -LiteralPath $releasePath -Raw|ConvertFrom-Json
+$productVersion=[string]$release.version
+$packageVersion=[string]$release.package_version
+if($productVersion -notmatch '^\d+(?:\.\d+){2,3}$' -or $packageVersion -notmatch '^\d+(?:\.\d+){3}$'){throw 'Canonical product/package version metadata is invalid.'}
+if(-not $SigningCertificateThumbprint){$SigningCertificateThumbprint=[string]$release.certificate_thumbprint}
 if(-not $SignToolPath){$SignToolPath=(Get-Command signtool.exe -ErrorAction Stop).Source}
 if(-not $InnoCompilerPath){$InnoCompilerPath=(Get-Command ISCC.exe -ErrorAction Stop).Source}
 Add-Type -AssemblyName System.Security
 $config=Join-Path $env:LOCALAPPDATA 'DeveloperD8/instance'
 $vault=Get-Content (Join-Path $config 'vault.json') -Raw | ConvertFrom-Json
 $ai=Get-Content (Join-Path $config 'workers-ai.json') -Raw | ConvertFrom-Json
-$seed=[ordered]@{schema=3;release='2.4.12'}
+$seed=[ordered]@{schema=3;release=$productVersion}
 foreach($entry in @(
     @{field='cloudflare_api_b64';path=(Join-Path $config 'cloudflare-api.dpapi')},
     @{field='cloudflare_owner_b64';path=(@($vault|Where-Object id -eq 'cloudflare.owner')[0].source_path)},
@@ -51,9 +57,9 @@ New-Item -ItemType Directory -Path $work|Out-Null
 $template=@'
 [Setup]
 AppId=Developer.Personal.Win10.Bootstrap
-AppName=Developer 2.4.12 Personal Installer
-AppVersion=2.4.12
-VersionInfoVersion=9.0.14.0
+AppName=Developer __PRODUCT_VERSION__ Personal Installer
+AppVersion=__PRODUCT_VERSION__
+VersionInfoVersion=__PACKAGE_VERSION__
 CreateAppDir=no
 Uninstallable=no
 PrivilegesRequired=lowest
@@ -78,16 +84,17 @@ begin
     Media, SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
     RaiseException('Could not start personal credential/setup flow: ' + SysErrorMessage(ResultCode));
   if ResultCode <> 0 then
-    RaiseException('Personal installation failed. Details: %TEMP%\Developer-2.4.12-personal-install.log');
+    RaiseException('Personal installation failed. Details: %TEMP%\Developer-__PRODUCT_VERSION__-personal-install.log');
 end;
 '@
 $iss=Join-Path $work 'Personal.iss'
-[IO.File]::WriteAllText($iss,$template.Replace('__OUTPUT__',$MediaRoot),[Text.UTF8Encoding]::new($false))
+$resolvedTemplate=$template.Replace('__PRODUCT_VERSION__',$productVersion).Replace('__PACKAGE_VERSION__',$packageVersion).Replace('__OUTPUT__',$MediaRoot)
+[IO.File]::WriteAllText($iss,$resolvedTemplate,[Text.UTF8Encoding]::new($false))
 $sig=$SignToolPath
 & $InnoCompilerPath '--no-ide-signtools' ('--signtool=developer='+$sig+' sign /fd SHA256 /sha1 '+$SigningCertificateThumbprint+' /tr http://timestamp.digicert.com /td SHA256 $f') $iss > (Join-Path $work 'build.log')
 if($LASTEXITCODE -ne 0){throw "Personal launcher build failed: $work/build.log"}
 if((Get-AuthenticodeSignature (Join-Path $MediaRoot 'DeveloperSetup.exe')).Status -ne 'Valid'){throw 'Personal launcher signature invalid.'}
-$release=Get-Content (Join-Path $MediaRoot 'release.json') -Raw|ConvertFrom-Json
+
 $release.installer.sha256=(Get-FileHash (Join-Path $MediaRoot 'DeveloperSetup.exe')).Hash.ToLowerInvariant()
 $release|Add-Member -Force personal_installer_revision 2
 $release|Add-Member -Force core_installer @{file='DeveloperCoreSetup.exe';sha256=(Get-FileHash $core).Hash.ToLowerInvariant();reused=$true}
@@ -95,6 +102,6 @@ if(-not $release.PSObject.Properties['personal_bootstrap']){$release|Add-Member 
 $release.personal_bootstrap.schema=3
 $release.personal_bootstrap|Add-Member -Force cloudflare_account_count $accounts.Count
 [IO.File]::WriteAllText((Join-Path $MediaRoot 'release.json'),($release|ConvertTo-Json -Depth 15),[Text.UTF8Encoding]::new($false))
-$readme="Developer 2.4.12 Win10 personal USB installer - revision 2`r`nRun DeveloperSetup.exe or Install.cmd. Keep this whole folder together.`r`nBoth Cloudflare account IDs/tokens and GitHub credentials are seeded with target-user DPAPI protection.`r`nNo host Runner/Tunnel identity is copied. The target Windows username is normalized to lowercase and must be unique and DNS-safe.`r`nDefault repository folder: %USERPROFILE%\Developer\Repositories. No repositories are registered automatically.`r`nIf setup fails, see %TEMP%\Developer-2.4.12-personal-install.log.`r`nPersonal media contains credentials; keep it private.`r`n"
+$readme="Developer $productVersion Win10 personal USB installer - revision 2`r`nRun DeveloperSetup.exe or Install.cmd. Keep this whole folder together.`r`nBoth Cloudflare account IDs/tokens and GitHub credentials are seeded with target-user DPAPI protection.`r`nNo host Runner/Tunnel identity is copied. The target Windows username is normalized to lowercase and must be unique and DNS-safe.`r`nDefault repository folder: %USERPROFILE%\Developer\Repositories. No repositories are registered automatically.`r`nIf setup fails, see %TEMP%\Developer-$productVersion-personal-install.log.`r`nPersonal media contains credentials; keep it private.`r`n"
 [IO.File]::WriteAllText((Join-Path $MediaRoot 'README.txt'),$readme,[Text.UTF8Encoding]::new($false))
 Write-Output "Personal EXE entry point signed; Cloudflare accounts=$($accounts.Count); verified core installer reused."

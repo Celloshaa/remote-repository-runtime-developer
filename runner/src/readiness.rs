@@ -15,6 +15,17 @@ pub fn project_has_gitnexus(
             .is_some_and(|server| server.enabled)
 }
 
+async fn wait_for_status_output<T>(
+    output: impl std::future::Future<Output = std::io::Result<T>>,
+    cancellation: &CancellationToken,
+) -> Option<std::io::Result<T>> {
+    tokio::select! {
+        biased;
+        output = output => Some(output),
+        _ = cancellation.cancelled() => None,
+    }
+}
+
 pub async fn status(
     config_dir: &Path,
     repository: &Path,
@@ -88,9 +99,11 @@ pub async fn status(
         };
         process.env(name, value);
     }
-    let output = tokio::select! {
-        _=cancellation.cancelled()=>return json!({"state":"unknown","repository":repository,"remediation":"Readiness was cancelled; repeat the read-only query."}),
-        output=process.output()=>output,
+    let output = match wait_for_status_output(process.output(), cancellation).await {
+        Some(output) => output,
+        None => {
+            return json!({"state":"unknown","repository":repository,"remediation":"Readiness was cancelled; repeat the read-only query."});
+        }
     };
     let Ok(output) = output else {
         return json!({"state":"unknown","repository":repository,"remediation":"The configured official CLI could not start; inspect its installation."});
@@ -253,6 +266,29 @@ pub async fn preflight(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn completed_status_output_wins_when_request_is_already_cancelled() {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let output =
+            wait_for_status_output(async { Ok::<_, std::io::Error>("ready") }, &cancellation).await;
+
+        assert!(matches!(output, Some(Ok("ready"))));
+    }
+
+    #[tokio::test]
+    async fn pending_status_output_still_observes_explicit_cancellation() {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+
+        let output =
+            wait_for_status_output(std::future::pending::<std::io::Result<()>>(), &cancellation)
+                .await;
+
+        assert!(output.is_none());
+    }
     #[test]
     fn official_current_receipt_is_ready_and_retains_provider_identity() {
         let receipt = json!({"status":"up-to-date","index":{"runnerIdentityStatus":"current"},"contentDrift":{"status":"current","coveredFiles":166}});
