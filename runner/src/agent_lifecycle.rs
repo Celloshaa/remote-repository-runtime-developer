@@ -289,10 +289,129 @@ mod windows {
         Ok(format!("{PIPE_PREFIX}{slug}"))
     }
 
+    // cloudflared's native SRV/DoT discovery bypasses an explicit HTTP/SOCKS
+    // proxy. Query the same live SRV and address records through our saved
+    // application proxy, then supply its existing explicit-edge input. No edge
+    // IPs are persisted or invented. Direct/System discovery remains native.
+    async fn discover_proxy_edges(config_dir: &Path) -> Result<Vec<String>> {
+        if crate::network::tunnel_edge_proxy(config_dir)?.is_none() {
+            return Ok(Vec::new());
+        }
+        let client = crate::network::client_builder(config_dir)?
+            .timeout(std::time::Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        async fn query(client: &reqwest::Client, name: &str, kind: &str) -> Result<Vec<String>> {
+            let value = client
+                .get("https://1.1.1.1/dns-query")
+                .header("accept", "application/dns-json")
+                .query(&[("name", name), ("type", kind)])
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<serde_json::Value>()
+                .await?;
+            dns_answers(
+                &value,
+                match kind {
+                    "SRV" => 33,
+                    "A" => 1,
+                    _ => 28,
+                },
+            )
+        }
+        let records = query(&client, "_v2-origintunneld._tcp.argotunnel.com", "SRV").await?;
+        let mut addresses = std::collections::BTreeSet::new();
+        for record in records {
+            let (host, port) = parse_edge_service(&record)?;
+            let (v4, v6) =
+                tokio::try_join!(query(&client, &host, "A"), query(&client, &host, "AAAA"))?;
+            for address in v4.into_iter().chain(v6) {
+                let ip: std::net::IpAddr = address.parse()?;
+                addresses.insert(std::net::SocketAddr::new(ip, port).to_string());
+            }
+        }
+        if addresses.is_empty() {
+            bail!("Cloudflare edge discovery returned no addresses");
+        }
+        Ok(addresses.into_iter().collect())
+    }
+
+    fn dns_answers(value: &serde_json::Value, kind: u64) -> Result<Vec<String>> {
+        if value["Status"].as_u64() != Some(0) || value["TC"].as_bool() == Some(true) {
+            bail!("Cloudflare DNS query failed or was truncated");
+        }
+        Ok(value["Answer"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|answer| answer["type"].as_u64() == Some(kind))
+            .filter_map(|answer| answer["data"].as_str().map(str::to_owned))
+            .collect())
+    }
+
+    fn parse_edge_service(record: &str) -> Result<(String, u16)> {
+        let parts: Vec<_> = record.split_whitespace().collect();
+        if parts.len() != 4 {
+            bail!("Invalid Cloudflare edge SRV record");
+        }
+        let port: u16 = parts[2].parse()?;
+        let host = parts[3].trim_end_matches('.');
+        if port == 0 || !host.ends_with(".argotunnel.com") {
+            bail!("Invalid Cloudflare edge SRV target");
+        }
+        Ok((host.to_string(), port))
+    }
+
+    fn merge_local_health(
+        health: &mut serde_json::Value,
+        core_ready: bool,
+        tunnel: &TunnelSnapshot,
+    ) {
+        use serde_json::json;
+        health["layers"]["agent"] = json!({"state":"ready", "message":"Authenticated local Agent control is ready.", "scope":"local"});
+        health["layers"]["host"] = json!({"state":"ready", "message":"Generation host control is ready.", "scope":"local"});
+        health["layers"]["runner"] = json!({"state":if core_ready {"ready"} else {"offline"},
+            "message":if core_ready {"Active core answered the local version probe."} else {"Active core did not answer the local version probe."}, "scope":"local"});
+        if health
+            .pointer("/layers/tunnel/state")
+            .and_then(serde_json::Value::as_str)
+            != Some("ready")
+        {
+            health["layers"]["tunnel"] = json!({
+                "state":match tunnel.state {TunnelState::Running => "reconnecting", TunnelState::NotConfigured => "not_configured", _ => "offline"},
+                "message":tunnel.message.as_deref().unwrap_or("cloudflared is running; waiting for public connectivity."), "scope":"remote"
+            });
+            if health
+                .pointer("/layers/mcp/state")
+                .and_then(serde_json::Value::as_str)
+                != Some("ready")
+            {
+                health["summary"] = json!(format!(
+                    "Local Agent is ready. {} Public MCP is unavailable.",
+                    tunnel
+                        .message
+                        .as_deref()
+                        .unwrap_or("Tunnel is reconnecting.")
+                ));
+            }
+        }
+        if !core_ready
+            || health
+                .pointer("/layers/mcp/state")
+                .and_then(serde_json::Value::as_str)
+                != Some("ready")
+        {
+            health["state"] = json!("degraded");
+        }
+    }
+
     struct TunnelManager {
         config_dir: PathBuf,
         child: Option<crate::platform::OwnedChild>,
         last_error: Option<String>,
+        edge_addresses: Vec<String>,
+        retry_blocked: bool,
     }
 
     impl TunnelManager {
@@ -301,6 +420,8 @@ mod windows {
                 config_dir,
                 child: None,
                 last_error: None,
+                edge_addresses: Vec::new(),
+                retry_blocked: false,
             }
         }
 
@@ -354,6 +475,21 @@ mod windows {
                 Ok(Some(status)) => {
                     self.last_error = Some(format!("cloudflared exited with {status}"));
                     self.child = None;
+                    let log = fs::read_to_string(self.config_dir.join("tunnel-error.log"))
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    self.retry_blocked = [
+                        "invalid tunnel token",
+                        "provided tunnel token is not valid",
+                        "unauthorized",
+                        "invalid tunnel secret",
+                        "incorrect usage",
+                    ]
+                    .iter()
+                    .any(|reason| log.contains(reason));
+                    if self.retry_blocked {
+                        self.last_error = Some("Tunnel configuration was rejected; correct the configuration before reconnecting.".into());
+                    }
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -375,9 +511,19 @@ mod windows {
                 .binary()
                 .context("Developer-managed cloudflared component is unavailable")?;
             let proxy = crate::network::tunnel_edge_proxy(&self.config_dir)?;
+            if proxy.is_some() && self.edge_addresses.is_empty() {
+                bail!("Waiting for Cloudflare edge discovery through the saved proxy");
+            }
             let protocol = crate::network::cloudflared_protocol(&self.config_dir)?;
             let mut command = StdCommand::new(&binary);
             command.args(["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0"]);
+            command.current_dir(&self.config_dir);
+            for address in &self.edge_addresses {
+                command.args(["--edge", address]);
+            }
+            // Retain error evidence without debug headers or token-bearing settings logs.
+            let log = fs::File::create(self.config_dir.join("tunnel-error.log"))?;
+            command.args(["--loglevel", "error"]);
             // Manual proxy mode resolves Auto to HTTP/2 because the signed edge proxy is TCP-based.
             // Direct/System may use cloudflared Auto, or an explicit owner-selected HTTP/2/QUIC protocol.
             if let Some(protocol) = protocol {
@@ -399,7 +545,7 @@ mod windows {
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null());
+                .stderr(Stdio::from(log));
             match crate::platform::spawn_owned_child(&mut command) {
                 Ok(child) => {
                     self.child = Some(child);
@@ -414,6 +560,7 @@ mod windows {
         }
 
         fn reconnect(&mut self) -> Result<()> {
+            self.retry_blocked = false;
             self.refresh();
             if let Some(child) = self.child.as_mut() {
                 child
@@ -449,7 +596,11 @@ mod windows {
                 return TunnelSnapshot {
                     state: TunnelState::Failed,
                     pid: None,
-                    message: Some(message.clone()),
+                    message: Some(if self.retry_blocked {
+                        message.clone()
+                    } else {
+                        format!("{message}. Automatic recovery uses bounded backoff.")
+                    }),
                 };
             }
             TunnelSnapshot {
@@ -462,12 +613,21 @@ mod windows {
 
     pub(crate) struct Host {
         control_task: tokio::task::JoinHandle<()>,
+        supervision_task: tokio::task::JoinHandle<()>,
         _tunnel: Arc<Mutex<TunnelManager>>,
     }
 
     impl Drop for Host {
         fn drop(&mut self) {
             self.control_task.abort();
+            self.supervision_task.abort();
+            // Outstanding status requests may still hold an Arc; shutdown must
+            // release the process job now rather than waiting for those requests.
+            self._tunnel
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .child
+                .take();
         }
     }
 
@@ -485,16 +645,16 @@ mod windows {
                 .context("cannot create Developer Agent local control pipe")?;
             let token = load_or_create_control_token(&runner.config_dir)?;
             let tunnel = Arc::new(Mutex::new(TunnelManager::new(runner.config_dir.clone())));
-            {
-                let mut manager = tunnel
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Err(error) = manager.start() {
-                    // Local Desktop/IPC must remain usable while Edge/Tunnel is unavailable.
-                    eprintln!("native cloudflared is not ready: {error:#}");
-                }
-            }
+            // Startup and recovery share the same supervisor; remote discovery never
+            // blocks binding the local control endpoint.
 
+            let supervision_tunnel = Arc::clone(&tunnel);
+            let supervision_shutdown = shutdown.clone();
+            let config_dir = runner.config_dir.clone();
+            let supervision_task = tokio::spawn(async move {
+                let _ =
+                    supervise_tunnel(config_dir, supervision_tunnel, supervision_shutdown).await;
+            });
             let task_tunnel = Arc::clone(&tunnel);
             let control_task = tokio::spawn(async move {
                 if let Err(error) = control_loop(
@@ -513,8 +673,65 @@ mod windows {
             });
             Ok(Self {
                 control_task,
+                supervision_task,
                 _tunnel: tunnel,
             })
+        }
+    }
+
+    #[cfg(test)]
+    mod lifecycle_tests {
+        use super::*;
+
+        #[test]
+        fn proxy_dns_accepts_live_records_and_rejects_failure_or_invalid_targets() {
+            let value = serde_json::json!({"Status":0,"TC":false,"Answer":[
+                {"type":33,"data":"0 1 7844 region1.v2.argotunnel.com."},
+                {"type":5,"data":"ignored.example"}]});
+            let answers = dns_answers(&value, 33).unwrap();
+            assert_eq!(answers.len(), 1);
+            assert_eq!(
+                parse_edge_service(&answers[0]).unwrap(),
+                ("region1.v2.argotunnel.com".into(), 7844)
+            );
+            assert!(dns_answers(&serde_json::json!({"Status":2}), 33).is_err());
+            assert!(dns_answers(&serde_json::json!({"Status":0,"TC":true}), 33).is_err());
+            assert!(parse_edge_service("0 1 7844 attacker.example.").is_err());
+            assert!(parse_edge_service("0 1 0 region1.v2.argotunnel.com.").is_err());
+        }
+
+        #[test]
+        fn local_runtime_health_is_independent_of_public_mcp_failure() {
+            let mut health = serde_json::json!({"state":"online", "layers":{
+                "agent":{"state":"degraded"}, "mcp":{"state":"offline"},
+                "tunnel":{"state":"offline"}}});
+            merge_local_health(
+                &mut health,
+                true,
+                &TunnelSnapshot {
+                    state: TunnelState::Failed,
+                    pid: None,
+                    message: Some(
+                        "Waiting for network/proxy; automatic recovery is active.".into(),
+                    ),
+                },
+            );
+            assert_eq!(health["layers"]["agent"]["state"], "ready");
+            assert_eq!(health["layers"]["runner"]["state"], "ready");
+            assert_eq!(health["layers"]["mcp"]["state"], "offline");
+            assert_eq!(health["state"], "degraded");
+        }
+
+        #[tokio::test]
+        async fn cancelled_supervision_does_not_launch_or_wait_for_network() {
+            let config = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            let tunnel = Arc::new(Mutex::new(TunnelManager::new(config.clone())));
+            let shutdown = CancellationToken::new();
+            shutdown.cancel();
+            supervise_tunnel(config, Arc::clone(&tunnel), shutdown)
+                .await
+                .unwrap();
+            assert!(tunnel.lock().unwrap().child.is_none());
         }
     }
 
@@ -524,6 +741,78 @@ mod windows {
             .first_pipe_instance(first)
             .reject_remote_clients(true);
         options.create(pipe)
+    }
+
+    async fn supervise_tunnel(
+        config_dir: PathBuf,
+        tunnel: Arc<Mutex<TunnelManager>>,
+        shutdown: CancellationToken,
+    ) -> Result<()> {
+        // The singleton Agent owns recovery as well as initial startup. Cloudflared
+        // handles transport reconnects while alive; only replace an exited child.
+        // Reuse the remote activation retry delay and back off to one attempt per
+        // minute during sustained failure, without delaying local IPC readiness.
+        let initial_retry =
+            std::time::Duration::from_secs(REMOTE_ACTIVATION_HEALTH_RETRY_DELAY_SECS);
+        let mut retry_delay = initial_retry;
+        let retry = tokio::time::sleep(std::time::Duration::ZERO);
+        tokio::pin!(retry);
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return Ok(()),
+                _ = &mut retry => {
+                    let needs_start = {
+                        let mut manager = tunnel.lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        manager.refresh();
+                        manager.configured() && manager.child.is_none() && !manager.retry_blocked
+                    };
+                    if needs_start {
+                        if crate::network::snapshot(&config_dir).is_err() {
+                            let mut manager = tunnel.lock().unwrap_or_else(|p| p.into_inner());
+                            manager.retry_blocked = true;
+                            manager.last_error = Some("Saved network configuration is invalid; correct it before reconnecting.".into());
+                            retry.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_secs(60));
+                            continue;
+                        }
+                        // Do not hold the lifecycle mutex across network IO. Local status
+                        // and intentional shutdown remain responsive during network loss.
+                        let discovery = tokio::select! {
+                            biased;
+                            _ = shutdown.cancelled() => return Ok(()),
+                            result = discover_proxy_edges(&config_dir) => result,
+                        };
+                        let mut manager = tunnel.lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if shutdown.is_cancelled() { return Ok(()); }
+                        match discovery {
+                            Ok(addresses) => {
+                                manager.edge_addresses = addresses;
+                                if let Err(error) = manager.start() {
+                                    manager.last_error = Some(format!("Tunnel configuration/start failed: {error:#}"));
+                                    manager.retry_blocked = true;
+                                }
+                            }
+                            Err(_) => manager.last_error = Some(
+                                "Waiting for network/proxy: Cloudflare edge discovery is unavailable".into()),
+                        }
+                        retry_delay = (retry_delay * 2)
+                            .min(std::time::Duration::from_secs(60));
+                    }
+                    {
+                        let mut manager = tunnel.lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        manager.refresh();
+                        if !needs_start && manager.child.is_some() {
+                            retry_delay = initial_retry;
+                        }
+                    }
+                    retry.as_mut().reset(tokio::time::Instant::now() + retry_delay);
+                    continue;
+                }
+            }
+        }
     }
 
     async fn control_loop(
@@ -1096,25 +1385,37 @@ mod windows {
                     ..Default::default()
                 },
                 ControlAction::ConnectionHealth => {
-                    match crate::observability::owner_connection_health(
+                    let mut connection_health = crate::observability::owner_connection_health(
                         &runner.config_dir,
                         &runner.slug,
                     )
-                    .await
-                    {
-                        Ok(connection_health) => ControlResponse {
+                    .await.unwrap_or_else(|_| serde_json::json!({
+                        "kind":"connection_health", "runner":runner.slug,
+                        "state":"degraded", "remote_configured":true,
+                        "summary":"Local control is ready; public connectivity could not be verified.",
+                        "layers":{
+                            "network":{"state":"offline","message":"Public network/proxy path unavailable; automatic recovery is active."},
+                            "edge":{"state":"unknown","message":"Edge could not be reached."},
+                            "auth":{"state":"unknown","message":"Public authentication could not be verified."},
+                            "mcp":{"state":"offline","message":"Public MCP is unavailable; waiting for network/Tunnel recovery."}
+                        }, "actions":["diagnose"],
+                        "evidence":{"cloudflare_observability":"unavailable"}
+                    }));
+                    let core_ready = match reqwest::Client::builder().no_proxy()
+                        .timeout(std::time::Duration::from_millis(750)).build() {
+                        Ok(client) => client.get(format!("http://{}/version", runner.listen()))
+                            .send().await.is_ok_and(|response| response.status().is_success()
+                                && response.headers().contains_key("x-developer-generation")),
+                        Err(_) => false,
+                    };
+                    let snapshot = tunnel.lock().unwrap_or_else(|p| p.into_inner()).snapshot();
+                    merge_local_health(&mut connection_health, core_ready, &snapshot);
+                    ControlResponse {
                             ok: true,
                             action: request.action.name().into(),
-                            message: "Connection health loaded from the public protocol path.".into(),
+                            message: "Local runtime and public connectivity checked separately.".into(),
                             connection_health: Some(connection_health),
                             ..Default::default()
-                        },
-                        Err(error) => ControlResponse {
-                            ok: false,
-                            action: request.action.name().into(),
-                            message: format!("Connection health is unavailable: {error:#}"),
-                            ..Default::default()
-                        },
                     }
                 }
                 ControlAction::CloudflareProfiles => match crate::remote_access::profiles(&runner.config_dir) {
@@ -1235,11 +1536,12 @@ mod windows {
     fn run_control_cli(config_dir: PathBuf, action: &str) -> Result<()> {
         let action = match action {
             "status" => ControlAction::Status,
+            "connection-health" => ControlAction::ConnectionHealth,
             "reconnect-tunnel" => ControlAction::ReconnectTunnel,
             "restart-agent" => ControlAction::RestartAgent,
             "reconcile-remote-release" => ControlAction::ReconcileRemoteRelease,
             _ => bail!(
-                "windows-control action must be status, reconnect-tunnel, restart-agent, or reconcile-remote-release"
+                "windows-control action must be status, connection-health, reconnect-tunnel, restart-agent, or reconcile-remote-release"
             ),
         };
         let runtime = tokio::runtime::Runtime::new()?;
