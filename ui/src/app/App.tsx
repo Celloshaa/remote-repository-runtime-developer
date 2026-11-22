@@ -8,6 +8,7 @@ import { ManagePage } from '../pages/ManagePage';
 import { resolveManageSurface } from './manageSurface';
 import { desktopAvailable } from './desktop';
 import { observeOwnerState, type OwnerObserver } from '../api/live';
+import { observeConnectionHealth } from '../api/connectionObserver';
 
 export function App(): JSX.Element {
   const store = createAppStore();
@@ -24,6 +25,7 @@ export function App(): JSX.Element {
   const [narrowNavigation, setNarrowNavigation] = createSignal(false);
   let drawerWasOpen = false;
   let ownerObserver: OwnerObserver | undefined;
+  let stopConnectionObservation: (() => void) | undefined;
   let navigationMedia: MediaQueryList | undefined;
 
   const updateNavigationMode = (event: MediaQueryListEvent | MediaQueryList): void => {
@@ -69,8 +71,13 @@ export function App(): JSX.Element {
   createEffect(() => {
     const runner = store.state.selectedRunner;
     ownerObserver?.close();
+    stopConnectionObservation?.();
     ownerObserver = undefined;
     if (!runner) return;
+    stopConnectionObservation = observeConnectionHealth(
+      () => store.loadConnectionHealth(true),
+      () => store.state.connectionHealth?.state === 'online' && !store.state.connectionHealthError,
+    );
     ownerObserver = observeOwnerState(runner, {
       onOpen: () => undefined,
       onChanged: change => store.refreshLiveState(change.domains),
@@ -95,6 +102,7 @@ export function App(): JSX.Element {
     window.removeEventListener('keydown', handleEscape);
     navigationMedia?.removeEventListener('change', updateNavigationMode);
     ownerObserver?.close();
+    stopConnectionObservation?.();
     store.stopPlanObservation();
   });
 

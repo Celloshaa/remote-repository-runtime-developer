@@ -488,9 +488,11 @@ export function createAppStore() {
     );
   }
 
+  let connectionHealthInFlight = false;
   async function loadConnectionHealth(background = false): Promise<boolean> {
     const runner = state.selectedRunner;
-    if (!runner || state.connectionHealthConnection === 'loading') return false;
+    if (!runner || connectionHealthInFlight) return false;
+    connectionHealthInFlight = true;
     if (!background || state.connectionHealthConnection !== 'ready') {
       setState({ connectionHealthConnection: 'loading' });
     }
@@ -512,6 +514,8 @@ export function createAppStore() {
         connectionHealthCheckedAt: Date.now(),
       });
       return false;
+    } finally {
+      connectionHealthInFlight = false;
     }
   }
 
