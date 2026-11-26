@@ -12,7 +12,7 @@ import { Panel } from '../../design/composites/Panel';
 import { Badge } from '../../design/primitives/Badge';
 import { Button } from '../../design/primitives/Button';
 import type { AppStore } from '../../app/store';
-import type { ConnectionState, HealthLayer } from '../../api/connection';
+import { connectionIssueDetail, type ConnectionState, type HealthLayer } from '../../api/connection';
 import { workersAiSettings } from '../../api/workers-ai';
 
 const LABELS: Record<ConnectionState, string> = {
@@ -229,11 +229,9 @@ export function ConnectionHealthPanel(props: {
                   <strong>{current().summary}</strong>
                   <Badge tone={tone(current().state)}>{LABELS[current().state]}</Badge>
                 </div>
-                <span class="rr-item__detail">
-                  {current().remote_configured
-                    ? 'Remote access is configured and monitored end to end.'
-                    : 'The required public model connection is not configured.'}
-                </span>
+                <Show when={connectionIssueDetail(current())}>
+                  {(detail) => <span class="rr-item__detail">{detail()}</span>}
+                </Show>
                 <span class="rr-item__detail">
                   <Show when={checkedAt()} fallback={<>Waiting for first live update.</>}>
                     {(value) => <>Last checked {value()} · updates automatically</>}

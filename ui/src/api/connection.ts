@@ -167,6 +167,14 @@ export async function readConnectionHealth(runner: string): Promise<ConnectionHe
   return body;
 }
 
+export function connectionIssueDetail(health: ConnectionHealthSnapshot): string | undefined {
+  if (!health.remote_configured || health.state === 'online') return undefined;
+  const { tunnel, network, mcp, runner, edge, auth } = health.layers;
+  return [tunnel, network, mcp, runner, edge, auth]
+    .find(layer => layer && !['ready', 'unknown', 'not_configured'].includes(layer.state)
+      && layer.message !== health.summary)?.message;
+}
+
 export function operationalHealth(health: ConnectionHealthSnapshot | null, error: string | null,
   loading: boolean, network: import('./network').NetworkTestResult | null): { label: string; tone: 'ok' | 'warn' | 'neutral'; detail: string } {
   if (health) {

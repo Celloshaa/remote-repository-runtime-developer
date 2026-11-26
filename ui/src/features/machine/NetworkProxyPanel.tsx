@@ -5,7 +5,6 @@ import type { NetworkMode, NetworkTestLayer, NetworkTestState, ProxyScheme, Tunn
 import {
   applyDesktopNetworkSettings,
   desktopAvailable,
-  reconnectDesktopTunnel,
   type DesktopNetworkMutation,
 } from '../../app/desktop';
 import { Panel } from '../../design/composites/Panel';
@@ -126,30 +125,21 @@ export function NetworkProxyPanel(props: { store: AppStore }): JSX.Element {
     setSaveError(null);
     setSaveNotice(null);
     try {
-      await applyDesktopNetworkSettings(mutation);
-      let tunnelReconnected = false;
-      if (remoteConfigured) {
-        try {
-          await reconnectDesktopTunnel();
-          tunnelReconnected = true;
-        } catch {
-          // The setting is already durable. Keep recovery local and report the reconnect
-          // boundary separately instead of pretending the proxy save itself failed.
-        }
+      try {
+        // NetworkApply saves the setting and reconnects the configured Tunnel.
+        await applyDesktopNetworkSettings(mutation);
+        setSaveNotice(remoteConfigured
+          ? 'Network settings saved. Connection checks are refreshing with the selected network path.'
+          : 'Network settings saved. Cloudflare Tunnel will use this network path after remote access is configured.');
+      } catch (cause) {
+        setSaveError(cause instanceof Error ? cause.message : 'The network change could not be completed.');
       }
+      setPassword('');
       await Promise.all([props.store.loadNetworkSettings(), props.store.loadOnboarding()]);
       if (remoteConfigured) {
         await props.store.runNetworkTest();
         await props.store.loadConnectionHealth(true);
       }
-      setPassword('');
-      setSaveNotice(remoteConfigured
-        ? tunnelReconnected
-          ? 'Network settings saved. The Cloudflare Tunnel was reconnected with the selected network path and connection checks were refreshed.'
-          : 'Network settings saved, but the Cloudflare Tunnel could not reconnect. Review the connection test below and retry after confirming the proxy is reachable.'
-        : 'Network settings saved. Cloudflare Tunnel will use this explicit network path after remote access is configured.');
-    } catch (cause) {
-      setSaveError(cause instanceof Error ? cause.message : 'Network settings could not be saved.');
     } finally {
       setSaving(false);
     }

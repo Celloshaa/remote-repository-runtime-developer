@@ -91,11 +91,23 @@ test('Manual proxy is direct, prefilled and has no profile replacement ceremony'
   assert.match(networkProxy, /<Show when={mode\(\) === 'manual'}>/);
   assert.doesNotMatch(networkProxy, /Replace profile|Use the saved manual proxy|Where changes are made|Connection scope/);
   assert.match(networkProxy, /Saved — leave blank to keep/);
-  assert.match(networkProxy, /await reconnectDesktopTunnel\(\)/);
   assert.match(networkProxy, /await props\.store\.runNetworkTest\(\)/);
   assert.match(networkProxy, /await props\.store\.loadConnectionHealth\(true\)/);
   assert.match(agentLifecycle, /cloudflared_protocol\(&self\.config_dir\)/);
   assert.match(agentLifecycle, /command\.env\("TUNNEL_EDGE_PROXY", proxy\)/);
+});
+
+
+test('Connection and network save surface the safe Agent diagnosis', () => {
+  const connectionPanel = readFileSync(
+    new URL('../src/features/machine/ConnectionHealthPanel.tsx', import.meta.url), 'utf8',
+  );
+  assert.match(connectionPanel, /<strong>\{current\(\)\.summary\}<\/strong>[\s\S]*?<Show when=\{connectionIssueDetail\(current\(\)\)\}>[\s\S]*?\{detail\(\)\}/);
+  assert.match(networkProxy, /await applyDesktopNetworkSettings\(mutation\)/);
+  assert.doesNotMatch(networkProxy, /reconnectDesktopTunnel/);
+  assert.match(networkProxy, /setSaveError\(cause instanceof Error \? cause\.message/);
+  assert.match(networkProxy, /<Show when=\{saveError\(\)\}>[\s\S]*?role="alert">\{error\(\)\}/);
+  assert.match(networkProxy, /setSaveError\(cause[\s\S]*?props\.store\.loadNetworkSettings\(\)/);
 });
 
 
