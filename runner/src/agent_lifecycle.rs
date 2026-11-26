@@ -301,7 +301,13 @@ mod windows {
             return Ok(Vec::new());
         }
         let client = crate::network::client_builder(config_dir)
-            .and_then(|builder| {
+            .and_then(|mut builder| {
+                // Direct HTTPS to this resolver can negotiate HTTP/2 but stall
+                // on the subsequent address queries. This only selects the DoH
+                // HTTP version; the connector still uses the owner's protocol.
+                if mode == crate::network::NetworkMode::Direct {
+                    builder = builder.http1_only();
+                }
                 Ok(builder
                     .timeout(std::time::Duration::from_secs(10))
                     .redirect(reqwest::redirect::Policy::none())
@@ -2075,6 +2081,24 @@ mod windows {
                     .all(|line| line.starts_with("GET http://fixture.invalid/dns-query?"))
             );
             fs::remove_dir_all(root).unwrap();
+        }
+
+        #[tokio::test]
+        #[ignore = "requires live direct access to the Cloudflare DoH endpoint"]
+        async fn live_direct_doh_resolves_current_edges() {
+            use crate::execution_target::InstanceSettings;
+            use crate::network::NetworkMode;
+
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            fs::create_dir_all(&root).unwrap();
+            let mut settings = InstanceSettings::default();
+            settings.network.mode = NetworkMode::Direct;
+            settings.save(&root).unwrap();
+            let result =
+                discover_explicit_edges(&root, NetworkMode::Direct, "https://1.1.1.1/dns-query")
+                    .await;
+            fs::remove_dir_all(root).unwrap();
+            assert!(!result.unwrap().is_empty());
         }
 
         #[test]
