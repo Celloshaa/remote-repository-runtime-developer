@@ -290,6 +290,25 @@ mod windows {
         Ok(format!("{PIPE_PREFIX}{slug}"))
     }
 
+    const CLOUDFLARE_DOH: &str = "https://1.1.1.1/dns-query";
+    const DOH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    #[derive(Debug)]
+    struct DohTransportFailure(String);
+
+    impl std::fmt::Display for DohTransportFailure {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(&self.0)
+        }
+    }
+
+    impl std::error::Error for DohTransportFailure {}
+
+    enum EdgeDohClient<'a> {
+        Http(&'a reqwest::Client),
+        BundledNode(&'a Path),
+    }
+
     // Direct and Manual use live explicit edges so cloudflared does not fall
     // back to native SRV/DoT discovery. System retains native discovery.
     async fn discover_explicit_edges(
@@ -309,20 +328,73 @@ mod windows {
                     builder = builder.http1_only();
                 }
                 Ok(builder
-                    .timeout(std::time::Duration::from_secs(10))
+                    .timeout(DOH_TIMEOUT)
                     .redirect(reqwest::redirect::Policy::none())
                     .build()?)
             })
             .map_err(|_| anyhow::anyhow!("cannot initialize the DoH HTTP client"))?;
-        resolve_edge_addresses(&client, endpoint).await
+        let result = resolve_edge_addresses(EdgeDohClient::Http(&client), endpoint).await;
+        if mode == crate::network::NetworkMode::Direct
+            && endpoint == CLOUDFLARE_DOH
+            && result
+                .as_ref()
+                .is_err_and(|error| error.is::<DohTransportFailure>())
+            && let Some(node) = crate::resource_resolver::Resolver::new(config_dir).component(
+                "component.node-runtime.node",
+                "node-runtime",
+                None,
+                "node",
+            )
+        {
+            // Some direct paths reset the Rust TLS handshake. Use the
+            // already-installed runtime's HTTPS client for the same queries.
+            return resolve_edge_addresses(EdgeDohClient::BundledNode(&node.path), endpoint).await;
+        }
+        result
+    }
+
+    async fn query_bundled_doh(node: &Path, name: &str, kind: &str) -> Result<serde_json::Value> {
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let mut command = tokio::process::Command::new(node);
+        command
+            .creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .args([
+                "-e",
+                include_str!("tunnel_doh.cjs"),
+                "--",
+                CLOUDFLARE_DOH,
+                name,
+                kind,
+            ])
+            .env_remove("NODE_OPTIONS")
+            .env_remove("NODE_USE_ENV_PROXY")
+            .env_remove("NODE_TLS_REJECT_UNAUTHORIZED");
+        let output = tokio::time::timeout(DOH_TIMEOUT, command.output())
+            .await
+            .with_context(|| format!("{kind} DoH request via the bundled runtime timed out"))?
+            .map_err(|_| anyhow::anyhow!("could not start the bundled runtime for {kind} DoH"))?;
+        if !output.status.success() {
+            let status = std::str::from_utf8(&output.stderr)
+                .ok()
+                .and_then(|value| value.trim().parse::<u16>().ok());
+            match status {
+                Some(status) => bail!("{kind} DoH via the bundled runtime returned HTTP {status}"),
+                None => bail!("{kind} DoH connection via the bundled runtime failed"),
+            }
+        }
+        serde_json::from_slice(&output.stdout)
+            .with_context(|| format!("{kind} DoH response via the bundled runtime is invalid JSON"))
     }
 
     async fn resolve_edge_addresses(
-        client: &reqwest::Client,
+        client: EdgeDohClient<'_>,
         endpoint: &str,
     ) -> Result<Vec<String>> {
         async fn query(
-            client: &reqwest::Client,
+            client: &EdgeDohClient<'_>,
             endpoint: &str,
             name: &str,
             kind: &str,
@@ -332,30 +404,33 @@ mod windows {
                 if let Some(status) = error.status() {
                     anyhow::anyhow!("{kind} DoH returned HTTP {status}")
                 } else if error.is_timeout() {
-                    anyhow::anyhow!("{kind} DoH request timed out")
+                    anyhow::Error::new(DohTransportFailure(format!("{kind} DoH request timed out")))
                 } else if error.is_connect() {
-                    anyhow::anyhow!("{kind} DoH connection failed")
+                    anyhow::Error::new(DohTransportFailure(format!("{kind} DoH connection failed")))
                 } else if error.is_decode() {
                     anyhow::anyhow!("{kind} DoH response is invalid JSON")
                 } else {
                     anyhow::anyhow!("{kind} DoH request failed")
                 }
             };
-            let value = client
-                .get(endpoint)
-                .header("accept", "application/dns-json")
-                .query(&[("name", name), ("type", kind)])
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(safe_error)?
-                .json::<serde_json::Value>()
-                .await
-                .map_err(safe_error)?;
+            let value = match client {
+                EdgeDohClient::Http(client) => client
+                    .get(endpoint)
+                    .header("accept", "application/dns-json")
+                    .query(&[("name", name), ("type", kind)])
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                    .map_err(safe_error)?
+                    .json::<serde_json::Value>()
+                    .await
+                    .map_err(safe_error)?,
+                EdgeDohClient::BundledNode(node) => query_bundled_doh(node, name, kind).await?,
+            };
             dns_answers(&value, record_type).with_context(|| format!("{kind} DoH response"))
         }
         let records = query(
-            client,
+            &client,
             endpoint,
             "_v2-origintunneld._tcp.argotunnel.com",
             "SRV",
@@ -369,8 +444,8 @@ mod windows {
         for record in records {
             let (host, port) = parse_edge_service(&record).context("SRV DoH response")?;
             let (v4, v6) = tokio::try_join!(
-                query(client, endpoint, &host, "A", 1),
-                query(client, endpoint, &host, "AAAA", 28)
+                query(&client, endpoint, &host, "A", 1),
+                query(&client, endpoint, &host, "AAAA", 28)
             )?;
             if v4.is_empty() && v6.is_empty() {
                 bail!("A and AAAA DoH responses contained no edge addresses");
@@ -847,8 +922,7 @@ mod windows {
             };
             manager.discovering = (mode != NetworkMode::System).then_some(label);
         }
-        let discovery =
-            discover_explicit_edges(config_dir, mode, "https://1.1.1.1/dns-query").await;
+        let discovery = discover_explicit_edges(config_dir, mode, CLOUDFLARE_DOH).await;
         let mut manager = tunnel.lock().unwrap_or_else(|p| p.into_inner());
         manager.discovering = None;
         let outcome = match discovery {
@@ -2094,9 +2168,12 @@ mod windows {
             let mut settings = InstanceSettings::default();
             settings.network.mode = NetworkMode::Direct;
             settings.save(&root).unwrap();
-            let result =
-                discover_explicit_edges(&root, NetworkMode::Direct, "https://1.1.1.1/dns-query")
-                    .await;
+            if let Some(config) = std::env::var_os("DEVELOPER_LIVE_DOH_CONFIG_DIR") {
+                let receipt = Path::new("components/active/node-runtime.json");
+                fs::create_dir_all(root.join(receipt.parent().unwrap())).unwrap();
+                fs::copy(PathBuf::from(config).join(receipt), root.join(receipt)).unwrap();
+            }
+            let result = discover_explicit_edges(&root, NetworkMode::Direct, CLOUDFLARE_DOH).await;
             fs::remove_dir_all(root).unwrap();
             assert!(!result.unwrap().is_empty());
         }
