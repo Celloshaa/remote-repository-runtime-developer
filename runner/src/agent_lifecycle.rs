@@ -934,234 +934,6 @@ mod windows {
         }
     }
 
-    #[cfg(test)]
-    mod lifecycle_tests {
-        use super::*;
-
-        #[test]
-        fn proxy_dns_accepts_live_records_and_rejects_failure_or_invalid_targets() {
-            let value = serde_json::json!({"Status":0,"TC":false,"Answer":[
-                {"type":33,"data":"0 1 7844 region1.v2.argotunnel.com."},
-                {"type":5,"data":"ignored.example"}]});
-            let answers = dns_answers(&value, 33).unwrap();
-            assert_eq!(answers.len(), 1);
-            assert_eq!(
-                parse_edge_service(&answers[0]).unwrap(),
-                ("region1.v2.argotunnel.com".into(), 7844)
-            );
-            assert!(dns_answers(&serde_json::json!({"Status":2}), 33).is_err());
-            assert!(dns_answers(&serde_json::json!({"Status":0,"TC":true}), 33).is_err());
-            assert!(parse_edge_service("0 1 7844 attacker.example.").is_err());
-            assert!(parse_edge_service("0 1 0 region1.v2.argotunnel.com.").is_err());
-        }
-
-        #[tokio::test]
-        async fn explicit_doh_uses_selected_path_and_builds_connector_args() {
-            use crate::execution_target::InstanceSettings;
-            use crate::network::{ManualProxySettings, NetworkMode, ProxyScheme};
-
-            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-            fs::create_dir_all(&root).unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move {
-                let mut request_lines = Vec::new();
-                // First SRV attempt returns a failure. Both following attempts
-                // complete SRV, A and AAAA discovery through their selected path.
-                for attempt in 0..7 {
-                    let (mut stream, _) = listener.accept().await.unwrap();
-                    let mut request = tokio::io::BufReader::new(&mut stream);
-                    use tokio::io::AsyncBufReadExt as _;
-                    let mut line = String::new();
-                    request.read_line(&mut line).await.unwrap();
-                    request_lines.push(line.clone());
-                    let mut header = String::new();
-                    loop {
-                        header.clear();
-                        if request.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
-                            break;
-                        }
-                    }
-                    let body = if attempt == 0 {
-                        serde_json::json!({"Status":0,"TC":true})
-                    } else if line.contains("type=SRV") {
-                        serde_json::json!({"Status":0,"Answer":[{"type":33,"data":"0 0 7844 region1.v2.argotunnel.com."}]})
-                    } else if line.contains("type=AAAA") {
-                        serde_json::json!({"Status":0,"Answer":[{"type":28,"data":"2001:db8::1"}]})
-                    } else {
-                        assert!(line.contains("type=A"));
-                        serde_json::json!({"Status":0,"Answer":[{"type":1,"data":"192.0.2.1"}]})
-                    }.to_string();
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    stream.write_all(response.as_bytes()).await.unwrap();
-                }
-                request_lines
-            });
-            let mut settings = InstanceSettings::default();
-            settings.network.mode = NetworkMode::Direct;
-            settings.network.manual = Some(ManualProxySettings {
-                scheme: ProxyScheme::Http,
-                host: "127.0.0.1".into(),
-                port: address.port(),
-                username: None,
-                bypass: vec![],
-            });
-            settings.save(&root).unwrap();
-            let endpoint = format!("http://{address}/dns-query");
-            let error = discover_explicit_edges(&root, NetworkMode::Direct, &endpoint)
-                .await
-                .unwrap_err();
-            assert_eq!(
-                format!("{error:#}"),
-                "SRV DoH response: DNS answer was truncated"
-            );
-            let direct_edges = discover_explicit_edges(&root, NetworkMode::Direct, &endpoint)
-                .await
-                .unwrap();
-            assert_eq!(direct_edges, ["192.0.2.1:7844", "[2001:db8::1]:7844"]);
-            let direct = connector_command(
-                Path::new("cloudflared.exe"),
-                &root,
-                &direct_edges,
-                crate::network::cloudflared_protocol(&root).unwrap(),
-                crate::network::tunnel_edge_proxy(&root).unwrap(),
-            );
-            assert_eq!(
-                direct.get_envs().collect::<Vec<_>>(),
-                [(OsStr::new("TUNNEL_EDGE_PROXY"), None)]
-            );
-            let args = direct.get_args().collect::<Vec<_>>();
-            let explicit_edges = args
-                .windows(2)
-                .filter(|pair| pair[0] == "--edge")
-                .map(|pair| pair[1])
-                .collect::<Vec<_>>();
-            assert_eq!(
-                explicit_edges,
-                [
-                    OsStr::new("192.0.2.1:7844"),
-                    OsStr::new("[2001:db8::1]:7844")
-                ]
-            );
-
-            settings.network.mode = NetworkMode::Manual;
-            settings.save(&root).unwrap();
-            let manual_edges = discover_explicit_edges(
-                &root,
-                NetworkMode::Manual,
-                "http://fixture.invalid/dns-query",
-            )
-            .await
-            .unwrap();
-            assert_eq!(manual_edges, direct_edges);
-            let manual = connector_command(
-                Path::new("cloudflared.exe"),
-                &root,
-                &manual_edges,
-                crate::network::cloudflared_protocol(&root).unwrap(),
-                crate::network::tunnel_edge_proxy(&root).unwrap(),
-            );
-            let manual_proxy = format!("http://{address}");
-            assert_eq!(
-                manual.get_envs().collect::<Vec<_>>(),
-                [(
-                    OsStr::new("TUNNEL_EDGE_PROXY"),
-                    Some(OsStr::new(&manual_proxy))
-                )]
-            );
-            assert!(
-                manual
-                    .get_args()
-                    .collect::<Vec<_>>()
-                    .windows(2)
-                    .any(|pair| pair == ["--protocol", "http2"])
-            );
-            assert!(
-                discover_explicit_edges(&root, NetworkMode::System, "invalid URL")
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
-
-            let requests = server.await.unwrap();
-            assert!(
-                requests[..4]
-                    .iter()
-                    .all(|line| line.starts_with("GET /dns-query?"))
-            );
-            assert!(
-                requests[4..]
-                    .iter()
-                    .all(|line| line.starts_with("GET http://fixture.invalid/dns-query?"))
-            );
-            fs::remove_dir_all(root).unwrap();
-        }
-
-        #[test]
-        fn connector_failure_evidence_is_bounded_and_actionable() {
-            let file = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-            let mut log = vec![b'x'; 16_384];
-            log.extend_from_slice(b"ERR dial tcp: i/o timeout Authorization: private-token");
-            fs::write(&file, log).unwrap();
-            let tail = connector_log_tail(&file);
-            assert_eq!(tail.len(), 8192);
-            let (message, blocked) = connector_exit_cause(&tail);
-            assert_eq!(message, "Cloudflare edge connection timed out");
-            assert!(!blocked);
-            assert_eq!(
-                connector_exit_cause(
-                    "provided tunnel token is not valid https://example.invalid/private-token"
-                ),
-                ("Cloudflare rejected the Tunnel token or secret", true)
-            );
-            fs::remove_file(file).unwrap();
-        }
-
-        #[tokio::test]
-        async fn agent_pipe_rejects_a_second_owner() {
-            let pipe = pipe_name(&format!("test-{}", uuid::Uuid::new_v4().simple())).unwrap();
-            let _owner = create_pipe_server(&pipe, true).unwrap();
-            assert!(create_pipe_server(&pipe, true).is_err());
-        }
-
-        #[test]
-        fn local_runtime_health_is_independent_of_public_mcp_failure() {
-            let mut health = serde_json::json!({"state":"online", "layers":{
-                "agent":{"state":"degraded"}, "mcp":{"state":"offline"},
-                "tunnel":{"state":"offline"}}});
-            merge_local_health(
-                &mut health,
-                true,
-                &TunnelSnapshot {
-                    state: TunnelState::Failed,
-                    pid: None,
-                    message: Some(
-                        "Waiting for network/proxy; automatic recovery is active.".into(),
-                    ),
-                },
-            );
-            assert_eq!(health["layers"]["agent"]["state"], "ready");
-            assert_eq!(health["layers"]["runner"]["state"], "ready");
-            assert_eq!(health["layers"]["mcp"]["state"], "offline");
-            assert_eq!(health["state"], "degraded");
-        }
-
-        #[tokio::test]
-        async fn cancelled_supervision_does_not_launch_or_wait_for_network() {
-            let config = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-            let tunnel = Arc::new(Mutex::new(TunnelManager::new(config.clone())));
-            let shutdown = CancellationToken::new();
-            shutdown.cancel();
-            supervise_tunnel(config, Arc::clone(&tunnel), shutdown)
-                .await
-                .unwrap();
-            assert!(tunnel.lock().unwrap().child.is_none());
-        }
-    }
-
     fn create_pipe_server(pipe: &str, first: bool) -> io::Result<NamedPipeServer> {
         let mut options = ServerOptions::new();
         options
@@ -2137,6 +1909,234 @@ mod windows {
             );
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod lifecycle_tests {
+        use super::*;
+
+        #[test]
+        fn proxy_dns_accepts_live_records_and_rejects_failure_or_invalid_targets() {
+            let value = serde_json::json!({"Status":0,"TC":false,"Answer":[
+                {"type":33,"data":"0 1 7844 region1.v2.argotunnel.com."},
+                {"type":5,"data":"ignored.example"}]});
+            let answers = dns_answers(&value, 33).unwrap();
+            assert_eq!(answers.len(), 1);
+            assert_eq!(
+                parse_edge_service(&answers[0]).unwrap(),
+                ("region1.v2.argotunnel.com".into(), 7844)
+            );
+            assert!(dns_answers(&serde_json::json!({"Status":2}), 33).is_err());
+            assert!(dns_answers(&serde_json::json!({"Status":0,"TC":true}), 33).is_err());
+            assert!(parse_edge_service("0 1 7844 attacker.example.").is_err());
+            assert!(parse_edge_service("0 1 0 region1.v2.argotunnel.com.").is_err());
+        }
+
+        #[tokio::test]
+        async fn explicit_doh_uses_selected_path_and_builds_connector_args() {
+            use crate::execution_target::InstanceSettings;
+            use crate::network::{ManualProxySettings, NetworkMode, ProxyScheme};
+
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            fs::create_dir_all(&root).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let mut request_lines = Vec::new();
+                // First SRV attempt returns a failure. Both following attempts
+                // complete SRV, A and AAAA discovery through their selected path.
+                for attempt in 0..7 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut request = tokio::io::BufReader::new(&mut stream);
+                    use tokio::io::AsyncBufReadExt as _;
+                    let mut line = String::new();
+                    request.read_line(&mut line).await.unwrap();
+                    request_lines.push(line.clone());
+                    let mut header = String::new();
+                    loop {
+                        header.clear();
+                        if request.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                            break;
+                        }
+                    }
+                    let body = if attempt == 0 {
+                        serde_json::json!({"Status":0,"TC":true})
+                    } else if line.contains("type=SRV") {
+                        serde_json::json!({"Status":0,"Answer":[{"type":33,"data":"0 0 7844 region1.v2.argotunnel.com."}]})
+                    } else if line.contains("type=AAAA") {
+                        serde_json::json!({"Status":0,"Answer":[{"type":28,"data":"2001:db8::1"}]})
+                    } else {
+                        assert!(line.contains("type=A"));
+                        serde_json::json!({"Status":0,"Answer":[{"type":1,"data":"192.0.2.1"}]})
+                    }.to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+                request_lines
+            });
+            let mut settings = InstanceSettings::default();
+            settings.network.mode = NetworkMode::Direct;
+            settings.network.manual = Some(ManualProxySettings {
+                scheme: ProxyScheme::Http,
+                host: "127.0.0.1".into(),
+                port: address.port(),
+                username: None,
+                bypass: vec![],
+            });
+            settings.save(&root).unwrap();
+            let endpoint = format!("http://{address}/dns-query");
+            let error = discover_explicit_edges(&root, NetworkMode::Direct, &endpoint)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                format!("{error:#}"),
+                "SRV DoH response: DNS answer was truncated"
+            );
+            let direct_edges = discover_explicit_edges(&root, NetworkMode::Direct, &endpoint)
+                .await
+                .unwrap();
+            assert_eq!(direct_edges, ["192.0.2.1:7844", "[2001:db8::1]:7844"]);
+            let direct = connector_command(
+                Path::new("cloudflared.exe"),
+                &root,
+                &direct_edges,
+                crate::network::cloudflared_protocol(&root).unwrap(),
+                crate::network::tunnel_edge_proxy(&root).unwrap(),
+            );
+            assert_eq!(
+                direct.get_envs().collect::<Vec<_>>(),
+                [(OsStr::new("TUNNEL_EDGE_PROXY"), None)]
+            );
+            let args = direct.get_args().collect::<Vec<_>>();
+            let explicit_edges = args
+                .windows(2)
+                .filter(|pair| pair[0] == "--edge")
+                .map(|pair| pair[1])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                explicit_edges,
+                [
+                    OsStr::new("192.0.2.1:7844"),
+                    OsStr::new("[2001:db8::1]:7844")
+                ]
+            );
+
+            settings.network.mode = NetworkMode::Manual;
+            settings.save(&root).unwrap();
+            let manual_edges = discover_explicit_edges(
+                &root,
+                NetworkMode::Manual,
+                "http://fixture.invalid/dns-query",
+            )
+            .await
+            .unwrap();
+            assert_eq!(manual_edges, direct_edges);
+            let manual = connector_command(
+                Path::new("cloudflared.exe"),
+                &root,
+                &manual_edges,
+                crate::network::cloudflared_protocol(&root).unwrap(),
+                crate::network::tunnel_edge_proxy(&root).unwrap(),
+            );
+            let manual_proxy = format!("http://{address}");
+            assert_eq!(
+                manual.get_envs().collect::<Vec<_>>(),
+                [(
+                    OsStr::new("TUNNEL_EDGE_PROXY"),
+                    Some(OsStr::new(&manual_proxy))
+                )]
+            );
+            assert!(
+                manual
+                    .get_args()
+                    .collect::<Vec<_>>()
+                    .windows(2)
+                    .any(|pair| pair == ["--protocol", "http2"])
+            );
+            assert!(
+                discover_explicit_edges(&root, NetworkMode::System, "invalid URL")
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+
+            let requests = server.await.unwrap();
+            assert!(
+                requests[..4]
+                    .iter()
+                    .all(|line| line.starts_with("GET /dns-query?"))
+            );
+            assert!(
+                requests[4..]
+                    .iter()
+                    .all(|line| line.starts_with("GET http://fixture.invalid/dns-query?"))
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn connector_failure_evidence_is_bounded_and_actionable() {
+            let file = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            let mut log = vec![b'x'; 16_384];
+            log.extend_from_slice(b"ERR dial tcp: i/o timeout Authorization: private-token");
+            fs::write(&file, log).unwrap();
+            let tail = connector_log_tail(&file);
+            assert_eq!(tail.len(), 8192);
+            let (message, blocked) = connector_exit_cause(&tail);
+            assert_eq!(message, "Cloudflare edge connection timed out");
+            assert!(!blocked);
+            assert_eq!(
+                connector_exit_cause(
+                    "provided tunnel token is not valid https://example.invalid/private-token"
+                ),
+                ("Cloudflare rejected the Tunnel token or secret", true)
+            );
+            fs::remove_file(file).unwrap();
+        }
+
+        #[tokio::test]
+        async fn agent_pipe_rejects_a_second_owner() {
+            let pipe = pipe_name(&format!("test-{}", uuid::Uuid::new_v4().simple())).unwrap();
+            let _owner = create_pipe_server(&pipe, true).unwrap();
+            assert!(create_pipe_server(&pipe, true).is_err());
+        }
+
+        #[test]
+        fn local_runtime_health_is_independent_of_public_mcp_failure() {
+            let mut health = serde_json::json!({"state":"online", "layers":{
+                "agent":{"state":"degraded"}, "mcp":{"state":"offline"},
+                "tunnel":{"state":"offline"}}});
+            merge_local_health(
+                &mut health,
+                true,
+                &TunnelSnapshot {
+                    state: TunnelState::Failed,
+                    pid: None,
+                    message: Some(
+                        "Waiting for network/proxy; automatic recovery is active.".into(),
+                    ),
+                },
+            );
+            assert_eq!(health["layers"]["agent"]["state"], "ready");
+            assert_eq!(health["layers"]["runner"]["state"], "ready");
+            assert_eq!(health["layers"]["mcp"]["state"], "offline");
+            assert_eq!(health["state"], "degraded");
+        }
+
+        #[tokio::test]
+        async fn cancelled_supervision_does_not_launch_or_wait_for_network() {
+            let config = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            let tunnel = Arc::new(Mutex::new(TunnelManager::new(config.clone())));
+            let shutdown = CancellationToken::new();
+            shutdown.cancel();
+            supervise_tunnel(config, Arc::clone(&tunnel), shutdown)
+                .await
+                .unwrap();
+            assert!(tunnel.lock().unwrap().child.is_none());
+        }
     }
 }
 #[cfg(windows)]
