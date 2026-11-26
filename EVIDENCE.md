@@ -1117,7 +1117,7 @@ Final management-boundary source correction: the earlier global persistence/UI a
 
 Installed activation exposed a cross-version orchestration defect: candidate startup release2.2.1 was rejected by the still-serving2.2.0 Agent's strict setup-resource resolver during remote reconciliation; the transaction correctly aborted candidate5 and preserved active generation4. Canonical activation now launches its already signature/hash-verified candidate setup provider directly, using the existing current-user DPAPI credential over stdin. It accepts only confirmation of the existing remote identity, preserves the candidate once remote mutation may have started, and retains post-reconcile contract readiness before generation commit. Focused PowerShell release-preparation checks cover response acceptance/rejection, credential transport, transaction ordering and rollback/recovery. No Runner/Edge contract semantics changed and no Rust rebuild is required for this orchestration fix.
 
-## Developer 2.4.14 boot and Tunnel lifecycle — 2026-11-22
+## Developer 2.4.14 boot and Tunnel lifecycle â€” 2026-11-22
 
 Verified requirement: normal Desktop launch must establish the existing local runtime and recover configured remote access without a Scheduled Task or manual reconnect; public failure must not invalidate proven local health. The installed Agent attempted cloudflared once and discarded stderr. Error-only logging through normal Desktop launch demonstrated exit code 1 after SRV discovery timed out for `_v2-origintunneld._tcp.argotunnel.com`. The saved manual proxy can query those same live records over HTTPS, while cloudflared's native discovery bypasses its patched edge proxy.
 
