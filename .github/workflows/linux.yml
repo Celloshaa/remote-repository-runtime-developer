@@ -229,7 +229,7 @@ jobs:
               output.write('RUST_PIN=' + rust + '\n')
           PY
       - name: Install pinned compiler
-        run: rustup toolchain install "$RUST_PIN" --profile minimal
+        run: rustup toolchain install "$RUST_PIN" --profile minimal --component rustfmt
       - name: Reuse xtask compiler dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
