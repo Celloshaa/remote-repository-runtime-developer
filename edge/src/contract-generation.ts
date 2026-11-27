@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { CONTRACT_IDENTITY, MCP_REVISION, RELEASE_VERSION } from './contract';
-import { runnerOrigin, type RunnerEnvironment } from './runners';
+import { runnerOrigin, runnerTransportHeaders, type RunnerEnvironment } from './runners';
 
 export class ContractGenerationMismatch extends Error {
   constructor(readonly actual: unknown) {
@@ -24,8 +24,7 @@ export async function verifyRunnerContract(
     await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/r/${slug}`), {
       requestInit: {
         headers: {
-          'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-          'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+          ...runnerTransportHeaders(env, slug),
           'Cache-Control': 'no-cache',
         },
         redirect: 'manual',

@@ -19,6 +19,7 @@ import {
   isSlug,
   runnerMappings,
   runnerOrigin,
+  runnerTransportHeaders,
   type RunnerEnvironment,
 } from './runners';
 import {
@@ -125,8 +126,7 @@ export async function probeRunner(
   const transport = new StreamableHTTPClientTransport(new URL(`${origin}/r/${slug}`), {
     requestInit: {
       headers: {
-        'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-        'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+        ...runnerTransportHeaders(env, slug),
       },
       redirect: 'manual',
     },
@@ -179,8 +179,7 @@ async function restartRunner(env: ControlEnvironment, slug: string) {
     requestInit: {
       headers: {
         [CONTRACT_HEADER]: CONTRACT_SHA256,
-        'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-        'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+        ...runnerTransportHeaders(env, slug),
       },
       redirect: 'manual',
     },
@@ -256,6 +255,15 @@ async function manageRunners(env: ControlEnvironment, args: Record<string, unkno
     }
 
     try {
+      if (runner.transport === 'server') {
+        const probe = await probeRunner(env, runner.slug);
+        return toolSuccess({
+          kind: 'runner_diagnosis', runner: runner.slug,
+          summary: probe.ok ? 'Direct HTTPS MCP is ready.' : (probe.cause ?? 'Direct HTTPS MCP is unavailable.'),
+          reachable: probe.ok, failure_layer: probe.ok ? null : 'transport', probe,
+          tunnel: {applicable: false, transport: 'server'}, connections: [], recovery_commands: [],
+        }, runner.slug);
+      }
       const [state, probe] = await Promise.all([
         tunnelState(env, runner),
         probeRunner(env, runner.slug),
@@ -358,8 +366,7 @@ async function forwardEvent(
   const principal = await sha256Hex(auth.subject);
   const headers = new Headers({
     'Content-Type': 'application/json',
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
     [EVENT_PRINCIPAL_HEADER]: principal,
     [EVENT_AUTH_EXPIRES_HEADER]: String(Math.floor(auth.expiresAt)),
   });

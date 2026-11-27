@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['codex/linux-server']
+    paths: ['runner/**', 'xtask/**', 'patches/**', 'Cargo.toml', 'Cargo.lock', 'release.toml', '.github/workflows/linux.yml']
   pull_request:
 permissions:
   contents: read

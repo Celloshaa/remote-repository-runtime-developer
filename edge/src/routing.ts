@@ -24,6 +24,7 @@ import {
   isLeaseOwner,
   runnerMappings,
   runnerOrigin,
+  runnerTransportHeaders,
   runnerSlugForLeaseOwner,
   type RunnerEnvironment,
 } from './runners';
@@ -207,8 +208,7 @@ async function forward(
   for (const [name, value] of request.headers) {
     if (name.toLowerCase().startsWith('mcp-param-')) headers.set(name, value);
   }
-  headers.set('CF-Access-Client-Id', env.RUNNER_ACCESS_CLIENT_ID);
-  headers.set('CF-Access-Client-Secret', env.RUNNER_ACCESS_CLIENT_SECRET);
+  for (const [name, value] of Object.entries(runnerTransportHeaders(env, slug))) headers.set(name, value);
   headers.set(CONTRACT_HEADER, CONTRACT_SHA256);
   headers.set(ACTIVITY_EDGE_HEADER, JSON.stringify({
     received_at: receivedAt,
@@ -253,8 +253,7 @@ async function forward(
         await fetch(`${origin}/r/${slug}/activity/receipt`, {
           method: 'POST',
           headers: {
-            'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-            'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+            ...runnerTransportHeaders(env, slug),
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
@@ -420,6 +419,21 @@ export async function routeOwnerConnection(
   const runner = runnerMappings(env).find((entry) => entry.slug === slug);
   if (!runner) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
 
+  if (runner.transport === 'server') {
+    const probe = await probeRunner(env, slug);
+    const state = probe.ok ? 'ready' : 'offline';
+    const reachable = {state, message: probe.ok ? 'Authenticated direct HTTPS MCP probe succeeded.' : (probe.cause ?? 'Direct HTTPS is unavailable.')};
+    return Response.json({
+      kind: 'connection_health', runner: slug, transport: 'server',
+      state: probe.ok ? 'online' : 'offline', summary: probe.ok ? 'MCP healthy' : 'Direct HTTPS MCP unavailable',
+      remote_configured: true,
+      layers: {agent: reachable, host: reachable, runner: reachable, edge: {state:'ready',message:'Public ingress is responding.'},
+        mcp: reachable, auth: {state:probe.ok?'ready':'unknown',message:probe.ok?'Transport authentication accepted.':'Transport authentication not proven.'},
+        network: reachable, tunnel:{state:'not_configured',message:'Server mode uses direct HTTPS; no Tunnel is configured.'}},
+      actions:['retry','diagnose'], evidence:{mcp_http_status:probe.http_status,cloudflare_observability:'unavailable'},
+    }, {headers:{'Cache-Control':'no-store'}});
+  }
+
   const deepDiagnostics = new URL(request.url).searchParams.get('diagnostics') === 'tunnel';
   const [tunnelResult, probeResult] = await Promise.allSettled([
     deepDiagnostics ? tunnelState(env, runner) : Promise.resolve(null),
@@ -467,8 +481,7 @@ async function routeOwnerSimple(
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
 
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
@@ -566,8 +579,7 @@ export async function routeOwnerUsage(request: Request, env: RoutingEnvironment,
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
@@ -598,8 +610,7 @@ export async function routeOwnerProjects(request: Request, env: RoutingEnvironme
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
@@ -636,8 +647,7 @@ export async function routeOwnerNetwork(
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
@@ -666,8 +676,7 @@ export async function routeOwnerExecution(request: Request, env: RoutingEnvironm
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
@@ -709,8 +718,7 @@ export async function routeOwnerMemory(request: Request, env: RoutingEnvironment
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
@@ -742,8 +750,7 @@ export async function routeOwnerCapabilities(request: Request, env: RoutingEnvir
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
@@ -784,8 +791,7 @@ export async function routeOwnerWorkersAi(request: Request, env: RoutingEnvironm
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
     'Content-Type': 'application/json',
   });
   const ownerOrigin = request.headers.get('Origin');
@@ -816,8 +822,7 @@ export async function routeOwnerActivity(request: Request, env: RoutingEnvironme
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
   });
   const ownerOrigin = request.headers.get('Origin');
   if (ownerOrigin) headers.set('Origin', ownerOrigin);
@@ -862,8 +867,7 @@ export async function routeOwnerCredentials(request: Request, env: RoutingEnviro
   const origin = runnerOrigin(env, slug);
   if (!origin) return Response.json({ error: 'RunnerNotRegistered' }, { status: 404 });
   const headers = new Headers({
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
     'Content-Type': 'application/json',
   });
   const ownerOrigin = request.headers.get('Origin');
