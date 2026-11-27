@@ -1,0 +1,90 @@
+name: Linux release package
+on:
+  workflow_dispatch:
+    inputs:
+      native_run_id:
+        description: Successful Linux native verification run for this exact SHA
+        required: true
+        type: string
+      component_run_id:
+        description: Successful Linux component preparation run for this exact SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: linux-package-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify exact hosted prerequisites
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs.native_run_id }}
+          COMPONENT_RUN_ID: ${{ inputs.component_run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          expected = os.environ["GITHUB_SHA"]
+          required = [
+              (os.environ["NATIVE_RUN_ID"], "Linux native verification"),
+              (os.environ["COMPONENT_RUN_ID"], "Linux component preparation"),
+          ]
+          for run_id, expected_name in required:
+              raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"],
+                  text=True,
+              )
+              run = json.loads(raw)
+              if run.get("name") != expected_name or run.get("head_sha") != expected or run.get("conclusion") != "success":
+                  raise SystemExit(
+                      f"Unaccepted prerequisite run {run_id}: "
+                      f"{run.get('name')} {run.get('head_sha')} {run.get('conclusion')}"
+                  )
+          PY
+      - name: Read canonical Linux pins
+        run: |
+          python3 - <<'PY'
+          import os, re
+          text = open("release.toml", encoding="utf-8").read()
+          rust = re.search(r'(?ms)^\[toolchain\].*?^rust = "([^"]+)"', text)[1]
+          target = re.search(r'(?ms)^\[linux\].*?^release_target = "([^"]+)"', text)[1]
+          with open(os.environ["GITHUB_ENV"], "a") as target_env:
+              target_env.write("RUST_PIN=" + rust + "\n")
+              target_env.write("LINUX_TARGET=" + target + "\n")
+          PY
+      - name: Install pinned compiler
+        run: rustup toolchain install "$RUST_PIN" --profile minimal
+      - name: Reuse release compiler dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/${{ env.LINUX_TARGET }}/release
+          key: linux-release-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/**') }}
+      - name: Build release Runner once
+        run: |
+          /usr/bin/time -v -o build-metrics.txt cargo +"$RUST_PIN" build --locked --release -p repository-runner --bin repository-runner --target "$LINUX_TARGET"
+          df -h . >> build-metrics.txt
+          du -sh "target/$LINUX_TARGET/release" >> build-metrics.txt
+      - name: Download exact verified component artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPONENT_RUN_ID: ${{ inputs.component_run_id }}
+        run: |
+          mkdir component-artifact
+          gh run download "$COMPONENT_RUN_ID" --repo "$GITHUB_REPOSITORY" --name developer-linux-components-x86_64 --dir component-artifact
+      - name: Assemble canonical package
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          python3 desktop/packaging/linux/build-release.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: developer-linux-release-x86_64
+          path: linux-release-artifact/
+          if-no-files-found: error
