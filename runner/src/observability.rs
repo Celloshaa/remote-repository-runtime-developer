@@ -71,6 +71,10 @@ pub fn install(config_dir: &Path) -> Result<Install> {
     .with_context(|| format!("{} is not valid installation metadata", metadata.display()))
 }
 
+pub(crate) fn machine_channel_configured(config_dir: &Path) -> bool {
+    read_machine_token(config_dir).is_ok()
+}
+
 fn read_machine_token(config_dir: &Path) -> Result<String> {
     #[cfg(windows)]
     {

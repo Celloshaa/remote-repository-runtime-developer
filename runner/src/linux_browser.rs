@@ -146,6 +146,96 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::{SinkExt, StreamExt};
+
+    async fn cdp(
+        socket: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        id: u64,
+        method: &str,
+        params: serde_json::Value,
+    ) -> serde_json::Value {
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Text(
+                serde_json::json!({"id":id,"method":method,"params":params})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        while let Some(message) = socket.next().await {
+            let message = message.unwrap();
+            if !message.is_text() {
+                continue;
+            }
+            let value: serde_json::Value =
+                serde_json::from_str(message.to_text().unwrap()).unwrap();
+            if value["id"] == id {
+                assert!(
+                    value.get("error").is_none(),
+                    "synthetic browser fixture command failed"
+                );
+                return value["result"].clone();
+            }
+        }
+        panic!("browser closed before synthetic fixture response")
+    }
+
+    async fn socket(
+        endpoint: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        let version: serde_json::Value = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{endpoint}/json/version"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        tokio_tungstenite::connect_async(version["webSocketDebuggerUrl"].as_str().unwrap())
+            .await
+            .unwrap()
+            .0
+    }
+
+    #[tokio::test]
+    async fn managed_browser_reuses_one_process_and_retains_profile_after_restart() {
+        let root = std::env::temp_dir().join(format!("developer-browser-{}", uuid::Uuid::new_v4()));
+        let runtime = crate::core::runtime_config::RuntimeConfig::default();
+        runtime.save(&root).unwrap();
+        let mut settings = crate::execution_target::InstanceSettings::default();
+        settings.network.mode = crate::network::NetworkMode::Direct;
+        settings.save(&root).unwrap();
+        // The same configured provider deadline bounds this integration fixture.
+        tokio::time::timeout(std::time::Duration::from_secs(runtime.task_policy.child_call_timeout_secs), async {
+            let first = ensure(&root).await.unwrap();
+            let first_pid = state().lock().await.as_ref().unwrap().child.id();
+            assert_eq!(ensure(&root).await.unwrap(), first);
+            assert_eq!(state().lock().await.as_ref().unwrap().child.id(), first_pid);
+            let mut first_socket = socket(&first).await;
+            let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 86400;
+            cdp(&mut first_socket, 1, "Storage.setCookies", serde_json::json!({"cookies":[{"name":"developer_profile_fixture","value":"retained","domain":"localhost","path":"/","expires":expires}]})).await;
+            first_socket.send(tokio_tungstenite::tungstenite::Message::Text("{\"id\":2,\"method\":\"Browser.close\"}".into())).await.unwrap();
+            state().lock().await.as_mut().unwrap().child.wait().await.unwrap();
+            let second = ensure(&root).await.unwrap();
+            assert_ne!(state().lock().await.as_ref().unwrap().child.id(), first_pid);
+            let mut second_socket = socket(&second).await;
+            let cookies = cdp(&mut second_socket, 3, "Storage.getCookies", serde_json::json!({})).await;
+            assert!(cookies["cookies"].as_array().unwrap().iter().any(|cookie| cookie["name"] == "developer_profile_fixture" && cookie["value"] == "retained"));
+            second_socket.send(tokio_tungstenite::tungstenite::Message::Text("{\"id\":4,\"method\":\"Browser.close\"}".into())).await.unwrap();
+            let mut browser = state().lock().await.take().unwrap();
+            browser.child.wait().await.unwrap();
+        }).await.expect("managed browser fixture exceeded provider startup policy");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn devtools_endpoint_requires_a_browser_socket_and_nonzero_port() {
         assert_eq!(

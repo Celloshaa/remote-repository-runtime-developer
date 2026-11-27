@@ -178,7 +178,7 @@ fn requirements(config_dir: &Path) -> OnboardingRequirements {
         )
         .unwrap_or(false),
         remote_configured: crate::observability::install(config_dir).is_ok()
-            && crate::observability::read_machine_token(config_dir).is_ok(),
+            && crate::observability::machine_channel_configured(config_dir),
         github_credential_ready: crate::core::github_credential_configured(config_dir),
         workspace_ready: crate::core::repository_root(config_dir)
             .ok()
