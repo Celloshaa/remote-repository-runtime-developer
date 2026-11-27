@@ -138,6 +138,10 @@ def main() -> None:
         "component_manifest_sha256": digest(extracted_manifest),
         "component_bundle": "components",
         "component_manifest": "components/linux-components.json",
+        "native_verification_run_id": os.environ.get("DEVELOPER_NATIVE_RUN_ID"),
+        "component_preparation_run_id": os.environ.get("DEVELOPER_COMPONENT_RUN_ID"),
+        "github_repository": os.environ.get("GITHUB_REPOSITORY"),
+        "github_workflow_run_id": os.environ.get("GITHUB_RUN_ID"),
     }
     (package_root / "release.json").write_text(
         json.dumps(provenance, indent=2, sort_keys=True) + "\n",
