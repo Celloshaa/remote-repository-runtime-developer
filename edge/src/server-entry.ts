@@ -15,9 +15,9 @@ export default {
     if(selected) {
       const binding=runnerMappings(env).find(x=>x.slug===selected || x.lease_owner===selected);
       if(binding && binding.transport!=='server') {
-        // A Route fetch targets the existing Custom Domain Worker, not this Route again.
-        // Preserve the request bytes, installed protocol generation and authorization.
-        return fetch(request);
+        // ASSETS is a service binding to the unchanged legacy Worker during transition.
+        // Direct service dispatch avoids same-zone HTTP recursion and preserves bytes/auth.
+        return env.ASSETS.fetch(request);
       }
     }
     return worker.fetch(request,env,ctx);

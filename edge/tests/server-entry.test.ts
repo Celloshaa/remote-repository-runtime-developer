@@ -17,12 +17,13 @@ for(const [name,path,headers] of [
   test(`temporary Windows dispatch preserves ${name} request without interpreting product data`,async(t)=>{
     const request=new Request('https://public.example.test'+path,{method:'POST',headers,body:'opaque unchanged body'});
     let calls=0;
-    t.mock.method(globalThis,'fetch',async(input:unknown)=>{
+    t.mock.method(globalThis,'fetch',async()=>{assert.fail('Legacy dispatch must use its service binding, not same-zone HTTP');});
+    const selectedEnv={...env,ASSETS:{fetch:async(input:Request)=>{
       calls++;assert.equal(input,request);
       assert.equal(await (input as Request).text(),'opaque unchanged body');
       return new Response('legacy result');
-    });
-    const response=await entry.fetch(request,env,ctx);
+    }}};
+    const response=await entry.fetch(request,selectedEnv,ctx);
     assert.equal(await response.text(),'legacy result');assert.equal(calls,1);
   });
 }
