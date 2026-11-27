@@ -33,6 +33,8 @@ mod observability;
 mod onboarding;
 mod owner_credentials;
 mod plan;
+#[cfg(target_os = "linux")]
+mod preview;
 mod platform;
 mod readiness;
 #[cfg(any(windows, test))]

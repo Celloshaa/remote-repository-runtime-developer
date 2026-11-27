@@ -1137,6 +1137,24 @@ impl Runtime {
         arguments: &JsonObject,
         cancellation: &CancellationToken,
     ) -> std::result::Result<CallToolResult, ExecutionFailure> {
+        #[cfg(target_os = "linux")]
+        if tool == "get_preview" {
+            if !arguments.is_empty() {
+                return Ok(CallToolResult::structured_error(
+                    json!({"message":"get_preview accepts no arguments; managed app ports are detected automatically"}),
+                ));
+            }
+            return Ok(
+                match crate::preview::list(&self.config_dir, Some(&self.repository), cancellation)
+                    .await
+                {
+                    Ok(value) => CallToolResult::structured(value),
+                    Err(error) => {
+                        CallToolResult::structured_error(json!({"message":error.to_string()}))
+                    }
+                },
+            );
+        }
         if tool == "gitnexus_readiness" {
             if !arguments.is_empty() {
                 return Ok(CallToolResult::structured_error(
@@ -3226,6 +3244,8 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
     ];
     tools.push(contract_tool("discover_tools")?);
     tools.push(contract_tool("manage_execution")?);
+    #[cfg(target_os = "linux")]
+    tools.push(contract_tool("get_preview")?);
     tools.push(contract_tool("runner_memory")?);
     tools.push(contract_tool("manage_terminal")?);
     tools.push(contract_tool("verify_engineering")?);

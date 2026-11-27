@@ -28,4 +28,6 @@ jobs:
       - name: Native source check
         run: cargo +"$RUST_PIN" check --locked -p repository-runner -p xtask --all-targets
       - name: Native targeted regression tests
-        run: cargo +"$RUST_PIN" test --locked -p repository-runner cli_requires_one_explicit_config_dir
+        run: |
+          cargo +"$RUST_PIN" test --locked -p repository-runner cli_requires_one_explicit_config_dir
+          cargo +"$RUST_PIN" test --locked -p repository-runner preview::tests

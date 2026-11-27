@@ -71,6 +71,33 @@ pub fn install(config_dir: &Path) -> Result<Install> {
     .with_context(|| format!("{} is not valid installation metadata", metadata.display()))
 }
 
+fn read_machine_token(config_dir: &Path) -> Result<String> {
+    #[cfg(windows)]
+    {
+        read_token(config_dir)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let path = config_dir.join("server-channel.token");
+        let metadata =
+            std::fs::symlink_metadata(&path).context("Server machine channel is not configured")?;
+        use std::os::unix::fs::PermissionsExt;
+        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+            bail!("Server machine credential must be a private regular file");
+        }
+        let token = std::fs::read_to_string(path)?.trim().to_owned();
+        if token.is_empty() {
+            bail!("Server machine credential is empty");
+        }
+        Ok(token)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = config_dir;
+        bail!("Machine channels are not supported on this platform")
+    }
+}
+
 /// Verify against the live Control MCP generation using the existing authenticated
 /// machine channel. Local-only installations have no remote compatibility boundary.
 pub(crate) async fn verify_contract_generation(
@@ -91,7 +118,7 @@ pub(crate) async fn verify_contract_generation(
             origin.trim_end_matches('/'),
             install.slug
         ))
-        .bearer_auth(read_token(config_dir)?)
+        .bearer_auth(read_machine_token(config_dir)?)
         .send()
         .await?
         .error_for_status()?;
@@ -329,7 +356,7 @@ pub(crate) fn owner_cloudflare_credential(config_dir: &Path) -> Option<(String, 
     (!account_id.is_empty() && !token.is_empty()).then_some((account_id, token))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) async fn owner_connection_health(
     config_dir: &Path,
     runner_slug: &str,
@@ -339,7 +366,7 @@ pub(crate) async fn owner_connection_health(
         .public_origin
         .as_deref()
         .context("Developer remote access is not configured")?;
-    let token = read_token(config_dir)?;
+    let token = read_machine_token(config_dir)?;
     // Edge protocol health has an 8s probe budget. Keep the owner-facing round trip
     // bounded slightly above that so public health can never drift toward Cloudflare's
     // 125s connected-origin timeout.

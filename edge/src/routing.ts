@@ -401,7 +401,11 @@ export async function routeMachineConnection(
   if (request.method !== 'GET') {
     return new Response(null, { status: 405, headers: { Allow: 'GET' } });
   }
-  if (request.headers.get('Authorization') !== `Bearer ${env.CLOUDFLARE_API_TOKEN}`) {
+  const binding=runnerMappings(env).find(entry=>entry.slug===slug);
+  const expected=binding?.transport==='server'
+    ? runnerTransportHeaders(env,slug)['X-Developer-Transport-Token']
+    : env.CLOUDFLARE_API_TOKEN;
+  if (!binding || !expected || request.headers.get('Authorization') !== `Bearer ${expected}`) {
     return Response.json({ error: 'Forbidden' }, { status: 403 });
   }
   if (new URL(request.url).searchParams.get('contract') === 'identity') {

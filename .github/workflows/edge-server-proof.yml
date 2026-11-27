@@ -30,8 +30,8 @@ jobs:
         run: corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
       - name: Targeted transport, ownership and protocol tests
         run: |
-          corepack pnpm --filter repository-runtime-edge exec esbuild tests/server-entry.test.ts tests/server-transport.test.ts tests/runner-inventory.test.ts tests/contract-generation.test.ts --bundle --platform=node --format=esm --outdir=dist/transport-tests --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
-          node --test edge/dist/transport-tests/server-entry.test.js edge/dist/transport-tests/server-transport.test.js edge/dist/transport-tests/runner-inventory.test.js edge/dist/transport-tests/contract-generation.test.js
+          corepack pnpm --filter repository-runtime-edge exec esbuild tests/preview.test.ts tests/server-entry.test.ts tests/server-transport.test.ts tests/runner-inventory.test.ts tests/contract-generation.test.ts --bundle --platform=node --format=esm --outdir=dist/transport-tests --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
+          node --test edge/dist/transport-tests/preview.test.js edge/dist/transport-tests/server-entry.test.js edge/dist/transport-tests/server-transport.test.js edge/dist/transport-tests/runner-inventory.test.js edge/dist/transport-tests/contract-generation.test.js
       - name: Build verified ingress and provenance
         run: |
           corepack pnpm --filter repository-runtime-edge exec esbuild src/server-entry.ts --bundle --format=esm --platform=browser --target=es2023 --outfile=dist/server-entry.js --external:cloudflare:workers

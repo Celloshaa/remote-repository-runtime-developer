@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runnerMappings, runnerTransportHeaders } from '../src/runners';
-import { routeOwnerArtifacts, routeOwnerConnection } from '../src/routing';
+import { routeMachineConnection, routeOwnerArtifacts, routeOwnerConnection } from '../src/routing';
 import { SERVER_DISCOVER_RESULT } from '../src/contract';
 
 const env = {
@@ -11,6 +11,15 @@ const env = {
   RUNNER_ACCESS_CLIENT_ID:'existing-service-id', RUNNER_ACCESS_CLIENT_SECRET:'existing-service-secret',
   CLOUDFLARE_ACCOUNT_ID:'account', CLOUDFLARE_API_TOKEN:'api-test-token', WORKER_SCRIPT:'worker',
 };
+
+test('Server machine health requires its scoped credential, not the Cloudflare owner token',async(t)=>{
+  t.mock.method(globalThis,'fetch',async()=>{assert.fail('Identity check does not probe the Runner');});
+  const url='https://public.example.test/r/linux/connection-machine?contract=identity';
+  const broad=await routeMachineConnection(new Request(url,{headers:{Authorization:'Bearer api-test-token'}}),env,'linux');
+  assert.equal(broad.status,403);
+  const scoped=await routeMachineConnection(new Request(url,{headers:{Authorization:'Bearer linux-test-transport-token'}}),env,'linux');
+  assert.equal(scoped.status,200);
+});
 
 test('server registration carries no Tunnel identity and preserves legacy registration', () => {
   const bindings=runnerMappings(env);

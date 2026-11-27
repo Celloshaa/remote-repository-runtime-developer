@@ -3,9 +3,12 @@
 import worker, {type Environment} from './worker';
 import {HEADER_MCP_PARAM_LEASE, HEADER_MCP_PARAM_RUNNER} from './contract';
 import {runnerMappings} from './runners';
+import {routePreview} from './preview';
 
 export default {
   async fetch(request: Request, env: Environment, ctx: ExecutionContext): Promise<Response> {
+    const preview=await routePreview(request,env);
+    if(preview)return preview;
     const url=new URL(request.url);
     if(url.pathname.startsWith('/_assets/')) return env.ASSETS.fetch(request);
     const owner=/^\/r\/([^/]+)(?:\/|$)/.exec(url.pathname)?.[1];

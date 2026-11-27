@@ -29,12 +29,12 @@ use crate::contract::{CONTRACT_SHA256, MCP_REVISION, ManageProjectsInput, RELEAS
 use crate::lease::LeaseMap;
 use crate::{core, observability};
 
-type HttpBody = UnsyncBoxBody<Bytes, Infallible>;
+pub(crate) type HttpBody = UnsyncBoxBody<Bytes, Infallible>;
 
 const VERSION_PATH: &str = "/version";
 const JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
-const OWNER_CAPABILITY_BODY_LIMIT: usize = 16 * 1024;
+pub(crate) const OWNER_CAPABILITY_BODY_LIMIT: usize = 16 * 1024;
 // CONTRACT.json.heavyCompute.internalHeader. Missing/unknown is deliberately LOCAL.
 const HEAVY_COMPUTE_HEADER: &str = "X-Repository-Heavy-Compute";
 #[cfg(windows)]
@@ -407,7 +407,8 @@ pub async fn serve(config_dir: PathBuf) -> Result<()> {
     let shutdown = CancellationToken::new();
     #[cfg(target_os = "linux")]
     let signal = {
-        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let cancellation = shutdown.clone();
         tokio::spawn(async move {
             tokio::select! {
@@ -628,6 +629,51 @@ async fn route(
     let method = request.method().clone();
     let path = request.uri().path().to_string();
     let mcp_path = runner.mcp_path();
+
+    #[cfg(target_os = "linux")]
+    if path == format!("{mcp_path}/previews") {
+        if method != Method::GET {
+            return not_allowed("GET");
+        }
+        return match crate::preview::list(&runner.config_dir, None, cancellation).await {
+            Ok(value) => json_response(StatusCode::OK, &value),
+            Err(error) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error":error.to_string()}),
+            ),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(target) = path.strip_prefix(&format!("{mcp_path}/preview/")) {
+        let Some((id, app_path)) = target.split_once('/') else {
+            return not_found();
+        };
+        let app_path = format!(
+            "/{}{}",
+            app_path,
+            request
+                .uri()
+                .query()
+                .map(|q| format!("?{q}"))
+                .unwrap_or_default()
+        );
+        return match crate::preview::proxy(
+            &runner.config_dir,
+            request,
+            id,
+            &app_path,
+            process_shutdown,
+            cancellation,
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(error) => json_response(
+                StatusCode::NOT_FOUND,
+                &json!({"error":"PreviewUnavailable","message":error.to_string()}),
+            ),
+        };
+    }
 
     #[cfg(windows)]
     if path == GENERATION_SHUTDOWN_PATH {
@@ -1736,7 +1782,7 @@ async fn global_capability_snapshot(
 }
 
 async fn owner_connection_route(runner: &Runner) -> Response<HttpBody> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         match crate::observability::owner_connection_health(&runner.config_dir, &runner.slug).await
         {
@@ -1747,7 +1793,7 @@ async fn owner_connection_route(runner: &Runner) -> Response<HttpBody> {
             ),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = runner;
         json_response(

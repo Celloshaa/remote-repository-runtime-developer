@@ -4,6 +4,7 @@ import entry from '../src/server-entry';
 import type {Environment} from '../src/worker';
 
 const env={
+  PUBLIC_ORIGIN:'https://public.example.test',
   RUNNERS:JSON.stringify([{slug:'windows',lease_owner:'windows',origin:'https://windows.example.test',tunnel_id:'existing'}]),
   SERVER_RUNNERS:JSON.stringify([{slug:'linux',lease_owner:'linux',origin:'https://linux.example.test'}]),
 } as Environment;
