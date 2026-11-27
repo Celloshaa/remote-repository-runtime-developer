@@ -59,3 +59,15 @@ test('isolated app uses its own audience, streams bytes and strips Developer cre
 test('ordinary Developer requests do not enter the app proxy',async()=>{
   assert.equal(await routePreview(new Request(env.PUBLIC_ORIGIN+'/r/_runners'),env),null);
 });
+
+test('expired opaque preview never dispatches to a newly reused localhost port',async(t)=>{
+  const old=await previewOrigin(env.PUBLIC_ORIGIN,previewId);
+  const replacement=await previewOrigin(env.PUBLIC_ORIGIN,'abcdef0123456789abcdef0123456789');
+  t.mock.method(globalThis,'fetch',async(input:unknown)=>{
+    if(String(input).endsWith('/certs'))return certs();
+    assert.equal(String(input),'https://linux.example.test/r/linux/previews');
+    return Response.json({previews:[{public_url:replacement+'/',local_url:'http://localhost:18888/'}]});
+  });
+  const response=await routePreview(new Request(old+'/',{headers:{'Cf-Access-Jwt-Assertion':await assertion('preview-audience')}}),env);
+  assert.equal(response?.status,404);
+});

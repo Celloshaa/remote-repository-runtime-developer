@@ -5,7 +5,6 @@ import { z } from 'zod';
 import {
   CONTRACT_HEADER,
   CONTRACT_SHA256,
-  DEVELOPER_CAPABILITY_TAXONOMY,
   EDGE_PUBLIC_TOOLS,
   MCP_EVENT_DEFINITIONS,
   MCP_REVISION,
@@ -426,11 +425,6 @@ function createControlServer(
       ? args as Record<string, unknown>
       : {};
     switch (request.params.name) {
-      case 'capabilities':
-        return toolSuccess({
-          kind: 'developer_capabilities',
-          capabilities: [...DEVELOPER_CAPABILITY_TAXONOMY],
-        });
       case 'manage_runners':
         return manageRunners(env, input);
       case 'get_logs':

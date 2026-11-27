@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runnerMappings, runnerTransportHeaders } from '../src/runners';
-import { routeMachineConnection, routeOwnerArtifacts, routeOwnerConnection } from '../src/routing';
-import { SERVER_DISCOVER_RESULT } from '../src/contract';
+import { routeMachineConnection, routeOwnerArtifacts, routeOwnerConnection, routePublicMcp } from '../src/routing';
+import { CONTRACT_HEADER, MCP_REVISION, SERVER_DISCOVER_RESULT } from '../src/contract';
 
 const env = {
   RUNNERS: JSON.stringify([{slug:'windows',lease_owner:'windows',origin:'https://windows.example.test',tunnel_id:'existing-tunnel'}]),
@@ -11,6 +11,32 @@ const env = {
   RUNNER_ACCESS_CLIENT_ID:'existing-service-id', RUNNER_ACCESS_CLIENT_SECRET:'existing-service-secret',
   CLOUDFLARE_ACCOUNT_ID:'account', CLOUDFLARE_API_TOKEN:'api-test-token', WORKER_SCRIPT:'worker',
 };
+
+for(const method of ['tools/list','tools/call']) {
+  test(`selected Runner owns ${method}, including schemas unknown to Edge`,async(t)=>{
+    const body=JSON.stringify({jsonrpc:'2.0',id:'product',method,params:method==='tools/call'?{name:'future_linux_capability',arguments:{opaque:true}}:{}});
+    let forwarded=0;
+    const payload=JSON.stringify({jsonrpc:'2.0',id:'product',result:{custom:'Runner-owned exact bytes'}});
+    t.mock.method(globalThis,'fetch',async(_input:unknown,init?:RequestInit)=>{
+      const rpc=JSON.parse(await new Response(init?.body).text());
+      if(rpc.method==='server/discover') {
+        const changed=structuredClone(SERVER_DISCOVER_RESULT) as unknown as {capabilities:{extensions:Record<string,unknown>}};
+        changed.capabilities.extensions['ir.7x0.developer/contractGeneration']={mcp_revision:MCP_REVISION,release_version:'future',contract_sha256:'different-product-schema'};
+        return Response.json({jsonrpc:'2.0',id:rpc.id,result:changed});
+      }
+      forwarded++;
+      assert.equal(await new Response(init?.body).text(),body);
+      assert.equal(new Headers(init?.headers).has(CONTRACT_HEADER),false);
+      return new Response(payload,{headers:{'Content-Type':'application/json'}});
+    });
+    const request=new Request('https://public.example.test/',{method:'POST',headers:{
+      'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':MCP_REVISION,
+      'Mcp-Method':method,'Mcp-Name':'future_linux_capability','Mcp-Param-Runner':'linux',
+    },body});
+    const response=await routePublicMcp(request,env);
+    assert.equal(response.status,200);assert.equal(await response.text(),payload);assert.equal(forwarded,1);
+  });
+}
 
 test('Server machine health requires its scoped credential, not the Cloudflare owner token',async(t)=>{
   t.mock.method(globalThis,'fetch',async()=>{assert.fail('Identity check does not probe the Runner');});

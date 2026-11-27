@@ -8533,28 +8533,13 @@
     "cachePolicyDecision": "Keep ttlMs=0 and cacheScope=private until an owner-approved stale window or explicit client invalidation/version-partition contract exists. MCP ttlMs is a freshness promise; release-version metadata alone does not invalidate an already cached tools/list result, so a positive TTL would intentionally permit stale schemas after rollout. Deterministic ordering is preserved now and a positive private TTL may be reconsidered after Phase 12 cache measurements or a stronger invalidation contract.",
     "doReads": 0,
     "edgeOrder": [
-      "capabilities",
       "manage_runners",
-      "runner_memory",
-      "manage_projects",
-      "manage_artifacts",
-      "manage_mcp",
-      "manage_skills",
-      "manage_components",
-      "manage_workspaces",
-      "open_repository",
-      "query_history",
-      "read_log_item",
-      "open_ephemeral_workspace",
-      "get_logs",
-      "invoke",
-      "finalize_turn",
-      "close_repository"
+      "get_logs"
     ],
     "handledBy": {
       "localMcp": "Runner",
       "managedRunnerMcp": "Runner",
-      "publicMcp": "SDK-backed Control MCP publishes the generated unified catalog; Runner-bound calls are subsequently forwarded by Thin Router to Runner/rmcp"
+      "publicMcp": "Before selection Edge exposes only machine inventory/diagnostics and Cloudflare logs. Selected Server discovery and complete product catalog come from that Runner/rmcp without an Edge product-schema mirror. Unchanged installed Windows retains its explicit bounded legacy Worker path."
     },
     "method": "tools/list",
     "openAiDeferredLoading": "This repository serves MCP and does not construct OpenAI Responses or Agents requests. Host integrations that use the Responses API SHOULD configure the MCP server with defer_loading=true and tool_search where supported; Agents API MCP integrations should rely on their supported automatic MCP discovery/deferred loading. Keep tool definitions/order stable for prompt-cache reuse. This requirement is host-owned and must not be implemented here as unused OpenAI client configuration.",

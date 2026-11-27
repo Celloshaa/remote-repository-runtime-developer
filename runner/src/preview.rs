@@ -325,7 +325,8 @@ async fn http_ready(listener: &Listener, budget: Duration) -> bool {
                 crate::server::OWNER_CAPABILITY_BODY_LIMIT,
             )
             .collect()
-            .await?
+            .await
+            .map_err(anyhow::Error::from_boxed)?
             .to_bytes();
             if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
                 && (value.get("webSocketDebuggerUrl").is_some()

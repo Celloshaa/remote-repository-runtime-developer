@@ -635,7 +635,24 @@ async fn route(
         if method != Method::GET {
             return not_allowed("GET");
         }
-        return match crate::preview::list(&runner.config_dir, None, cancellation).await {
+        let query = reqwest::Url::parse(&format!(
+            "http://preview.invalid/?{}",
+            request.uri().query().unwrap_or_default()
+        ));
+        let project = query.ok().and_then(|url| {
+            url.query_pairs()
+                .find_map(|(key, value)| (key == "project").then(|| value.into_owned()))
+        });
+        let repository = match project {
+            Some(project) => match crate::core::resolve_repository(&runner.config_dir, &project) {
+                Ok(resolved) => Some(resolved.canonical_repository),
+                Err(_) => return not_found(),
+            },
+            None => None,
+        };
+        return match crate::preview::list(&runner.config_dir, repository.as_deref(), cancellation)
+            .await
+        {
             Ok(value) => json_response(StatusCode::OK, &value),
             Err(error) => json_response(
                 StatusCode::SERVICE_UNAVAILABLE,

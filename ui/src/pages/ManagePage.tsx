@@ -15,6 +15,7 @@ import { DesktopHostPanel } from '../features/machine/DesktopHostPanel';
 import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
 import { ConsolePanel } from '../features/activity/ConsolePanel';
+import { PreviewPanel } from '../features/activity/PreviewPanel';
 import { HandoffPanel } from '../features/activity/HandoffPanel';
 import { PlanPanel } from '../features/plan/PlanPanel';
 import { RunnerMemoryPanel } from '../features/memory/RunnerMemoryPanel';
@@ -395,6 +396,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
             />
 
             <Tabs tabs={REPOSITORY_TABS} active={state.view} onSelect={view => props.store.navigate(view)} />
+            <PreviewPanel store={props.store} project={currentProject().name} />
 
             <div role="tabpanel" id={`rr-panel-${state.view}`} aria-labelledby={`rr-tab-${state.view}`} tabindex="0" class="rr-repository-content">
               <Switch>

@@ -209,7 +209,9 @@ async function forward(
     if (name.toLowerCase().startsWith('mcp-param-')) headers.set(name, value);
   }
   for (const [name, value] of Object.entries(runnerTransportHeaders(env, slug))) headers.set(name, value);
-  headers.set(CONTRACT_HEADER, CONTRACT_SHA256);
+  // Legacy installed Windows still requires its exact release digest. Server mode
+  // validates routing/MCP compatibility, not a mirrored product capability catalog.
+  if(runnerMappings(env).find(binding=>binding.slug===slug)?.transport!=='server') headers.set(CONTRACT_HEADER, CONTRACT_SHA256);
   headers.set(ACTIVITY_EDGE_HEADER, JSON.stringify({
     received_at: receivedAt,
     forwarded_at: Date.now(),
@@ -329,6 +331,20 @@ export async function routePublicMcp(
 
   const method = request.headers.get(HEADER_MCP_METHOD);
   const name = decodedHeader(request.headers.get(HEADER_MCP_NAME));
+
+  // A selected Server owns every product method, including discovery and future
+  // tool names that Edge has never seen. Lease ownership takes precedence.
+  const leaseHeader=decodedHeader(request.headers.get(HEADER_MCP_PARAM_LEASE));
+  const explicit=request.headers.has(HEADER_MCP_PARAM_RUNNER);
+  if(leaseHeader!==null || explicit) {
+    const owner=leaseHeader===null?null:leaseOwner(leaseHeader);
+    const selected=leaseHeader!==null?(owner===null?null:runnerSlugForLeaseOwner(env,owner)):selectedRunnerFromHeader(request,env);
+    if(selected===null)return routingFailure(leaseHeader!==null?'LeaseInvalid':'RunnerNotRegistered',400);
+    const binding=runnerMappings(env).find(binding=>binding.slug===selected);
+    if(binding?.transport==='server' && !(method===TOOLS_CALL_METHOD && (name==='manage_runners'||name==='get_logs'))) {
+      return forward(request,selected,env,auth);
+    }
+  }
 
   if (method === TOOLS_CALL_METHOD && name !== null) {
     if (name === 'capabilities' || name === 'manage_runners' || name === 'get_logs') {
