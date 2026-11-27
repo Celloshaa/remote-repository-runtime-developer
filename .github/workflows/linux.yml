@@ -31,3 +31,4 @@ jobs:
         run: |
           cargo +"$RUST_PIN" test --locked -p repository-runner cli_requires_one_explicit_config_dir
           cargo +"$RUST_PIN" test --locked -p repository-runner preview::tests
+          cargo +"$RUST_PIN" test --locked -p repository-runner linux_browser::tests

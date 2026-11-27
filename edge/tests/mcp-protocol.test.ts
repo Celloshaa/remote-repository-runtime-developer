@@ -5,10 +5,10 @@ import {
   CONTRACT_IDENTITY,
   EDGE_PUBLIC_TOOLS,
   MCP_REVISION,
-  PUBLIC_TOOLS,
   REQUEST_META_KEYS,
   SERVER_DISCOVER_RESULT,
 } from '../src/contract';
+import {PUBLIC_TOOLS} from '../../ui/src/types/contract';
 import { routePublicMcp, type RoutingEnvironment } from '../src/routing';
 
 const env = {
@@ -52,30 +52,17 @@ function request(
   });
 }
 
-test('contract exposes SDK-valid top-level public Runner-header projections without mutating Runner-local schemas', () => {
+test('control catalog does not duplicate selected Runner product schemas', () => {
   const publicOpen = PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
-  const edgeOpen = EDGE_PUBLIC_TOOLS.find(tool => tool.name === 'open_repository')!;
   assert.deepEqual(publicOpen.inputSchema.required, ['repository', 'user_prompt']);
-  assert.deepEqual(edgeOpen.inputSchema.required, ['repository', 'user_prompt', 'runner']);
-  assert.equal(
-    (edgeOpen.inputSchema.properties.runner as { 'x-mcp-header'?: string })['x-mcp-header'],
-    'Runner',
-  );
+  assert.deepEqual(EDGE_PUBLIC_TOOLS.map(tool=>tool.name),['manage_runners','get_logs']);
   assert.equal(
     (publicOpen.inputSchema.properties.runner as { 'x-mcp-header'?: string })['x-mcp-header'],
     undefined,
   );
 
   for (const name of ['manage_projects', 'manage_mcp', 'manage_skills', 'manage_components', 'manage_workspaces'] as const) {
-    const tool = EDGE_PUBLIC_TOOLS.find(candidate => candidate.name === name)!;
-    const schema = tool.inputSchema as {
-      properties?: { runner?: { 'x-mcp-header'?: string } };
-      required?: string[];
-      oneOf?: Array<{ properties?: { runner?: { 'x-mcp-header'?: string } } }>;
-    };
-    assert.equal(schema.properties?.runner?.['x-mcp-header'], 'Runner');
-    assert.ok(schema.required?.includes('runner'));
-    assert.ok(schema.oneOf?.every(branch => branch.properties?.runner?.['x-mcp-header'] === undefined));
+    assert.equal((EDGE_PUBLIC_TOOLS as readonly {name:string}[]).some(tool=>tool.name===name),false);
   }
 });
 

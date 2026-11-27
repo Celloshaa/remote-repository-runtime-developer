@@ -605,7 +605,9 @@ fn typed_browser_failure(result: CallToolResult) -> CallToolResult {
 async fn browser_cdp_connect() -> Result<BrowserCdpSocket> {
     #[cfg(windows)]
     let endpoint = crate::windows_release::browser_devtools_endpoint()?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let endpoint = crate::linux_browser::endpoint().await?;
+    #[cfg(not(any(windows, target_os = "linux")))]
     let endpoint: String =
         bail!("Developer Browser proxy contexts are unavailable on this platform");
 
@@ -3018,8 +3020,17 @@ async fn start_child(
             )?
         };
         #[cfg(not(windows))]
-        let command =
-            execution.local_stdio_command(command_name, &config.args, repository, &environment)?;
+        let command = {
+            let mut args = config.args.clone();
+            #[cfg(target_os = "linux")]
+            if server_name == "chrome-devtools" {
+                let endpoint = crate::linux_browser::ensure(config_dir).await?;
+                args.push(format!("--browser-url={endpoint}"));
+                args.push(format!("--workspace={}", repository.display()));
+                args.push("--no-usage-statistics".into());
+            }
+            execution.local_stdio_command(command_name, &args, repository, &environment)?
+        };
         let mut command = command;
         command.kill_on_drop(true);
 

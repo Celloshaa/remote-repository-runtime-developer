@@ -23,6 +23,8 @@ mod generation_host;
 mod host_job;
 mod lease;
 #[cfg(target_os = "linux")]
+mod linux_browser;
+#[cfg(target_os = "linux")]
 mod linux_server;
 mod mcp;
 mod mcp_lifecycle;
@@ -33,9 +35,9 @@ mod observability;
 mod onboarding;
 mod owner_credentials;
 mod plan;
+mod platform;
 #[cfg(target_os = "linux")]
 mod preview;
-mod platform;
 mod readiness;
 #[cfg(any(windows, test))]
 mod remote_access;
