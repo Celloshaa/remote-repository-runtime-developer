@@ -20,7 +20,7 @@ pub(crate) fn command(args: &[String]) -> Result<bool> {
         println!("{}", crate::contract::RELEASE_VERSION);
         return Ok(true);
     }
-    if !matches!(command, "init" | "diagnose") {
+    if !matches!(command, "init" | "diagnose" | "configure-components") {
         return Ok(false);
     }
     if !(args.len() - 1).is_multiple_of(2) {
@@ -34,6 +34,13 @@ pub(crate) fn command(args: &[String]) -> Result<bool> {
     }
     let allowed: &[&str] = if command == "init" {
         &["--config-dir", "--slug", "--listen", "--public-origin"]
+    } else if command == "configure-components" {
+        &[
+            "--config-dir",
+            "--bundle",
+            "--manifest-sha256",
+            "--artifact-sha256",
+        ]
     } else {
         &["--config-dir"]
     };
@@ -47,6 +54,18 @@ pub(crate) fn command(args: &[String]) -> Result<bool> {
     );
     if !config.is_absolute() {
         bail!("--config-dir must be absolute")
+    }
+    if command == "configure-components" {
+        let bundle = Path::new(*flags.get("--bundle").context("--bundle is required")?);
+        let manifest = *flags
+            .get("--manifest-sha256")
+            .context("--manifest-sha256 is required")?;
+        let artifact = *flags
+            .get("--artifact-sha256")
+            .context("--artifact-sha256 is required")?;
+        let providers = crate::linux_components::configure(config, bundle, manifest, artifact)?;
+        println!("{}", json!({"configured":true,"providers":providers}));
+        return Ok(true);
     }
     if command == "diagnose" {
         let install = crate::observability::install(config)?;

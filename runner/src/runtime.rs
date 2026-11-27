@@ -3023,6 +3023,14 @@ async fn start_child(
         let command = {
             let mut args = config.args.clone();
             #[cfg(target_os = "linux")]
+            if server_name == "lsp"
+                && config.lifecycle == crate::core::runtime_config::ServerLifecycle::Release
+            {
+                let mut scoped = crate::linux_components::lsp_arguments(config_dir, repository)?;
+                scoped.extend(args);
+                args = scoped;
+            }
+            #[cfg(target_os = "linux")]
             if server_name == "chrome-devtools" {
                 let endpoint = crate::linux_browser::ensure(config_dir).await?;
                 args.push(format!("--browser-url={endpoint}"));

@@ -42,3 +42,4 @@ jobs:
           cargo +"$RUST_PIN" test --locked -p repository-runner linux_browser::tests
           cargo +"$RUST_PIN" test --locked -p repository-runner linux_direct_browser_uses_direct_policy_without_proxy_credentials
           cargo +"$RUST_PIN" test --locked -p repository-runner onboarding::tests
+          cargo +"$RUST_PIN" test --locked -p repository-runner linux_components::tests
