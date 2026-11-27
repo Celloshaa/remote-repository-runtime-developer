@@ -404,7 +404,23 @@ impl Runner {
 /// mutex of step 3 belong to that native runtime and are created with it, so nothing is
 /// started before step 2 succeeds.
 pub async fn serve(config_dir: PathBuf) -> Result<()> {
-    serve_with_shutdown(config_dir, CancellationToken::new(), false).await
+    let shutdown = CancellationToken::new();
+    #[cfg(target_os = "linux")]
+    let signal = {
+        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let cancellation = shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = tokio::signal::ctrl_c() => {},
+            }
+            cancellation.cancel();
+        })
+    };
+    let result = serve_with_shutdown(config_dir, shutdown, false).await;
+    #[cfg(target_os = "linux")]
+    signal.abort();
+    result
 }
 
 pub(crate) async fn serve_with_shutdown(

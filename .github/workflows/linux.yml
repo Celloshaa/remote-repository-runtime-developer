@@ -1,0 +1,30 @@
+name: Linux native verification
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/linux-server']
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Read canonical Rust pin
+        run: |
+          python3 - <<'PY'
+          import os, re
+          text=open('release.toml').read().split('[toolchain]',1)[1]
+          version=re.search(r'^rust = "([^"]+)"',text,re.M)[1]
+          with open(os.environ['GITHUB_ENV'],'a') as f: f.write('RUST_PIN='+version+'\n')
+          PY
+      - name: Install pinned compiler
+        run: rustup toolchain install "$RUST_PIN" --profile minimal --component rustfmt
+      - name: Native source check
+        run: cargo +"$RUST_PIN" check --locked -p repository-runner -p xtask --all-targets
+      - name: Native targeted regression tests
+        run: cargo +"$RUST_PIN" test --locked -p repository-runner cli_requires_one_explicit_config_dir
