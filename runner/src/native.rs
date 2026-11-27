@@ -5203,6 +5203,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     }
 
     #[test]
+    #[cfg(windows)]
     fn patch_249_owner_details_preserve_lazy_prompt_projection() {
         owner_repository_history_reads_latest_conversation_without_execution_lease();
     }

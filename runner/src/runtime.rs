@@ -606,7 +606,8 @@ async fn browser_cdp_connect() -> Result<BrowserCdpSocket> {
     #[cfg(windows)]
     let endpoint = crate::windows_release::browser_devtools_endpoint()?;
     #[cfg(not(windows))]
-    let endpoint = bail!("Developer Browser proxy contexts are unavailable on this platform");
+    let endpoint: String =
+        bail!("Developer Browser proxy contexts are unavailable on this platform");
 
     let base = reqwest::Url::parse(&endpoint).context("invalid Developer Browser endpoint")?;
     if base.scheme() != "http"
@@ -2928,8 +2929,11 @@ async fn start_child(
         }
         let execution =
             local_server_execution_target(execution, config.execution_binding, server_name)?;
+        #[cfg(windows)]
         let release_component = config.lifecycle == ServerLifecycle::Release
             && crate::windows_release::parse_logical_command(command_name).is_some();
+        #[cfg(not(windows))]
+        let release_component = false;
         if matches!(execution, crate::execution_target::ExecutionTarget::Native) {
             crate::components::augment_tool_environment(config_dir, &mut environment)?;
         }
@@ -3683,8 +3687,10 @@ for line in sys.stdin:
             serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
-        let a = Runtime::build(&root, &root.join("a"), "A").await.unwrap();
-        let b = Runtime::build(&root, &root.join("b"), "B").await.unwrap();
+        let a_workspace = crate::workspace::repository(&root, "A", &root.join("a")).unwrap();
+        let b_workspace = crate::workspace::repository(&root, "B", &root.join("b")).unwrap();
+        let a = Runtime::build(&root, &a_workspace).await.unwrap();
+        let b = Runtime::build(&root, &b_workspace).await.unwrap();
         for (runtime, repository) in [(&a, "a"), (&b, "b")] {
             let output = runtime
                 .execute_native(
@@ -3712,7 +3718,7 @@ for line in sys.stdin:
         )
         .await
         .unwrap();
-        let next = Runtime::build(&root, &root.join("a"), "A").await.unwrap();
+        let next = Runtime::build(&root, &a_workspace).await.unwrap();
         assert!(
             next.execute_native(
                 "shared__context",
@@ -3798,9 +3804,9 @@ for line in sys.stdin:
             serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
-        let runtime = Runtime::build(&root, &root.join("repository"), "Fixture")
-            .await
-            .unwrap();
+        let workspace =
+            crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap();
+        let runtime = Runtime::build(&root, &workspace).await.unwrap();
         (root, runtime)
     }
 
@@ -3817,9 +3823,12 @@ for line in sys.stdin:
                 .contains("Host file tools")
         );
         assert!(
-            crate::core::build_runtime(&root, &root.join("repository"), "Fixture")
-                .await
-                .is_err(),
+            crate::core::build_runtime(
+                &root,
+                &crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap()
+            )
+            .await
+            .is_err(),
             "model runtime refuses missing required files"
         );
         for (name, mode) in [("octofs", "files"), ("terminal", "pty")] {
@@ -3848,9 +3857,12 @@ for line in sys.stdin:
             .servers
             .insert("octofs".into(), runtime.providers["octofs"].config.clone());
         saved.save(&root).unwrap();
-        let model = crate::core::build_runtime(&root, &root.join("repository"), "Fixture")
-            .await
-            .unwrap();
+        let model = crate::core::build_runtime(
+            &root,
+            &crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap(),
+        )
+        .await
+        .unwrap();
         model.runtime.close().await;
         let cancel = CancellationToken::new();
         for (name, expected, hidden) in [
