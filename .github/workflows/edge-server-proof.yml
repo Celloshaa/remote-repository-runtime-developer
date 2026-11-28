@@ -39,10 +39,13 @@ jobs:
       - name: Build verified ingress and provenance
         run: |
           corepack pnpm --filter repository-runtime-edge exec esbuild src/server-entry.ts --bundle --format=esm --platform=browser --target=es2023 --outfile=dist/server-entry.js --external:cloudflare:workers
+          corepack pnpm --filter repository-runtime-ui exec vite build
           mkdir -p ingress-proof
           cp edge/dist/server-entry.js ingress-proof/
+          cp -R ui/dist ingress-proof/owner-ui
           printf '%s\n' "${{ github.sha }}" > ingress-proof/source-commit.txt
           sha256sum ingress-proof/server-entry.js > ingress-proof/SHA256.txt
+          (cd ingress-proof && find owner-ui -type f -print0 | sort -z | xargs -0 sha256sum > owner-ui.sha256)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: developer-server-ingress-proof
