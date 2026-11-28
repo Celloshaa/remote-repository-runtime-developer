@@ -81,6 +81,7 @@ jobs:
         run: cargo +"$RUST_PIN" check --locked -p repository-runner -p xtask --all-targets
       - name: Native targeted regression tests
         run: |
+          cargo +"$RUST_PIN" test --locked -p repository-runner ephemeral_workspace_turn_supports_invoke_resume_and_close
           cargo +"$RUST_PIN" test --locked -p repository-runner cli_requires_one_explicit_config_dir
           cargo +"$RUST_PIN" test --locked -p repository-runner preview::tests
           cargo +"$RUST_PIN" test --locked -p repository-runner linux_browser::tests

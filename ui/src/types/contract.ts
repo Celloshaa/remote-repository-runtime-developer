@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c
+// sha256: 22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c";
+export const CONTRACT_SHA256 = "22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07";
 export const RELEASE_VERSION = "2.4.15";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -145,7 +145,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c",
+        "contract_sha256": "22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.15"
       }
@@ -5361,11 +5361,19 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Create a durable non-Git Ephemeral Workspace or resume one by explicit workspace identity, then return a Runner-bound lease. Omitting workspace creates a new isolated durable root. No Project, last-repository fallback, Git initialization, or implicit promotion occurs.",
+    "description": "Create or resume a durable non-Git workspace on the selected Runner and start one Turn for the current user request. Copy the exact user message into user_prompt. Omit workspace only to create a new workspace; reuse the returned workspace identity for later turns. Use the returned lease, turn_id and work_session with invoke to discover and execute tools. Finalize the Turn before answering and close_repository when releasing the lease.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "interaction_id": {
+          "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+          "type": "string"
+        },
         "runner": {
+          "description": "Optional explicit override for internal callers. Normal use inherits the owner-selected Runner.",
           "minLength": 1,
           "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
           "type": "string"
@@ -5373,11 +5381,20 @@ export const PUBLIC_TOOLS = [
         "title": {
           "type": "string"
         },
+        "user_prompt": {
+          "description": "Exact current user message, copied verbatim. Establishes the workspace Turn before invoke can execute tools.",
+          "maxLength": 120000,
+          "minLength": 1,
+          "type": "string"
+        },
         "workspace": {
           "minLength": 1,
           "type": "string"
         }
       },
+      "required": [
+        "user_prompt"
+      ],
       "type": "object"
     },
     "name": "open_ephemeral_workspace",
@@ -5386,6 +5403,11 @@ export const PUBLIC_TOOLS = [
         {
           "additionalProperties": false,
           "properties": {
+            "conversation_id": {
+              "description": "Durable workspace conversation identity.",
+              "minLength": 1,
+              "type": "string"
+            },
             "instructions": {
               "type": "string"
             },
@@ -5404,6 +5426,16 @@ export const PUBLIC_TOOLS = [
             "tools": {
               "type": "array"
             },
+            "turn_id": {
+              "description": "Active Turn for this user request. Pass it to invoke and finalize_turn.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "work_session": {
+              "description": "Work Session owning this workspace Turn. Reuse it with invoke and close_repository.",
+              "minLength": 1,
+              "type": "string"
+            },
             "workspace": {
               "type": "string"
             },
@@ -5419,7 +5451,10 @@ export const PUBLIC_TOOLS = [
             "title",
             "instructions",
             "skills",
-            "tools"
+            "tools",
+            "turn_id",
+            "work_session",
+            "conversation_id"
           ],
           "type": "object"
         },
@@ -5473,7 +5508,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Call open_repository first for each new user interaction; invoke never begins an unrecorded or implicit Turn.",
+    "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Call open_repository or open_ephemeral_workspace first for each new user interaction; invoke never begins an unrecorded or implicit Turn.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5674,7 +5709,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository. Retry the same final state safely; conflicting finalization is rejected.",
+    "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -7775,20 +7810,25 @@ export interface ManageWorkspacesOutput {
 }
 
 export interface OpenEphemeralWorkspaceInput {
+  "interaction_id"?: string;
   "runner"?: string;
   "title"?: string;
+  "user_prompt": string;
   "workspace"?: string;
 }
 
 export type OpenEphemeralWorkspaceOutputWorkspaceKind = "ephemeral";
 
 export interface OpenEphemeralWorkspaceOutput {
+  "conversation_id": string;
   "instructions": string;
   "lease": string;
   "root": string;
   "skills": Array<JsonObject>;
   "title": string;
   "tools": Array<JsonObject>;
+  "turn_id": string;
+  "work_session": string;
   "workspace": string;
   "workspace_kind": OpenEphemeralWorkspaceOutputWorkspaceKind;
 }

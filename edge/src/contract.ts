@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c
+// sha256: 22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c";
+export const CONTRACT_SHA256 = "22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07";
 export const RELEASE_VERSION = "2.4.15";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -147,7 +147,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c",
+        "contract_sha256": "22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.15"
       }
@@ -2094,20 +2094,25 @@ export interface ManageWorkspacesOutput {
 }
 
 export interface OpenEphemeralWorkspaceInput {
+  "interaction_id"?: string;
   "runner"?: string;
   "title"?: string;
+  "user_prompt": string;
   "workspace"?: string;
 }
 
 export type OpenEphemeralWorkspaceOutputWorkspaceKind = "ephemeral";
 
 export interface OpenEphemeralWorkspaceOutput {
+  "conversation_id": string;
   "instructions": string;
   "lease": string;
   "root": string;
   "skills": Array<JsonObject>;
   "title": string;
   "tools": Array<JsonObject>;
+  "turn_id": string;
+  "work_session": string;
   "workspace": string;
   "workspace_kind": OpenEphemeralWorkspaceOutputWorkspaceKind;
 }
