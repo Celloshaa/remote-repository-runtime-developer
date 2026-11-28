@@ -86,6 +86,14 @@ fn definitions(resources: &BTreeMap<String, String>) -> Result<BTreeMap<String, 
         }
         servers.insert(name.into(), serde_json::from_value(definition)?);
     }
+    servers.insert("github".into(),serde_json::from_value(json!({
+        "lifecycle":"release",
+        "execution_binding":"host",
+        "command":get("github")?,
+        "args":["stdio","--toolsets=all"],
+        "env":{},
+        "env_credentials":{"GITHUB_PERSONAL_ACCESS_TOKEN":crate::core::GITHUB_CREDENTIAL_ID}
+    }))?);
     servers.insert("octofs".into(),serde_json::from_value(json!({"lifecycle":"release","execution_binding":"host","command":get("octofs")?,"args":["mcp"],"env":{},"tools":crate::core::runtime_config::HOST_FILE_TOOLS}))?);
     servers.insert("lsp".into(),serde_json::from_value(json!({"lifecycle":"release","execution_binding":"repository","command":get("mcpls")?,"args":[],"env":{}}))?);
     Ok(servers)
@@ -259,7 +267,7 @@ mod tests {
     #[test]
     fn bundle_provider_bindings_keep_files_on_host_and_terminal_in_repository() {
         let resources = [
-            "node", "browser", "gitnexus", "shrimp", "terminal", "octofs", "mcpls",
+            "node", "browser", "gitnexus", "shrimp", "terminal", "github", "octofs", "mcpls",
         ]
         .into_iter()
         .map(|name| (name.into(), format!("/immutable/{name}")))
@@ -278,5 +286,17 @@ mod tests {
             crate::core::runtime_config::PTY_TOOLS
         );
         assert_eq!(definitions["chrome-devtools"].args, ["/immutable/browser"]);
+        assert!(matches!(
+            definitions["github"].execution_binding,
+            Some(crate::core::runtime_config::ServerExecutionBinding::Host)
+        ));
+        assert_eq!(
+            definitions["github"].args,
+            ["stdio", "--toolsets=all"]
+        );
+        assert_eq!(
+            definitions["github"].env_credentials["GITHUB_PERSONAL_ACCESS_TOKEN"],
+            crate::core::GITHUB_CREDENTIAL_ID
+        );
     }
 }

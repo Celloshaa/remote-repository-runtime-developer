@@ -81,6 +81,17 @@ export async function routePreview(request:Request,env:PreviewEnvironment):Promi
     if(!/^p-[a-f0-9]{32}$/.test(target.hostname.slice(0,-publicHost.length-1))||!target.hostname.endsWith(`.${publicHost}`)||target.protocol!=='https:'||target.port||target.username||target.password)return Response.json({error:'InvalidPreviewDescriptor'},{status:502});
     return new Response(null,{status:307,headers:{Location:`${target.origin}${entry[3]??'/'}${url.search}`,'Cache-Control':'no-store'}});
   }
+  const lifecycle=/^\/r\/([^/]+)\/previews\/([a-f0-9]{32})\/(open|close)$/.exec(url.pathname);
+  if(lifecycle) {
+    if(request.method!=='POST')return new Response(null,{status:405,headers:{Allow:'POST'}});
+    if(!await verifyAccess(request,env))return Response.json({error:'Forbidden'},{status:403});
+    if(request.headers.has('Origin')&&request.headers.get('Origin')!==env.PUBLIC_ORIGIN)return Response.json({error:'Forbidden'},{status:403});
+    const binding=runnerMappings(env).find(r=>r.slug===lifecycle[1]);
+    if(!binding||binding.transport!=='server')return Response.json({error:'PreviewUnsupported'},{status:409});
+    return fetch(`${binding.origin}${url.pathname}`,{
+      method:'POST',headers:runnerTransportHeaders(env,binding.slug),redirect:'manual',signal:request.signal,
+    });
+  }
   const listing=/^\/r\/([^/]+)\/previews$/.exec(url.pathname);
   if(listing) {
     if(request.method!=='GET')return new Response(null,{status:405,headers:{Allow:'GET'}});

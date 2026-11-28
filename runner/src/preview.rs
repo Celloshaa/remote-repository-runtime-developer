@@ -47,51 +47,96 @@ pub(crate) fn origin(public_origin: &str, id: &str) -> Result<String> {
     Ok(format!("https://p-{id}.{host}"))
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-// Ephemeral runtime state only; restart invalidates IDs and every access removes stale owners.
-fn registry() -> &'static std::sync::Mutex<BTreeMap<String, Listener>> {
-    static MAPPINGS: OnceLock<std::sync::Mutex<BTreeMap<String, Listener>>> = OnceLock::new();
+// Ephemeral runtime state only; restart invalidates IDs. Closed previews keep their stable identity
+// only while the exact logical target still exists; reconciliation removes dead targets.
+#[derive(Clone, Debug)]
+struct Registration {
+    listener: Listener,
+    open: bool,
+}
+
+fn registry() -> &'static std::sync::Mutex<BTreeMap<String, Registration>> {
+    static MAPPINGS: OnceLock<std::sync::Mutex<BTreeMap<String, Registration>>> = OnceLock::new();
     MAPPINGS.get_or_init(Default::default)
 }
 
+fn same_target(a: &Listener, b: &Listener) -> bool {
+    match (&a.browser, &b.browser) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => a.repository == b.repository && a.job == b.job && a.port == b.port,
+        _ => false,
+    }
+}
+
 fn same_execution(a: &Listener, b: &Listener) -> bool {
-    a.browser == b.browser
-        && a.repository == b.repository
-        && a.job == b.job
+    same_target(a, b)
         && a.pid == b.pid
         && a.start == b.start
         && a.inode == b.inode
-        && a.port == b.port
+        && a.host == b.host
 }
 
 fn reconcile_registry(active: &[Listener]) {
     registry()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .retain(|_, old| old.browser.is_some() || active.iter().any(|now| same_execution(old, now)));
+        .retain(|_, registration| {
+            registration.listener.browser.is_some()
+                || active.iter().any(|now| same_target(&registration.listener, now))
+        });
 }
 
 fn assign_id(listener: &Listener) -> String {
     let mut mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((id, _)) = mappings
-        .iter()
-        .find(|(_, old)| same_execution(old, listener))
+    if let Some((id, registration)) = mappings
+        .iter_mut()
+        .find(|(_, registration)| same_target(&registration.listener, listener))
     {
+        registration.listener = listener.clone();
         return id.clone();
     }
     loop {
         let id = uuid::Uuid::new_v4().simple().to_string();
         if !mappings.contains_key(&id) {
-            mappings.insert(id.clone(), listener.clone());
+            mappings.insert(
+                id.clone(),
+                Registration {
+                    listener: listener.clone(),
+                    open: true,
+                },
+            );
             return id;
         }
     }
+}
+
+fn preview_state(id: &str) -> Option<&'static str> {
+    registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(id)
+        .map(|registration| if registration.open { "open" } else { "closed" })
+}
+
+fn preview_is_open(id: &str) -> bool {
+    preview_state(id) == Some("open")
+}
+
+fn set_preview_open(id: &str, open: bool) -> Result<Value> {
+    if !valid_id(id) {
+        bail!("Invalid preview identity");
+    }
+    let mut mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
+    let registration = mappings.get_mut(id).context("Preview expired or unavailable")?;
+    registration.open = open;
+    Ok(json!({"id":id,"state":if open {"open"} else {"closed"}}))
 }
 
 fn process_start(pid: u32) -> Option<String> {
@@ -379,16 +424,34 @@ pub(crate) async fn list(
             continue;
         }
         let id = assign_id(listener);
+        let state = preview_state(&id).context("Preview registration disappeared")?;
         let url = format!("{}/", origin(&public, &id)?);
-        previews.push(json!({"kind":"local_app","public_url":url,"local_url":format!("http://localhost:{}/",listener.port),
-            "state":"ready","job":format!("job:{}",listener.job),"title":format!("Local app :{}",listener.port)}));
+        previews.push(json!({"id":id,"kind":"local_app","public_url":url,
+            "local_url":format!("http://localhost:{}/",listener.port),"state":state,
+            "job":format!("job:{}",listener.job),"title":format!("Local app :{}",listener.port)}));
     }
     previews.extend(browser_previews(&public).await?);
     let mut result = json!({"kind":"app_previews","previews":previews});
-    if result["previews"].as_array().is_some_and(|a| a.len() == 1) {
+    if result["previews"].as_array().is_some_and(|a| a.len() == 1 && a[0]["state"] == "open") {
         result["primary_url"] = result["previews"][0]["public_url"].clone();
     }
     Ok(result)
+}
+
+pub(crate) async fn set_open(
+    config: &Path,
+    id: &str,
+    open: bool,
+    cancellation: &CancellationToken,
+) -> Result<Value> {
+    let current = list(config, None, cancellation).await?;
+    let live = current["previews"]
+        .as_array()
+        .is_some_and(|previews| previews.iter().any(|preview| preview["id"] == id));
+    if !live {
+        bail!("Preview expired or unavailable");
+    }
+    set_preview_open(id, open)
 }
 
 fn strip_private_headers(headers: &mut hyper::HeaderMap) {
@@ -440,12 +503,16 @@ pub(crate) async fn proxy(
     }
     let active = listeners(config, None)?;
     reconcile_registry(&active);
-    let listener = registry()
+    let registration = registry()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .get(id)
         .cloned()
         .context("Preview expired or unavailable")?;
+    if !registration.open {
+        bail!("Preview is closed");
+    }
+    let listener = registration.listener;
     if let Some(browser) = listener.browser {
         return browser_proxy(request, id, path, browser, shutdown).await;
     }
@@ -570,11 +637,105 @@ struct BrowserTarget {
     target: String,
 }
 
+fn browser_input_modifiers(params: &Value) -> u8 {
+    u8::from(params["alt"].as_bool().unwrap_or(false))
+        | (u8::from(params["ctrl"].as_bool().unwrap_or(false)) << 1)
+        | (u8::from(params["meta"].as_bool().unwrap_or(false)) << 2)
+        | (u8::from(params["shift"].as_bool().unwrap_or(false)) << 3)
+}
+
+fn browser_input_command(method: &str, params: &Value) -> Option<(&'static str, Value)> {
+    match method {
+        "pointer" => {
+            let kind = params["type"].as_str()?;
+            if !["mousePressed", "mouseReleased", "mouseMoved", "mouseWheel"].contains(&kind) {
+                return None;
+            }
+            let x = params["x"].as_f64().filter(|value| value.is_finite() && *value >= 0.0)?;
+            let y = params["y"].as_f64().filter(|value| value.is_finite() && *value >= 0.0)?;
+            let mut command = json!({
+                "type": kind,
+                "x": x,
+                "y": y,
+                "modifiers": browser_input_modifiers(params),
+            });
+            if kind == "mouseWheel" {
+                command["deltaX"] = json!(params["deltaX"].as_f64().unwrap_or(0.0));
+                command["deltaY"] = json!(params["deltaY"].as_f64().unwrap_or(0.0));
+            } else {
+                command["button"] = json!(if kind == "mouseMoved" { "none" } else { "left" });
+                command["clickCount"] = json!(params["clickCount"].as_u64().filter(|value| (1..=3).contains(value)).unwrap_or(1));
+            }
+            Some(("Input.dispatchMouseEvent", command))
+        }
+        "touch" => {
+            let kind = params["type"].as_str()?;
+            if !["touchStart", "touchMove", "touchEnd", "touchCancel"].contains(&kind) {
+                return None;
+            }
+            let points = params["points"].as_array()?;
+            if points.len() > 5 {
+                return None;
+            }
+            let mut touch_points = Vec::with_capacity(points.len());
+            for point in points {
+                let x = point["x"].as_f64().filter(|value| value.is_finite() && *value >= 0.0)?;
+                let y = point["y"].as_f64().filter(|value| value.is_finite() && *value >= 0.0)?;
+                let id = point["id"].as_u64().and_then(|value| u32::try_from(value).ok()).unwrap_or(0);
+                touch_points.push(json!({"x":x,"y":y,"id":id,"radiusX":1,"radiusY":1,"force":1}));
+            }
+            Some(("Input.dispatchTouchEvent", json!({
+                "type": kind,
+                "touchPoints": touch_points,
+                "modifiers": browser_input_modifiers(params),
+            })))
+        }
+        "text" => params["text"]
+            .as_str()
+            .filter(|text| !text.is_empty() && text.chars().count() <= 4096)
+            .map(|text| ("Input.insertText", json!({"text":text}))),
+        "key" => {
+            let kind = params["type"].as_str().filter(|kind| ["keyDown", "keyUp"].contains(kind))?;
+            let key = params["key"].as_str().filter(|key| [
+                "Tab", "Enter", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight",
+                "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown",
+            ].contains(key))?;
+            let code = match key {
+                "Tab" => 9,
+                "Enter" => 13,
+                "Backspace" => 8,
+                "Escape" => 27,
+                "Delete" => 46,
+                "ArrowLeft" => 37,
+                "ArrowUp" => 38,
+                "ArrowRight" => 39,
+                "ArrowDown" => 40,
+                "Home" => 36,
+                "End" => 35,
+                "PageUp" => 33,
+                "PageDown" => 34,
+                _ => 0,
+            };
+            Some(("Input.dispatchKeyEvent", json!({
+                "type": kind,
+                "key": key,
+                "windowsVirtualKeyCode": code,
+                "nativeVirtualKeyCode": code,
+                "modifiers": browser_input_modifiers(params),
+            })))
+        }
+        _ => None,
+    }
+}
+
 async fn browser_previews(public: &str) -> Result<Vec<Value>> {
     let endpoint = match crate::linux_browser::endpoint().await {
         Ok(endpoint) => endpoint,
         Err(_) => {
-            registry().lock().unwrap_or_else(|p| p.into_inner()).retain(|_, row| row.browser.is_none());
+            registry()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|_, registration| registration.listener.browser.is_none());
             return Ok(Vec::new());
         }
     };
@@ -582,8 +743,10 @@ async fn browser_previews(public: &str) -> Result<Vec<Value>> {
         .get(format!("{endpoint}/json/list")).send().await?.error_for_status()?.json().await?;
     let targets: BTreeSet<String> = tabs.iter().filter(|tab| tab["type"] == "page")
         .filter_map(|tab| tab["id"].as_str().map(str::to_owned)).collect();
-    registry().lock().unwrap_or_else(|p| p.into_inner()).retain(|_, row| {
-        row.browser.as_ref().is_none_or(|target| target.endpoint == endpoint && targets.contains(&target.target))
+    registry().lock().unwrap_or_else(|p| p.into_inner()).retain(|_, registration| {
+        registration.listener.browser.as_ref().is_none_or(|target| {
+            target.endpoint == endpoint && targets.contains(&target.target)
+        })
     });
     let mut output = Vec::new();
     for tab in tabs.iter().filter(|tab| tab["type"] == "page") {
@@ -592,8 +755,9 @@ async fn browser_previews(public: &str) -> Result<Vec<Value>> {
         let listener = Listener {browser:Some(browser),repository:PathBuf::new(),job:format!("browser:{target}"),
             pid:0,inode:String::new(),start:String::new(),host:Ipv4Addr::LOCALHOST.into(),port:0};
         let id = assign_id(&listener);
-        output.push(json!({"kind":"browser","public_url":format!("{}/",origin(public,&id)?),
-            "local_url":tab["url"],"state":"ready","job":listener.job,
+        let state = preview_state(&id).context("Preview registration disappeared")?;
+        output.push(json!({"id":id,"kind":"browser","public_url":format!("{}/",origin(public,&id)?),
+            "local_url":tab["url"],"state":state,"job":listener.job,
             "title":tab["title"].as_str().unwrap_or("Developer Browser"),"target_id":target}));
     }
     Ok(output)
@@ -619,8 +783,8 @@ async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
         let host = reqwest::Url::parse(origin)?.host_str().unwrap_or("").to_owned();
         if !host.starts_with(&format!("p-{id}.")) {bail!("Preview origin mismatch")}
 
-        registry().lock().unwrap_or_else(|p| p.into_inner()).remove(id);
-        return Ok(Response::new(Full::new(Bytes::from_static(b"Preview revoked")).boxed_unsync()));
+        set_preview_open(id, false)?;
+        return Ok(Response::new(Full::new(Bytes::from_static(b"Preview closed")).boxed_unsync()));
     }
     if path != "/interaction" || request.method() != hyper::Method::GET {bail!("Unknown Browser preview route")}
     let origin = request.headers().get("origin").and_then(|h| h.to_str().ok()).context("Owner origin required")?;
@@ -642,8 +806,29 @@ async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
             let upgraded = upgrade.await?;
             let mut owner = tokio_tungstenite::WebSocketStream::from_raw_socket(TokioIo::new(upgraded),Role::Server,None).await;
             let mut sequence = 1u64;
-            cdp.send(Message::Text(json!({"id":sequence,"method":"Page.startScreencast",
-                "params":{"format":"jpeg","quality":70,"everyNthFrame":1}}).to_string().into())).await?;
+            cdp.send(Message::Text(json!({
+                "id":sequence,
+                "method":"Emulation.setDeviceMetricsOverride",
+                "params":crate::linux_browser::viewport_metrics()
+            }).to_string().into())).await?;
+            sequence += 1;
+            cdp.send(Message::Text(json!({
+                "id":sequence,
+                "method":"Emulation.setTouchEmulationEnabled",
+                "params":{"enabled":true,"maxTouchPoints":5}
+            }).to_string().into())).await?;
+            sequence += 1;
+            cdp.send(Message::Text(json!({
+                "id":sequence,
+                "method":"Page.startScreencast",
+                "params":{
+                    "format":"jpeg",
+                    "quality":75,
+                    "maxWidth":crate::linux_browser::VIEWPORT_WIDTH,
+                    "maxHeight":crate::linux_browser::VIEWPORT_HEIGHT,
+                    "everyNthFrame":2
+                }
+            }).to_string().into())).await?;
             loop {
                 tokio::select! {
                     _ = stop.cancelled() => break,
@@ -651,7 +836,7 @@ async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
                         let Some(Ok(Message::Text(text))) = message else {break};
                         let value: Value = serde_json::from_str(&text)?;
                         if value["method"] == "Page.screencastFrame" {
-                            if !registry().lock().unwrap_or_else(|p|p.into_inner()).contains_key(&id) {break}
+                            if !preview_is_open(&id) {break}
                             let frame=&value["params"];
                             owner.send(Message::Text(json!({"image":frame["data"],"metadata":frame["metadata"]}).to_string().into())).await?;
                             // Acknowledge only after delivery. Chrome supplies backpressure.
@@ -662,26 +847,12 @@ async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
                     },
                     message = owner.next() => {
                         let Some(Ok(Message::Text(text))) = message else {break};
-                        if !registry().lock().unwrap_or_else(|p|p.into_inner()).contains_key(&id) {break}
+                        if !preview_is_open(&id) {break}
                         let value: Value = serde_json::from_str(&text)?;
                         let method=value["method"].as_str().unwrap_or("");
                         let params=&value["params"];
-                        // Public input is translated, never forwarded as arbitrary CDP.
-                        let command=match method {
-                            "pointer" if params["type"].as_str().is_some_and(|kind| ["mousePressed","mouseReleased","mouseWheel"].contains(&kind))
-                                && params["x"].as_f64().is_some_and(|x| x.is_finite() && x>=0.0)
-                                && params["y"].as_f64().is_some_and(|y| y.is_finite() && y>=0.0) => Some(("Input.dispatchMouseEvent",json!({
-                                "type":params["type"],"x":params["x"],"y":params["y"],
-                                "button":"left","clickCount":1,"deltaX":params["deltaX"].as_f64().unwrap_or(0.0),
-                                "deltaY":params["deltaY"].as_f64().unwrap_or(0.0)}))),
-                            "text" => params["text"].as_str().map(|text|("Input.insertText",json!({"text":text}))),
-                            "key" => params["key"].as_str().filter(|key|["Tab","Enter","Backspace","Delete","Escape","ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].contains(key))
-                                .map(|key|("Input.dispatchKeyEvent",json!({"type":"keyDown","key":key,
-                                    "windowsVirtualKeyCode":match key {"Tab"=>9,"Enter"=>13,"Backspace"=>8,"Escape"=>27,"Delete"=>46,"ArrowLeft"=>37,"ArrowUp"=>38,"ArrowRight"=>39,"ArrowDown"=>40,_=>0},
-                                    "modifiers":if params["shift"]==true {8}else{0}}))),
-                            _=>None,
-                        };
-                        if let Some((method,params))=command {
+                        // Public input is translated through a small allowlist, never forwarded as arbitrary CDP.
+                        if let Some((method,params))=browser_input_command(method,params) {
                             sequence+=1;
                             cdp.send(Message::Text(json!({"id":sequence,"method":method,"params":params}).to_string().into())).await?;
                         }
@@ -805,7 +976,7 @@ mod tests {
         assert!(origin("https://developer.example.test", "18888").is_err());
     }
     #[test]
-    fn preview_identity_never_rebinds_to_reused_port() {
+    fn preview_identity_tracks_logical_target_and_preserves_closed_state() {
         let a = Listener {
             browser: None,
             repository: std::env::temp_dir(),
@@ -818,15 +989,26 @@ mod tests {
         };
         let id = assign_id(&a);
         assert_eq!(id, assign_id(&a));
-        let mut b = a.clone();
-        b.job = uuid::Uuid::new_v4().to_string();
-        b.start = "2".into();
-        assert!(!same_execution(&a, &b));
-        let next = assign_id(&b);
+        assert_eq!(preview_state(&id), Some("open"));
+        set_preview_open(&id, false).unwrap();
+
+        let mut refreshed = a.clone();
+        refreshed.pid = 2;
+        refreshed.inode = "2".into();
+        refreshed.start = "2".into();
+        assert!(same_target(&a, &refreshed));
+        assert!(!same_execution(&a, &refreshed));
+        assert_eq!(assign_id(&refreshed), id);
+        assert_eq!(preview_state(&id), Some("closed"));
+
+        let mut unrelated = refreshed.clone();
+        unrelated.job = uuid::Uuid::new_v4().to_string();
+        assert!(!same_target(&refreshed, &unrelated));
+        let next = assign_id(&unrelated);
         assert_ne!(id, next);
+
         let mut mappings = registry().lock().unwrap();
-        mappings.retain(|_, entry| entry.job != a.job);
-        assert!(!mappings.contains_key(&id));
+        mappings.remove(&id);
         mappings.remove(&next);
     }
     #[test]

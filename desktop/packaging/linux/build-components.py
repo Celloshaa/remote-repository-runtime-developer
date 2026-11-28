@@ -34,6 +34,9 @@ def main():
     if sys.platform != 'linux' or platform.machine() != 'x86_64' or os.environ.get('GITHUB_ACTIONS') != 'true':
         raise RuntimeError('Use the GitHub Linux x86_64 component workflow')
     root = Path(__file__).resolve().parents[3]
+    source_commit = os.environ.get('DEVELOPER_SOURCE_SHA', os.environ.get('GITHUB_SHA', '')).lower()
+    if len(source_commit) != 40 or any(ch not in '0123456789abcdef' for ch in source_commit):
+        raise RuntimeError('DEVELOPER_SOURCE_SHA is not a full Git commit')
     pins = {}
     section = ''
     for line in (root / 'release.toml').read_text().splitlines():
@@ -76,6 +79,23 @@ def main():
         binary = candidates[0]
         run(binary, '--version')  # Ubuntu22.04 ABI proof, older than the Debian12 target.
         resources[name] = str(binary.relative_to(work))
+    # Official GitHub MCP native binary. Package it here so fresh runtime hosts need no Docker or Go.
+    github_version = pins['upstream.github_mcp_server_release']
+    github_asset = f'github-mcp-server_Linux_x86_64.tar.gz'
+    github_archive = work / github_asset
+    download(
+        f'https://github.com/github/github-mcp-server/releases/download/v{github_version}/{github_asset}',
+        github_archive,
+        pins['linux.github_mcp_server_sha256'],
+    )
+    github_root = runtime / 'github-mcp-server'
+    github_root.mkdir()
+    run('tar', '-xzf', github_archive, '-C', github_root)
+    github_binary = github_root / 'github-mcp-server'
+    if not github_binary.is_file():
+        raise RuntimeError('GitHub MCP release archive did not contain github-mcp-server')
+    run(github_binary, '--version')
+    resources['github'] = str(github_binary.relative_to(work))
     tooling = runtime / 'tooling'
     tooling.mkdir()
     for name in ['package.json', 'package-lock.json']:
@@ -112,7 +132,7 @@ def main():
             symlinks[relative] = os.readlink(path)
         elif path.is_file():
             files[relative] = digest(path)
-    manifest = {'schema': 1, 'purpose': 'linux-components', 'version': pins['release.version'], 'source_commit': os.environ['GITHUB_SHA'],
+    manifest = {'schema': 1, 'purpose': 'linux-components', 'version': pins['release.version'], 'source_commit': source_commit,
                 'resources': resources, 'files': files, 'symlinks': symlinks,
                 'system_dependencies': {'chrome': '/usr/bin/google-chrome-stable', 'git': '/usr/bin/git'}}
     (work / 'linux-components.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -122,7 +142,7 @@ def main():
     run('tar', '-czf', archive, '-C', work, 'runtime', 'linux-components.json')
     (output / 'SHA256.txt').write_text(digest(archive) + '  ' + archive.name + '\n')
     shutil.copy2(work / 'linux-components.json', output / 'linux-components.json')
-    (output / 'source-commit.txt').write_text(os.environ['GITHUB_SHA'] + '\n')
+    (output / 'source-commit.txt').write_text(source_commit + '\n')
 
 
 if __name__ == '__main__':

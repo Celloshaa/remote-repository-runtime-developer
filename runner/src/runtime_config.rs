@@ -37,6 +37,8 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub development_branches: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ephemeral_workspaces: BTreeMap<String, EphemeralWorkspaceConfig>,
     #[serde(default)]
     pub task_policy: TaskPolicyConfig,
@@ -329,6 +331,19 @@ impl RuntimeConfig {
                 target
                     .validate()
                     .with_context(|| format!("project {name:?} has an invalid execution target"))?;
+            }
+        }
+        for (project, branch) in &self.development_branches {
+            validate_name("project", project)?;
+            if !self.projects.contains_key(project) {
+                bail!("development branch references unknown project {project:?}");
+            }
+            let branch = branch.trim();
+            if branch.is_empty()
+                || branch.chars().any(char::is_whitespace)
+                || branch.chars().any(char::is_control)
+            {
+                bail!("project {project:?} has an invalid development branch");
             }
         }
         for (id, workspace) in &self.ephemeral_workspaces {

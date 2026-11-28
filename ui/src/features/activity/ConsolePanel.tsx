@@ -209,8 +209,7 @@ export function ConsolePanel(props: Props) {
     const currentTurn = opened?.history.turns.find(turn => turn.turn_id === opened.turn_id && turn.status === 'active');
     const conversationId = currentTurn?.conversation_id ?? '';
     const turnId = currentTurn?.turn_id ?? '';
-    const expanded = Boolean(turnId && openTurns()[turnId]);
-    const key = runner && opened && conversationId && turnId && expanded
+    const key = runner && opened && conversationId && turnId
       ? `${runner}\u0000${opened.project}\u0000${conversationId}\u0000${turnId}`
       : '';
 
@@ -240,9 +239,16 @@ export function ConsolePanel(props: Props) {
       try {
         do {
           pending = false;
+          const expanded = Boolean(openTurns()[turnId]);
+          const turn = props.store.repositoryTurns().find(candidate => candidate.turn_id === turnId);
           const element = logWindows.get(turnId);
           const follow = !element || !element.isConnected || nearTop(element);
-          const count = await props.store.refreshRepositoryTurn(turnId);
+          let count = 0;
+          if (expanded && turn?.log_items !== undefined) {
+            count = await props.store.refreshRepositoryTurn(turnId);
+          } else {
+            await props.store.refreshRepositoryHistory();
+          }
           if (!current() || count <= 0) continue;
           requestAnimationFrame(() => {
             if (!current()) return;
@@ -268,7 +274,9 @@ export function ConsolePanel(props: Props) {
       turnId,
       {
         onOpen: () => {
-          if (current()) setLiveConnection('live');
+          if (!current()) return;
+          setLiveConnection('live');
+          void refresh();
         },
         onChanged: () => void refresh(),
         onReconnecting: () => {
@@ -280,6 +288,16 @@ export function ConsolePanel(props: Props) {
       },
     );
     liveObserver = observer;
+  });
+
+  createEffect(() => {
+    const opened = repository();
+    const turnId = opened?.turn_id;
+    if (!opened || !turnId || !openTurns()[turnId]) return;
+    const turn = opened.history.turns.find(candidate => candidate.turn_id === turnId);
+    if (!turn || turn.status === 'active') return;
+    clearNewActivity(turnId);
+    setOpenTurns(current => ({ ...current, [turnId]: false }));
   });
 
   function registerLogWindow(turnId: string, element: HTMLDivElement): void {
@@ -403,10 +421,12 @@ export function ConsolePanel(props: Props) {
 
   async function closeTurn(turnId: string): Promise<void> {
     if (closingTurnId() || deletingTurnId() || clearingTurns()) return;
-    if (!window.confirm('Close this active Turn? It will be finalized as interrupted. The repository work session will remain available, and its prompt, logs, artifacts, and Conversation history will be preserved.')) return;
+    if (!window.confirm('Close this active Turn? It will be finalized as interrupted only if it is still active after a final refresh. The repository work session will remain available, and its prompt, logs, artifacts, and Conversation history will be preserved.')) return;
     setClosingTurnId(turnId);
     try {
       await props.store.closeActiveRepositoryTurn(turnId);
+    } catch {
+      // The store keeps the authoritative error in historyError and Console renders it below.
     } finally {
       setClosingTurnId(null);
     }
@@ -494,6 +514,8 @@ export function ConsolePanel(props: Props) {
               </div>
             </div>
 
+            <Show when={state.historyError}>{message=><div class="console-history-error" role="alert">{message()}</div>}</Show>
+
             <section class="turns" aria-label="Repository Conversation turns">
               <For each={pageTurns()}>
                 {(turn, localIndex) => {
@@ -504,7 +526,6 @@ export function ConsolePanel(props: Props) {
                   const position = () => page() * 10 + localIndex() + 1;
                   const elapsed = () => elapsedLabel(turn.started_at, clock());
                   const liveLabel = () => {
-                    if (!open()) return 'LIVE';
                     if (liveConnection() === 'connecting') return 'CONNECTING';
                     if (liveConnection() === 'reconnecting') return 'RECONNECTING';
                     return 'LIVE';
@@ -531,8 +552,8 @@ export function ConsolePanel(props: Props) {
                             >
                               <span
                                 class="pill livepill"
-                                data-connection={open() ? liveConnection() : 'paused'}
-                                title={open() ? 'Live log receiver active for this expanded Turn.' : 'Turn is live; expand it to receive live logs.'}
+                                data-connection={liveConnection()}
+                                title="Live Turn status receiver; expanding the card only controls detail/log display."
                               >
                                 <span class="live-spinner" aria-hidden="true" />
                                 <span>{liveLabel()} · {elapsed()}</span>
@@ -587,7 +608,7 @@ export function ConsolePanel(props: Props) {
                               class="turn-close"
                               type="button"
                               disabled={Boolean(closingTurnId()) || state.historyLoading || clearingTurns()}
-                              title="Close this active Turn and end its current repository work session."
+                              title="Refresh once, then close this Turn as interrupted only if it is still active. The repository work session remains available."
                               onKeyDown={event => event.stopPropagation()}
                               onClick={event => {
                                 event.stopPropagation();

@@ -631,6 +631,30 @@ async fn route(
     let mcp_path = runner.mcp_path();
 
     #[cfg(target_os = "linux")]
+    if let Some(target) = path.strip_prefix(&format!("{mcp_path}/previews/")) {
+        let mut parts = target.split('/');
+        let id = parts.next().unwrap_or_default();
+        let action = parts.next().unwrap_or_default();
+        if parts.next().is_some() || !crate::preview::valid_id(id) {
+            return not_found();
+        }
+        if method != Method::POST {
+            return not_allowed("POST");
+        }
+        let open = match action {
+            "open" => true,
+            "close" => false,
+            _ => return not_found(),
+        };
+        return match crate::preview::set_open(&runner.config_dir, id, open, cancellation).await {
+            Ok(value) => json_response(StatusCode::OK, &value),
+            Err(error) => json_response(
+                StatusCode::NOT_FOUND,
+                &json!({"error":"PreviewUnavailable","message":error.to_string()}),
+            ),
+        };
+    }
+    #[cfg(target_os = "linux")]
     if path == format!("{mcp_path}/previews") {
         if method != Method::GET {
             return not_allowed("GET");

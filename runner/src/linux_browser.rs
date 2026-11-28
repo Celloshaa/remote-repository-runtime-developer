@@ -1,8 +1,9 @@
 //! One lazily started, sandboxed browser for the Linux Runner's persistent profile.
-//! The DevTools port is chosen by Chrome and never published through ingress.
+//! Chrome uses one private, explicit loopback DevTools port that is never published through ingress.
 use anyhow::{Context, Result, bail};
 use std::{
     fs,
+    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::Stdio,
     sync::OnceLock,
@@ -11,6 +12,10 @@ use tokio::{
     process::{Child, Command},
     sync::Mutex,
 };
+
+pub(crate) const VIEWPORT_WIDTH: u32 = 390;
+pub(crate) const VIEWPORT_HEIGHT: u32 = 844;
+pub(crate) const VIEWPORT_DEVICE_SCALE_FACTOR: u32 = 1;
 
 struct Browser {
     profile: PathBuf,
@@ -33,22 +38,27 @@ pub(crate) async fn endpoint() -> Result<String> {
     Ok(browser.endpoint.clone())
 }
 
-fn port_file_endpoint(bytes: &str) -> Result<String> {
-    let mut lines = bytes.lines();
-    let port: u16 = lines
-        .next()
-        .context("Chrome has not published its port")?
-        .parse()?;
-    let websocket = lines
-        .next()
-        .context("Chrome has not published its browser socket")?;
-    if port == 0
-        || !websocket.starts_with("/devtools/browser/")
-        || websocket.chars().any(char::is_control)
-    {
-        bail!("BROWSER_CDP_INVALID: invalid Chrome DevToolsActivePort")
+fn available_loopback_port() -> Result<u16> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    if port == 0 {
+        bail!("BROWSER_CDP_INVALID: operating system returned port zero")
     }
-    Ok(format!("http://127.0.0.1:{port}"))
+    Ok(port)
+}
+
+pub(crate) fn viewport_metrics() -> serde_json::Value {
+    serde_json::json!({
+        "width": VIEWPORT_WIDTH,
+        "height": VIEWPORT_HEIGHT,
+        "deviceScaleFactor": VIEWPORT_DEVICE_SCALE_FACTOR,
+        "mobile": false,
+        "screenWidth": VIEWPORT_WIDTH,
+        "screenHeight": VIEWPORT_HEIGHT,
+        "positionX": 0,
+        "positionY": 0,
+        "dontSetVisibleSize": false
+    })
 }
 
 pub(crate) async fn ensure(config: &Path) -> Result<String> {
@@ -74,23 +84,17 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
         .append(true)
         .mode(0o600)
         .open(browser_root.join("chrome.log"))?;
-    let port_file = profile.join("DevToolsActivePort");
-    match fs::remove_file(&port_file) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    // Register before launch so an early port-file notification cannot be lost.
-    let events = crate::platform::DirectoryEvents::new(&profile)?;
+    let port = available_loopback_port()?;
+    let endpoint = format!("http://127.0.0.1:{port}");
     let mut command = Command::new("/usr/bin/google-chrome-stable");
     command
         .args([
-            "--headless=new",
+            "--ozone-platform=headless",
             "--remote-debugging-address=127.0.0.1",
-            "--remote-debugging-port=0",
             "--no-first-run",
             "--no-default-browser-check",
         ])
+        .arg(format!("--remote-debugging-port={port}"))
         .arg(format!("--user-data-dir={}", profile.display()));
     let settings = crate::execution_target::InstanceSettings::load(config)?;
     if settings.network.mode == crate::network::NetworkMode::Manual {
@@ -113,25 +117,28 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     let timeout = crate::core::runtime_config::RuntimeConfig::load(config)?
         .task_policy
         .child_call_timeout_secs;
+    let client = reqwest::Client::builder().no_proxy().build()?;
     let ready = tokio::time::timeout(std::time::Duration::from_secs(timeout), async {
         loop {
-            if let Ok(bytes) = fs::read_to_string(&port_file) {
-                if let Ok(endpoint) = port_file_endpoint(&bytes) {
-                    let value: serde_json::Value = reqwest::Client::builder().no_proxy().build()?
-                        .get(format!("{endpoint}/json/version")).send().await?.error_for_status()?.json().await?;
-                    let websocket = value["webSocketDebuggerUrl"].as_str().context("Chrome CDP has no browser socket")?;
-                    let socket = reqwest::Url::parse(websocket)?;
-                    let origin = reqwest::Url::parse(&endpoint)?;
-                    if socket.scheme() != "ws" || socket.host_str() != Some("127.0.0.1")
-                        || socket.port() != origin.port() || !socket.path().starts_with("/devtools/browser/") {
-                        bail!("BROWSER_CDP_INVALID: unexpected browser WebSocket authority")
-                    }
-                    return Ok::<_, anyhow::Error>(endpoint);
+            if let Ok(response) = client.get(format!("{endpoint}/json/version")).send().await
+                && let Ok(response) = response.error_for_status()
+                && let Ok(value) = response.json::<serde_json::Value>().await
+                && let Some(websocket) = value["webSocketDebuggerUrl"].as_str()
+            {
+                let socket = reqwest::Url::parse(websocket)?;
+                let origin = reqwest::Url::parse(&endpoint)?;
+                if socket.scheme() != "ws"
+                    || socket.host_str() != Some("127.0.0.1")
+                    || socket.port() != origin.port()
+                    || !socket.path().starts_with("/devtools/browser/")
+                {
+                    bail!("BROWSER_CDP_INVALID: unexpected browser WebSocket authority")
                 }
+                return Ok::<_, anyhow::Error>(endpoint.clone());
             }
             tokio::select! {
                 exited = child.wait() => bail!("BROWSER_START_FAILED: Chrome exited ({:?}); inspect browser/chrome.log", exited?),
-                changed = events.changed() => changed?,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
             }
         }
     }).await.context("BROWSER_START_FAILED: no ready Chrome listener within the configured provider startup deadline; inspect browser/chrome.log")??;
@@ -237,18 +244,10 @@ mod tests {
     }
 
     #[test]
-    fn devtools_endpoint_requires_a_browser_socket_and_nonzero_port() {
-        assert_eq!(
-            port_file_endpoint("32990\n/devtools/browser/nonce\n").unwrap(),
-            "http://127.0.0.1:32990"
-        );
-        for value in [
-            "0\n/devtools/browser/a",
-            "32990\nhttp://external/",
-            "32990",
-            "not-a-port\n/devtools/browser/a",
-        ] {
-            assert!(port_file_endpoint(value).is_err(), "{value}");
-        }
+    fn browser_uses_a_nonzero_loopback_port_and_canonical_viewport() {
+        assert_ne!(available_loopback_port().unwrap(), 0);
+        assert_eq!(VIEWPORT_WIDTH, 390);
+        assert_eq!(VIEWPORT_HEIGHT, 844);
+        assert_eq!(VIEWPORT_DEVICE_SCALE_FACTOR, 1);
     }
 }

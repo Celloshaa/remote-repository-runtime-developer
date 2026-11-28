@@ -70,8 +70,8 @@ def main() -> None:
 
     root = Path(__file__).resolve().parents[3]
     pins = read_pins(root / "release.toml")
-    source_commit = os.environ["GITHUB_SHA"].lower()
-    require_hex_sha(source_commit, "GITHUB_SHA")
+    source_commit = os.environ.get("DEVELOPER_SOURCE_SHA", os.environ.get("GITHUB_SHA", "")).lower()
+    require_hex_sha(source_commit, "DEVELOPER_SOURCE_SHA")
     target = pins["linux.release_target"]
     version = pins["release.version"]
     package_version = pins["release.package_version"]
@@ -120,6 +120,9 @@ def main() -> None:
     subprocess.run(["sh", "-n", str(installer)], check=True)
     shutil.copy2(installer, package_root / "install.sh")
     os.chmod(package_root / "install.sh", 0o755)
+    updater = service.with_name("update-release.py")
+    shutil.copy2(updater, package_root / "update-release.py")
+    os.chmod(package_root / "update-release.py", 0o755)
     skill_name = "efficient-continuous-delivery"
     shutil.copytree(root / "skills" / skill_name, package_root / "skills" / skill_name)
 
@@ -141,6 +144,7 @@ def main() -> None:
         "binary_sha256": digest(package_root / "developer"),
         "service_sha256": digest(package_root / "developer@.service"),
         "installer_sha256": digest(package_root / "install.sh"),
+        "updater_sha256": digest(package_root / "update-release.py"),
         "component_archive_sha256": actual_component_sha,
         "component_manifest_sha256": digest(extracted_manifest),
         "component_bundle": "components",

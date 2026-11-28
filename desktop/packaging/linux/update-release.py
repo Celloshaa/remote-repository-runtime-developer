@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""Install one exact verified Developer Linux release artifact with rollback."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+import zipfile
+
+
+ROOT = Path("/opt/developer")
+RELEASES = ROOT / "releases"
+CURRENT = ROOT / "current"
+STATE = Path("/var/lib/developer/instance")
+UNIT = "developer@instance.service"
+UNIT_PATH = Path("/etc/systemd/system/developer@.service")
+STABLE_UPDATER = ROOT / "update-release.py"
+RUNTIME_CONFIG = STATE / "runtime.json"
+ACTIVE_COMPONENT_RECEIPT = STATE / "components/active/linux-runtime.json"
+HEX40 = re.compile(r"^[a-f0-9]{40}$")
+HEX64 = re.compile(r"^[a-f0-9]{64}$")
+
+
+def fail(message: str) -> None:
+    raise RuntimeError(message)
+
+
+def digest(path: Path) -> str:
+    value = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def run(*args: object, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(arg) for arg in args],
+        check=check,
+        text=True,
+        capture_output=capture,
+    )
+
+
+def atomic_copy(source: Path, target: Path, mode: int) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        dir=target.parent, prefix=f".{target.name}.", delete=False
+    ) as handle:
+        temporary = Path(handle.name)
+    try:
+        shutil.copyfile(source, temporary)
+        os.chmod(temporary, mode)
+        with temporary.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def replace_pointer(target: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".activation-") as directory:
+        link = Path(directory) / "current"
+        link.symlink_to(target)
+        os.replace(link, CURRENT)
+
+
+def safe_relative(value: str, label: str) -> PurePosixPath:
+    path = PurePosixPath(value)
+    if path.is_absolute() or not path.parts or any(part in ("", ".", "..") for part in path.parts):
+        fail(f"{label} contains an unsafe path: {value}")
+    return path
+
+
+def safe_extract_zip(archive: Path, destination: Path) -> None:
+    destination = destination.resolve()
+    with zipfile.ZipFile(archive) as bundle:
+        for info in bundle.infolist():
+            relative = safe_relative(info.filename.rstrip("/"), "artifact ZIP") if info.filename.rstrip("/") else None
+            if relative is None:
+                continue
+            target = destination.joinpath(*relative.parts)
+            resolved_parent = target.parent.resolve()
+            if resolved_parent != destination and destination not in resolved_parent.parents:
+                fail("artifact ZIP path escapes staging")
+            mode = (info.external_attr >> 16) & 0xFFFF
+            if stat.S_IFMT(mode) == stat.S_IFLNK:
+                fail("artifact ZIP may not contain symlinks")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(info) as source, target.open("xb") as output:
+                shutil.copyfileobj(source, output)
+
+
+def safe_extract_tar(archive: Path, destination: Path) -> None:
+    destination = destination.resolve()
+    with tarfile.open(archive, "r:gz") as bundle:
+        for member in bundle.getmembers():
+            relative = safe_relative(member.name.rstrip("/"), "release archive") if member.name.rstrip("/") else None
+            if relative is None:
+                continue
+            target = destination.joinpath(*relative.parts).resolve()
+            if target != destination and destination not in target.parents:
+                fail("release archive path escapes staging")
+            if member.ischr() or member.isblk() or member.isfifo():
+                fail("release archive contains unsupported special files")
+            if member.issym():
+                link = PurePosixPath(member.linkname)
+                if link.is_absolute():
+                    fail("release archive contains an absolute symlink")
+                resolved = (target.parent / Path(*link.parts)).resolve()
+                if resolved != destination and destination not in resolved.parents:
+                    fail("release archive symlink escapes staging")
+            if member.islnk():
+                link = safe_relative(member.linkname, "release hardlink")
+                resolved = destination.joinpath(*link.parts).resolve()
+                if resolved != destination and destination not in resolved.parents:
+                    fail("release archive hardlink escapes staging")
+        bundle.extractall(destination)
+
+
+class SafeRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(request, fp, code, msg, headers, newurl)
+        if (
+            redirected is not None
+            and urlsplit(request.full_url).hostname != urlsplit(newurl).hostname
+        ):
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+def artifact_identity(url: str, artifact_id: str, repository: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+        fail("artifact URL must be an exact HTTPS URL without embedded credentials")
+    if parsed.hostname == "api.github.com":
+        match = re.fullmatch(
+            r"/repos/([^/]+)/([^/]+)/actions/artifacts/([0-9]+)/zip",
+            parsed.path,
+        )
+        if (
+            not match
+            or match.group(3) != artifact_id
+            or f"{match.group(1)}/{match.group(2)}" != repository
+        ):
+            fail("GitHub artifact API URL does not match repository/artifact identity")
+    return repository
+
+
+def download_artifact(url: str, target: Path) -> None:
+    parsed = urlsplit(url)
+    headers = {"User-Agent": "Developer-Linux-Updater"}
+    if parsed.hostname == "api.github.com":
+        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+        if not token:
+            fail(
+                "GitHub API artifact URLs require GITHUB_TOKEN or GH_TOKEN; "
+                "a short-lived signed HTTPS artifact URL may be supplied without server credentials"
+            )
+        headers.update({
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+    request = Request(url, headers=headers)
+    opener = build_opener(ProxyHandler({}), SafeRedirect())
+    with opener.open(request, timeout=120) as source, target.open("xb") as output:
+        shutil.copyfileobj(source, output)
+
+
+def artifact_root(extracted: Path) -> Path:
+    required = {"source-commit.txt", "provenance.json", "SHA256.txt"}
+    if required.issubset({path.name for path in extracted.iterdir()}):
+        return extracted
+    entries = list(extracted.iterdir())
+    if len(entries) == 1 and entries[0].is_dir():
+        nested = entries[0]
+        if required.issubset({path.name for path in nested.iterdir()}):
+            return nested
+    fail("canonical artifact ZIP does not contain the required release root")
+
+
+def read_json(path: Path, label: str) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        fail(f"invalid {label}: {error}")
+    if not isinstance(value, dict):
+        fail(f"{label} must be a JSON object")
+    return value
+
+
+def component_member(root: Path, relative: str) -> Path:
+    posix = safe_relative(relative, "component manifest")
+    path = root.joinpath(*posix.parts)
+    resolved = path.resolve(strict=True)
+    canonical_root = root.resolve(strict=True)
+    if resolved != canonical_root and canonical_root not in resolved.parents:
+        fail(f"component member escapes bundle: {relative}")
+    return path
+
+
+def verify_release_tree(
+    package: Path, source_sha: str, *, require_updater: bool = True
+) -> tuple[dict, dict]:
+    release = read_json(package / "release.json", "release.json")
+    if (
+        release.get("purpose") != "developer-linux-release"
+        or release.get("source_commit") != source_sha
+        or release.get("target") != "x86_64-unknown-linux-gnu"
+        or os.uname().machine != "x86_64"
+    ):
+        fail("release.json provenance does not match the requested Linux candidate")
+
+    required_hashes = {
+        "developer": "binary_sha256",
+        "developer@.service": "service_sha256",
+        "install.sh": "installer_sha256",
+        "components/linux-components.json": "component_manifest_sha256",
+    }
+    if require_updater:
+        required_hashes["update-release.py"] = "updater_sha256"
+    for relative, field in required_hashes.items():
+        expected = str(release.get(field, "")).lower()
+        if not HEX64.fullmatch(expected):
+            fail(f"release.json is missing a valid {field}")
+        path = package / relative
+        if not path.is_file() or digest(path) != expected:
+            fail(f"release checksum mismatch: {relative}")
+
+    component_root = package / "components"
+    manifest = read_json(component_root / "linux-components.json", "Linux component manifest")
+    if (
+        manifest.get("schema") != 1
+        or manifest.get("purpose") != "linux-components"
+        or manifest.get("source_commit") != source_sha
+    ):
+        fail("component manifest provenance mismatch")
+    files = manifest.get("files")
+    symlinks = manifest.get("symlinks")
+    if not isinstance(files, dict) or not isinstance(symlinks, dict):
+        fail("component manifest file inventory is invalid")
+    for relative, expected in files.items():
+        if not isinstance(relative, str) or not isinstance(expected, str) or not HEX64.fullmatch(expected.lower()):
+            fail("component manifest file digest entry is invalid")
+        path = component_member(component_root, relative)
+        if not path.is_file() or path.is_symlink() or digest(path) != expected.lower():
+            fail(f"component checksum mismatch: {relative}")
+    for relative, expected in symlinks.items():
+        if not isinstance(relative, str) or not isinstance(expected, str):
+            fail("component manifest symlink entry is invalid")
+        path = component_root.joinpath(*safe_relative(relative, "component symlink").parts)
+        if not path.is_symlink() or os.readlink(path) != expected:
+            fail(f"component symlink mismatch: {relative}")
+        resolved = path.resolve(strict=True)
+        canonical_root = component_root.resolve(strict=True)
+        if resolved != canonical_root and canonical_root not in resolved.parents:
+            fail(f"component symlink escapes bundle: {relative}")
+    return release, manifest
+
+
+def verify_outer_artifact(root: Path, source_sha: str, repository: str) -> tuple[Path, dict]:
+    if (root / "source-commit.txt").read_text(encoding="utf-8").strip().lower() != source_sha:
+        fail("artifact source SHA does not match requested candidate")
+    provenance = read_json(root / "provenance.json", "artifact provenance")
+    if (
+        provenance.get("purpose") != "developer-linux-release"
+        or provenance.get("source_commit") != source_sha
+        or provenance.get("github_repository") != repository
+    ):
+        fail("artifact provenance does not match requested repository/candidate")
+
+    words = (root / "SHA256.txt").read_text(encoding="utf-8").split()
+    if len(words) != 2 or not HEX64.fullmatch(words[0].lower()):
+        fail("canonical release SHA256.txt is invalid")
+    archive_name = safe_relative(words[1], "release archive checksum")
+    if len(archive_name.parts) != 1:
+        fail("release archive checksum must name one root file")
+    archive = root / archive_name.name
+    if not archive.is_file():
+        fail("canonical release archive is missing")
+    actual = digest(archive)
+    if actual != words[0].lower() or actual != str(provenance.get("archive_sha256", "")).lower():
+        fail("canonical release archive checksum mismatch")
+    return archive, provenance
+
+
+def snapshot_file(path: Path) -> tuple[bool, bytes, int]:
+    if not path.exists():
+        return False, b"", 0
+    metadata = path.stat()
+    return True, path.read_bytes(), stat.S_IMODE(metadata.st_mode)
+
+
+def restore_snapshot(path: Path, snapshot: tuple[bool, bytes, int]) -> None:
+    existed, content, mode = snapshot
+    if not existed:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as handle:
+        temporary = Path(handle.name)
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def configure_components(release_root: Path, manifest: dict) -> None:
+    binary = release_root / "developer"
+    run(
+        "runuser", "-u", "developer", "--",
+        binary,
+        "configure-components",
+        "--config-dir", STATE,
+        "--bundle", release_root / "components",
+        "--manifest-sha256", manifest["component_manifest_sha256"],
+        "--artifact-sha256", manifest["component_archive_sha256"],
+    )
+
+
+def probe_active_release(release_root: Path, manifest: dict) -> dict:
+    if run("systemctl", "is-active", "--quiet", UNIT, check=False).returncode != 0:
+        fail("Developer service is not active after release activation")
+    result = run(
+        "runuser", "-u", "developer", "--",
+        release_root / "developer",
+        "diagnose",
+        "--config-dir", STATE,
+        capture=True,
+    )
+    try:
+        diagnostic = json.loads(result.stdout.strip())
+    except ValueError as error:
+        fail(f"Developer diagnose returned invalid JSON: {error}")
+    local = diagnostic.get("local")
+    if not isinstance(local, dict) or local.get("build_sha256") != manifest["binary_sha256"]:
+        fail("live /version build identity does not match the activated candidate")
+
+    slug = diagnostic.get("slug")
+    listen = diagnostic.get("listen")
+    if not isinstance(slug, str) or not isinstance(listen, str):
+        fail("Developer diagnose did not return the expected machine identity")
+    opener = build_opener(ProxyHandler({}))
+    request = Request(f"http://{listen}/r/{slug}/capabilities", method="GET")
+    with opener.open(request, timeout=10) as response:
+        capabilities = json.load(response)
+    if not isinstance(capabilities, dict):
+        fail("local model capability surface returned an invalid payload")
+    return {
+        "slug": slug,
+        "listen": listen,
+        "build_sha256": local["build_sha256"],
+        "capabilities_ready": True,
+    }
+
+
+def stage_release(package: Path, destination: Path, source_sha: str) -> tuple[dict, dict]:
+    if destination.exists():
+        return verify_release_tree(destination, source_sha)
+    RELEASES.mkdir(parents=True, exist_ok=True)
+    os.chmod(RELEASES, 0o755)
+    with tempfile.TemporaryDirectory(dir=RELEASES, prefix=".stage-") as directory:
+        staged = Path(directory) / "release"
+        shutil.copytree(package, staged, symlinks=True)
+        staged.chmod(0o755)
+        manifest, components = verify_release_tree(staged, source_sha)
+        staged.rename(destination)
+        return manifest, components
+
+
+def require_current_release() -> tuple[Path, dict, dict]:
+    if not CURRENT.is_symlink():
+        fail("release update requires an existing /opt/developer/current symlink")
+    previous = CURRENT.resolve(strict=True)
+    canonical_releases = RELEASES.resolve(strict=True)
+    if previous != canonical_releases and canonical_releases not in previous.parents:
+        fail("active Developer release is outside /opt/developer/releases")
+    release, components = verify_release_tree(previous, previous.name, require_updater=False)
+    return previous, release, components
+
+
+def rollback(
+    previous: Path,
+    previous_release: dict,
+    runtime_snapshot: tuple[bool, bytes, int],
+    receipt_snapshot: tuple[bool, bytes, int],
+) -> None:
+    run("systemctl", "stop", UNIT, check=False)
+    replace_pointer(previous)
+    atomic_copy(previous / "developer@.service", UNIT_PATH, 0o644)
+    restore_snapshot(RUNTIME_CONFIG, runtime_snapshot)
+    restore_snapshot(ACTIVE_COMPONENT_RECEIPT, receipt_snapshot)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", UNIT)
+    probe_active_release(previous, previous_release)
+
+
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Activate one exact verified Developer GitHub Actions artifact."
+    )
+    parser.add_argument("--artifact-id", required=True)
+    parser.add_argument("--artifact-url", required=True)
+    parser.add_argument("--artifact-digest", required=True)
+    parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--repository", required=True)
+    return parser.parse_args()
+
+
+def main() -> None:
+    arguments = parse_arguments()
+    if os.geteuid() != 0:
+        fail("release update requires root")
+    if sys.platform != "linux" or os.uname().machine != "x86_64":
+        fail("release update supports Linux x86_64 only")
+    if not re.fullmatch(r"[0-9]+", arguments.artifact_id):
+        fail("artifact identity must be a numeric GitHub Actions artifact id")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", arguments.repository):
+        fail("repository must be exact owner/repository form")
+    source_sha = arguments.source_sha.lower()
+    if not HEX40.fullmatch(source_sha):
+        fail("source SHA must be one full Git commit")
+    artifact_digest = arguments.artifact_digest.lower()
+    if not artifact_digest.startswith("sha256:") or not HEX64.fullmatch(artifact_digest[7:]):
+        fail("artifact digest must be sha256:<64 lowercase-or-uppercase hex characters>")
+    repository = artifact_identity(arguments.artifact_url, arguments.artifact_id, arguments.repository)
+
+    ROOT.mkdir(mode=0o755, exist_ok=True)
+    lock_path = ROOT / ".install.lock"
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous, previous_release, _ = require_current_release()
+        if previous.name == source_sha:
+            live = probe_active_release(previous, previous_release)
+            print(json.dumps({
+                "changed": False,
+                "source_sha": source_sha,
+                "previous_sha": source_sha,
+                "artifact_id": arguments.artifact_id,
+                "artifact_digest": artifact_digest,
+                "repository": repository,
+                "health": live,
+            }, sort_keys=True))
+            return
+
+        runtime_snapshot = snapshot_file(RUNTIME_CONFIG)
+        receipt_snapshot = snapshot_file(ACTIVE_COMPONENT_RECEIPT)
+
+        with tempfile.TemporaryDirectory(prefix="developer-release-update-") as directory:
+            work = Path(directory)
+            archive_zip = work / "canonical-artifact.zip"
+            download_artifact(arguments.artifact_url, archive_zip)
+            if digest(archive_zip) != artifact_digest[7:]:
+                fail("downloaded GitHub Actions artifact digest does not match the supplied identity")
+
+            extracted = work / "artifact"
+            extracted.mkdir()
+            safe_extract_zip(archive_zip, extracted)
+            outer = artifact_root(extracted)
+            release_archive, outer_provenance = verify_outer_artifact(outer, source_sha, repository)
+
+            unpacked = work / "release"
+            unpacked.mkdir()
+            safe_extract_tar(release_archive, unpacked)
+            roots = [path for path in unpacked.iterdir() if path.is_dir()]
+            if len(roots) != 1:
+                fail("canonical release archive must contain exactly one package root")
+            package = roots[0]
+            candidate_release, _ = verify_release_tree(package, source_sha)
+
+            destination = RELEASES / source_sha
+            candidate_release, _ = stage_release(package, destination, source_sha)
+
+        try:
+            # Refuse to update from an already unhealthy baseline: rollback depends on it.
+            probe_active_release(previous, previous_release)
+
+            run("systemctl", "stop", UNIT)
+            atomic_copy(destination / "developer@.service", UNIT_PATH, 0o644)
+            replace_pointer(destination)
+            configure_components(destination, candidate_release)
+            run("systemctl", "daemon-reload")
+            run("systemctl", "start", UNIT)
+            live = probe_active_release(destination, candidate_release)
+
+            atomic_copy(destination / "update-release.py", STABLE_UPDATER, 0o755)
+        except Exception as activation_error:
+            try:
+                rollback(previous, previous_release, runtime_snapshot, receipt_snapshot)
+            except Exception as rollback_error:
+                raise RuntimeError(
+                    f"candidate activation failed ({activation_error}); rollback also failed ({rollback_error})"
+                ) from activation_error
+            raise RuntimeError(
+                f"candidate activation failed and the previous release was restored: {activation_error}"
+            ) from activation_error
+
+        print(json.dumps({
+            "changed": True,
+            "source_sha": source_sha,
+            "previous_sha": previous.name,
+            "artifact_id": arguments.artifact_id,
+            "artifact_digest": artifact_digest,
+            "repository": repository,
+            "artifact_build_run_id": outer_provenance.get("github_workflow_run_id"),
+            "active_release": str(destination),
+            "health": live,
+        }, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"Developer release update failed: {error}", file=sys.stderr)
+        raise SystemExit(1)

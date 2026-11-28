@@ -1438,6 +1438,37 @@ impl Runtime {
         };
         drop(selected);
 
+        #[cfg(target_os = "linux")]
+        {
+            let resize_arguments = json!({
+                "width": crate::linux_browser::VIEWPORT_WIDTH,
+                "height": crate::linux_browser::VIEWPORT_HEIGHT,
+            })
+            .as_object()
+            .expect("Browser resize arguments")
+            .clone();
+            let resized = match self
+                .call_provider_tool(
+                    "chrome-devtools",
+                    provider,
+                    CallToolRequestParams::new("resize_page").with_arguments(resize_arguments),
+                    cancellation,
+                )
+                .await
+            {
+                Ok(result) if !browser_result_is_error(&result) => result,
+                Ok(result) => {
+                    let _ = dispose_browser_proxy_context(context).await;
+                    return Ok(result);
+                }
+                Err(error) => {
+                    let _ = dispose_browser_proxy_context(context).await;
+                    return Err(error);
+                }
+            };
+            drop(resized);
+        }
+
         let mut navigate_arguments = json!({"pageId":page_id,"type":"url","url":url})
             .as_object()
             .expect("Browser navigate arguments")

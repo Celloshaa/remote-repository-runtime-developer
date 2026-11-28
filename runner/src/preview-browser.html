@@ -1,21 +1,37 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Developer Browser preview</title>
-<style>body{margin:0;background:#202124;color:#fff;font:15px system-ui}header{display:flex;gap:1rem;align-items:center;padding:.6rem}button{padding:.4rem}img{display:block;max-width:100%;outline:none}#state{flex:1}</style></head>
-<body><header><span id="state">Connecting to the existing Browser tab?</span><button id="revoke">Stop sharing</button></header>
-<img id="tab" tabindex="0" alt="Interactive Developer Browser tab">
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Developer Browser</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#111}body{display:grid;place-items:center}#stage{position:relative;width:min(100vw,calc(100vh * 390 / 844));height:min(100vh,calc(100vw * 844 / 390));aspect-ratio:390/844;background:#fff;overflow:hidden;box-shadow:0 0 0 1px #ffffff18}#tab{display:block;width:100%;height:100%;object-fit:contain;background:#fff;outline:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}#hud{position:absolute;z-index:3;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));display:flex;align-items:center;gap:6px;pointer-events:none}#state,button{border:1px solid #ffffff22;background:#181818d9;color:#fff;box-shadow:0 1px 6px #0005;backdrop-filter:blur(8px)}#state{max-width:36vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:999px;padding:6px 9px;font-size:12px;pointer-events:none}button{width:34px;height:34px;border-radius:999px;padding:0;display:grid;place-items:center;font:16px system-ui;cursor:pointer;pointer-events:auto}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}#ime{position:absolute;z-index:-1;left:50%;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;resize:none;caret-color:transparent}body.disconnected #stage{opacity:.72}
+</style></head>
+<body><main id="stage"><img id="tab" tabindex="0" draggable="false" alt="Interactive Developer Browser tab"><div id="hud"><span id="state">Connecting</span><button id="keyboard" type="button" aria-label="Open phone keyboard" title="Keyboard">⌨</button><button id="revoke" type="button" aria-label="Stop sharing" title="Stop sharing">×</button></div><textarea id="ime" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Remote keyboard input"></textarea></main>
 <script>
-const tab=document.querySelector('#tab'),status=document.querySelector('#state');
+const tab=document.querySelector('#tab'),status=document.querySelector('#state'),ime=document.querySelector('#ime');
 const socket=new WebSocket(location.origin.replace('https:','wss:')+'/interaction');
+const touches=new Map();let pendingMove=null,moveFrame=0;
 const send=(method,params)=>{if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({method,params}));};
-socket.onopen=()=>{status.textContent='Click the page and type to interact with this Browser tab.';tab.focus();};
-socket.onmessage=event=>{const frame=JSON.parse(event.data);tab.src='data:image/jpeg;base64,'+frame.image;};
-socket.onclose=()=>{status.textContent='Sharing ended. Reload to reconnect, or request a fresh preview if the tab closed.';};
-socket.onerror=()=>{status.textContent='Connection unavailable. Reload to reconnect.';};
-function pointer(event,type){const r=tab.getBoundingClientRect();send('pointer',{type,x:(event.clientX-r.left)*tab.naturalWidth/r.width,y:(event.clientY-r.top)*tab.naturalHeight/r.height,deltaX:event.deltaX||0,deltaY:event.deltaY||0});}
-tab.onpointerdown=event=>{event.preventDefault();tab.focus();pointer(event,'mousePressed');};
-tab.onpointerup=event=>{event.preventDefault();pointer(event,'mouseReleased');};
-tab.onwheel=event=>{event.preventDefault();pointer(event,'mouseWheel');};
-tab.onkeydown=event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(event.key.length===1)send('text',{text:event.key});else send('key',{key:event.key,shift:event.shiftKey});};
-tab.onpaste=event=>{event.preventDefault();send('text',{text:event.clipboardData.getData('text/plain')});};
-document.querySelector('#revoke').onclick=async()=>{await fetch('/revoke',{method:'POST'});socket.close();tab.removeAttribute('src');status.textContent='Preview revoked.';};
+const modifiers=e=>({alt:!!e.altKey,ctrl:!!e.ctrlKey,meta:!!e.metaKey,shift:!!e.shiftKey});
+function imageRect(){const box=tab.getBoundingClientRect(),nw=tab.naturalWidth||390,nh=tab.naturalHeight||844,scale=Math.min(box.width/nw,box.height/nh),width=nw*scale,height=nh*scale;return{left:box.left+(box.width-width)/2,top:box.top+(box.height-height)/2,width,height,nw,nh,scale};}
+function point(event){const r=imageRect();if(event.clientX<r.left||event.clientY<r.top||event.clientX>r.left+r.width||event.clientY>r.top+r.height)return null;return{x:(event.clientX-r.left)*r.nw/r.width,y:(event.clientY-r.top)*r.nh/r.height};}
+function mouse(event,type){const p=point(event);if(!p)return;send('pointer',{type,...p,clickCount:Math.max(1,Math.min(3,event.detail||1)),deltaX:(event.deltaX||0)/Math.max(imageRect().scale,.01),deltaY:(event.deltaY||0)/Math.max(imageRect().scale,.01),...modifiers(event)});}
+function sendTouches(type,event){send('touch',{type,points:[...touches.entries()].map(([id,p])=>({id,...p})),...modifiers(event)});}
+function key(event,type){const allowed=['Tab','Enter','Backspace','Delete','Escape','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'];if(!allowed.includes(event.key))return false;send('key',{type,key:event.key,...modifiers(event)});return true;}
+function remoteText(text){if(text)send('text',{text});}
+socket.onopen=()=>{document.body.classList.remove('disconnected');status.textContent='Live';tab.focus({preventScroll:true});};
+socket.onmessage=event=>{const frame=JSON.parse(event.data);if(frame.image)tab.src='data:image/jpeg;base64,'+frame.image;};
+socket.onclose=()=>{document.body.classList.add('disconnected');status.textContent='Disconnected';};
+socket.onerror=()=>{status.textContent='Connection error';};
+tab.addEventListener('pointerdown',event=>{event.preventDefault();tab.setPointerCapture?.(event.pointerId);const p=point(event);if(!p)return;if(event.pointerType==='touch'){touches.set(event.pointerId,p);sendTouches('touchStart',event);}else{tab.focus({preventScroll:true});mouse(event,'mousePressed');}});
+tab.addEventListener('pointermove',event=>{const p=point(event);if(!p)return;if(event.pointerType==='touch'){if(!touches.has(event.pointerId))return;touches.set(event.pointerId,p);sendTouches('touchMove',event);return;}pendingMove=event;if(!moveFrame)moveFrame=requestAnimationFrame(()=>{moveFrame=0;if(pendingMove){mouse(pendingMove,'mouseMoved');pendingMove=null;}});});
+tab.addEventListener('pointerup',event=>{event.preventDefault();if(event.pointerType==='touch'){if(!touches.has(event.pointerId))return;touches.delete(event.pointerId);sendTouches('touchEnd',event);}else mouse(event,'mouseReleased');});
+tab.addEventListener('pointercancel',event=>{if(event.pointerType==='touch'){touches.delete(event.pointerId);sendTouches('touchCancel',event);}});
+tab.addEventListener('wheel',event=>{event.preventDefault();mouse(event,'mouseWheel');},{passive:false});
+tab.addEventListener('keydown',event=>{if(event.ctrlKey||event.metaKey||event.altKey)return;if(event.key.length===1){event.preventDefault();remoteText(event.key);return;}if(key(event,'keyDown'))event.preventDefault();});
+tab.addEventListener('keyup',event=>{if(key(event,'keyUp'))event.preventDefault();});
+tab.addEventListener('paste',event=>{event.preventDefault();remoteText(event.clipboardData?.getData('text/plain')||'');});
+document.querySelector('#keyboard').onclick=()=>{ime.focus({preventScroll:true});status.textContent='Keyboard';};
+ime.addEventListener('beforeinput',event=>{if(event.isComposing)return;if(event.inputType==='deleteContentBackward'){event.preventDefault();send('key',{type:'keyDown',key:'Backspace'});send('key',{type:'keyUp',key:'Backspace'});}else if(event.inputType==='insertLineBreak'){event.preventDefault();send('key',{type:'keyDown',key:'Enter'});send('key',{type:'keyUp',key:'Enter'});}else if(event.data){event.preventDefault();remoteText(event.data);}});
+ime.addEventListener('compositionend',event=>{remoteText(event.data||'');ime.value='';});
+ime.addEventListener('input',event=>{if(!event.isComposing&&ime.value){remoteText(ime.value);ime.value='';}});
+ime.addEventListener('paste',event=>{event.preventDefault();remoteText(event.clipboardData?.getData('text/plain')||'');});
+document.querySelector('#revoke').onclick=async()=>{await fetch('/revoke',{method:'POST'});socket.close();tab.removeAttribute('src');status.textContent='Stopped';};
 </script></body></html>

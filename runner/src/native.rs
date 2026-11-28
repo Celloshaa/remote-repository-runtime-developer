@@ -3913,15 +3913,420 @@ fn record_publication_blocker(
             .unwrap_or_default()
             .trim();
         let state = if previous.is_empty() {
-            format!("Turn document publication blocked; local work preserved. {message}")
+            format!("Turn publication blocked; local work preserved. {message}")
         } else {
-            format!("{previous} Turn document publication blocked; local work preserved. {message}")
+            format!("{previous} Turn publication blocked; local work preserved. {message}")
         };
         object.insert("current_state".into(), json!(state));
     }
     history
         .replace_handoff(&handoff, crate::activity::now())
         .map(|_| ())
+}
+
+fn source_publication_changed_paths(
+    runner: &Runner,
+    repository: &std::path::Path,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut paths = std::collections::BTreeSet::new();
+    for args in [
+        vec![
+            "diff".to_owned(),
+            "--name-only".to_owned(),
+            "-z".to_owned(),
+            "HEAD".to_owned(),
+            "--".to_owned(),
+        ],
+        vec![
+            "ls-files".to_owned(),
+            "--others".to_owned(),
+            "--exclude-standard".to_owned(),
+            "-z".to_owned(),
+        ],
+    ] {
+        let output = git_output(&runner.config_dir, repository, &args)?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "git {} failed while inspecting Turn-owned source: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        for raw in output.stdout.split(|byte| *byte == 0).filter(|value| !value.is_empty()) {
+            let path = String::from_utf8_lossy(raw).replace('\\', "/");
+            if !path.trim().is_empty() {
+                paths.insert(path);
+            }
+        }
+    }
+    Ok(paths)
+}
+
+fn registered_turn_document_paths(
+    history: &crate::repository_history::RepositoryHistory,
+    turn_id: &str,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut paths = std::collections::BTreeSet::new();
+    for artifact in history.artifacts_for_turn(turn_id)? {
+        let Some(relative) = artifact
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("repository_relative_path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let relative_path = std::path::Path::new(relative);
+        if relative_path.is_absolute()
+            || relative_path.components().any(|component| {
+                matches!(
+                    component,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            anyhow::bail!("Turn artifact repository path is unsafe: {relative}");
+        }
+        paths.insert(relative.replace('\\', "/"));
+    }
+    Ok(paths)
+}
+
+fn current_source_publication_branch(
+    runner: &Runner,
+    lease: &Arc<Lease>,
+) -> Result<(String, String)> {
+    let branch = git_text(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &["branch".to_owned(), "--show-current".to_owned()],
+    )?;
+    if branch.trim().is_empty() {
+        anyhow::bail!("source publication requires an attached development branch");
+    }
+    let upstream = git_text(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &[
+            "rev-parse".to_owned(),
+            "--symbolic-full-name".to_owned(),
+            "@{upstream}".to_owned(),
+        ],
+    )
+    .context("source publication requires a tracking branch")?;
+    let expected = format!("refs/remotes/origin/{branch}");
+    if upstream != expected {
+        anyhow::bail!(
+            "source publication requires the current branch to track its matching canonical origin branch"
+        );
+    }
+    Ok((branch, upstream))
+}
+
+fn canonical_source_publication_branch(runner: &Runner, lease: &Arc<Lease>) -> Result<String> {
+    let snapshot = crate::core::projects::resolve_repository(
+        &runner.config_dir,
+        &lease.canonical_repository.to_string_lossy(),
+    )
+    .map_err(|failure| {
+        anyhow::anyhow!("cannot resolve Project for source publication: {failure:?}")
+    })?;
+    let (current_branch, _) = current_source_publication_branch(runner, lease)?;
+    let config = crate::core::runtime_config::RuntimeConfig::load_or_default(&runner.config_dir)?;
+    if let Some(configured) = config.development_branches.get(&snapshot.project_name) {
+        if configured != &current_branch {
+            anyhow::bail!(
+                "source publication is on branch {current_branch:?}, but Project {:?} is configured for development branch {configured:?}",
+                snapshot.project_name
+            );
+        }
+        return Ok(configured.clone());
+    }
+
+    let _configuration = runner.project_transition.try_write().map_err(|_| {
+        anyhow::anyhow!("Developer configuration is busy; cannot persist the development branch")
+    })?;
+    let mut config =
+        crate::core::runtime_config::RuntimeConfig::load_or_default(&runner.config_dir)?;
+    if let Some(configured) = config.development_branches.get(&snapshot.project_name) {
+        if configured != &current_branch {
+            anyhow::bail!(
+                "source publication is on branch {current_branch:?}, but Project {:?} is configured for development branch {configured:?}",
+                snapshot.project_name
+            );
+        }
+        return Ok(configured.clone());
+    }
+    config
+        .development_branches
+        .insert(snapshot.project_name.clone(), current_branch.clone());
+    config.save(&runner.config_dir)?;
+    Ok(current_branch)
+}
+
+fn verify_source_publication_remote(
+    runner: &Runner,
+    repository: &std::path::Path,
+    branch: &str,
+    commit: &str,
+) -> Result<()> {
+    let fetch = git_output(
+        &runner.config_dir,
+        repository,
+        &[
+            "fetch".to_owned(),
+            "--prune".to_owned(),
+            "origin".to_owned(),
+            branch.to_owned(),
+        ],
+    )?;
+    if !fetch.status.success() {
+        anyhow::bail!(
+            "source publication remote verification fetch failed: {}",
+            String::from_utf8_lossy(&fetch.stderr).trim()
+        );
+    }
+    let remote_ref = format!("refs/remotes/origin/{branch}");
+    let contains = git_output(
+        &runner.config_dir,
+        repository,
+        &[
+            "merge-base".to_owned(),
+            "--is-ancestor".to_owned(),
+            commit.to_owned(),
+            remote_ref,
+        ],
+    )?;
+    if !contains.status.success() {
+        anyhow::bail!(
+            "canonical development branch does not contain source publication commit {commit}"
+        );
+    }
+    Ok(())
+}
+
+fn commit_has_source_publication_trailers(
+    runner: &Runner,
+    repository: &std::path::Path,
+    turn_id: &str,
+    conversation_id: &str,
+) -> Result<bool> {
+    let message = git_text(
+        &runner.config_dir,
+        repository,
+        &[
+            "log".to_owned(),
+            "-1".to_owned(),
+            "--format=%B".to_owned(),
+            "HEAD".to_owned(),
+        ],
+    )?;
+    let expected = [
+        format!("Developer-Turn-ID: {turn_id}"),
+        format!("Developer-Conversation-ID: {conversation_id}"),
+        "Developer-Publication: source".to_owned(),
+    ];
+    Ok(expected
+        .iter()
+        .all(|trailer| message.lines().any(|line| line.trim() == trailer)))
+}
+
+fn publish_turn_source(
+    runner: &Runner,
+    lease: &Arc<Lease>,
+    conversation_id: &str,
+    turn_id: &str,
+    input: &CloseRepositoryInput,
+) -> Result<Option<Value>> {
+    let history = repository_history(runner, lease)?;
+    let turn = history
+        .turn(conversation_id, turn_id)?
+        .context("Turn is unavailable for source publication")?;
+    let git_before = turn
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("git_before"))
+        .context("Turn is missing its opening Git baseline")?;
+    if git_before
+        .get("dirty")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+    {
+        anyhow::bail!(
+            "source publication ownership is ambiguous because this Turn did not start from a clean published baseline"
+        );
+    }
+    let before_head = git_before
+        .get("head")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .context("Turn opening Git baseline has no HEAD")?;
+
+    let branch = canonical_source_publication_branch(runner, lease)?;
+    let head = git_text(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &["rev-parse".to_owned(), "HEAD".to_owned()],
+    )?;
+    let changed_paths =
+        source_publication_changed_paths(runner, &lease.canonical_repository)?;
+    let document_paths = registered_turn_document_paths(&history, turn_id)?;
+    let source_paths = changed_paths
+        .iter()
+        .filter(|path| !document_paths.contains(*path))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if head != before_head {
+        if !commit_has_source_publication_trailers(
+            runner,
+            &lease.canonical_repository,
+            turn_id,
+            conversation_id,
+        )? {
+            anyhow::bail!(
+                "repository HEAD changed during the Turn without matching backend source-publication metadata"
+            );
+        }
+        if !source_paths.is_empty() {
+            anyhow::bail!(
+                "Turn has additional unpublished source changes after its source-publication commit"
+            );
+        }
+        verify_source_publication_remote(
+            runner,
+            &lease.canonical_repository,
+            &branch,
+            &head,
+        )?;
+        return Ok(Some(json!({
+            "branch": branch,
+            "commit": head,
+            "publication": "source",
+            "remote_verified": true
+        })));
+    }
+
+    if source_paths.is_empty() {
+        return Ok(None);
+    }
+
+    let subject = input
+        .source_commit_subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .context("source-changing Turn requires model-authored source_commit_subject")?;
+    if subject.contains('\r') || subject.contains('\n') {
+        anyhow::bail!("source_commit_subject must be exactly one line");
+    }
+    let body = input
+        .source_commit_body
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .context("source-changing Turn requires model-authored source_commit_body")?;
+
+    let mut add_args = vec![
+        "add".to_owned(),
+        "--all".to_owned(),
+        "--".to_owned(),
+    ];
+    add_args.extend(source_paths.iter().cloned());
+    let add = git_output(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &add_args,
+    )?;
+    if !add.status.success() {
+        anyhow::bail!(
+            "source publication staging failed: {}",
+            String::from_utf8_lossy(&add.stderr).trim()
+        );
+    }
+    let staged = git_output(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &["diff".to_owned(), "--cached".to_owned(), "--quiet".to_owned()],
+    )?;
+    match staged.status.code() {
+        Some(1) => {}
+        Some(0) => anyhow::bail!(
+            "source publication expected Turn-owned changes but the staged source is empty"
+        ),
+        _ => anyhow::bail!("cannot inspect staged source publication candidate"),
+    }
+
+    let message = format!(
+        "{body}\n\nDeveloper-Turn-ID: {turn_id}\nDeveloper-Conversation-ID: {conversation_id}\nDeveloper-Publication: source"
+    );
+    let commit = git_output(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &[
+            "commit".to_owned(),
+            "-m".to_owned(),
+            subject.to_owned(),
+            "-m".to_owned(),
+            message,
+        ],
+    )?;
+    if !commit.status.success() {
+        anyhow::bail!(
+            "source publication commit failed; staged source is preserved: {}",
+            String::from_utf8_lossy(&commit.stderr).trim()
+        );
+    }
+    let commit = git_text(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &["rev-parse".to_owned(), "HEAD".to_owned()],
+    )?;
+    let remaining_paths =
+        source_publication_changed_paths(runner, &lease.canonical_repository)?;
+    let remaining_source = remaining_paths
+        .iter()
+        .filter(|path| !document_paths.contains(*path))
+        .collect::<Vec<_>>();
+    if !remaining_source.is_empty() {
+        anyhow::bail!(
+            "worktree source changed during source publication; local source commit {commit} is preserved but not pushed"
+        );
+    }
+
+    let refspec = format!("HEAD:{branch}");
+    let push = git_output(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &[
+            "push".to_owned(),
+            "origin".to_owned(),
+            refspec,
+        ],
+    )?;
+    if !push.status.success() {
+        anyhow::bail!(
+            "source publication push failed; local commit {commit} is preserved: {}",
+            String::from_utf8_lossy(&push.stderr).trim()
+        );
+    }
+    verify_source_publication_remote(
+        runner,
+        &lease.canonical_repository,
+        &branch,
+        &commit,
+    )?;
+    Ok(Some(json!({
+        "branch": branch,
+        "commit": commit,
+        "publication": "source",
+        "remote_verified": true
+    })))
 }
 
 fn publish_turn_documents(
@@ -4230,6 +4635,18 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         ));
     }
 
+    let source_publication =
+        match publish_turn_source(runner, &lease, &session.id, &turn_id, &input) {
+            Ok(publication) => publication,
+            Err(error) => {
+                let message = format!("Turn source publication failed: {error:#}");
+                if let Ok(history) = repository_history(runner, &lease) {
+                    let _ = record_publication_blocker(&history, &message);
+                }
+                return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
+            }
+        };
+
     if matches!(status.as_str(), "completed" | "completed_open")
         && let Err(error) = publish_turn_documents(runner, &lease, &turn_id)
     {
@@ -4267,6 +4684,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                 "verification":input.review.as_ref().map(|review| &review.verification),
                 "git_before":turn.metadata.as_ref().and_then(|metadata| metadata.get("git_before")),
                 "git_after":git_after,
+                "source_publication":source_publication,
             })
         });
         history.finalize_turn_with_state(

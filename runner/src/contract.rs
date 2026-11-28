@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07
+// sha256: ce39dff749a1a98f9360761c6f244eef12f412aacb665173fc25a918ad73c74f
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -5795,7 +5795,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
+    "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on any publication failure or ambiguous dirty baseline. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5962,6 +5962,18 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         },
         "review_of": {
           "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_commit_body": {
+          "description": "Model-authored human commit body for source publication. Required by runtime only when this Turn owns unpublished source changes.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_commit_subject": {
+          "description": "Model-authored human commit subject for source publication. Required by runtime only when this Turn owns unpublished source changes.",
+          "maxLength": 200,
           "minLength": 1,
           "type": "string"
         },
@@ -6050,7 +6062,7 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
+    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on any publication failure or ambiguous dirty baseline. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -6217,6 +6229,18 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
         },
         "review_of": {
           "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_commit_body": {
+          "description": "Model-authored human commit body for source publication. Required by runtime only when this Turn owns unpublished source changes.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_commit_subject": {
+          "description": "Model-authored human commit subject for source publication. Required by runtime only when this Turn owns unpublished source changes.",
+          "maxLength": 200,
           "minLength": 1,
           "type": "string"
         },
@@ -6768,6 +6792,10 @@ pub struct CloseRepositoryInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit_subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
@@ -6794,6 +6822,18 @@ impl CloseRepositoryInput {
             && value0.chars().count() < 1
         {
             return Err(format!("{} must have at least 1 character(s)", "review_of"));
+        }
+        if let Some(value0) = self.source_commit_body.as_ref() {
+            let count = value0.chars().count();
+            if !(1..=4000).contains(&count) {
+                return Err(format!("{} must have between 1 and 4000 character(s)", "source_commit_body"));
+            }
+        }
+        if let Some(value0) = self.source_commit_subject.as_ref() {
+            let count = value0.chars().count();
+            if !(1..=200).contains(&count) {
+                return Err(format!("{} must have between 1 and 200 character(s)", "source_commit_subject"));
+            }
         }
         if let Some(value0) = self.turn_id.as_ref()
             && value0.chars().count() < 1
@@ -6980,6 +7020,10 @@ pub struct FinalizeTurnInput {
     pub review: Option<FinalizeTurnInputReview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_commit_subject: Option<String>,
     pub turn_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_session: Option<String>,
@@ -7004,6 +7048,18 @@ impl FinalizeTurnInput {
             && value0.chars().count() < 1
         {
             return Err(format!("{} must have at least 1 character(s)", "review_of"));
+        }
+        if let Some(value0) = self.source_commit_body.as_ref() {
+            let count = value0.chars().count();
+            if !(1..=4000).contains(&count) {
+                return Err(format!("{} must have between 1 and 4000 character(s)", "source_commit_body"));
+            }
+        }
+        if let Some(value0) = self.source_commit_subject.as_ref() {
+            let count = value0.chars().count();
+            if !(1..=200).contains(&count) {
+                return Err(format!("{} must have between 1 and 200 character(s)", "source_commit_subject"));
+            }
         }
         if self.turn_id.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "turn_id"));

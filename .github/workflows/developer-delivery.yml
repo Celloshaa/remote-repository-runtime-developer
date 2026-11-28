@@ -1,0 +1,391 @@
+name: Developer delivery
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Hosted delivery operation
+        required: true
+        type: choice
+        options:
+          - verify
+          - build
+          - release
+      source_sha:
+        description: Exact published source commit to verify, build, or release
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      mode:
+        description: Hosted delivery operation
+        required: true
+        type: string
+      source_sha:
+        description: Exact published source commit to verify, build, or release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: developer-delivery-${{ inputs.mode }}-${{ inputs.source_sha }}
+  cancel-in-progress: false
+
+env:
+  DEVELOPMENT_BRANCH: codex/linux-server
+  DEVELOPER_SOURCE_SHA: ${{ inputs.source_sha }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-22.04
+    outputs:
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+      - name: Prove exact published candidate
+        env:
+          MODE: ${{ inputs.mode }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          case "$MODE" in
+            verify|build|release) ;;
+            *) echo "Unsupported mode: $MODE" >&2; exit 2 ;;
+          esac
+          printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git fetch --no-tags origin \
+            "+refs/heads/$DEVELOPMENT_BRANCH:refs/remotes/origin/$DEVELOPMENT_BRANCH" \
+            "+refs/heads/main:refs/remotes/origin/main"
+          git merge-base --is-ancestor "$SOURCE_SHA" "refs/remotes/origin/$DEVELOPMENT_BRANCH"
+          if [ "$MODE" = release ]; then
+            git merge-base --is-ancestor refs/remotes/origin/main "$SOURCE_SHA"
+          fi
+      - name: Read canonical release identity
+        id: meta
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          text = pathlib.Path("release.toml").read_text(encoding="utf-8")
+          version = re.search(r'(?ms)^\[release\].*?^version = "([^"]+)"', text)[1]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"artifact_name=developer-linux-release-x86_64-{os.environ['SOURCE_SHA'].lower()}\n")
+          PY
+
+  verify:
+    needs: preflight
+    if: ${{ inputs.mode == 'verify' || inputs.mode == 'build' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+      - name: Read canonical toolchain pins
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          text = pathlib.Path("release.toml").read_text(encoding="utf-8")
+          rust = re.search(r'(?ms)^\[toolchain\].*?^rust = "([^"]+)"', text)[1]
+          node = re.search(r'(?ms)^\[toolchain\].*?^node_build = "([^"]+)"', text)[1]
+          pnpm = re.search(r'(?ms)^\[toolchain\].*?^pnpm_build = "([^"]+)"', text)[1]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
+              out.write(f"RUST_PIN={rust}\nNODE_PIN={node}\nPNPM_PIN={pnpm}\n")
+          PY
+      - name: Install pinned Rust
+        run: rustup toolchain install "$RUST_PIN" --profile minimal --component rustfmt
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: developer-verify-rust-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/**') }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ env.NODE_PIN }}
+      - name: Install frozen JS dependencies
+        run: |
+          corepack prepare "pnpm@$PNPM_PIN" --activate
+          corepack pnpm install --frozen-lockfile
+      - name: Canonical generated-source verification
+        run: |
+          cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
+          git diff --check
+          git diff --exit-code
+      - name: Consolidated Rust verification
+        run: |
+          cargo +"$RUST_PIN" check --locked -p repository-runner -p xtask --all-targets
+          cargo +"$RUST_PIN" test --locked -p repository-runner
+      - name: Consolidated ingress and UI verification
+        run: |
+          corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
+          corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
+          node --test ui/tests/workspace-handoff.test.ts
+          corepack pnpm --filter repository-runtime-edge exec esbuild tests/shared-connector.test.ts --bundle --platform=node --format=esm --outfile=dist/shared-connector.test.mjs --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
+          node --test edge/dist/shared-connector.test.mjs
+          corepack pnpm --filter repository-runtime-edge exec esbuild tests/preview.test.ts tests/server-entry.test.ts tests/server-transport.test.ts tests/runner-inventory.test.ts tests/contract-generation.test.ts --bundle --platform=node --format=esm --outdir=dist/transport-tests --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
+          node --test edge/dist/transport-tests/preview.test.js edge/dist/transport-tests/server-entry.test.js edge/dist/transport-tests/server-transport.test.js edge/dist/transport-tests/runner-inventory.test.js edge/dist/transport-tests/contract-generation.test.js
+          corepack pnpm --filter repository-runtime-edge exec esbuild tests/mcp-protocol.test.ts --bundle --platform=node --format=esm --outfile=dist/transport-tests/mcp-protocol.test.js --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
+          node --test --test-name-pattern='control catalog does not duplicate' edge/dist/transport-tests/mcp-protocol.test.js
+      - name: Packaging source verification
+        run: |
+          python3 -m py_compile desktop/packaging/linux/build-components.py desktop/packaging/linux/build-release.py desktop/packaging/linux/update-release.py
+          sh -n desktop/packaging/linux/install.sh
+
+  build:
+    needs:
+      - preflight
+      - verify
+    if: ${{ inputs.mode == 'build' && needs.verify.result == 'success' }}
+    runs-on: ubuntu-22.04
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+      - name: Read canonical Linux pins
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          text = pathlib.Path("release.toml").read_text(encoding="utf-8")
+          rust = re.search(r'(?ms)^\[toolchain\].*?^rust = "([^"]+)"', text)[1]
+          target = re.search(r'(?ms)^\[linux\].*?^release_target = "([^"]+)"', text)[1]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
+              out.write(f"RUST_PIN={rust}\nLINUX_TARGET={target}\n")
+          PY
+      - name: Install pinned Rust
+        run: rustup toolchain install "$RUST_PIN" --profile minimal
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/${{ env.LINUX_TARGET }}/release
+          key: developer-build-linux-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/**') }}
+      - name: Prepare immutable Linux components
+        run: python3 desktop/packaging/linux/build-components.py
+      - name: Build release Runner once
+        run: |
+          /usr/bin/time -v -o build-metrics.txt cargo +"$RUST_PIN" build --locked --release -p repository-runner --bin repository-runner --target "$LINUX_TARGET"
+          df -h . >> build-metrics.txt
+          du -sh "target/$LINUX_TARGET/release" >> build-metrics.txt
+      - name: Assemble canonical Linux artifact
+        env:
+          DEVELOPER_NATIVE_RUN_ID: ${{ github.run_id }}
+          DEVELOPER_COMPONENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          rm -rf component-artifact
+          mv linux-components-artifact component-artifact
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$DEVELOPER_SOURCE_SHA")"
+          python3 desktop/packaging/linux/build-release.py
+      - name: Verify canonical artifact provenance
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          root = pathlib.Path("linux-release-artifact")
+          source = (root / "source-commit.txt").read_text(encoding="utf-8").strip().lower()
+          if source != os.environ["DEVELOPER_SOURCE_SHA"].lower():
+              raise SystemExit("canonical artifact source SHA mismatch")
+          provenance = json.loads((root / "provenance.json").read_text(encoding="utf-8"))
+          if provenance.get("source_commit") != source:
+              raise SystemExit("canonical artifact provenance mismatch")
+          words = (root / "SHA256.txt").read_text(encoding="utf-8").split()
+          if len(words) != 2:
+              raise SystemExit("invalid canonical archive checksum")
+          archive = root / words[1]
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+          if digest != words[0] or digest != provenance.get("archive_sha256"):
+              raise SystemExit("canonical archive digest mismatch")
+          PY
+      - name: Upload exact canonical Linux artifact
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ needs.preflight.outputs.artifact_name }}
+          path: linux-release-artifact/
+          if-no-files-found: error
+      - name: Record build identity
+        run: |
+          {
+            echo "source_sha=$DEVELOPER_SOURCE_SHA"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "artifact_id=${{ steps.upload.outputs.artifact-id }}"
+            echo "artifact_digest=${{ steps.upload.outputs.artifact-digest }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: preflight
+    if: ${{ inputs.mode == 'release' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARTIFACT_NAME: ${{ needs.preflight.outputs.artifact_name }}
+      RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+      - name: Locate successful exact-source build artifact
+        id: artifact
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          name = os.environ["ARTIFACT_NAME"]
+          raw = subprocess.check_output([
+              "gh", "api", "--method", "GET",
+              f"repos/{repo}/actions/artifacts",
+              "-f", f"name={name}", "-f", "per_page=100",
+          ], text=True)
+          candidates = [
+              item for item in json.loads(raw).get("artifacts", [])
+              if not item.get("expired") and item.get("name") == name and item.get("digest")
+          ]
+          candidates.sort(key=lambda item: item.get("created_at", ""), reverse=True)
+          chosen = None
+          chosen_run = None
+          for item in candidates:
+              run_id = str((item.get("workflow_run") or {}).get("id") or "")
+              if not run_id or run_id == os.environ["GITHUB_RUN_ID"]:
+                  continue
+              run = json.loads(subprocess.check_output(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"], text=True
+              ))
+              if run.get("conclusion") == "success" and run.get("path") in {
+                  ".github/workflows/developer-delivery.yml",
+                  ".github/workflows/linux.yml",
+              }:
+                  chosen, chosen_run = item, run
+                  break
+          if not chosen:
+              raise SystemExit("No successful non-expired canonical build artifact exists for this source SHA")
+          digest = chosen["digest"]
+          if not digest.startswith("sha256:"):
+              raise SystemExit("Canonical GitHub artifact has no sha256 digest")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"artifact_id={chosen['id']}\n")
+              out.write(f"artifact_digest={digest}\n")
+              out.write(f"build_run_id={chosen_run['id']}\n")
+          PY
+      - name: Download and verify GitHub artifact digest
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.artifact.outputs.artifact_digest }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > canonical-artifact.zip
+          test "$(sha256sum canonical-artifact.zip | awk '{print $1}')" = "${ARTIFACT_DIGEST#sha256:}"
+          mkdir release-artifact
+          unzip -q canonical-artifact.zip -d release-artifact
+      - name: Verify outer and internal release provenance
+        env:
+          BUILD_RUN_ID: ${{ steps.artifact.outputs.build_run_id }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, tarfile, tempfile
+          root = pathlib.Path("release-artifact")
+          source = os.environ["DEVELOPER_SOURCE_SHA"].lower()
+          if (root / "source-commit.txt").read_text(encoding="utf-8").strip().lower() != source:
+              raise SystemExit("artifact source SHA mismatch")
+          provenance = json.loads((root / "provenance.json").read_text(encoding="utf-8"))
+          if provenance.get("source_commit") != source:
+              raise SystemExit("artifact provenance source SHA mismatch")
+          if str(provenance.get("github_workflow_run_id")) != os.environ["BUILD_RUN_ID"]:
+              raise SystemExit("artifact build run provenance mismatch")
+          words = (root / "SHA256.txt").read_text(encoding="utf-8").split()
+          if len(words) != 2:
+              raise SystemExit("invalid outer release checksum")
+          archive = root / words[1]
+          archive_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+          if archive_sha != words[0] or archive_sha != provenance.get("archive_sha256"):
+              raise SystemExit("outer release checksum mismatch")
+
+          with tempfile.TemporaryDirectory() as temp:
+              destination = pathlib.Path(temp).resolve()
+              with tarfile.open(archive, "r:gz") as tar:
+                  for member in tar.getmembers():
+                      target = (destination / member.name).resolve()
+                      if target != destination and destination not in target.parents:
+                          raise SystemExit("unsafe release archive path")
+                  tar.extractall(destination)
+              roots = [path for path in destination.iterdir() if path.is_dir()]
+              if len(roots) != 1:
+                  raise SystemExit("release archive must contain exactly one package root")
+              package = roots[0]
+              release = json.loads((package / "release.json").read_text(encoding="utf-8"))
+              if release.get("source_commit") != source:
+                  raise SystemExit("internal release.json source SHA mismatch")
+              checks = {
+                  "developer": "binary_sha256",
+                  "developer@.service": "service_sha256",
+                  "install.sh": "installer_sha256",
+                  "update-release.py": "updater_sha256",
+                  "components/linux-components.json": "component_manifest_sha256",
+              }
+              for relative, field in checks.items():
+                  actual = hashlib.sha256((package / relative).read_bytes()).hexdigest()
+                  if actual != release.get(field):
+                      raise SystemExit(f"internal checksum mismatch: {relative}")
+              manifest = json.loads((package / "components/linux-components.json").read_text(encoding="utf-8"))
+              if manifest.get("source_commit") != source:
+                  raise SystemExit("component manifest source SHA mismatch")
+              for relative, expected in manifest.get("files", {}).items():
+                  path = package / "components" / relative
+                  if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                      raise SystemExit(f"component checksum mismatch: {relative}")
+              for relative, expected in manifest.get("symlinks", {}).items():
+                  path = package / "components" / relative
+                  if not path.is_symlink() or os.readlink(path) != expected:
+                      raise SystemExit(f"component symlink mismatch: {relative}")
+          PY
+      - name: Advance main to the accepted exact candidate
+        run: |
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          current_main="$(git rev-parse refs/remotes/origin/main)"
+          if [ "$current_main" != "$DEVELOPER_SOURCE_SHA" ]; then
+            git merge-base --is-ancestor "$current_main" "$DEVELOPER_SOURCE_SHA"
+            git push origin "$DEVELOPER_SOURCE_SHA:refs/heads/main"
+          fi
+      - name: Publish or confirm exact GitHub release
+        env:
+          BUILD_RUN_ID: ${{ steps.artifact.outputs.build_run_id }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.artifact.outputs.artifact_digest }}
+        run: |
+          tag="v$RELEASE_VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            target="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.target_commitish')"
+            test "$target" = "$DEVELOPER_SOURCE_SHA"
+          else
+            notes="$(printf 'Source: %s\nBuild run: %s\nArtifact id: %s\nArtifact digest: %s\n' "$DEVELOPER_SOURCE_SHA" "$BUILD_RUN_ID" "$ARTIFACT_ID" "$ARTIFACT_DIGEST")"
+            gh release create "$tag" release-artifact/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$DEVELOPER_SOURCE_SHA" \
+              --title "Developer $RELEASE_VERSION" \
+              --notes "$notes"
+          fi
+      - name: Record release identity
+        run: |
+          {
+            echo "source_sha=$DEVELOPER_SOURCE_SHA"
+            echo "build_run_id=${{ steps.artifact.outputs.build_run_id }}"
+            echo "artifact_id=${{ steps.artifact.outputs.artifact_id }}"
+            echo "artifact_digest=${{ steps.artifact.outputs.artifact_digest }}"
+            echo "release_tag=v$RELEASE_VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"

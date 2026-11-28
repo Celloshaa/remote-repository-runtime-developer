@@ -7,7 +7,7 @@ description: Apply a professional, low-redundancy delivery workflow to nontrivia
 
 Treat this workflow as binding for nontrivial software work unless the user or a stronger safety, correctness, compliance, or repository authority explicitly requires a different cadence.
 
-If a repository has a valid hosted/CI path for verification or build, commands that run tests, compilation, build, packaging, or toolchain compilation must run there. Local execution is limited to cheap non-compiling sanitation. If a local check unexpectedly starts compilation, stop it and move that gate to hosted CI. Exceptions require no valid hosted path or an explicit owner request for local execution.
+If a repository has a valid GitHub Actions path, every executable verification or delivery operation runs there. This rule is operation-class based and stack-agnostic: do not classify commands by language, framework, estimated duration, or "heavy" versus "light". Local/server work is limited to source editing, inspection/navigation, Git/source-state operations, and non-compiling sanitation that does not execute project verification, build, packaging, release, deployment, or acceptance logic. Routine source publication (commit/push of the Turn-owned source to its canonical development branch) is a separate repository lifecycle operation and must not itself trigger executable verification or delivery. Exceptions require that no valid hosted path exists or that the owner explicitly requests local execution.
 
 ## Default workflow
 
@@ -16,11 +16,11 @@ If a repository has a valid hosted/CI path for verification or build, commands t
 3. Before mutation, decide whether the task is graph-sensitive. Treat cross-file refactors, API or route changes, contract or schema changes, public signatures/types, lifecycle changes, shared utilities, unfamiliar modules, and dependency-sensitive work as graph-sensitive.
 4. For graph-sensitive work, require a current graph. If GitNexus is missing or stale, refresh it once with the configured supported index command, then use focused structural analysis such as `impact`, `context`, `api_impact`, `route_map`, or equivalent repository tooling. Do not use graph analysis as a substitute for a compiler, formatter, typechecker, linter, or runtime test.
 5. Define one bounded implementation batch. Do not mix unrelated improvements into it.
-6. Implement the complete scoped batch before broad executable verification unless a narrow executable check is required for safe continuation.
-7. Run a cheap pre-verification sanitation pass over changed scope only: formatter/check-format, parser/compiler/typechecker where cheap, generated-file consistency, toolchain/runtime availability, repository policy checks, and whitespace/diff validation such as `git diff --check`.
-8. Prefer the repository-owned orchestrator and pinned toolchain/environment. Do not manually reconstruct a repository pipeline unless no supported scoped continuation path exists. A targeted rerun must use the same authoritative environment.
-9. For multi-file, architectural, API, route, contract, schema, or lifecycle changes, run one post-edit structural diff-impact pass when available. With GitNexus, use `detect_changes` or the current equivalent before broad verification.
-10. Run one consolidated agent-initiated verification pass after the batch is code-complete and sanitation is green. Include only the tests, type checks, static checks, migrations, compatibility checks, and required gates that prove the stated acceptance criteria.
+6. Implement the complete scoped batch before executable verification unless a hosted gate is required for safe continuation.
+7. Run only non-executable/local sanitation over changed scope: source/diff inspection, whitespace validation, generated-file text inspection, and repository-state checks that do not compile, test, typecheck, package, build, release, deploy, or execute project verification logic. Any executable correctness gate belongs in GitHub Actions.
+8. Prefer the repository-owned GitHub Actions orchestrator and pinned toolchain/environment. Do not manually reconstruct or run the verification/delivery pipeline on the local machine or server. A targeted rerun must use the same authoritative hosted environment.
+9. For multi-file, architectural, API, route, contract, schema, or lifecycle changes, run one post-edit structural diff-impact pass when available. Structural navigation/index tooling is not a substitute for hosted correctness verification.
+10. Run one consolidated agent-initiated GitHub Actions verification pass after the batch is code-complete and local sanitation is clean. Include only the tests, type/static checks, generated-code checks, migrations, compatibility checks, and required gates that prove the stated acceptance criteria.
 11. If a concrete check fails, capture the evidence, patch only the demonstrated cause, and rerun only the failed gate plus directly dependent gates whose evidence became invalid. Do not blindly restart the entire verification pipeline.
 12. After verification is green, build the canonical release artifact once per true build target. Reuse incremental compilation, dependency caches, build caches, generated outputs, and persistent intermediates. Never clean speculatively.
 13. Promote or reuse the exact verified artifact through later environments. Do not rebuild unchanged source merely to move from development to staging, acceptance, or production.
@@ -47,9 +47,9 @@ If a repository has a valid hosted/CI path for verification or build, commands t
 - For genuinely different platform binaries, allow one canonical build per target from the same verified source commit and shared caches.
 - A source change after a canonical build invalidates that artifact. A deployment-only change does not.
 - Keep mandatory CI, security, compliance, signing, migration, provenance, and release gates intact.
-- Do not disable automatic CI because local/agent verification was consolidated.
-- Use the cheapest gate that can falsify the current hypothesis.
-- Permit an early targeted executable check only when later work would otherwise be unsafe, speculative, destructive, or blocked on a compiler/schema/protocol boundary.
+- Do not attach executable verification/build/release work to routine development-branch source publication. Hosted execution starts only from the explicit repository-owned delivery dispatcher or another intentionally invoked hosted gate.
+- Use the narrowest hosted gate that can falsify the current hypothesis.
+- Permit an early targeted executable check only in GitHub Actions when later work would otherwise be unsafe, speculative, destructive, or blocked on a compiler/schema/protocol boundary.
 
 ## Planning discipline
 

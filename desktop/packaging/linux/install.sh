@@ -101,6 +101,16 @@ def ensure_browser_dependency():
     if not chrome.is_file() or not os.access(chrome, os.X_OK):
         fail("Google Chrome Stable installation did not provide /usr/bin/google-chrome-stable")
 
+def configure_browser_policy():
+    directory = Path("/etc/opt/chrome/policies/managed")
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(0o755)
+    policy = json.dumps({
+        "HighEfficiencyModeEnabled": True,
+        "MemorySaverModeSavings": 1,
+    }, indent=2, sort_keys=True) + "\n"
+    install_file(directory / "developer-memory.json", policy, 0o644)
+
 def configure_ingress(host, listen, channel):
     if not shutil.which("caddy") or not shutil.which("git"):
         if not shutil.which("apt-get"):
@@ -169,11 +179,16 @@ if (manifest.get("purpose") != "developer-linux-release"
         or manifest.get("target") != "x86_64-unknown-linux-gnu"
         or os.uname().machine != "x86_64"):
     fail("Unsupported Linux release package or architecture")
-for name, field in (("developer", "binary_sha256"), ("developer@.service", "service_sha256"),
-                    ("components/linux-components.json", "component_manifest_sha256")):
+for name, field in (
+        ("developer", "binary_sha256"),
+        ("developer@.service", "service_sha256"),
+        ("install.sh", "installer_sha256"),
+        ("update-release.py", "updater_sha256"),
+        ("components/linux-components.json", "component_manifest_sha256"),
+    ):
     if digest(release / name) != manifest[field]:
         fail("Release checksum mismatch: " + name)
-for command in ("systemctl", "runuser", "useradd", "getent"):
+for command in ("systemctl", "runuser", "useradd", "getent", "install"):
     if shutil.which(command) is None:
         fail("Missing system prerequisite: " + command)
 
@@ -229,6 +244,7 @@ with (root / ".install.lock").open("a") as lock:
     if not (skill_target / "SKILL.md").is_file():
         fail("The installed Developer skill is incomplete")
     ensure_browser_dependency()
+    configure_browser_policy()
     binary = destination / "developer"
     owner = ("runuser", "-u", "developer", "--", binary)
     listen = "127.0.0.1:58724"
@@ -266,5 +282,6 @@ with (root / ".install.lock").open("a") as lock:
     run("systemctl", "start", unit, "developer-ingress.service")
     run(*owner, "diagnose", "--config-dir", state)
     complete_setup(listen, slug)
+    run("install", "-m", "0755", destination / "update-release.py", root / "update-release.py")
     run("systemctl", "enable", unit, "developer-ingress.service")
 ' "$release"

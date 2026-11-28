@@ -856,6 +856,13 @@ export function createAppStore() {
     if (!snapshot || !runner || !repositoryPath || !conversationId || state.historyLoading) return false;
     if (target?.status !== 'active') return false;
 
+    // Always take one authoritative snapshot before interrupting an apparently active Turn.
+    // A model may have finalized completed_open just before the owner presses Close.
+    await refreshRepositoryHistory(repositoryPath, conversationId);
+    if (!historyIdentityCurrent(snapshot, runner, repositoryPath) || state.historyError) return false;
+    const refreshed = state.historyRepository?.history.turns.find(turn => turn.turn_id === turnId);
+    if (!refreshed || refreshed.status !== 'active') return true;
+
     setState({ historyLoading: true, historyError: null });
     try {
       await closeRepositoryTurn(runner, snapshot.project, conversationId, turnId);
