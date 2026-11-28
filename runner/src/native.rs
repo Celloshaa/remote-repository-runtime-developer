@@ -4313,7 +4313,10 @@ mod tests {
             "public_origin":"https://example.test", "transport":"server"
         })).unwrap()).unwrap();
         crate::execution_target::InstanceSettings::default().save(&root).unwrap();
-        crate::core::runtime_config::RuntimeConfig::default().save(&root).unwrap();
+        std::fs::write(root.join("runtime.json"), serde_json::to_vec(&json!({
+            "servers":{"octofs":{"command":"/bin/true", "enabled":true,
+                "tools":["view","text_editor","batch_edit","extract_lines"]}}
+        })).unwrap()).unwrap();
         let runner = Runner::load(root.clone()).unwrap();
         let call = |name: &str, arguments: Value| ToolCall {
             name:name.into(), arguments:arguments.as_object().unwrap().clone(),
