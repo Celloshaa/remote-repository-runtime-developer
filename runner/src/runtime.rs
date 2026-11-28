@@ -5332,9 +5332,8 @@ Start-Sleep -Seconds 600
             },
         };
         let pid_file = repository.join("child.pid");
-        let descendant_marker = uuid::Uuid::new_v4().simple().to_string();
         let command = format!(
-            "REPOSITORY_RUNTIME_TEST_DESCENDANT={descendant_marker} sleep 30 & child=$!; printf '%s' \"$child\" > '{}'; wait",
+            "sleep 30 & child=$!; printf '%s' \"$child\" > '{}'; wait",
             pid_file.display()
         );
         let arguments = json!({"command": command, "timeout_secs": 30})
@@ -5343,40 +5342,44 @@ Start-Sleep -Seconds 600
             .clone();
         let cancellation = CancellationToken::new();
         let events = crate::host_job::DirectoryEvents::new(&repository).unwrap();
+        let process_start = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()?
+                .rsplit_once(") ")?
+                .1
+                .split_whitespace()
+                .nth(19)
+                .map(str::to_owned)
+        };
         let ready = async {
             loop {
                 if let Some(pid) = std::fs::read_to_string(&pid_file)
                     .ok()
                     .and_then(|text| text.trim().parse::<u32>().ok())
+                    && let Some(start) = process_start(pid)
                 {
                     cancellation.cancel();
-                    break pid;
+                    break (pid, start);
                 }
                 events.changed().await.unwrap();
             }
         };
-        let (result, pid) = tokio::join!(runtime.shell(&arguments, &cancellation), ready);
+        let (result, (pid, descendant_start)) =
+            tokio::join!(runtime.shell(&arguments, &cancellation), ready);
         assert!(matches!(result, Err(ExecutionFailure::Cancelled)));
         // Linux may retain an exited orphan briefly until init reaps it. A zombie
-        // is terminated; a live PID is a failure only if it still belongs to this exact
-        // descendant because busy CI hosts may reuse the PID before this assertion runs.
+        // is terminated; a live PID is a failure only if it is still the exact process
+        // observed before cancellation because busy CI hosts may reuse the PID.
         if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status"))
             && !status
                 .lines()
                 .any(|line| line.starts_with("State:") && line.contains("Z (zombie)"))
+            && let Some(current_start) = process_start(pid)
         {
-            let expected =
-                format!("REPOSITORY_RUNTIME_TEST_DESCENDANT={descendant_marker}\0");
-            match std::fs::read(format!("/proc/{pid}/environ")) {
-                Ok(environment) => assert!(
-                    !environment
-                        .windows(expected.len())
-                        .any(|window| window == expected.as_bytes()),
-                    "cancelled shell descendant {pid} survived"
-                ),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => panic!("cannot inspect cancelled shell descendant {pid}: {error}"),
-            }
+            assert_ne!(
+                current_start, descendant_start,
+                "cancelled shell descendant {pid} survived"
+            );
         }
         let timeout = json!({"command":"exec sleep 30", "timeout_secs":1})
             .as_object()
