@@ -4581,12 +4581,16 @@ Start-Sleep -Seconds 600
         assert!(managed_description.contains("wait_terminal"));
         assert!(managed_description.contains("output/stop/update"));
         assert!(!managed_description.contains("rejected before job creation"));
+        assert!(managed_description.contains("Runner-local"));
+        assert!(managed_description.contains("GitHub Actions"));
+        assert!(managed_description.contains("never manage_execution"));
         assert!(!managed_description.contains("immediate running result"));
 
         let instructions = crate::core::server_instructions();
         assert!(instructions.starts_with("Developer is "));
-        assert!(instructions.contains("Long work MUST use manage_execution"));
-        assert!(instructions.contains("then discover_tools"));
+        assert!(instructions.contains("Runner-local long work MUST use manage_execution"));
+        assert!(instructions.contains("GitHub MCP/Actions, never manage_execution"));
+        assert!(instructions.contains("Use discover_tools"));
         assert!(instructions.contains("Browser is Developer-owned"));
     }
 
