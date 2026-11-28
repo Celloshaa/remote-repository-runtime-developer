@@ -42,6 +42,7 @@ If a repository has a valid GitHub Actions path, every executable repository ver
 - Do not run the same broad suite after every fix, and do not rerun a green exact-SHA suite merely because the next lifecycle stage started.
 - A successful exact-SHA verification result is reusable evidence for build; a successful build artifact identity is reusable evidence for release.
 - Each check must have one distinct purpose. Remove checks whose only purpose is to reconfirm evidence already established at the same trust boundary.
+- Every hosted executable gate must have a finite, repository-appropriate runtime bound so a hung test/tool cannot consume CI indefinitely. This is a resource guard, not an additional verification gate; do not add watchdog reruns or duplicate checks.
 - Do not introduce a new cache technology inside an unrelated hotfix solely to speed up that hotfix.
 - Prefer dependency-aware/incremental build systems and existing caches.
 - Do not delete caches/intermediates unless evidence shows corruption, unrecoverable stale generated state, or an explicit reproducibility gate requires a clean build.

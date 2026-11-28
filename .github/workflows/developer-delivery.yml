@@ -158,16 +158,19 @@ jobs:
 
       - name: Verify generated source
         if: ${{ inputs.mode == 'verify' }}
+        timeout-minutes: 5
         run: |
           cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
           git diff --exit-code
 
       - name: Verify Runner behavior
         if: ${{ inputs.mode == 'verify' }}
+        timeout-minutes: 10
         run: cargo +"$RUST_PIN" test --locked -p repository-runner
 
       - name: Verify ingress and UI
         if: ${{ inputs.mode == 'verify' }}
+        timeout-minutes: 10
         run: |
           corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit

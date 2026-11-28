@@ -4588,20 +4588,22 @@ Start-Sleep -Seconds 600
             .into_iter()
             .map(|tool| tool.name.to_string())
             .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            vec![
-                "shell",
-                "load_skill",
-                "discover_tools",
-                "manage_execution",
-                "runner_memory",
-                "manage_terminal",
-                "verify_engineering",
-                "manage_credentials",
-                "gitnexus_readiness"
-            ]
-        );
+        let mut expected = vec![
+            "shell",
+            "load_skill",
+            "discover_tools",
+            "manage_execution",
+        ];
+        #[cfg(target_os = "linux")]
+        expected.push("get_preview");
+        expected.extend([
+            "runner_memory",
+            "manage_terminal",
+            "verify_engineering",
+            "manage_credentials",
+            "gitnexus_readiness",
+        ]);
+        assert_eq!(names, expected);
     }
     #[test]
     fn native_terminal_schema_accepts_execute_boolean_and_rejects_wrong_type() {

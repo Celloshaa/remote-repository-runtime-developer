@@ -116,6 +116,7 @@ pub(crate) async fn verify_contract_generation(
     };
     let response = crate::network::client_builder(config_dir)?
         .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
         .build()?
         .get(format!(
             "{}/r/{}/connection-machine?contract=identity",
@@ -483,8 +484,19 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("cloudflare.token"), "fixture-token").unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let token = root.join("server-channel.token");
+            std::fs::write(&token, "fixture-token").unwrap();
+            std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mut settings = crate::execution_target::InstanceSettings::default();
+        settings.network.mode = crate::network::NetworkMode::Direct;
+        settings.save(&root).unwrap();
         for (digest, expected_ok) in [(crate::contract::CONTRACT_SHA256, true), ("stale", false)] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
             std::fs::write(
                 root.join("install.json"),
                 serde_json::to_vec(&serde_json::json!({
@@ -498,7 +510,20 @@ mod tests {
                 "contract_sha256":digest,"mcp_revision":crate::contract::MCP_REVISION})
             .to_string();
             let responder = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let (mut stream, _) = loop {
+                    match listener.accept() {
+                        Ok(connection) => break connection,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "contract readiness fixture did not receive the local request"
+                            );
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("contract readiness fixture accept failed: {error}"),
+                    }
+                };
                 let mut bytes = [0; 4096];
                 let count = stream.read(&mut bytes).unwrap();
                 let request = String::from_utf8_lossy(&bytes[..count]).to_lowercase();
