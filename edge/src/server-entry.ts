@@ -5,8 +5,12 @@ import {HEADER_MCP_PARAM_LEASE, HEADER_MCP_PARAM_RUNNER} from './contract';
 import {connectionRunner,runnerMappings} from './runners';
 import {routePreview} from './preview';
 
+interface ServerEnvironment extends Environment {
+  LEGACY_WINDOWS: { fetch(request: Request): Promise<Response> };
+}
+
 export default {
-  async fetch(request: Request, env: Environment, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: ServerEnvironment, ctx: ExecutionContext): Promise<Response> {
     const preview=await routePreview(request,env);
     if(preview)return preview;
     const url=new URL(request.url);
@@ -18,9 +22,8 @@ export default {
     if(selected) {
       const binding=runnerMappings(env).find(x=>x.slug===selected || x.lease_owner===selected);
       if(binding && binding.transport!=='server') {
-        // ASSETS is a service binding to the unchanged legacy Worker during transition.
         // Direct service dispatch avoids same-zone HTTP recursion and preserves bytes/auth.
-        return env.ASSETS.fetch(request);
+        return env.LEGACY_WINDOWS.fetch(request);
       }
     }
     return worker.fetch(request,env,ctx);
