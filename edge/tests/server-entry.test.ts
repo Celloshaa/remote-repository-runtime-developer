@@ -38,6 +38,21 @@ test('unknown machine never dispatches to the legacy Worker',async(t)=>{
   assert.equal(response.status,403);
 });
 
+test('machine-qualified MCP connection rejects a foreign Runner or lease before dispatch',async(t)=>{
+  t.mock.method(globalThis,'fetch',async()=>{assert.fail('Conflicting selectors must not reach a Runner');});
+  for(const headers of [
+    {'Mcp-Param-Runner':'windows'},
+    {'Mcp-Param-Lease':'windows:00000000-0000-4000-8000-000000000001'},
+    {'Mcp-Param-Lease':'windows%3A00000000-0000-4000-8000-000000000001'},
+  ]) {
+    const response=await entry.fetch(new Request('https://public.example.test/?runner=linux',{
+      method:'POST',headers:new Headers(Object.entries(headers).map(([name,value])=>[name,value??''])),
+    }),env,ctx);
+    assert.equal(response.status,409);
+    assert.deepEqual(await response.json(),{error:'MachineSelectionConflict'});
+  }
+});
+
 test('owner assets are served from the current UI bundle', async () => {
   const response = await entry.fetch(new Request('https://public.example.test/_assets/owner.js'), env, ctx);
   assert.equal(await response.text(), 'owner UI');

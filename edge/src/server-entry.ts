@@ -16,9 +16,21 @@ export default {
     const url=new URL(request.url);
     if(url.pathname.startsWith('/_assets/')) return env.ASSETS.fetch(request);
     const owner=/^\/r\/([^/]+)(?:\/|$)/.exec(url.pathname)?.[1];
-    const lease=request.headers.get(HEADER_MCP_PARAM_LEASE);
+    const connection=url.pathname==='/'&&request.method==='POST'?connectionRunner(request):null;
+    let lease=request.headers.get(HEADER_MCP_PARAM_LEASE);
+    let explicit=request.headers.get(HEADER_MCP_PARAM_RUNNER);
+    try {
+      if(lease!==null)lease=decodeURIComponent(lease);
+      if(explicit!==null)explicit=decodeURIComponent(explicit);
+    } catch {
+      return Response.json({error:'InvalidMachineSelector'},{status:400});
+    }
     const leaseOwner=lease?.includes(':') ? lease.slice(0,lease.indexOf(':')) : undefined;
-    const selected=owner ?? leaseOwner ?? request.headers.get(HEADER_MCP_PARAM_RUNNER) ?? (url.pathname==='/'&&request.method==='POST'?connectionRunner(request):null);
+    if(connection!==null && (!connection || (lease!==null && leaseOwner!==connection)
+      || (explicit!==null && explicit!==connection))) {
+      return Response.json({error:'MachineSelectionConflict'},{status:409});
+    }
+    const selected=owner ?? leaseOwner ?? explicit ?? connection;
     if(selected) {
       const binding=runnerMappings(env).find(x=>x.slug===selected || x.lease_owner===selected);
       if(binding && binding.transport!=='server') {

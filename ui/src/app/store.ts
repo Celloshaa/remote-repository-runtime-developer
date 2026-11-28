@@ -589,44 +589,67 @@ export function createAppStore() {
 
 
   let liveRefreshScheduled = false;
+  let liveRefreshRunner: string | null = null;
+  let liveRefreshDomains = new Set<string>();
+  let liveRefreshAll = false;
   function refreshLiveState(domains: string[] = []): void {
-    setState('liveRevision', value => value + 1);
+    const runner = state.selectedRunner;
+    if (runner !== liveRefreshRunner) {
+      liveRefreshRunner = runner;
+      liveRefreshDomains.clear();
+      liveRefreshAll = false;
+    }
+    domains.forEach(domain => liveRefreshDomains.add(domain));
+    liveRefreshAll ||= domains.length === 0;
     if (liveRefreshScheduled) return;
     liveRefreshScheduled = true;
-    queueMicrotask(() => {
-      liveRefreshScheduled = false;
-      const requested = new Set(domains);
-      const all = requested.size === 0;
-      const tasks: Promise<unknown>[] = [];
+    queueMicrotask(async () => {
+      if (liveRefreshRunner !== state.selectedRunner) {
+        liveRefreshDomains.clear();
+        liveRefreshAll = false;
+      }
+      while (liveRefreshAll || liveRefreshDomains.size > 0) {
+        const requested = liveRefreshDomains;
+        const all = liveRefreshAll;
+        liveRefreshDomains = new Set();
+        liveRefreshAll = false;
+        setState('liveRevision', value => value + 1);
+        const tasks: Promise<unknown>[] = [];
 
-      if (all || requested.has('projects') || requested.has('active_work')) {
-        tasks.push(listProjects());
+        if (all || requested.has('projects') || requested.has('active_work')) {
+          tasks.push(listProjects());
+        }
+        if (state.view === 'console' && state.workspacePath) {
+          tasks.push(refreshRepositoryHistory());
+        }
+        if (all || requested.has('connection')) {
+          tasks.push(loadConnectionHealth(true));
+        }
+        if (state.view === 'executions' && state.workspacePath && (all || requested.has('runs'))) {
+          tasks.push(loadExecutions());
+        }
+        if (
+          (state.view === 'environment' || state.view === 'repository-settings')
+          && (all || requested.has('execution'))
+        ) {
+          tasks.push(loadExecutionEnvironment());
+        }
+        if (state.view === 'access' && (all || requested.has('network'))) {
+          tasks.push(loadNetworkSettings());
+        }
+        if (state.view === 'capabilities' && (all || requested.has('capabilities'))) {
+          tasks.push(loadCapabilities(), loadComponents());
+        }
+        if (state.view === 'memory') {
+          tasks.push(loadRunnerMemory());
+        }
+        await Promise.allSettled(tasks);
+        if (liveRefreshRunner !== state.selectedRunner) {
+          liveRefreshDomains.clear();
+          liveRefreshAll = false;
+        }
       }
-      if (state.view === 'console' && state.workspacePath) {
-        tasks.push(refreshRepositoryHistory());
-      }
-      if (all || requested.has('connection')) {
-        tasks.push(loadConnectionHealth(true));
-      }
-      if (state.view === 'executions' && state.workspacePath && (all || requested.has('runs'))) {
-        tasks.push(loadExecutions());
-      }
-      if (
-        (state.view === 'environment' || state.view === 'repository-settings')
-        && (all || requested.has('execution'))
-      ) {
-        tasks.push(loadExecutionEnvironment());
-      }
-      if (state.view === 'access' && (all || requested.has('network'))) {
-        tasks.push(loadNetworkSettings());
-      }
-      if (state.view === 'capabilities' && (all || requested.has('capabilities'))) {
-        tasks.push(loadCapabilities(), loadComponents());
-      }
-      if (state.view === 'memory') {
-        tasks.push(loadRunnerMemory());
-      }
-      void Promise.allSettled(tasks);
+      liveRefreshScheduled = false;
     });
   }
 
@@ -1092,33 +1115,51 @@ export function createAppStore() {
 
     const knownLogIds = new Set((existing.log_items ?? []).map(item => item.item_id));
     try {
-      const page = await readRepositoryHistory(runner, snapshot.project, {
+      const options = {
         conversationId: existing.conversation_id,
         turnId,
-        view: 'logs',
+        view: 'logs' as const,
         logLimit: 20,
         artifactLimit: 20,
-      });
+      };
+      const page = await readRepositoryHistory(runner, snapshot.project, options);
       if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return 0;
       const fresh = page.history.turns[0];
       if (!fresh || fresh.turn_id !== turnId || fresh.conversation_id !== existing.conversation_id) {
         throw new Error('Live Turn refresh returned inconsistent Conversation/Turn identity.');
       }
-      const newLogCount = (fresh.log_items ?? []).filter(item => !knownLogIds.has(item.item_id)).length;
+      const incoming = [...(fresh.log_items ?? [])];
+      const direct = state.connectionHealth?.runner === runner && state.connectionHealth?.transport === 'server';
+      let cursor = fresh.log_next_cursor;
+      let reachedKnown = incoming.some(item => knownLogIds.has(item.item_id));
+      while (direct && cursor && !reachedKnown) {
+        const older = await readRepositoryHistory(runner, snapshot.project, { ...options, logCursor: cursor });
+        if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return 0;
+        const olderTurn = older.history.turns[0];
+        if (!olderTurn || olderTurn.turn_id !== turnId || olderTurn.conversation_id !== existing.conversation_id) {
+          throw new Error('Live Turn catch-up returned inconsistent Conversation/Turn identity.');
+        }
+        const olderItems = olderTurn.log_items ?? [];
+        incoming.push(...olderItems);
+        reachedKnown = olderItems.some(item => knownLogIds.has(item.item_id));
+        if (olderTurn.log_next_cursor === cursor) throw new Error('Live Turn catch-up cursor did not advance.');
+        cursor = olderTurn.log_next_cursor;
+      }
+      const newLogCount = incoming.filter(item => !knownLogIds.has(item.item_id)).length;
       updateRepositoryTurn(snapshot, runner, repositoryPath, turnId, currentTurn => {
         const logSeen = new Set<string>();
-        const logItems = [...(currentTurn.log_items ?? []), ...(fresh.log_items ?? [])]
+        const logItems = [...(currentTurn.log_items ?? []), ...incoming]
           .filter(item => !logSeen.has(item.item_id) && Boolean(logSeen.add(item.item_id)))
           .sort((left, right) => left.ordinal - right.ordinal);
-        const preserveOlderLogs = (currentTurn.log_items?.length ?? 0) > (fresh.log_items?.length ?? 0);
+        const preserveOlderLogs = direct ? reachedKnown : (currentTurn.log_items?.length ?? 0) > (fresh.log_items?.length ?? 0);
         return {
           ...currentTurn,
           ...fresh,
           hydrated: currentTurn.hydrated,
           metadata: { ...currentTurn.metadata, ...fresh.metadata },
           log_items: logItems,
-          log_has_more: preserveOlderLogs ? currentTurn.log_has_more : fresh.log_has_more,
-          log_next_cursor: preserveOlderLogs ? currentTurn.log_next_cursor : fresh.log_next_cursor,
+          log_has_more: preserveOlderLogs ? currentTurn.log_has_more : Boolean(cursor),
+          log_next_cursor: preserveOlderLogs ? currentTurn.log_next_cursor : cursor,
         };
       });
       return newLogCount;

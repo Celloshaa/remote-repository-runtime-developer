@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 release = Path(sys.argv[1])
 root = Path("/opt/developer")
@@ -46,6 +47,28 @@ def replace_pointer(target):
         link = Path(directory) / "current"
         link.symlink_to(target)
         os.replace(link, root / "current")
+
+def complete_setup(listen, slug):
+    opener = build_opener(ProxyHandler({}))
+    base = f"http://{listen}/r/{slug}"
+
+    def request(path, payload=None):
+        if payload is None:
+            target = base + path
+        else:
+            target = Request(base + path, json.dumps(payload).encode(),
+                             {"Content-Type": "application/json"}, method="PUT")
+        with opener.open(target) as response:
+            return json.load(response)
+
+    if not request("/projects").get("repository_root"):
+        repositories = state.parent / "repositories"
+        run("install", "-d", "-m", "0700", "-o", "developer", "-g", "developer", repositories)
+        request("/projects", {"repository_root": str(repositories)})
+    if not request("/onboarding").get("completed"):
+        result = request("/onboarding", {"completed": True})
+        if not result.get("completed"):
+            fail("Developer setup is incomplete after installing the runtime prerequisites")
 
 def install_file(path, content, mode):
     if path.exists() or path.is_symlink():
@@ -212,5 +235,6 @@ with (root / ".install.lock").open("a") as lock:
     run("systemctl", "daemon-reload")
     run("systemctl", "start", unit, "developer-ingress.service")
     run(*owner, "diagnose", "--config-dir", state)
+    complete_setup(listen, slug)
     run("systemctl", "enable", unit, "developer-ingress.service")
 ' "$release"

@@ -33,6 +33,7 @@ export interface HealthLayer {
 export interface ConnectionHealthSnapshot {
   kind: 'connection_health';
   runner: string;
+  transport?: 'server' | 'tunnel';
   state: ConnectionState;
   summary: string;
   remote_configured: boolean;
