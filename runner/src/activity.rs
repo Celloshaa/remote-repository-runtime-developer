@@ -6394,7 +6394,7 @@ mod tests {
         );
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
         let input: InvokeInput = serde_json::from_value(
-            json!({"lease":"x","tool":"manage_execution","handoff_delta":{"goal":"Exercise activity action allowlist fixture.","current_state":"Action filtering is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{"action":"secret"}}),
+            json!({"lease":"x","tool":"manage_execution","turn_id":"00000000-0000-4000-8000-000000000000","next_action":"Check activity action filtering.","handoff_delta":{"goal":"Exercise activity action allowlist fixture.","current_state":"Action filtering is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{"action":"secret"}}),
         )
         .unwrap();
         assert_eq!(action(&input), None);
