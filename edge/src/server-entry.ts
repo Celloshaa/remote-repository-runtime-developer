@@ -4,13 +4,17 @@ import worker, {type Environment} from './worker';
 import {HEADER_MCP_METHOD, HEADER_MCP_NAME, HEADER_MCP_PARAM_LEASE, HEADER_MCP_PARAM_RUNNER} from './contract';
 import {connectionRunner,runnerMappings} from './runners';
 import {routePreview} from './preview';
+import {sharedConnector} from './shared-connector';
+import type {SelectionEnvironment} from './selection';
 
-interface ServerEnvironment extends Environment {
+interface ServerEnvironment extends Environment, SelectionEnvironment {
   LEGACY_WINDOWS: { fetch(request: Request): Promise<Response> };
 }
 
 export default {
   async fetch(request: Request, env: ServerEnvironment, ctx: ExecutionContext): Promise<Response> {
+    const shared=await sharedConnector(request,env,next=>this.fetch(next,env,ctx));
+    if(shared)return shared;
     const preview=await routePreview(request,env);
     if(preview)return preview;
     const url=new URL(request.url);

@@ -2,7 +2,7 @@ import { createStore } from 'solid-js/store';
 import { readPlan, type PlanSnapshot } from '../api/plan';
 import { callTool } from '../api/mcp';
 import type { ContentBlock, ToolFailure, ToolOutcome } from '../api/mcp';
-import { readRunners } from '../api/runners';
+import { readRunners, selectedRunner as ownerSelectedRunner } from '../api/runners';
 import type { BrowserRunner } from '../api/runners';
 import { managedPath } from './environment';
 import { desktopAvailable } from './desktop';
@@ -424,7 +424,20 @@ export function createAppStore() {
       return false;
     }
 
-    const current = state.selectedRunner ?? new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('runner');
+    let current = state.selectedRunner ?? new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('runner');
+    if (!desktopAvailable()) {
+      try { current = await ownerSelectedRunner(); }
+      catch (cause) {
+        setState({busy:false,runnersLoaded:true,error:cause instanceof Error?cause.message:'Runner selection unavailable.'});
+        return false;
+      }
+      const restored = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
+      if (restored.get('runner') !== current) {
+        restored.set('runner', current);
+        restored.delete('repository');
+        history.replaceState(null, '', '#workspace?' + restored.toString());
+      }
+    }
     const selectedRunner =
       current && outcome.runners.some((runner) => runner.slug === current)
         ? current
@@ -461,6 +474,13 @@ export function createAppStore() {
       return false;
     }
     if (slug === state.selectedRunner) return true;
+    if (!desktopAvailable()) {
+      try { await ownerSelectedRunner(slug); }
+      catch (cause) {
+        setState({error:cause instanceof Error?cause.message:'Runner selection could not be saved.'});
+        return false;
+      }
+    }
     clearRunnerContext();
     setState({ selectedRunner: slug, error: null, notice: `Selected ${slug} in this tab.` });
     navigate(['home', 'environment', 'access', 'preferences', 'connection', 'help', 'deployment', 'usage', 'repositories', 'memory', 'capabilities'].includes(state.view) ? state.view : 'home', null);
@@ -497,6 +517,13 @@ export function createAppStore() {
       setState({ connectionHealthConnection: 'loading' });
     }
     try {
+      if (background && !desktopAvailable() && !state.repository) {
+        const selected = await ownerSelectedRunner();
+        if (selected !== runner) {
+          await selectRunner(selected);
+          return false;
+        }
+      }
       const health = await readConnectionHealth(runner);
       if (runner !== state.selectedRunner) return false;
       setState({

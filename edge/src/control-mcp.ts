@@ -416,7 +416,7 @@ function createControlServer(
           },
         },
       },
-      instructions: 'No machine is selected. Use manage_runners action=list and select the returned mcp_url as the MCP connection URL on this same public origin. Discovery and all product tools then come directly from that Runner. Existing explicit Runner and lease routing takes precedence; no unavailable machine is replaced by another. This control surface owns only machine inventory/transport diagnostics and Cloudflare logs.',
+      instructions: 'Use select_runner with a registered machine name to change the owner default for future work. Open a repository or workspace, then use its lease for subsequent operations. Existing leases retain their original Runner. Machine health and restart are separate diagnostic operations.',
     },
   );
 

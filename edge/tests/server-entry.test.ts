@@ -14,8 +14,8 @@ const ctx={} as ExecutionContext;
 
 for(const [name,path,headers] of [
   ['owner route','/r/windows/artifacts',{}],
-  ['explicit runner','/',{'Mcp-Param-Runner':'windows'}],
-  ['lease ownership','/',{'Mcp-Param-Lease':'windows:00000000-0000-4000-8000-000000000001','Mcp-Param-Runner':'linux'}],
+  ['explicit runner','/r/windows',{'Mcp-Param-Runner':'windows'}],
+  ['lease ownership','/r/windows',{'Mcp-Param-Lease':'windows:00000000-0000-4000-8000-000000000001','Mcp-Param-Runner':'linux'}],
 ] as const) {
   test(`temporary Windows dispatch preserves ${name} request without interpreting product data`,async(t)=>{
     const request=new Request('https://public.example.test'+path,{method:'POST',headers,body:'opaque unchanged body'});

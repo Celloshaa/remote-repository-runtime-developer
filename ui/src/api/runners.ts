@@ -3,6 +3,16 @@ export interface BrowserRunner {
   origin: string;
 }
 
+export async function selectedRunner(runner?: string): Promise<string> {
+  const response = await fetch('/r/_selection', {
+    method: runner === undefined ? 'GET' : 'PUT', cache: 'no-store',
+    ...(runner === undefined ? {} : {headers: {'Content-Type':'application/json'},body:JSON.stringify({runner})}),
+  });
+  if (!response.ok) throw new Error(`Runner selection failed (HTTP ${response.status}).`);
+  const value = await response.json() as {runner:string};
+  return value.runner;
+}
+
 export type RunnerListOutcome =
   | { kind: 'ok'; runners: BrowserRunner[] }
   | { kind: 'error'; error: string };
