@@ -16,6 +16,7 @@ use crate::server::Runner;
 // No positive freshness promise until the product has an owner-approved stale
 // window or a client invalidation/version-partition contract.
 const TOOLS_LIST_TTL_MS: u64 = 0;
+const RUN_OBSERVATION_GUIDANCE: &str = "Run observation: if this gate is materially slower than comparable runs, or remains on the same step across one meaningful observation with no evidence of progress, diagnose now: active step -> logs -> process/fixture -> cache -> nearest comparable successful run. Do not repeatedly poll unchanged status, and do not impose an arbitrary runtime limit to control waiting or mask unexplained slowness.";
 
 #[derive(Clone)]
 pub struct DeveloperServer {
@@ -97,6 +98,16 @@ impl DeveloperServer {
         correlation
     }
 
+    fn run_observation_tool(tool: &str) -> bool {
+        let tool = tool.to_ascii_lowercase();
+        tool == "manage_execution"
+            || tool.contains("workflow_run")
+            || tool.contains("workflow_job")
+            || tool.contains("job_log")
+            || tool.contains("actions_run")
+            || tool.contains("actions_job")
+    }
+
     fn post_tool_review_text(
         runner_slug: &str,
         tool: &str,
@@ -107,8 +118,17 @@ impl DeveloperServer {
             .get("linked_event_id")
             .cloned()
             .unwrap_or(serde_json::Value::Null);
+        let observed_tool = correlation
+            .get("tool")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(tool);
+        let run_guidance = if Self::run_observation_tool(observed_tool) {
+            format!(" {RUN_OBSERVATION_GUIDANCE}")
+        } else {
+            String::new()
+        };
         format!(
-            "Post-tool review: independently assess finding, decision, milestone, verification, blocker, continuation, Handoff changed/unchanged, Turn continue/close, Runner Memory none/handled (verified machine facts only). With the next invoke/finalize_turn/close_repository, carry review, changed handoff_delta, next_action and review_of={link} when non-null. No acknowledgement-only call."
+            "Post-tool review: independently assess finding, decision, milestone, verification, blocker, continuation, Handoff changed/unchanged, Turn continue/close, Runner Memory none/handled (verified machine facts only). With the next invoke/finalize_turn/close_repository, carry review, changed handoff_delta, next_action and review_of={link} when non-null. No acknowledgement-only call.{run_guidance}"
         )
     }
 
@@ -120,8 +140,15 @@ impl DeveloperServer {
     ) -> serde_json::Value {
         let correlation =
             Self::post_tool_review_correlation(runner_slug, tool, correlation, result);
+        let observed_tool = correlation
+            .get("tool")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(tool);
+        let run_observation = Self::run_observation_tool(observed_tool)
+            .then_some(RUN_OBSERVATION_GUIDANCE);
         serde_json::json!({
             "correlation": correlation,
+            "run_observation": run_observation,
             "questions": {
                 "finding": "What new finding, if any, does this result establish?",
                 "decision": "What decision, if any, follows from this result?",
@@ -452,6 +479,38 @@ mod tests {
         }));
     }
 
+
+    #[test]
+    fn run_observation_guidance_is_scoped_to_execution_observation_tools() {
+        let execution = serde_json::json!({
+            "tool": "manage_execution",
+            "linked_event_id": "request:run"
+        });
+        let text = DeveloperServer::post_tool_review_text(
+            "runner-a",
+            "invoke",
+            Some(&execution),
+        );
+        assert!(text.contains(RUN_OBSERVATION_GUIDANCE));
+        let review = DeveloperServer::post_tool_review_value(
+            "runner-a",
+            "invoke",
+            Some(&execution),
+            None,
+        );
+        assert_eq!(review["run_observation"], RUN_OBSERVATION_GUIDANCE);
+
+        let unrelated = serde_json::json!({
+            "tool": "octofs__view",
+            "linked_event_id": "request:file"
+        });
+        assert!(!DeveloperServer::post_tool_review_text(
+            "runner-a",
+            "invoke",
+            Some(&unrelated),
+        )
+        .contains(RUN_OBSERVATION_GUIDANCE));
+    }
     #[test]
     fn review_removes_only_exact_structured_json_duplicates() {
         let payload =
