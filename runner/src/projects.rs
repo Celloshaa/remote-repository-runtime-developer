@@ -1446,7 +1446,7 @@ fn git_credential_helper(config_dir: &Path) -> Result<String, ProjectFailure> {
     ))
 }
 
-fn product_git_command(config_dir: &Path, repository: &Path) -> Result<Command, ProjectFailure> {
+pub(crate) fn product_git_command(config_dir: &Path, repository: &Path) -> Result<Command, ProjectFailure> {
     let mut command = Command::new(crate::platform::git_program(Some(config_dir)));
     command
         .arg("-C")

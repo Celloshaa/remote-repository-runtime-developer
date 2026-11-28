@@ -81,6 +81,26 @@ def install_file(path, content, mode):
         staged.chmod(mode)
         staged.rename(path)
 
+def ensure_browser_dependency():
+    chrome = Path("/usr/bin/google-chrome-stable")
+    if chrome.is_file() and os.access(chrome, os.X_OK):
+        return
+    if not shutil.which("apt-get"):
+        fail("Install Google Chrome Stable before installing Developer")
+    with tempfile.TemporaryDirectory(prefix="developer-chrome-") as directory:
+        package = Path(directory) / "google-chrome-stable_current_amd64.deb"
+        request = Request(
+            "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb",
+            headers={"User-Agent": "Developer-Linux-Installer"},
+        )
+        opener = build_opener(ProxyHandler({}))
+        with opener.open(request, timeout=120) as source, package.open("wb") as destination:
+            shutil.copyfileobj(source, destination)
+        run("apt-get", "update")
+        run("apt-get", "install", "-y", "--no-install-recommends", package)
+    if not chrome.is_file() or not os.access(chrome, os.X_OK):
+        fail("Google Chrome Stable installation did not provide /usr/bin/google-chrome-stable")
+
 def configure_ingress(host, listen, channel):
     if not shutil.which("caddy") or not shutil.which("git"):
         if not shutil.which("apt-get"):
@@ -208,6 +228,7 @@ with (root / ".install.lock").open("a") as lock:
         run("runuser", "-u", "developer", "--", "cp", "-R", skill_assets, skill_target)
     if not (skill_target / "SKILL.md").is_file():
         fail("The installed Developer skill is incomplete")
+    ensure_browser_dependency()
     binary = destination / "developer"
     owner = ("runuser", "-u", "developer", "--", binary)
     listen = "127.0.0.1:58724"

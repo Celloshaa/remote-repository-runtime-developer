@@ -266,6 +266,19 @@ async fn manage_projects(
     }
 }
 
+fn generated_artifact_id(path: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"developer-artifact\0");
+    hash.update(path.trim().as_bytes());
+    let digest = hash.finalize();
+    let hex = digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("artifact-{hex}")
+}
+
 async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     let mut arguments = call.arguments.clone();
     arguments.remove("runner");
@@ -274,6 +287,21 @@ async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    if action == "register"
+        && arguments
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
+        && let Some(path) = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        arguments.insert("id".into(), json!(generated_artifact_id(path)));
+    }
     let linkage_arguments = arguments.clone();
     arguments.remove("lease");
     arguments.remove("work_session");
@@ -3808,16 +3836,37 @@ async fn execute(
     }
 }
 
-fn git_output(repository: &std::path::Path, args: &[String]) -> Result<std::process::Output> {
-    std::process::Command::new("git")
+fn publication_git_command(
+    config_dir: &std::path::Path,
+    repository: &std::path::Path,
+) -> Result<std::process::Command> {
+    let mut command = crate::projects::product_git_command(config_dir, repository)
+        .map_err(|failure| anyhow::anyhow!("cannot prepare Developer Git command: {failure:?}"))?;
+    command
+        .env("GIT_AUTHOR_NAME", "Developer")
+        .env("GIT_AUTHOR_EMAIL", "developer@localhost.invalid")
+        .env("GIT_COMMITTER_NAME", "Developer")
+        .env("GIT_COMMITTER_EMAIL", "developer@localhost.invalid");
+    Ok(command)
+}
+
+fn git_output(
+    config_dir: &std::path::Path,
+    repository: &std::path::Path,
+    args: &[String],
+) -> Result<std::process::Output> {
+    publication_git_command(config_dir, repository)?
         .args(args)
-        .current_dir(repository)
         .output()
         .with_context(|| format!("cannot run git {}", args.join(" ")))
 }
 
-fn git_text(repository: &std::path::Path, args: &[String]) -> Result<String> {
-    let output = git_output(repository, args)?;
+fn git_text(
+    config_dir: &std::path::Path,
+    repository: &std::path::Path,
+    args: &[String],
+) -> Result<String> {
+    let output = git_output(config_dir, repository, args)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         anyhow::bail!(
@@ -3922,7 +3971,7 @@ fn publish_turn_documents(
     let paths = paths.into_iter().collect::<Vec<_>>();
     let mut add_args = vec!["add".to_owned(), "--".to_owned()];
     add_args.extend(paths.iter().cloned());
-    let add = git_output(&lease.canonical_repository, &add_args)?;
+    let add = git_output(&runner.config_dir, &lease.canonical_repository, &add_args)?;
     if !add.status.success() {
         anyhow::bail!(
             "git add of Turn-owned documents failed: {}",
@@ -3957,7 +4006,7 @@ fn publish_turn_documents(
             "--".to_owned(),
         ];
         commit_args.extend(paths.iter().cloned());
-        let commit = git_output(&lease.canonical_repository, &commit_args)?;
+        let commit = git_output(&runner.config_dir, &lease.canonical_repository, &commit_args)?;
         if !commit.status.success() {
             anyhow::bail!(
                 "local Turn document commit failed: {}",
@@ -3967,11 +4016,13 @@ fn publish_turn_documents(
     }
 
     let head = git_text(
+        &runner.config_dir,
         &lease.canonical_repository,
         &["rev-parse".to_owned(), "HEAD".to_owned()],
     )?;
     for relative in &paths {
         git_text(
+            &runner.config_dir,
             &lease.canonical_repository,
             &[
                 "cat-file".to_owned(),
@@ -3982,6 +4033,7 @@ fn publish_turn_documents(
         .with_context(|| format!("Turn document is not present in committed HEAD: {relative}"))?;
     }
     git_text(
+        &runner.config_dir,
         &lease.canonical_repository,
         &[
             "rev-parse".to_owned(),
@@ -3992,7 +4044,7 @@ fn publish_turn_documents(
     )
     .context("tracking remote is unavailable for Turn document publication")?;
 
-    let push = git_output(&lease.canonical_repository, &["push".to_owned()])?;
+    let push = git_output(&runner.config_dir, &lease.canonical_repository, &["push".to_owned()])?;
     if !push.status.success() {
         anyhow::bail!(
             "Turn document push failed; local commit is preserved: {}",
@@ -4384,6 +4436,57 @@ for line in sys.stdin:
         })),Some("fixture"),false,&CancellationToken::new()).await.unwrap());
         assert_eq!(closed["structuredContent"]["closed"],true,"{closed}");
         assert!(runner.leases.get(token).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn generated_artifact_id_is_stable_and_path_scoped() {
+        let first = generated_artifact_id("/tmp/report.txt");
+        assert_eq!(first, generated_artifact_id("/tmp/report.txt"));
+        assert_ne!(first, generated_artifact_id("/tmp/other.txt"));
+        assert!(first.starts_with("artifact-"));
+    }
+
+    #[test]
+    fn publication_git_command_supplies_internal_identity_without_mutating_repo_config() {
+        let root = std::env::temp_dir().join(format!(
+            "developer-publication-git-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let git = crate::platform::git_program(None);
+        assert!(
+            std::process::Command::new(&git)
+                .args(["init", "--quiet"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(repository.join("doc.txt"), "doc\n").unwrap();
+        assert!(
+            std::process::Command::new(&git)
+                .args(["add", "--", "doc.txt"])
+                .current_dir(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let output = publication_git_command(&root, &repository)
+            .unwrap()
+            .args(["commit", "--quiet", "-m", "internal publication"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        for key in ["user.name", "user.email"] {
+            let configured = std::process::Command::new(&git)
+                .args(["config", "--local", "--get", key])
+                .current_dir(&repository)
+                .status()
+                .unwrap();
+            assert!(!configured.success(), "publication must not write {key}");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
