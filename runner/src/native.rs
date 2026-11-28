@@ -4356,7 +4356,7 @@ for line in sys.stdin:
         let session = opened["work_session"].as_str().unwrap();
         let lease = runner.leases.get(token).unwrap();
         let mut last_link = None;
-        for tool in ["discover_tools", "view", "get_preview"] {
+        for tool in ["discover_tools", "octofs__view", "get_preview"] {
             let mut args = json!({"lease":token,"turn_id":turn,"work_session":session,
                 "tool":tool,"arguments":{},"handoff_delta":{},"next_action":"Continue workspace acceptance"});
             if let Some(link) = last_link.as_ref() {
