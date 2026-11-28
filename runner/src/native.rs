@@ -2802,7 +2802,7 @@ fn bounded_preview(text: String) -> String {
         return text;
     }
     let mut preview = text.chars().take(MAX_CHARS).collect::<String>();
-    preview.push('…');
+    preview.push('â€¦');
     preview
 }
 
@@ -2895,7 +2895,7 @@ fn append_history_log(
             occurred_at: observed_at,
             kind,
             tool: Some(&input.tool),
-            summary: &format!("{} · {kind}", input.tool),
+            summary: &format!("{} Â· {kind}", input.tool),
             status: Some(status),
             request_preview: request_preview.as_deref(),
             result_preview: result_preview.as_deref(),
@@ -3840,7 +3840,7 @@ fn publication_git_command(
     config_dir: &std::path::Path,
     repository: &std::path::Path,
 ) -> Result<std::process::Command> {
-    let mut command = crate::projects::product_git_command(config_dir, repository)
+    let mut command = crate::core::projects::product_git_command(config_dir, repository)
         .map_err(|failure| anyhow::anyhow!("cannot prepare Developer Git command: {failure:?}"))?;
     command
         .env("GIT_AUTHOR_NAME", "Developer")
