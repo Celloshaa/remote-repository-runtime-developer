@@ -13,7 +13,6 @@ const env={
 const ctx={} as ExecutionContext;
 
 for(const [name,path,headers] of [
-  ['connection query','/?runner=windows',{}],
   ['owner route','/r/windows/artifacts',{}],
   ['explicit runner','/',{'Mcp-Param-Runner':'windows'}],
   ['lease ownership','/',{'Mcp-Param-Lease':'windows:00000000-0000-4000-8000-000000000001','Mcp-Param-Runner':'linux'}],
@@ -31,6 +30,31 @@ for(const [name,path,headers] of [
     assert.equal(await response.text(),'legacy result');assert.equal(calls,1);
   });
 }
+
+test('Windows connection discovery and calls reach the legacy authenticated Runner route',async()=>{
+  const paths:string[]=[];
+  const selectedEnv={...env,LEGACY_WINDOWS:{fetch:async(input:Request)=>{
+    paths.push(new URL(input.url).pathname);
+    assert.equal(input.headers.get('Origin'),env.PUBLIC_ORIGIN);
+    assert.equal(input.headers.get('Cf-Access-Jwt-Assertion'),'unchanged-assertion');
+    assert.equal(await input.text(),'opaque body');
+    return new Response('runner');
+  }}};
+  for(const method of ['server/discover','tools/list','tools/call','tools/list']) {
+    const response=await entry.fetch(new Request(`${env.PUBLIC_ORIGIN}/?runner=windows`,{
+      method:'POST',body:'opaque body',headers:{'Mcp-Method':method,'Cf-Access-Jwt-Assertion':'unchanged-assertion'},
+    }),selectedEnv,ctx);
+    assert.equal(await response.text(),'runner');
+  }
+  assert.deepEqual(paths,Array(4).fill('/r/windows'));
+});
+
+test('Windows public dispatch refuses a foreign Origin',async()=>{
+  const response=await entry.fetch(new Request(`${env.PUBLIC_ORIGIN}/?runner=windows`,{
+    method:'POST',headers:{Origin:'https://other.example.test'},
+  }),env,ctx);
+  assert.equal(response.status,403);
+});
 
 test('unknown machine never dispatches to the legacy Worker',async(t)=>{
   t.mock.method(globalThis,'fetch',async()=>{assert.fail('Unknown owner must not select a fallback');});

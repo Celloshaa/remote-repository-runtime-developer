@@ -1,7 +1,7 @@
 // Transitional dispatch for the unchanged installed Windows release.
 // Each registered transport has exactly one explicit owner; errors never select another owner.
 import worker, {type Environment} from './worker';
-import {HEADER_MCP_PARAM_LEASE, HEADER_MCP_PARAM_RUNNER} from './contract';
+import {HEADER_MCP_METHOD, HEADER_MCP_NAME, HEADER_MCP_PARAM_LEASE, HEADER_MCP_PARAM_RUNNER} from './contract';
 import {connectionRunner,runnerMappings} from './runners';
 import {routePreview} from './preview';
 
@@ -34,6 +34,24 @@ export default {
     if(selected) {
       const binding=runnerMappings(env).find(x=>x.slug===selected || x.lease_owner===selected);
       if(binding && binding.transport!=='server') {
+        if (connection !== null) {
+          const origin = request.headers.get('Origin');
+          if (origin !== null && origin !== env.PUBLIC_ORIGIN) {
+            return Response.json({error:'Forbidden'},{status:403});
+          }
+          const name = request.headers.get(HEADER_MCP_NAME);
+          const control = request.headers.get(HEADER_MCP_METHOD) === 'tools/call'
+            && (name === 'manage_runners' || name === 'get_logs');
+          if (!control) {
+            // Legacy root discovery serves its control catalog. Its authenticated
+            // managed route already forwards the full Runner catalog and requests.
+            url.pathname = `/r/${binding.slug}`;
+            url.searchParams.delete('runner');
+            const headers = new Headers(request.headers);
+            headers.set('Origin', env.PUBLIC_ORIGIN);
+            return env.LEGACY_WINDOWS.fetch(new Request(new Request(url, request), { headers }));
+          }
+        }
         // Direct service dispatch avoids same-zone HTTP recursion and preserves bytes/auth.
         return env.LEGACY_WINDOWS.fetch(request);
       }

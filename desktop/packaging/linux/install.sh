@@ -199,6 +199,15 @@ with (root / ".install.lock").open("a") as lock:
     if (digest(destination / "developer") != manifest["binary_sha256"]
             or digest(destination / "developer@.service") != manifest["service_sha256"]):
         fail("Installed release does not match the verified package")
+    skill_assets = destination / "skills" / "efficient-continuous-delivery"
+    skill_target = state / "skills" / skill_assets.name
+    if not skill_target.exists() and not skill_target.is_symlink():
+        if not (skill_assets / "SKILL.md").is_file():
+            fail("The verified package is missing the required Developer skill")
+        run("runuser", "-u", "developer", "--", "mkdir", "-p", skill_target.parent)
+        run("runuser", "-u", "developer", "--", "cp", "-R", skill_assets, skill_target)
+    if not (skill_target / "SKILL.md").is_file():
+        fail("The installed Developer skill is incomplete")
     binary = destination / "developer"
     owner = ("runuser", "-u", "developer", "--", binary)
     listen = "127.0.0.1:58724"

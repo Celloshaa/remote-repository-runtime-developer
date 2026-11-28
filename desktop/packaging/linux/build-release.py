@@ -120,6 +120,8 @@ def main() -> None:
     subprocess.run(["sh", "-n", str(installer)], check=True)
     shutil.copy2(installer, package_root / "install.sh")
     os.chmod(package_root / "install.sh", 0o755)
+    skill_name = "efficient-continuous-delivery"
+    shutil.copytree(root / "skills" / skill_name, package_root / "skills" / skill_name)
 
     ldd = subprocess.run(
         ["ldd", str(package_root / "developer")],
