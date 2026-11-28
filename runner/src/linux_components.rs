@@ -324,10 +324,10 @@ mod tests {
         .into_iter()
         .map(|name| (name.into(), format!("/immutable/{name}")))
         .collect();
-        let definitions = definitions(&resources, false).unwrap();
-        assert!(!definitions.contains_key("github"));
-        assert!(definitions.contains_key("terminal"));
-        assert!(definitions.contains_key("octofs"));
+        let previous_definitions = definitions(&resources, false).unwrap();
+        assert!(!previous_definitions.contains_key("github"));
+        assert!(previous_definitions.contains_key("terminal"));
+        assert!(previous_definitions.contains_key("octofs"));
         assert!(definitions(&resources, true).is_err());
     }
 }
