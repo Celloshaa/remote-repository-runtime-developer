@@ -7046,14 +7046,15 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Create a durable non-Git Ephemeral Workspace or resume one by explicit workspace identity, then return a Runner-bound lease. Omitting workspace creates a new isolated durable root. No Project, last-repository fallback, Git initialization, or implicit promotion occurs.",
+      "description": "Create or resume a durable non-Git workspace on the selected Runner and start one Turn for the current user request. Copy the exact user message into user_prompt. Omit workspace only to create a new workspace; reuse the returned workspace identity for later turns. Use the returned lease, turn_id and work_session with invoke to discover and execute tools. Finalize the Turn before answering and close_repository when releasing the lease.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "runner": {
             "minLength": 1,
             "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-            "type": "string"
+            "type": "string",
+            "description": "Optional explicit override for internal callers. Normal use inherits the owner-selected Runner."
           },
           "title": {
             "type": "string"
@@ -7061,9 +7062,24 @@
           "workspace": {
             "minLength": 1,
             "type": "string"
+          },
+          "user_prompt": {
+            "maxLength": 120000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "interaction_id": {
+            "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
+            "maxLength": 36,
+            "minLength": 36,
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "type": "string"
           }
         },
-        "type": "object"
+        "type": "object",
+        "required": [
+          "user_prompt"
+        ]
       },
       "outputSchema": {
         "additionalProperties": false,
@@ -7091,6 +7107,18 @@
           },
           "workspace_kind": {
             "const": "ephemeral"
+          },
+          "turn_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "work_session": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
@@ -7101,12 +7129,15 @@
           "title",
           "instructions",
           "skills",
-          "tools"
+          "tools",
+          "turn_id",
+          "work_session",
+          "conversation_id"
         ],
         "type": "object"
       },
       "publicRunnerHeader": true,
-      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; the unchanged body reaches that Runner. Returned leases remain Runner-bound and later lease-bound calls route from Mcp-Param-Lease."
+      "routingRule": "Pre-lease operations inherit the authenticated owner-selected Runner. Explicit overrides must match the routing context. The returned lease owns all later operations."
     },
     "open_repository": {
       "annotations": {

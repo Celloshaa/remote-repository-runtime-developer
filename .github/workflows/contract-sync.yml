@@ -1,0 +1,44 @@
+name: Canonical contract generation
+on:
+  push:
+    branches: ['codex/linux-server']
+    paths: ['CONTRACT.json', '.github/workflows/contract-sync.yml']
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Read compiler pin
+        run: |
+          python3 - <<'PY'
+          import os,re
+          text=open('release.toml').read().split('[toolchain]',1)[1]
+          with open(os.environ['GITHUB_ENV'],'a') as out:
+              out.write('RUST_PIN='+re.search(r'^rust = "([^"]+)"',text,re.M)[1]+'\n')
+          PY
+      - name: Install compiler
+        run: rustup toolchain install "$RUST_PIN" --profile minimal --component rustfmt
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: version-xtask-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/**') }}
+      - name: Generate canonical wire types
+        run: |
+          cargo +"$RUST_PIN" run --locked -p xtask -- sync
+          rustfmt +"$RUST_PIN" --edition 2024 runner/src/native.rs
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: developer-generated-contract
+          path: |
+            runner/src/contract.rs
+            runner/src/native.rs
+            edge/src/contract.ts
+            ui/src/types/contract.ts
+            source-commit.txt
+          if-no-files-found: error
