@@ -666,9 +666,9 @@ fn stale_result(message: &str) -> JsonObject {
     )
 }
 
-fn status_unlocked(directory: &Path, repository: &Path) -> Result<Status> {
-    let Some(mut state) = read_state(directory)? else {
-        return Ok(Status::Idle);
+fn stable_status(directory: &Path, repository: &Path) -> Result<Option<Status>> {
+    let Some(state) = read_state(directory)? else {
+        return Ok(Some(Status::Idle));
     };
     validate_state(&state, repository)?;
     if state.state == "complete" {
@@ -677,16 +677,26 @@ fn status_unlocked(directory: &Path, repository: &Path) -> Result<Status> {
             .as_deref()
             .context("managed execution complete state has no result SHA-256")?;
         let result = decode_result(directory, digest)?;
-        return Ok(Status::Complete {
+        return Ok(Some(Status::Complete {
             job: job_from_state(directory, &state, Some(&result)),
             result,
-        });
+        }));
     }
     if owned_process(state.pid, &state.nonce) {
-        return Ok(Status::Running {
+        return Ok(Some(Status::Running {
             job: job_from_state(directory, &state, None),
-        });
+        }));
     }
+    Ok(None)
+}
+
+fn status_unlocked(directory: &Path, repository: &Path) -> Result<Status> {
+    if let Some(status) = stable_status(directory, repository)? {
+        return Ok(status);
+    }
+    let mut state =
+        read_state(directory)?.context("managed execution running state disappeared")?;
+    validate_state(&state, repository)?;
 
     // The helper writes result bytes before the complete state. If the Runner observes the
     // narrow exit race, promote those verified bytes instead of fabricating a duplicate run.
@@ -848,6 +858,9 @@ pub fn status(config_dir: &Path, repository: &Path, job_id: &str) -> Result<Opti
     let directory = state_dir(config_dir, repository, job_id)?;
     if !directory.is_dir() {
         return Ok(None);
+    }
+    if let Some(status) = stable_status(&directory, repository)? {
+        return Ok(Some(status));
     }
     let _lock = lock(&directory)?;
     Ok(Some(status_unlocked(&directory, repository)?))

@@ -1200,11 +1200,16 @@ impl Runtime {
         match tool {
             "shell" => self.shell(arguments, cancellation).await,
             "load_skill" => self.load_skill(arguments).await,
-            "discover_tools" => tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => Err(ExecutionFailure::Cancelled),
-                result = self.discover_tools_cancellable(arguments, cancellation) => result.map_err(ExecutionFailure::Internal),
-            },
+            "discover_tools" => {
+                let result = self
+                    .discover_tools_cancellable(arguments, cancellation)
+                    .await;
+                if cancellation.is_cancelled() {
+                    Err(ExecutionFailure::Cancelled)
+                } else {
+                    result.map_err(ExecutionFailure::Internal)
+                }
+            }
             #[cfg(windows)]
             "manage_terminal" => {
                 match crate::windows_console::manage(&self.config_dir, arguments).await {
@@ -5323,8 +5328,9 @@ Start-Sleep -Seconds 600
             },
         };
         let pid_file = repository.join("child.pid");
+        let descendant_marker = uuid::Uuid::new_v4().simple().to_string();
         let command = format!(
-            "sleep 30 & child=$!; printf '%s' \"$child\" > '{}'; wait",
+            "REPOSITORY_RUNTIME_TEST_DESCENDANT={descendant_marker} sleep 30 & child=$!; printf '%s' \"$child\" > '{}'; wait",
             pid_file.display()
         );
         let arguments = json!({"command": command, "timeout_secs": 30})
@@ -5348,14 +5354,25 @@ Start-Sleep -Seconds 600
         let (result, pid) = tokio::join!(runtime.shell(&arguments, &cancellation), ready);
         assert!(matches!(result, Err(ExecutionFailure::Cancelled)));
         // Linux may retain an exited orphan briefly until init reaps it. A zombie
-        // is terminated; requiring init's scheduling here tests the wrong owner.
-        if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
-            assert!(
-                status
-                    .lines()
-                    .any(|line| line.starts_with("State:") && line.contains("Z (zombie)")),
-                "cancelled shell descendant {pid} survived"
-            );
+        // is terminated; a live PID is a failure only if it still belongs to this exact
+        // descendant because busy CI hosts may reuse the PID before this assertion runs.
+        if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            && !status
+                .lines()
+                .any(|line| line.starts_with("State:") && line.contains("Z (zombie)"))
+        {
+            let expected =
+                format!("REPOSITORY_RUNTIME_TEST_DESCENDANT={descendant_marker}\0");
+            match std::fs::read(format!("/proc/{pid}/environ")) {
+                Ok(environment) => assert!(
+                    !environment
+                        .windows(expected.len())
+                        .any(|window| window == expected.as_bytes()),
+                    "cancelled shell descendant {pid} survived"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("cannot inspect cancelled shell descendant {pid}: {error}"),
+            }
         }
         let timeout = json!({"command":"exec sleep 30", "timeout_secs":1})
             .as_object()
