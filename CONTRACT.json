@@ -1929,20 +1929,68 @@
       }
     },
     "get_preview": {
-      "annotations": {"destructiveHint": false, "idempotentHint": true, "openWorldHint": false, "readOnlyHint": true},
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Return ready interactive preview links for managed apps in this workspace. Call without a port when the owner says show me, put it online, or give me the online app link. Apps remain on the selected Runner. Use the returned public_url verbatim. Never configure Nginx/DNS, start CI, publish to GitHub Pages/Codespaces, or invent a URL. This read-only tool does not start an app or browser. Multiple apps return multiple links; primary_url is present only for one app.",
-      "inputSchema": {"additionalProperties": false, "properties": {}, "type": "object"},
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
-          "kind": {"const": "app_previews"},
-          "previews": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {
-            "kind": {"const": "local_app"}, "public_url": {"type": "string"}, "local_url": {"type": "string"},
-            "state": {"const": "ready"}, "job": {"type": "string"}, "title": {"type": "string"}
-          }, "required": ["kind", "public_url", "local_url", "state", "job", "title"]}},
-          "primary_url": {"type": "string"}
+          "kind": {
+            "const": "app_previews"
+          },
+          "previews": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "local_app"
+                },
+                "public_url": {
+                  "type": "string"
+                },
+                "local_url": {
+                  "type": "string"
+                },
+                "state": {
+                  "const": "ready"
+                },
+                "job": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "public_url",
+                "local_url",
+                "state",
+                "job",
+                "title"
+              ]
+            }
+          },
+          "primary_url": {
+            "type": "string"
+          }
         },
-        "required": ["kind", "previews"], "type": "object"
+        "required": [
+          "kind",
+          "previews"
+        ],
+        "type": "object"
       }
     },
     "manage_execution": {
@@ -6287,6 +6335,10 @@
                     "slug": {
                       "minLength": 1,
                       "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+                      "type": "string"
+                    },
+                    "mcp_url": {
+                      "description": "Explicit selected-machine MCP URL on the shared public origin; use for Runner-owned discovery without a mirrored Edge product catalog.",
                       "type": "string"
                     }
                   },

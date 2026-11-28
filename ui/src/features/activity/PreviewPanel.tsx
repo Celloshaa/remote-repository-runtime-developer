@@ -26,7 +26,7 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
         if(!Array.isArray(value.previews))throw new Error('Invalid app preview response.');
         const safe=value.previews.filter((p):p is Preview=>{
           if(!p||typeof p!=='object'||typeof p.public_url!=='string'||typeof p.title!=='string'||typeof p.job!=='string')return false;
-          try {const url=new URL(p.public_url);return url.protocol==='https:'&&url.hostname.endsWith(`.preview.${window.location.hostname}`)&&/^p-[a-f0-9]{32}\./.test(url.hostname)&&!url.username&&!url.password;}catch{return false;}
+          try {const url=new URL(p.public_url);return url.protocol==='https:'&&url.hostname.endsWith(`.${window.location.hostname}`)&&/^p-[a-f0-9]{32}$/.test(url.hostname.slice(0,-window.location.hostname.length-1))&&!url.port&&!url.username&&!url.password;}catch{return false;}
         });
         if(current===generation)setPreviews(safe);
       }catch(e){if(!controller.signal.aborted&&current===generation)setError(e instanceof Error?e.message:'App previews unavailable.');}

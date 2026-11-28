@@ -26,6 +26,7 @@ import {
   runnerOrigin,
   runnerTransportHeaders,
   runnerSlugForLeaseOwner,
+  connectionRunner,
   type RunnerEnvironment,
 } from './runners';
 import {
@@ -67,6 +68,7 @@ const LEASE_TOOLS: readonly PublicToolName[] = [
 export interface PublicMcpAuthContext extends ControlAuthContext {}
 
 export interface RoutingEnvironment extends RunnerEnvironment, ObservabilityEnvironment {
+  PUBLIC_ORIGIN: string;
   CF_VERSION_METADATA?: { id: string };
   RUNNER_ACCESS_CLIENT_ID: string;
   RUNNER_ACCESS_CLIENT_SECRET: string;
@@ -336,9 +338,10 @@ export async function routePublicMcp(
   // tool names that Edge has never seen. Lease ownership takes precedence.
   const leaseHeader=decodedHeader(request.headers.get(HEADER_MCP_PARAM_LEASE));
   const explicit=request.headers.has(HEADER_MCP_PARAM_RUNNER);
-  if(leaseHeader!==null || explicit) {
+  const connection=connectionRunner(request);
+  if(leaseHeader!==null || explicit || connection!==null) {
     const owner=leaseHeader===null?null:leaseOwner(leaseHeader);
-    const selected=leaseHeader!==null?(owner===null?null:runnerSlugForLeaseOwner(env,owner)):selectedRunnerFromHeader(request,env);
+    const selected=leaseHeader!==null?(owner===null?null:runnerSlugForLeaseOwner(env,owner)):explicit?selectedRunnerFromHeader(request,env):runnerMappings(env).find(binding=>binding.slug===connection)?.slug??null;
     if(selected===null)return routingFailure(leaseHeader!==null?'LeaseInvalid':'RunnerNotRegistered',400);
     const binding=runnerMappings(env).find(binding=>binding.slug===selected);
     if(binding?.transport==='server' && !(method===TOOLS_CALL_METHOD && (name==='manage_runners'||name==='get_logs'))) {

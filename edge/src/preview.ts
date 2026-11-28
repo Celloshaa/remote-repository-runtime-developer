@@ -6,7 +6,7 @@ export interface PreviewEnvironment extends Environment { PREVIEW_ACCESS_AUD?: s
 
 export async function previewOrigin(publicOrigin:string,id:string):Promise<string> {
   if(!/^[a-f0-9]{32}$/.test(id))throw new Error('Invalid preview identity');
-  return `https://p-${id}.preview.${new URL(publicOrigin).hostname}`;
+  return `https://p-${id}.${new URL(publicOrigin).hostname}`;
 }
 
 async function readyLinks(request:Request,env:Environment,binding:MachineBinding):Promise<string[]> {
@@ -49,7 +49,7 @@ export async function routePreview(request:Request,env:PreviewEnvironment):Promi
   if(url.hostname!==publicHost) {
     if(!url.hostname.endsWith(`.${publicHost}`))return Response.json({error:'UnknownPublicOrigin'},{status:404});
     const label=url.hostname.slice(0,-publicHost.length-1);
-    const match=/^p-([a-f0-9]{32})\.preview$/.exec(label);
+    const match=/^p-([a-f0-9]{32})$/.exec(label);
     if(!match)return Response.json({error:'PreviewNotFound'},{status:404});
     if(!env.PREVIEW_ACCESS_AUD || !await verifyAccess(request,{...env,ACCESS_AUD_BROWSER:env.PREVIEW_ACCESS_AUD})) {
       return Response.json({error:'Forbidden'},{status:403});
@@ -78,7 +78,7 @@ export async function routePreview(request:Request,env:PreviewEnvironment):Promi
     const current=directory.previews?.find(p=>{try{return Number(new URL(p.local_url).port)===port;}catch{return false;}});
     if(!current)return Response.json({error:'PreviewUnavailable'},{status:404});
     const target=new URL(current.public_url);
-    if(!/^p-[a-f0-9]{32}\.preview\./.test(target.hostname)||!target.hostname.endsWith(`.preview.${publicHost}`)||target.protocol!=='https:')return Response.json({error:'InvalidPreviewDescriptor'},{status:502});
+    if(!/^p-[a-f0-9]{32}$/.test(target.hostname.slice(0,-publicHost.length-1))||!target.hostname.endsWith(`.${publicHost}`)||target.protocol!=='https:'||target.port||target.username||target.password)return Response.json({error:'InvalidPreviewDescriptor'},{status:502});
     return new Response(null,{status:307,headers:{Location:`${target.origin}${entry[3]??'/'}${url.search}`,'Cache-Control':'no-store'}});
   }
   const listing=/^\/r\/([^/]+)\/previews$/.exec(url.pathname);

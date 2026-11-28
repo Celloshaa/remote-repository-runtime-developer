@@ -20,7 +20,7 @@ async function certs():Promise<Response> {return Response.json({keys:[{...await 
 test('preview origin is stable and isolated for every valid machine identifier',async()=>{
   const url=await previewOrigin(env.PUBLIC_ORIGIN,previewId);
   assert.equal(url,await previewOrigin(env.PUBLIC_ORIGIN,previewId));
-  assert.match(new URL(url).hostname,/^p-[a-f0-9]{32}\.preview\.developer\.example\.test$/);
+  assert.match(new URL(url).hostname,/^p-[a-f0-9]{32}\.developer\.example\.test$/);
   await assert.rejects(previewOrigin(env.PUBLIC_ORIGIN,'18888'));
 });
 

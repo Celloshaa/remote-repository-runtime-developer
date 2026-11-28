@@ -32,6 +32,7 @@ const EVENT_PRINCIPAL_HEADER = 'X-Developer-Event-Principal';
 const EVENT_AUTH_EXPIRES_HEADER = 'X-Developer-Event-Auth-Expires';
 
 export interface ControlEnvironment extends RunnerEnvironment, ObservabilityEnvironment {
+  PUBLIC_ORIGIN: string;
   CF_VERSION_METADATA?: { id: string };
   RUNNER_ACCESS_CLIENT_ID: string;
   RUNNER_ACCESS_CLIENT_SECRET: string;
@@ -215,7 +216,11 @@ async function manageRunners(env: ControlEnvironment, args: Record<string, unkno
   if (args.action === 'list' && keys === 'action') {
     try {
       return toolSuccess({
-        runners: runnerMappings(env).map(({ slug, origin }) => ({ slug, origin })),
+        runners: runnerMappings(env).map(({ slug, origin }) => {
+          const endpoint = new URL(env.PUBLIC_ORIGIN);
+          endpoint.searchParams.set('runner', slug);
+          return { slug, origin, mcp_url: endpoint.href };
+        }),
       });
     } catch (error) {
       return toolFailure(
@@ -411,7 +416,7 @@ function createControlServer(
           },
         },
       },
-      instructions: SERVER_DISCOVER_RESULT.instructions,
+      instructions: 'No machine is selected. Use manage_runners action=list and select the returned mcp_url as the MCP connection URL on this same public origin. Discovery and all product tools then come directly from that Runner. Existing explicit Runner and lease routing takes precedence; no unavailable machine is replaced by another. This control surface owns only machine inventory/transport diagnostics and Cloudflare logs.',
     },
   );
 

@@ -5,6 +5,7 @@ import { routeMachineConnection, routeOwnerArtifacts, routeOwnerConnection, rout
 import { CONTRACT_HEADER, MCP_REVISION, SERVER_DISCOVER_RESULT } from '../src/contract';
 
 const env = {
+  PUBLIC_ORIGIN:'https://public.example.test',
   RUNNERS: JSON.stringify([{slug:'windows',lease_owner:'windows',origin:'https://windows.example.test',tunnel_id:'existing-tunnel'}]),
   SERVER_RUNNERS: JSON.stringify([{slug:'linux',lease_owner:'linux',origin:'https://linux.example.test'}]),
   RUNNER_SERVER_TOKENS: JSON.stringify({linux:'linux-test-transport-token'}),
@@ -12,8 +13,8 @@ const env = {
   CLOUDFLARE_ACCOUNT_ID:'account', CLOUDFLARE_API_TOKEN:'api-test-token', WORKER_SCRIPT:'worker',
 };
 
-for(const method of ['tools/list','tools/call']) {
-  test(`selected Runner owns ${method}, including schemas unknown to Edge`,async(t)=>{
+for(const selection of ['header','connection query']) for(const method of ['tools/list','tools/call']) {
+  test(`selected Runner owns ${method} via ${selection}, including schemas unknown to Edge`,async(t)=>{
     const body=JSON.stringify({jsonrpc:'2.0',id:'product',method,params:method==='tools/call'?{name:'future_linux_capability',arguments:{opaque:true}}:{}});
     let forwarded=0;
     const payload=JSON.stringify({jsonrpc:'2.0',id:'product',result:{custom:'Runner-owned exact bytes'}});
@@ -27,16 +28,27 @@ for(const method of ['tools/list','tools/call']) {
       forwarded++;
       assert.equal(await new Response(init?.body).text(),body);
       assert.equal(new Headers(init?.headers).has(CONTRACT_HEADER),false);
+      if(selection==='connection query')assert.equal(new Headers(init?.headers).has('Mcp-Param-Runner'),false);
       return new Response(payload,{headers:{'Content-Type':'application/json'}});
     });
-    const request=new Request('https://public.example.test/',{method:'POST',headers:{
+    const request=new Request(`https://public.example.test/${selection==='connection query'?'?runner=linux':''}`,{method:'POST',headers:{
       'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':MCP_REVISION,
-      'Mcp-Method':method,'Mcp-Name':'future_linux_capability','Mcp-Param-Runner':'linux',
+      'Mcp-Method':method,'Mcp-Name':'future_linux_capability',...(selection==='header'?{'Mcp-Param-Runner':'linux'}:{}),
     },body});
     const response=await routePublicMcp(request,env);
     assert.equal(response.status,200);assert.equal(await response.text(),payload);assert.equal(forwarded,1);
   });
 }
+
+test('unknown or ambiguous connection selector cannot choose another Runner',async(t)=>{
+  t.mock.method(globalThis,'fetch',async()=>{assert.fail('Invalid selector must not contact a Runner');});
+  for(const query of ['runner=missing','runner=linux&runner=windows','runner=']) {
+    const response=await routePublicMcp(new Request(`https://public.example.test/?${query}`,{method:'POST',headers:{
+      'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':MCP_REVISION,'Mcp-Method':'tools/list',
+    },body:'opaque product request'}),env);
+    assert.equal(response.status,400);
+  }
+});
 
 test('Server machine health requires its scoped credential, not the Cloudflare owner token',async(t)=>{
   t.mock.method(globalThis,'fetch',async()=>{assert.fail('Identity check does not probe the Runner');});

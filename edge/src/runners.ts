@@ -9,6 +9,12 @@ export interface RunnerEnvironment {
   RUNNER_SERVER_TOKENS?: string;
 }
 
+/** Explicit connection selection for discovery, before any product tool exists. */
+export function connectionRunner(request: Request): string | null {
+  const values = new URL(request.url).searchParams.getAll('runner');
+  return values.length === 0 ? null : values.length === 1 ? values[0] : '';
+}
+
 export interface RunnerBinding {
   slug: string;
   lease_owner: string;

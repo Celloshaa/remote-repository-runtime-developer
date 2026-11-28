@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 513dc48eba8c94a5098eb22d7ea5ca968c93d350c66815f14d6a3b19556e3b67
+// sha256: 490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "513dc48eba8c94a5098eb22d7ea5ca968c93d350c66815f14d6a3b19556e3b67";
+    "490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c";
 pub const RELEASE_VERSION: &str = "2.4.15";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -231,7 +231,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "513dc48eba8c94a5098eb22d7ea5ca968c93d350c66815f14d6a3b19556e3b67",
+        "contract_sha256": "490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.15"
       }
@@ -6336,6 +6336,10 @@ pub const RUNNER_CONTROL_TOOLS_JSON: &str = r#"[
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "mcp_url": {
+                        "description": "Explicit selected-machine MCP URL on the shared public origin; use for Runner-owned discovery without a mirrored Edge product catalog.",
+                        "type": "string"
+                      },
                       "origin": {
                         "minLength": 1,
                         "type": "string"
@@ -9939,6 +9943,8 @@ impl ManageRunnersInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManageRunnersOutputVariant1RunnersItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_url: Option<String>,
     pub origin: String,
     pub slug: String,
 }

@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 513dc48eba8c94a5098eb22d7ea5ca968c93d350c66815f14d6a3b19556e3b67
+// sha256: 490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "513dc48eba8c94a5098eb22d7ea5ca968c93d350c66815f14d6a3b19556e3b67";
+export const CONTRACT_SHA256 = "490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c";
 export const RELEASE_VERSION = "2.4.15";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -147,7 +147,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "513dc48eba8c94a5098eb22d7ea5ca968c93d350c66815f14d6a3b19556e3b67",
+        "contract_sha256": "490a028e2cd43f6d85f6172961a9932182a44d09bfd6588cf5278e58e7c7310c",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.15"
       }
@@ -568,6 +568,10 @@ export const EDGE_PUBLIC_TOOLS = [
                   "items": {
                     "additionalProperties": false,
                     "properties": {
+                      "mcp_url": {
+                        "description": "Explicit selected-machine MCP URL on the shared public origin; use for Runner-owned discovery without a mirrored Edge product catalog.",
+                        "type": "string"
+                      },
                       "origin": {
                         "minLength": 1,
                         "type": "string"
@@ -1851,6 +1855,7 @@ export type ManageRunnersInput =
   | ManageRunnersInputRestartRunner;
 
 export interface ManageRunnersOutputVariant1RunnersItem {
+  "mcp_url"?: string;
   "origin": string;
   "slug": string;
 }

@@ -11,6 +11,7 @@ const env={
 const ctx={} as ExecutionContext;
 
 for(const [name,path,headers] of [
+  ['connection query','/?runner=windows',{}],
   ['owner route','/r/windows/artifacts',{}],
   ['explicit runner','/',{'Mcp-Param-Runner':'windows'}],
   ['lease ownership','/',{'Mcp-Param-Lease':'windows:00000000-0000-4000-8000-000000000001','Mcp-Param-Runner':'linux'}],

@@ -43,7 +43,7 @@ pub(crate) fn origin(public_origin: &str, id: &str) -> Result<String> {
     let host = url
         .host_str()
         .context("Preview requires a public hostname")?;
-    Ok(format!("https://p-{id}.preview.{host}"))
+    Ok(format!("https://p-{id}.{host}"))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -657,7 +657,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert!(first.ends_with(".preview.developer.example.test"));
+        assert!(first.ends_with(".developer.example.test"));
         assert!(origin("https://developer.example.test", "18888").is_err());
     }
     #[test]
