@@ -2802,7 +2802,7 @@ fn bounded_preview(text: String) -> String {
         return text;
     }
     let mut preview = text.chars().take(MAX_CHARS).collect::<String>();
-    preview.push('â€¦');
+    preview.push('…');
     preview
 }
 
@@ -2895,7 +2895,7 @@ fn append_history_log(
             occurred_at: observed_at,
             kind,
             tool: Some(&input.tool),
-            summary: &format!("{} Â· {kind}", input.tool),
+            summary: &format!("{} · {kind}", input.tool),
             status: Some(status),
             request_preview: request_preview.as_deref(),
             result_preview: result_preview.as_deref(),

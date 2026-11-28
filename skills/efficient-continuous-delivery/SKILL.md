@@ -7,6 +7,8 @@ description: Apply a professional, low-redundancy delivery workflow to nontrivia
 
 Treat this workflow as binding for nontrivial software work unless the user or a stronger safety, correctness, compliance, or repository authority explicitly requires a different cadence.
 
+If a repository has a valid hosted/CI path for verification or build, commands that run tests, compilation, build, packaging, or toolchain compilation must run there. Local execution is limited to cheap non-compiling sanitation. If a local check unexpectedly starts compilation, stop it and move that gate to hosted CI. Exceptions require no valid hosted path or an explicit owner request for local execution.
+
 ## Default workflow
 
 1. Inspect current source, task authority, dirty work, acceptance criteria, existing evidence, dependencies, toolchain authority, and preserved state.

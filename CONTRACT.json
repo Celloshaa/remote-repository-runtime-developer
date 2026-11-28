@@ -1935,7 +1935,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Return ready interactive preview links for managed apps in this workspace. Call without a port when the owner says show me, put it online, or give me the online app link. Apps remain on the selected Runner. Use the returned public_url verbatim. Never configure Nginx/DNS, start CI, publish to GitHub Pages/Codespaces, or invent a URL. This read-only tool does not start an app or browser. Multiple apps return multiple links; primary_url is present only for one app.",
+      "description": "Return owner interaction URLs for ready managed localhost apps and exact existing persistent Developer Browser tabs. When the owner asks show me, open it for me, put it online, or needs to interact with the current Browser, call this tool without arguments and return the matching public_url verbatim. A browser preview controls the same running Chrome tab, profile and session. Titles, local_url and target_id identify the target. No URL construction, DNS setup or alternate hosting is needed. Multiple targets return multiple links; primary_url is present only for one target.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -1954,7 +1954,11 @@
               "additionalProperties": false,
               "properties": {
                 "kind": {
-                  "const": "local_app"
+                  "enum": [
+                    "local_app",
+                    "browser"
+                  ],
+                  "type": "string"
                 },
                 "public_url": {
                   "type": "string"
@@ -1970,6 +1974,10 @@
                 },
                 "title": {
                   "type": "string"
+                },
+                "target_id": {
+                  "type": "string",
+                  "description": "Exact existing persistent Chrome tab identity for a Browser preview."
                 }
               },
               "required": [

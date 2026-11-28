@@ -1143,7 +1143,7 @@ impl Runtime {
         if tool == "get_preview" {
             if !arguments.is_empty() {
                 return Ok(CallToolResult::structured_error(
-                    json!({"message":"get_preview accepts no arguments; managed app ports are detected automatically"}),
+                    json!({"message":"get_preview accepts no arguments; ready managed apps and existing persistent Browser tabs are detected automatically"}),
                 ));
             }
             return Ok(

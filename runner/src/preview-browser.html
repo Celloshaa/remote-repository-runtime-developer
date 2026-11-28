@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Developer Browser preview</title>
+<style>body{margin:0;background:#202124;color:#fff;font:15px system-ui}header{display:flex;gap:1rem;align-items:center;padding:.6rem}button{padding:.4rem}img{display:block;max-width:100%;outline:none}#state{flex:1}</style></head>
+<body><header><span id="state">Connecting to the existing Browser tab?</span><button id="revoke">Stop sharing</button></header>
+<img id="tab" tabindex="0" alt="Interactive Developer Browser tab">
+<script>
+const tab=document.querySelector('#tab'),status=document.querySelector('#state');
+const socket=new WebSocket(location.origin.replace('https:','wss:')+'/interaction');
+const send=(method,params)=>{if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({method,params}));};
+socket.onopen=()=>{status.textContent='Click the page and type to interact with this Browser tab.';tab.focus();};
+socket.onmessage=event=>{const frame=JSON.parse(event.data);tab.src='data:image/jpeg;base64,'+frame.image;};
+socket.onclose=()=>{status.textContent='Sharing ended. Reload to reconnect, or request a fresh preview if the tab closed.';};
+socket.onerror=()=>{status.textContent='Connection unavailable. Reload to reconnect.';};
+function pointer(event,type){const r=tab.getBoundingClientRect();send('pointer',{type,x:(event.clientX-r.left)*tab.naturalWidth/r.width,y:(event.clientY-r.top)*tab.naturalHeight/r.height,deltaX:event.deltaX||0,deltaY:event.deltaY||0});}
+tab.onpointerdown=event=>{event.preventDefault();tab.focus();pointer(event,'mousePressed');};
+tab.onpointerup=event=>{event.preventDefault();pointer(event,'mouseReleased');};
+tab.onwheel=event=>{event.preventDefault();pointer(event,'mouseWheel');};
+tab.onkeydown=event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();if(event.key.length===1)send('text',{text:event.key});else send('key',{key:event.key,shift:event.shiftKey});};
+tab.onpaste=event=>{event.preventDefault();send('text',{text:event.clipboardData.getData('text/plain')});};
+document.querySelector('#revoke').onclick=async()=>{await fetch('/revoke',{method:'POST'});socket.close();tab.removeAttribute('src');status.textContent='Preview revoked.';};
+</script></body></html>

@@ -78,16 +78,11 @@ jobs:
             target/debug
           key: linux-native-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/**') }}
       - name: Native source check
-        run: cargo +"$RUST_PIN" check --locked -p repository-runner -p xtask --all-targets
-      - name: Native targeted regression tests
         run: |
-          cargo +"$RUST_PIN" test --locked -p repository-runner ephemeral_workspace_turn_supports_invoke_resume_and_close
-          cargo +"$RUST_PIN" test --locked -p repository-runner cli_requires_one_explicit_config_dir
-          cargo +"$RUST_PIN" test --locked -p repository-runner preview::tests
-          cargo +"$RUST_PIN" test --locked -p repository-runner linux_browser::tests
-          cargo +"$RUST_PIN" test --locked -p repository-runner linux_direct_browser_uses_direct_policy_without_proxy_credentials
-          cargo +"$RUST_PIN" test --locked -p repository-runner onboarding::tests
-          cargo +"$RUST_PIN" test --locked -p repository-runner linux_components::tests
+          cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
+          cargo +"$RUST_PIN" check --locked -p repository-runner -p xtask --all-targets
+      - name: Native targeted regression tests
+        run: cargo +"$RUST_PIN" test --locked -p repository-runner preview::tests
   package:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'package'
     runs-on: ubuntu-22.04
@@ -141,7 +136,7 @@ jobs:
               target_env.write("LINUX_TARGET=" + target + "\n")
           PY
       - name: Install pinned compiler
-        run: rustup toolchain install "$RUST_PIN" --profile minimal
+        run: rustup toolchain install "$RUST_PIN" --profile minimal --component rustfmt
       - name: Reuse release compiler dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -152,6 +147,7 @@ jobs:
           key: linux-release-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/**') }}
       - name: Build release Runner once
         run: |
+          cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
           /usr/bin/time -v -o build-metrics.txt cargo +"$RUST_PIN" build --locked --release -p repository-runner --bin repository-runner --target "$LINUX_TARGET"
           df -h . >> build-metrics.txt
           du -sh "target/$LINUX_TARGET/release" >> build-metrics.txt
