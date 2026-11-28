@@ -1659,7 +1659,11 @@ impl Runtime {
         let first_call = !provider.first_call_observed.swap(true, Ordering::Relaxed);
         let call = provider.child.peer.call_tool_once(request);
         let response = tokio::select! {
-            _ = cancellation.cancelled() => return Err(ExecutionFailure::Cancelled),
+            _ = cancellation.cancelled() => {
+                self.invalidate_provider_if_current(server_name, provider).await;
+                provider.child.close().await;
+                return Err(ExecutionFailure::Cancelled);
+            }
             result = tokio::time::timeout(
                 Duration::from_secs(policy.child_call_timeout_secs),
                 call,

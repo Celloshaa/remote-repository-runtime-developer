@@ -4635,7 +4635,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         ));
     }
 
-    let source_publication =
+    let source_publication = if lease.workspace.is_repository() {
         match publish_turn_source(runner, &lease, &session.id, &turn_id, &input) {
             Ok(publication) => publication,
             Err(error) => {
@@ -4645,7 +4645,10 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                 }
                 return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
             }
-        };
+        }
+    } else {
+        None
+    };
 
     if matches!(status.as_str(), "completed" | "completed_open")
         && let Err(error) = publish_turn_documents(runner, &lease, &turn_id)

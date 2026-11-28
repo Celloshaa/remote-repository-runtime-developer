@@ -382,7 +382,16 @@ pub fn read(config_dir: &Path, id: &str) -> Result<String> {
         }
     };
     #[cfg(unix)]
-    let source_path = credential.source_path.clone();
+    let source_path = if credential.source_path.is_file() {
+        credential.source_path.clone()
+    } else {
+        let relocated = owner_secret_path(config_dir, id);
+        if credential.source_path.starts_with(config_dir) && relocated.is_file() {
+            relocated
+        } else {
+            credential.source_path.clone()
+        }
+    };
 
     private_file(&source_path)?;
 

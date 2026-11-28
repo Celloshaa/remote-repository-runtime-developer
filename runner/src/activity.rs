@@ -5013,7 +5013,11 @@ pub(crate) fn purge(
     let mut deleted = 0usize;
     for entry in fs::read_dir(&directory)? {
         let entry = entry?;
-        let metadata = entry.metadata()?;
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             continue;
         }
@@ -5575,6 +5579,8 @@ mod tests {
         let abandoned = Session::new();
         let abandoned_path = file(&directory, &abandoned.id).unwrap();
         fs::write(&abandoned_path, b"{\"kind\":\"session\"").unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&abandoned_path, fs::Permissions::from_mode(0o600)).unwrap();
 
         let (index, _, summary) = ensure_continuity_navigation(&directory).unwrap();
         let (entries, _) = checkpoint_index_page(&index, None, 10, None).unwrap();
@@ -6388,7 +6394,7 @@ mod tests {
         );
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
         let input: InvokeInput = serde_json::from_value(
-            json!({"lease":"x","tool":"manage_execution","handoff":{"goal":"Exercise activity action allowlist fixture.","current_state":"Action filtering is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{"action":"secret"}}),
+            json!({"lease":"x","tool":"manage_execution","handoff_delta":{"goal":"Exercise activity action allowlist fixture.","current_state":"Action filtering is active.","completed":[],"next_actions":[],"blockers":[],"verification":[],"changed_areas":[],"relevant_artifacts":[]},"arguments":{"action":"secret"}}),
         )
         .unwrap();
         assert_eq!(action(&input), None);
