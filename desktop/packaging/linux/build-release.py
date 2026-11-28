@@ -124,6 +124,10 @@ def main() -> None:
     compile(updater.read_text(encoding="utf-8"), str(updater), "exec")
     shutil.copy2(updater, package_root / "update-release.py")
     os.chmod(package_root / "update-release.py", 0o755)
+    root_access = service.with_name("root_access.py")
+    compile(root_access.read_text(encoding="utf-8"), str(root_access), "exec")
+    shutil.copy2(root_access, package_root / "root_access.py")
+    os.chmod(package_root / "root_access.py", 0o755)
     skill_name = "efficient-continuous-delivery"
     shutil.copytree(root / "skills" / skill_name, package_root / "skills" / skill_name)
 
@@ -146,6 +150,7 @@ def main() -> None:
         "service_sha256": digest(package_root / "developer@.service"),
         "installer_sha256": digest(package_root / "install.sh"),
         "updater_sha256": digest(package_root / "update-release.py"),
+        "root_access_sha256": digest(package_root / "root_access.py"),
         "component_archive_sha256": actual_component_sha,
         "component_manifest_sha256": digest(extracted_manifest),
         "component_bundle": "components",

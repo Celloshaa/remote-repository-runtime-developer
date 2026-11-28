@@ -162,6 +162,22 @@ jobs:
           cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
           git diff --exit-code
 
+      - name: Verify Linux updater
+        if: ${{ inputs.mode == 'verify' }}
+        run: |
+          python3 - <<'PY'
+          import ast
+          from pathlib import Path
+
+          for path in [
+              Path("desktop/packaging/linux/update-release.py"),
+              Path("desktop/packaging/linux/root_access.py"),
+              Path("desktop/packaging/linux/test_update_release.py"),
+          ]:
+              ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+          PY
+          python3 desktop/packaging/linux/test_update_release.py
+
       - name: Verify Runner behavior
         if: ${{ inputs.mode == 'verify' }}
         run: cargo +"$RUST_PIN" test --locked -p repository-runner

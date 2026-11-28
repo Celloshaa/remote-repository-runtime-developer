@@ -184,6 +184,7 @@ for name, field in (
         ("developer@.service", "service_sha256"),
         ("install.sh", "installer_sha256"),
         ("update-release.py", "updater_sha256"),
+        ("root_access.py", "root_access_sha256"),
         ("components/linux-components.json", "component_manifest_sha256"),
     ):
     if digest(release / name) != manifest[field]:
@@ -271,6 +272,7 @@ with (root / ".install.lock").open("a") as lock:
         "--manifest-sha256", manifest["component_manifest_sha256"],
         "--artifact-sha256", manifest["component_archive_sha256"])
     run(*owner, "import-credentials", "--config-dir", state, data=json.dumps(credentials).encode())
+    run(sys.executable, destination / "root_access.py", "--state", state)
     target_unit = Path("/etc/systemd/system/developer@.service")
     if target_unit.exists() and digest(target_unit) != manifest["service_sha256"]:
         fail("Existing systemd unit differs from the verified package")
@@ -283,5 +285,6 @@ with (root / ".install.lock").open("a") as lock:
     run(*owner, "diagnose", "--config-dir", state)
     complete_setup(listen, slug)
     run("install", "-m", "0755", destination / "update-release.py", root / "update-release.py")
+    run("install", "-m", "0755", destination / "root_access.py", root / "root-access.py")
     run("systemctl", "enable", unit, "developer-ingress.service")
 ' "$release"

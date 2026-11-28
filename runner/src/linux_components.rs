@@ -60,12 +60,16 @@ fn member(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn definitions(resources: &BTreeMap<String, String>) -> Result<BTreeMap<String, ServerConfig>> {
-    let get = |key: &str| {
-        resources
-            .get(key)
-            .with_context(|| format!("Linux bundle is missing {key}"))
-            .cloned()
+fn definitions(
+    resources: &BTreeMap<String, String>,
+    require_complete: bool,
+) -> Result<BTreeMap<String, ServerConfig>> {
+    let get = |key: &str| -> Result<Option<String>> {
+        match resources.get(key) {
+            Some(value) => Ok(Some(value.clone())),
+            None if require_complete => bail!("Linux bundle is missing {key}"),
+            None => Ok(None),
+        }
     };
     let node = get("node")?;
     let mut servers = BTreeMap::new();
@@ -75,7 +79,10 @@ fn definitions(resources: &BTreeMap<String, String>) -> Result<BTreeMap<String, 
         ("shrimp", "shrimp", "repository", vec![]),
         ("terminal", "terminal", "repository", vec![]),
     ] {
-        let mut args = vec![get(resource)?];
+        let (Some(node), Some(resource)) = (node.clone(), get(resource)?) else {
+            continue;
+        };
+        let mut args = vec![resource];
         args.extend(extra.into_iter().map(str::to_owned));
         let mut definition = json!({"lifecycle":"release","execution_binding":binding,"command":node,"args":args,"env":{}});
         if name == "shrimp" {
@@ -86,16 +93,25 @@ fn definitions(resources: &BTreeMap<String, String>) -> Result<BTreeMap<String, 
         }
         servers.insert(name.into(), serde_json::from_value(definition)?);
     }
-    servers.insert("github".into(),serde_json::from_value(json!({
-        "lifecycle":"release",
-        "execution_binding":"host",
-        "command":get("github")?,
-        "args":["stdio","--toolsets=all"],
-        "env":{},
-        "env_credentials":{"GITHUB_PERSONAL_ACCESS_TOKEN":crate::core::GITHUB_CREDENTIAL_ID}
-    }))?);
-    servers.insert("octofs".into(),serde_json::from_value(json!({"lifecycle":"release","execution_binding":"host","command":get("octofs")?,"args":["mcp"],"env":{},"tools":crate::core::runtime_config::HOST_FILE_TOOLS}))?);
-    servers.insert("lsp".into(),serde_json::from_value(json!({"lifecycle":"release","execution_binding":"repository","command":get("mcpls")?,"args":[],"env":{}}))?);
+    if let Some(github) = get("github")? {
+        servers.insert(
+            "github".into(),
+            serde_json::from_value(json!({
+                "lifecycle":"release",
+                "execution_binding":"host",
+                "command":github,
+                "args":["stdio","--toolsets=all"],
+                "env":{},
+                "env_credentials":{"GITHUB_PERSONAL_ACCESS_TOKEN":crate::core::GITHUB_CREDENTIAL_ID}
+            }))?,
+        );
+    }
+    if let Some(octofs) = get("octofs")? {
+        servers.insert("octofs".into(),serde_json::from_value(json!({"lifecycle":"release","execution_binding":"host","command":octofs,"args":["mcp"],"env":{},"tools":crate::core::runtime_config::HOST_FILE_TOOLS}))?);
+    }
+    if let Some(mcpls) = get("mcpls")? {
+        servers.insert("lsp".into(),serde_json::from_value(json!({"lifecycle":"release","execution_binding":"repository","command":mcpls,"args":[],"env":{}}))?);
+    }
     Ok(servers)
 }
 
@@ -161,9 +177,9 @@ pub(crate) fn configure(
         "manifest".into(),
         manifest_path.to_string_lossy().into_owned(),
     );
-    let next = definitions(&resources)?;
+    let next = definitions(&resources, true)?;
     let previous = crate::components::active_receipt(config, BUNDLE_ID)
-        .map(|receipt| definitions(&receipt.resources))
+        .map(|receipt| definitions(&receipt.resources, false))
         .transpose()?
         .unwrap_or_default();
     let mut runtime = RuntimeConfig::load(config)?;
@@ -272,7 +288,7 @@ mod tests {
         .into_iter()
         .map(|name| (name.into(), format!("/immutable/{name}")))
         .collect();
-        let definitions = definitions(&resources).unwrap();
+        let definitions = definitions(&resources, true).unwrap();
         assert!(matches!(
             definitions["octofs"].execution_binding,
             Some(crate::core::runtime_config::ServerExecutionBinding::Host)
@@ -298,5 +314,20 @@ mod tests {
             definitions["github"].env_credentials["GITHUB_PERSONAL_ACCESS_TOKEN"],
             crate::core::GITHUB_CREDENTIAL_ID
         );
+    }
+
+    #[test]
+    fn previous_bundle_can_precede_a_new_provider() {
+        let resources = [
+            "node", "browser", "gitnexus", "shrimp", "terminal", "octofs", "mcpls",
+        ]
+        .into_iter()
+        .map(|name| (name.into(), format!("/immutable/{name}")))
+        .collect();
+        let definitions = definitions(&resources, false).unwrap();
+        assert!(!definitions.contains_key("github"));
+        assert!(definitions.contains_key("terminal"));
+        assert!(definitions.contains_key("octofs"));
+        assert!(definitions(&resources, true).is_err());
     }
 }

@@ -29,6 +29,7 @@ STATE = Path("/var/lib/developer/instance")
 UNIT = "developer@instance.service"
 UNIT_PATH = Path("/etc/systemd/system/developer@.service")
 STABLE_UPDATER = ROOT / "update-release.py"
+STABLE_ROOT_ACCESS = ROOT / "root-access.py"
 RUNTIME_CONFIG = STATE / "runtime.json"
 ACTIVE_COMPONENT_RECEIPT = STATE / "components/active/linux-runtime.json"
 HEX40 = re.compile(r"^[a-f0-9]{40}$")
@@ -237,6 +238,7 @@ def verify_release_tree(
     }
     if require_updater:
         required_hashes["update-release.py"] = "updater_sha256"
+        required_hashes["root_access.py"] = "root_access_sha256"
     for relative, field in required_hashes.items():
         expected = str(release.get(field, "")).lower()
         if not HEX64.fullmatch(expected):
@@ -302,15 +304,21 @@ def verify_outer_artifact(root: Path, source_sha: str, repository: str) -> tuple
     return archive, provenance
 
 
-def snapshot_file(path: Path) -> tuple[bool, bytes, int]:
+def snapshot_file(path: Path) -> tuple[bool, bytes, int, int, int]:
     if not path.exists():
-        return False, b"", 0
+        return False, b"", 0, -1, -1
     metadata = path.stat()
-    return True, path.read_bytes(), stat.S_IMODE(metadata.st_mode)
+    return (
+        True,
+        path.read_bytes(),
+        stat.S_IMODE(metadata.st_mode),
+        metadata.st_uid,
+        metadata.st_gid,
+    )
 
 
-def restore_snapshot(path: Path, snapshot: tuple[bool, bytes, int]) -> None:
-    existed, content, mode = snapshot
+def restore_snapshot(path: Path, snapshot: tuple[bool, bytes, int, int, int]) -> None:
+    existed, content, mode, uid, gid = snapshot
     if not existed:
         path.unlink(missing_ok=True)
         return
@@ -321,6 +329,7 @@ def restore_snapshot(path: Path, snapshot: tuple[bool, bytes, int]) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     try:
+        os.chown(temporary, uid, gid)
         os.chmod(temporary, mode)
         os.replace(temporary, path)
     finally:
@@ -338,6 +347,18 @@ def configure_components(release_root: Path, manifest: dict) -> None:
         "--manifest-sha256", manifest["component_manifest_sha256"],
         "--artifact-sha256", manifest["component_archive_sha256"],
     )
+
+
+def provision_root_access(release_root: Path) -> dict:
+    helper = release_root / "root_access.py"
+    result = run(sys.executable, helper, "--state", STATE, capture=True)
+    try:
+        health = json.loads(result.stdout.strip())
+    except ValueError as error:
+        fail(f"Developer root bridge returned invalid JSON: {error}")
+    if not isinstance(health, dict) or health.get("verified_uid") != 0:
+        fail("Developer root bridge did not verify uid 0")
+    return health
 
 
 def probe_active_release(release_root: Path, manifest: dict) -> dict:
@@ -376,18 +397,57 @@ def probe_active_release(release_root: Path, manifest: dict) -> dict:
     }
 
 
-def stage_release(package: Path, destination: Path, source_sha: str) -> tuple[dict, dict]:
+def cleanup_orphan_stages() -> list[str]:
+    if not RELEASES.exists():
+        return []
+    removed = []
+    for path in sorted(RELEASES.iterdir(), key=lambda item: item.name):
+        if path.is_symlink() or not path.name.startswith(".stage-") or not path.is_dir():
+            continue
+        shutil.rmtree(path)
+        removed.append(path.name)
+    return removed
+
+
+def stage_release_archive(
+    archive: Path, destination: Path, source_sha: str
+) -> tuple[dict, dict]:
     if destination.exists():
         return verify_release_tree(destination, source_sha)
     RELEASES.mkdir(parents=True, exist_ok=True)
     os.chmod(RELEASES, 0o755)
     with tempfile.TemporaryDirectory(dir=RELEASES, prefix=".stage-") as directory:
-        staged = Path(directory) / "release"
-        shutil.copytree(package, staged, symlinks=True)
+        unpacked = Path(directory) / "unpacked"
+        unpacked.mkdir()
+        safe_extract_tar(archive, unpacked)
+        roots = [path for path in unpacked.iterdir() if path.is_dir()]
+        if len(roots) != 1:
+            fail("canonical release archive must contain exactly one package root")
+        staged = roots[0]
         staged.chmod(0o755)
         manifest, components = verify_release_tree(staged, source_sha)
         staged.rename(destination)
         return manifest, components
+
+
+def prune_releases(active: Path, previous: Path) -> tuple[list[str], list[str]]:
+    keep = {active.name, previous.name}
+    pruned = []
+    errors = []
+    for path in sorted(RELEASES.iterdir(), key=lambda item: item.name):
+        if (
+            path.name in keep
+            or not HEX40.fullmatch(path.name)
+            or path.is_symlink()
+            or not path.is_dir()
+        ):
+            continue
+        try:
+            shutil.rmtree(path)
+            pruned.append(path.name)
+        except OSError as error:
+            errors.append(f"{path.name}: {error}")
+    return pruned, errors
 
 
 def require_current_release() -> tuple[Path, dict, dict]:
@@ -404,8 +464,8 @@ def require_current_release() -> tuple[Path, dict, dict]:
 def rollback(
     previous: Path,
     previous_release: dict,
-    runtime_snapshot: tuple[bool, bytes, int],
-    receipt_snapshot: tuple[bool, bytes, int],
+    runtime_snapshot: tuple[bool, bytes, int, int, int],
+    receipt_snapshot: tuple[bool, bytes, int, int, int],
 ) -> None:
     run("systemctl", "stop", UNIT, check=False)
     replace_pointer(previous)
@@ -451,9 +511,14 @@ def main() -> None:
     lock_path = ROOT / ".install.lock"
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        orphan_stages_removed = cleanup_orphan_stages()
         previous, previous_release, _ = require_current_release()
         if previous.name == source_sha:
             live = probe_active_release(previous, previous_release)
+            root_access = None
+            helper = previous / "root_access.py"
+            if helper.is_file():
+                root_access = provision_root_access(previous)
             print(json.dumps({
                 "changed": False,
                 "source_sha": source_sha,
@@ -461,6 +526,8 @@ def main() -> None:
                 "artifact_id": arguments.artifact_id,
                 "artifact_digest": artifact_digest,
                 "repository": repository,
+                "orphan_stages_removed": orphan_stages_removed,
+                "root_access": root_access,
                 "health": live,
             }, sort_keys=True))
             return
@@ -479,19 +546,15 @@ def main() -> None:
             extracted.mkdir()
             safe_extract_zip(archive_zip, extracted)
             outer = artifact_root(extracted)
-            release_archive, outer_provenance = verify_outer_artifact(outer, source_sha, repository)
-
-            unpacked = work / "release"
-            unpacked.mkdir()
-            safe_extract_tar(release_archive, unpacked)
-            roots = [path for path in unpacked.iterdir() if path.is_dir()]
-            if len(roots) != 1:
-                fail("canonical release archive must contain exactly one package root")
-            package = roots[0]
-            candidate_release, _ = verify_release_tree(package, source_sha)
+            release_archive, outer_provenance = verify_outer_artifact(
+                outer, source_sha, repository
+            )
 
             destination = RELEASES / source_sha
-            candidate_release, _ = stage_release(package, destination, source_sha)
+            candidate_release, _ = stage_release_archive(
+                release_archive, destination, source_sha
+            )
+        root_access = provision_root_access(destination)
 
         try:
             # Refuse to update from an already unhealthy baseline: rollback depends on it.
@@ -506,6 +569,10 @@ def main() -> None:
             live = probe_active_release(destination, candidate_release)
 
             atomic_copy(destination / "update-release.py", STABLE_UPDATER, 0o755)
+            atomic_copy(destination / "root_access.py", STABLE_ROOT_ACCESS, 0o755)
+            pruned_releases, prune_errors = prune_releases(destination, previous)
+            for error in prune_errors:
+                print(f"Developer release prune warning: {error}", file=sys.stderr)
         except Exception as activation_error:
             try:
                 rollback(previous, previous_release, runtime_snapshot, receipt_snapshot)
@@ -525,8 +592,12 @@ def main() -> None:
             "artifact_digest": artifact_digest,
             "repository": repository,
             "artifact_build_run_id": outer_provenance.get("github_workflow_run_id"),
+            "orphan_stages_removed": orphan_stages_removed,
+            "pruned_releases": pruned_releases,
+            "prune_errors": prune_errors,
             "active_release": str(destination),
             "health": live,
+            "root_access": root_access,
         }, sort_keys=True))
 
 
