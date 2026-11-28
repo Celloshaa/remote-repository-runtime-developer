@@ -121,6 +121,7 @@ def main() -> None:
     shutil.copy2(installer, package_root / "install.sh")
     os.chmod(package_root / "install.sh", 0o755)
     updater = service.with_name("update-release.py")
+    compile(updater.read_text(encoding="utf-8"), str(updater), "exec")
     shutil.copy2(updater, package_root / "update-release.py")
     os.chmod(package_root / "update-release.py", 0o755)
     skill_name = "efficient-continuous-delivery"
@@ -193,9 +194,6 @@ def main() -> None:
         encoding="utf-8",
     )
     (output / "source-commit.txt").write_text(source_commit + "\n", encoding="utf-8")
-    metrics = root / "build-metrics.txt"
-    if metrics.is_file():
-        shutil.copy2(metrics, output / metrics.name)
 
 
 if __name__ == "__main__":

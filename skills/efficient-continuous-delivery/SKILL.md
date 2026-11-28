@@ -7,25 +7,25 @@ description: Apply a professional, low-redundancy delivery workflow to nontrivia
 
 Treat this workflow as binding for nontrivial software work unless the user or a stronger safety, correctness, compliance, or repository authority explicitly requires a different cadence.
 
-If a repository has a valid GitHub Actions path, every executable verification or delivery operation runs there. This rule is operation-class based and stack-agnostic: do not classify commands by language, framework, estimated duration, or "heavy" versus "light". Local/server work is limited to source editing, inspection/navigation, Git/source-state operations, and non-compiling sanitation that does not execute project verification, build, packaging, release, deployment, or acceptance logic. Routine source publication (commit/push of the Turn-owned source to its canonical development branch) is a separate repository lifecycle operation and must not itself trigger executable verification or delivery. Exceptions require that no valid hosted path exists or that the owner explicitly requests local execution.
+If a repository has a valid GitHub Actions path, every executable repository verification, build, packaging, and release operation runs there. Use the minimum sufficient evidence: every gate must prove a distinct necessary property at a distinct trust boundary; if an earlier result already proves the same property for the same exact source/artifact, reuse that evidence instead of rerunning or rechecking it. This rule is operation-class based and stack-agnostic: do not classify commands by language, framework, estimated duration, or "heavy" versus "light". Local/server work is limited to source editing, inspection/navigation, Git/source-state operations, and non-compiling sanitation. Routine source publication is a separate non-CI repository lifecycle operation. Target runtime activation is also distinct from repository delivery: exactly one canonical updater may consume an already-built artifact on the target, verify it at the consumption boundary, activate it, health-check it, and roll back if needed; it must never compile, test, build, or package repository source. Exceptions require that no valid hosted path exists or that the owner explicitly requests local execution.
 
 ## Default workflow
 
 1. Inspect current source, task authority, dirty work, acceptance criteria, existing evidence, dependencies, toolchain authority, and preserved state.
-2. At the start of every nontrivial task, read structural-index readiness when the environment exposes it. For GitNexus-enabled work, use `gitnexus_readiness`. Never refresh a healthy index merely because a lease, session, or task started.
-3. Before mutation, decide whether the task is graph-sensitive. Treat cross-file refactors, API or route changes, contract or schema changes, public signatures/types, lifecycle changes, shared utilities, unfamiliar modules, and dependency-sensitive work as graph-sensitive.
-4. For graph-sensitive work, require a current graph. If GitNexus is missing or stale, refresh it once with the configured supported index command, then use focused structural analysis such as `impact`, `context`, `api_impact`, `route_map`, or equivalent repository tooling. Do not use graph analysis as a substitute for a compiler, formatter, typechecker, linter, or runtime test.
+2. Before mutation, decide whether the task is graph-sensitive. Treat cross-file refactors, API or route changes, contract or schema changes, public signatures/types, lifecycle changes, shared utilities, unfamiliar modules, and dependency-sensitive work as graph-sensitive.
+3. Only for graph-sensitive work, read structural-index readiness when the environment exposes it. For GitNexus-enabled work, use `gitnexus_readiness`; do not spend indexing work on localized changes that do not need graph decisions. Never refresh a healthy index merely because a lease, session, or task started.
+4. If a graph-sensitive task needs structural analysis and the graph is missing or stale, refresh it once with the configured supported index command, then use only the focused analysis needed to constrain the change. Do not use graph analysis as a substitute for hosted correctness verification.
 5. Define one bounded implementation batch. Do not mix unrelated improvements into it.
 6. Implement the complete scoped batch before executable verification unless a hosted gate is required for safe continuation.
 7. Run only non-executable/local sanitation over changed scope: source/diff inspection, whitespace validation, generated-file text inspection, and repository-state checks that do not compile, test, typecheck, package, build, release, deploy, or execute project verification logic. Any executable correctness gate belongs in GitHub Actions.
 8. Prefer the repository-owned GitHub Actions orchestrator and pinned toolchain/environment. Do not manually reconstruct or run the verification/delivery pipeline on the local machine or server. A targeted rerun must use the same authoritative hosted environment.
 9. For multi-file, architectural, API, route, contract, schema, or lifecycle changes, run one post-edit structural diff-impact pass when available. Structural navigation/index tooling is not a substitute for hosted correctness verification.
-10. Run one consolidated agent-initiated GitHub Actions verification pass after the batch is code-complete and local sanitation is clean. Include only the tests, type/static checks, generated-code checks, migrations, compatibility checks, and required gates that prove the stated acceptance criteria.
-11. If a concrete check fails, capture the evidence, patch only the demonstrated cause, and rerun only the failed gate plus directly dependent gates whose evidence became invalid. Do not blindly restart the entire verification pipeline.
-12. After verification is green, build the canonical release artifact once per true build target. Reuse incremental compilation, dependency caches, build caches, generated outputs, and persistent intermediates. Never clean speculatively.
-13. Promote or reuse the exact verified artifact through later environments. Do not rebuild unchanged source merely to move from development to staging, acceptance, or production.
-14. Run one live acceptance pass on the deployed candidate. If only deployment/configuration changes, fix those and reuse the same artifact.
-15. Produce final media/packages from the same verified commit and canonical artifacts wherever platform rules allow. Record hashes, version/build identity, provenance, and verification evidence.
+10. Run one consolidated agent-initiated GitHub Actions verification pass after the batch is code-complete and local sanitation is clean. Include only gates that can falsify a necessary acceptance property; do not add overlapping checks for reassurance.
+11. If a concrete check fails, capture the evidence, patch only the demonstrated cause, and rerun only the narrow invalidated gate or directly dependent evidence. Do not restart already-valid gates.
+12. After exact-SHA verification is green, build the canonical artifact once per true build target. Build consumes the prior verification evidence; it does not rerun the verification suite. Reuse existing caches/intermediates and never clean speculatively.
+13. Release consumes the exact successful build identity and artifact metadata, advances the release branch when safe, and does not rebuild or reverify unchanged bytes. Promote the same artifact through later stages.
+14. The single target updater performs byte-level artifact/provenance verification once when the artifact is actually consumed, then activates, health-checks, and rolls back if needed. Do not add a parallel deployment path or repeat the same artifact checks earlier without a distinct trust-boundary reason.
+15. Run one live acceptance pass on the deployed candidate, limited to behavior that static/hosted gates cannot prove. If only deployment/configuration changes, reuse the same artifact. Record only the identities/evidence needed to resume or audit the lifecycle.
 
 ## Structural preflight
 
@@ -39,11 +39,13 @@ If a repository has a valid GitHub Actions path, every executable verification o
 ## Build and verification discipline
 
 - Do not build after every file edit, task, or small sub-step.
-- Do not run the same broad suite after every fix.
+- Do not run the same broad suite after every fix, and do not rerun a green exact-SHA suite merely because the next lifecycle stage started.
+- A successful exact-SHA verification result is reusable evidence for build; a successful build artifact identity is reusable evidence for release.
+- Each check must have one distinct purpose. Remove checks whose only purpose is to reconfirm evidence already established at the same trust boundary.
 - Do not introduce a new cache technology inside an unrelated hotfix solely to speed up that hotfix.
 - Prefer dependency-aware/incremental build systems and existing caches.
 - Do not delete caches/intermediates unless evidence shows corruption, unrecoverable stale generated state, or an explicit reproducibility gate requires a clean build.
-- Treat a verified build artifact as authoritative. Promote it instead of rebuilding it.
+- Treat a verified build artifact as authoritative. Promote it instead of rebuilding, redownloading, or rehashing it unless a new consumer/trust boundary requires byte-level validation.
 - For genuinely different platform binaries, allow one canonical build per target from the same verified source commit and shared caches.
 - A source change after a canonical build invalidates that artifact. A deployment-only change does not.
 - Keep mandatory CI, security, compliance, signing, migration, provenance, and release gates intact.

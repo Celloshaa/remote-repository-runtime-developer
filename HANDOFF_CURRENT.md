@@ -28,8 +28,10 @@ For every current and future repository, regardless of language/framework/stack:
 - source editing happens on the Developer host;
 - every source-changing Turn publishes to one canonical development branch;
 - publication is commit + push only and is separate from CI;
-- every executable verification/delivery operation uses GitHub Actions when a hosted path exists;
-- local/server work is limited to editing, inspection/navigation, and non-compiling/non-executable sanitation;
+- every executable repository verification/build/package/release operation uses GitHub Actions when a hosted path exists;
+- use minimum sufficient evidence: every gate must prove a distinct necessary property, and already-valid evidence is reused instead of rerun;
+- local/server work is limited to editing, inspection/navigation, Git/source-state operations, and non-compiling sanitation;
+- target runtime activation is the one explicit non-CI runtime primitive: the canonical updater consumes the already-built artifact, verifies it at the target trust boundary, activates/health-checks it, and rolls back if needed; it never compiles/tests/builds/packages source;
 - do not describe the rule using technology-specific test/build examples;
 - do not classify work as “heavy” vs “light”; the operation class decides where it runs;
 - GitHub MCP must be fully available to the model;
@@ -221,7 +223,7 @@ This rule is Developer-wide and stack-agnostic.
 
 For every repository with a valid GitHub Actions path:
 
-> every executable verification or delivery operation runs in GitHub Actions.
+> every executable repository verification, build, packaging, or release operation runs in GitHub Actions.
 
 Do not define the rule with language/framework/tool examples.
 Do not decide based on “heavy” or “light”.
@@ -232,7 +234,9 @@ Local/server is limited to:
 - diff/repository review;
 - non-compiling/non-executable sanitation required to prepare a candidate.
 
-If an operation would perform executable verification, invoke a compiler/toolchain, produce a build/package/artifact, or perform repository delivery, use the hosted workflow instead.
+If an operation would perform executable repository verification, invoke a compiler/toolchain, produce a build/package/artifact, or perform repository release, use the hosted workflow instead. Target activation is not a second delivery pipeline: exactly one canonical updater may consume the already-built artifact on the target, verify bytes/provenance once at that consumption boundary, activate, health-check, and roll back.
+
+Every check must have a distinct necessary purpose. Do not rerun a green exact-SHA suite at build, do not redownload/rehash the same artifact at release, and do not repeat live acceptance that hosted/static evidence already proves.
 
 This rule must be encoded in the Developer delivery Skill/contract, not merely remembered conversationally.
 
@@ -271,7 +275,7 @@ The model uses full GitHub MCP to dispatch/observe, read logs, classify failures
 
 Purpose:
 - operate on the exact candidate SHA;
-- use/rely on valid candidate verification evidence;
+- require and consume valid exact-SHA verification evidence without rerunning the verification suite;
 - produce the canonical artifact once per true build target;
 - upload it as the GitHub Actions artifact;
 - record exact source SHA, run ID, artifact ID and digest;
@@ -282,10 +286,10 @@ No server/local build.
 ### release
 
 Purpose:
-- accept only the exact candidate/artifact;
-- never rebuild;
+- accept only the exact candidate/artifact identity from a successful canonical build;
+- never rebuild or reverify unchanged artifact bytes at the release boundary;
 - advance main to that exact accepted candidate only when safe;
-- use the same canonical artifact for deployment;
+- publish release metadata only; the same GitHub Actions artifact is consumed by the target updater;
 - keep released/deployed identity explicit.
 
 No unrelated merge commit, no rebuild-on-main, no separate release artifact store solely for deployment.
@@ -415,18 +419,19 @@ Using the canonical GitHub Actions path and exact published SHA:
 ### 7. Hosted build
 After exact candidate is accepted:
 - dispatch `build`;
+- consume prior exact-SHA verification evidence; do not rerun `verify`;
 - produce one canonical artifact;
 - record run/artifact/digest/source identities;
 - no local/server build.
 
 ### 8. Release
-- dispatch `release` for the exact accepted SHA/artifact;
-- promote main to that exact candidate without rebuild;
-- deploy the same artifact through the canonical release-update path;
+- dispatch `release` for the exact accepted SHA/artifact identity;
+- promote main to that exact candidate without rebuild or duplicate artifact byte verification;
+- activate the same Actions artifact through the single canonical target updater, which performs the byte/provenance verification at consumption;
 - preserve old runtime until candidate health/model access are proven.
 
 ### 9. Final live acceptance
-For the deployed exact artifact:
+For the deployed exact artifact, run only live behavior checks that hosted/static evidence cannot prove:
 - full bundled GitHub MCP works on a fresh-host assumption;
 - Browser C acceptance passes;
 - Preview stable identity/open-close-reopen semantics pass;
