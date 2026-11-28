@@ -29,7 +29,7 @@ jobs:
           key: version-xtask-${{ env.RUST_PIN }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'patches/**') }}
       - name: Generate canonical wire types
         run: |
-          cargo +"$RUST_PIN" run --locked -p xtask -- sync
+          cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
           rustfmt +"$RUST_PIN" --edition 2024 runner/src/native.rs
           printf '%s\n' "$GITHUB_SHA" > source-commit.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
