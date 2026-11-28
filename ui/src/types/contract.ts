@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0
+// sha256: 625573165f6545efa66dcbece03ffe210d6429c9761ea9396164e269cfa78cbd
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0";
-export const RELEASE_VERSION = "2.4.15";
+export const CONTRACT_SHA256 = "625573165f6545efa66dcbece03ffe210d6429c9761ea9396164e269cfa78cbd";
+export const RELEASE_VERSION = "2.4.16";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.4.15"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.4.16"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -73,8 +73,8 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
     "title": "Browser"
   },
   {
-    "access": "Open a repository/workspace, then invoke manage_execution.",
-    "description": "One durable asynchronous lifecycle for builds, tests, installs, downloads, compilers and internally adapted child MCP Tasks.",
+    "access": "Open a repository/workspace, then invoke manage_execution only for Runner-local durable work. If repository verification/build/package/release has a valid GitHub Actions path, use that hosted workflow through GitHub MCP instead; do not route hosted delivery through manage_execution.",
+    "description": "One durable asynchronous lifecycle for Runner-local host processes and internally adapted child MCP Tasks. It does not replace GitHub Actions/GitHub MCP for hosted repository verification, build, packaging, release, run/job/log, or artifact operations.",
     "id": "execution",
     "title": "Execution"
   },
@@ -137,7 +137,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.4.15"
+      "version": "2.4.16"
     }
   },
   "cacheScope": "private",
@@ -145,14 +145,14 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0",
+        "contract_sha256": "625573165f6545efa66dcbece03ffe210d6429c9761ea9396164e269cfa78cbd",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.4.15"
+        "release_version": "2.4.16"
       }
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Use capabilities then discover_tools; search runner_memory before machine trials. Open each request with exact user_prompt and fresh interaction_id; pass turn_id to invoke. Finalize truthfully; close_repository releases only the lease. Long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Browser is Developer-owned. Shrimp plans; Octofs files. For a persistent Turn document/evidence, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id; publish by staging only those Turn-owned document paths, commit/push, verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
+  "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open with exact user_prompt, interaction_id and turn_id. Finalize truthfully; close_repository releases lease. Runner-local long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Repository verify/build/package/release with a valid GitHub Actions path MUST use GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. For Turn evidence, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id; publish by staging only those Turn-owned document paths and verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -8681,7 +8681,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.4.15";
+export type VersionResponseReleaseVersion = "2.4.16";
 
 export interface VersionResponse {
   "contract_sha256": string;

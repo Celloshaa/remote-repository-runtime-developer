@@ -52,8 +52,8 @@
       "title": "Browser"
     },
     {
-      "access": "Open a repository/workspace, then invoke manage_execution.",
-      "description": "One durable asynchronous lifecycle for builds, tests, installs, downloads, compilers and internally adapted child MCP Tasks.",
+      "access": "Open a repository/workspace, then invoke manage_execution only for Runner-local durable work. If repository verification/build/package/release has a valid GitHub Actions path, use that hosted workflow through GitHub MCP instead; do not route hosted delivery through manage_execution.",
+      "description": "One durable asynchronous lifecycle for Runner-local host processes and internally adapted child MCP Tasks. It does not replace GitHub Actions/GitHub MCP for hosted repository verification, build, packaging, release, run/job/log, or artifact operations.",
       "id": "execution",
       "title": "Execution"
     },
@@ -151,7 +151,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "2.4.15",
+    "serverVersion": "2.4.16",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -2017,8 +2017,8 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Single lifecycle controller for asynchronous Developer work. run starts durable host work and returns operation_ref=job:<id>. A child MCP Task is adapted internally and returns operation_ref=bridge:<id>. Use wait for a bounded diagnostic observation, wait_terminal to remain attached until terminal state, and output/stop/update with that exact operation_ref. Every public call is an ordinary MCP tools/call result; Developer does not expose a second public Task lifecycle.",
-      "executionSemantics": "Runner-owned leased inner tool and the sole public asynchronous lifecycle. run allocates exactly one durable host job and returns operation_ref=job:<id>. If a child MCP returns a standards-native Task, Developer adapts it internally to operation_ref=bridge:<id>. wait is a caller-bounded diagnostic observation; wait_terminal is event/task-change driven and returns only on terminal state or caller cancellation, with no product timeout and no model polling requirement. output/stop/update operate on the exact operation_ref. A caller-supplied idempotency_key binds identical host command parameters to one durable job; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, duplicate public Task API, fallback operation tool, or replay after restart.",
+      "description": "Single lifecycle controller for Runner-local asynchronous Developer work. run starts durable host work and returns operation_ref=job:<id>. A child MCP Task is adapted internally and returns operation_ref=bridge:<id>. Use wait for a bounded diagnostic observation, wait_terminal to remain attached until terminal state, and output/stop/update with that exact operation_ref. For repositories with a valid GitHub Actions delivery path, verification/build/package/release belongs to GitHub Actions and GitHub MCP, never manage_execution. Conversely, GitHub MCP does not replace manage_execution for Runner-local host jobs. Every public call is an ordinary MCP tools/call result; Developer does not expose a second public Task lifecycle.",
+      "executionSemantics": "Runner-owned leased inner tool and the sole public asynchronous lifecycle for Runner-local work. run allocates exactly one durable host job and returns operation_ref=job:<id>. If a child MCP returns a standards-native Task, Developer adapts it internally to operation_ref=bridge:<id>. wait is a caller-bounded diagnostic observation; wait_terminal is event/task-change driven and returns only on terminal state or caller cancellation, with no product timeout and no model polling requirement. output/stop/update operate on the exact operation_ref. A caller-supplied idempotency_key binds identical host command parameters to one durable job; retries resolve to the same job and mismatched reuse is rejected. There is no repository-global scheduler, duplicate public Task API, fallback operation tool, or replay after restart. Scope boundary: hosted repository verification/build/package/release with a valid GitHub Actions path is outside this lifecycle and must be operated through GitHub Actions/GitHub MCP.",
       "inputSchema": {
         "oneOf": [
           {
@@ -2981,13 +2981,13 @@
   },
   "mcpRevision": "2026-07-28",
   "mcpTransport": {
-    "asyncLifecycle": "manage_execution is the only public asynchronous lifecycle. job:<id> identifies durable host work; bridge:<id> identifies an internally adapted child MCP Task. Public clients never need tasks/get, tasks/update, tasks/cancel or subscriptions/listen.",
+    "asyncLifecycle": "manage_execution is the only public asynchronous lifecycle for Runner-local work. job:<id> identifies durable host work; bridge:<id> identifies an internally adapted child MCP Task. Public clients never need tasks/get, tasks/update, tasks/cancel or subscriptions/listen. Hosted repository verification/build/package/release with a valid GitHub Actions path is operated through GitHub Actions/GitHub MCP, not through manage_execution.",
     "bodyProcessorValidation": "Runner and SDK-backed Control MCP validate request bodies they own against standard MCP semantics. The Thin Edge Router does not parse Runner-bound JSON-RPC bodies; it routes only from authenticated standard MCP headers. HeaderMismatch remains a protocol-authority error, not a routing fallback signal.",
     "edgeBodyParsing": "Only SDK-backed Control MCP handlers may parse Edge-owned MCP methods. Thin Router never parses or rewrites Runner-bound JSON-RPC bodies.",
     "edgeFailureBodyParsing": "Thin Router routing/transport failures are determined exclusively from authenticated route inventory and standard MCP headers; no Runner-bound body parsing, request-id recovery, alternate Runner lookup, or retry is permitted.",
     "getEventStream": false,
     "mcpSessionId": false,
-    "notifications": "Developer exposes no public MCP Task or subscription lifecycle. Long-running public work returns a normal tools/call result containing an operation_ref owned by manage_execution. Child MCP Tasks, when encountered, are adapted inside the Runner and are never routed as a second public protocol surface.",
+    "notifications": "Developer exposes no public MCP Task or subscription lifecycle. Long-running Runner-local public work returns a normal tools/call result containing an operation_ref owned by manage_execution. Child MCP Tasks, when encountered, are adapted inside the Runner and are never routed as a second public protocol surface. Hosted GitHub Actions workflows remain outside this Runner-local lifecycle.",
     "originValidation": "Runner validates Origin when present; exact allowed values are installation public_origin and http://<installation listen>. No hostname/listener is reconstructed from zone/slug/build constants.",
     "postOnly": true,
     "requestMeta": {
@@ -3028,7 +3028,7 @@
       "manage_skills",
       "gitnexus_readiness"
     ],
-    "shellOrchestrationGuidance": "Use shell only for short bounded commands. Every indeterminate build/test/package/install/download/compiler operation MUST use manage_execution. manage_execution is the only public asynchronous lifecycle: retain the returned operation_ref and use wait/output/stop/update as needed. Required host-native Octofs owns repository file access. Developer PTYs use terminal__terminal_operate/list/get_info/close. Already-open Windows console/ConPTY sessions use manage_terminal list/read/send with stale-reference and process guards; never guess a terminal id or use SendKeys. Browser lifecycle/resources belong to Developer: models use only page-level chrome-devtools MCP tools, never shell/process discovery, browser/profile paths, executable paths, CDP URLs/ports or global tab enumeration. Browser page visibility/control/close is Work-Session scoped.",
+    "shellOrchestrationGuidance": "Use shell only for short bounded commands. Every indeterminate Runner-local install/download/compiler/host-process operation MUST use manage_execution. Repository verification/build/package/release with a valid GitHub Actions path MUST use the hosted workflow through GitHub MCP and MUST NOT use manage_execution. manage_execution is the only public asynchronous lifecycle for Runner-local work: retain the returned operation_ref and use wait/output/stop/update as needed. Required host-native Octofs owns repository file access. Developer PTYs use terminal__terminal_operate/list/get_info/close. Already-open Windows console/ConPTY sessions use manage_terminal list/read/send with stale-reference and process guards; never guess a terminal id or use SendKeys. Browser lifecycle/resources belong to Developer: models use only page-level chrome-devtools MCP tools, never shell/process discovery, browser/profile paths, executable paths, CDP URLs/ports or global tab enumeration. Browser page visibility/control/close is Work-Session scoped.",
     "skillTool": "load_skill reads packaged/project-consumed Developer skill resources from the instance skills directory",
     "sourceOfTruth": "Runner-owned tools plus each configured child MCP server's native tools/list at lease materialization"
   },
@@ -8618,7 +8618,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.4.15"
+          "version": "2.4.16"
         }
       },
       "cacheScope": "private",
@@ -8626,7 +8626,7 @@
         "events": {},
         "tools": {}
       },
-      "instructions": "Developer is local-first. Use capabilities then discover_tools; search runner_memory before machine trials. Open each request with exact user_prompt and fresh interaction_id; pass turn_id to invoke. Finalize truthfully; close_repository releases only the lease. Long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Browser is Developer-owned. Shrimp plans; Octofs files. For a persistent Turn document/evidence, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id; publish by staging only those Turn-owned document paths, commit/push, verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
+      "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open with exact user_prompt, interaction_id and turn_id. Finalize truthfully; close_repository releases lease. Runner-local long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Repository verify/build/package/release with a valid GitHub Actions path MUST use GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. For Turn evidence, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id; publish by staging only those Turn-owned document paths and verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
@@ -8692,7 +8692,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.4.15"
+          "version": "2.4.16"
         }
       },
       "cacheScope": "private",
@@ -8710,7 +8710,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.4.15",
+  "version": "2.4.16",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -8727,7 +8727,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "2.4.15"
+          "const": "2.4.16"
         }
       },
       "required": [

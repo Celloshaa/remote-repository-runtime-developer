@@ -2513,7 +2513,7 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
             fail(
                 &mut failures,
                 "model-comprehension",
-                "broad verification must select managed execution rather than shell",
+                "Runner-local long work must select managed execution rather than shell",
             );
         }
         if topic == "execution_switch" && !selected.is_empty() {
@@ -2643,8 +2643,11 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
     }
 
     let server_instructions_lower = server_instructions.to_ascii_lowercase();
-    if !server_instructions_lower.contains("long work must use manage_execution")
+    if !server_instructions_lower.contains("runner-local long work must use manage_execution")
         || !server_instructions_lower.contains("only public asynchronous lifecycle")
+        || !server_instructions_lower.contains("github actions")
+        || !server_instructions_lower.contains("github mcp")
+        || !server_instructions_lower.contains("never manage_execution")
         || !server_instructions_lower.contains("operation_ref")
         || server_instructions_lower.contains("subscriptions/listen")
         || server_instructions_lower.contains("tasks-capable")
@@ -2653,7 +2656,7 @@ pub fn verify_model_comprehension_gate(root: &Path) -> Result<()> {
         fail(
             &mut failures,
             "model-comprehension",
-            "server instructions must expose one OpenAI-compatible long-work lifecycle: manage_execution plus operation_ref, with no public Tasks/subscription compatibility branch",
+            "server instructions must keep Runner-local manage_execution distinct from hosted GitHub Actions/GitHub MCP while retaining one public async operation_ref lifecycle",
         );
     }
     if !failures.is_empty() {
