@@ -3340,7 +3340,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository. Retry the same final state safely; conflicting finalization is rejected.",
+      "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3614,7 +3614,7 @@
         "readOnlyHint": false
       },
       "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
-      "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Call open_repository first for each new user interaction; invoke never begins an unrecorded or implicit Turn.",
+      "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Call open_repository or open_ephemeral_workspace first for each new user interaction; invoke never begins an unrecorded or implicit Turn.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7066,7 +7066,8 @@
           "user_prompt": {
             "maxLength": 120000,
             "minLength": 1,
-            "type": "string"
+            "type": "string",
+            "description": "Exact current user message, copied verbatim. Establishes the workspace Turn before invoke can execute tools."
           },
           "interaction_id": {
             "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
@@ -7110,15 +7111,18 @@
           },
           "turn_id": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Active Turn for this user request. Pass it to invoke and finalize_turn."
           },
           "work_session": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Work Session owning this workspace Turn. Reuse it with invoke and close_repository."
           },
           "conversation_id": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "Durable workspace conversation identity."
           }
         },
         "required": [
