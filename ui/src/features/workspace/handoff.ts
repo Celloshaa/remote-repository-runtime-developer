@@ -122,7 +122,7 @@ export async function handoffWorkspace(input: {
     if (reason || target.state !== 'ready' || !target.project || !target.repository) return blocked(`Target: ${reason ?? 'Git synchronization is not ready.'}`);
     ports.progress('Opening a new target work session');
     const targetSession = await ports.openTarget(input.target, target.repository);
-    if (!targetSession.lease.startsWith(`${input.target}.`)) return blocked('Target returned a lease for a different Runner.');
+    if (!targetSession.lease.startsWith(`${input.target}:`)) return blocked('Target returned a lease for a different Runner.');
     return { state: 'ready', reason: sourceUnverified ? 'Ready from GitHub-visible latest; source remains unverified and its lease closure is unknown.' : 'Ready on the target machine with a new Runner-bound lease.', sourceUnverified, identity, targetSession };
   } catch (cause) {
     return blocked(cause instanceof Error ? cause.message : 'Handoff could not verify Git safety.');

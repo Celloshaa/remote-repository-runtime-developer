@@ -32,6 +32,7 @@ jobs:
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
       - name: Targeted transport, ownership and protocol tests
         run: |
+          node --test ui/tests/workspace-handoff.test.ts
           corepack pnpm --filter repository-runtime-edge exec esbuild tests/preview.test.ts tests/server-entry.test.ts tests/server-transport.test.ts tests/runner-inventory.test.ts tests/contract-generation.test.ts --bundle --platform=node --format=esm --outdir=dist/transport-tests --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
           node --test edge/dist/transport-tests/preview.test.js edge/dist/transport-tests/server-entry.test.js edge/dist/transport-tests/server-transport.test.js edge/dist/transport-tests/runner-inventory.test.js edge/dist/transport-tests/contract-generation.test.js
           corepack pnpm --filter repository-runtime-edge exec esbuild tests/mcp-protocol.test.ts --bundle --platform=node --format=esm --outfile=dist/transport-tests/mcp-protocol.test.js --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts

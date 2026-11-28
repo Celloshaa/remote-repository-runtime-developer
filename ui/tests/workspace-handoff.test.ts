@@ -14,7 +14,7 @@ function fixture(source: SyncStatus, target: SyncStatus) {
   pushRepository:async(runner)=>{actions.push(`${runner}:push`);if(runner==='source')currentSource=status();},
   pull:async(runner)=>{actions.push(`${runner}:pull`);currentTarget=status();},
   closeSource:async()=>{actions.push('source:end');closed=true;},
-  openTarget:async()=>{actions.push('target:start');return {lease:'target.new.lease',repository:'/target',project:'repo'} as OpenRepositoryOutput;},
+  openTarget:async()=>{actions.push('target:start');return {lease:'target:00000000-0000-4000-8000-000000000001',repository:'/target',project:'repo'} as OpenRepositoryOutput;},
   progress:()=>{},
  };return {ports,actions};
 }
@@ -47,7 +47,7 @@ test('clean committed-ahead source is safely published before source closure',as
 });
 test('missing target clones after source closure and opens a new target handle',async()=>{
  const f=fixture(status(),status({state:'missing',project:null,repository:null}));const r=await handoffWorkspace(input,f.ports);
- assert.equal(r.state,'ready');assert.equal(r.targetSession?.lease,'target.new.lease');
+ assert.equal(r.state,'ready');assert.equal(r.targetSession?.lease,'target:00000000-0000-4000-8000-000000000001');
  assert(f.actions.indexOf('source:end')<f.actions.indexOf('target:clone'));assert(f.actions.indexOf('target:fetch')<f.actions.indexOf('target:start'));
 });
 test('only a clean matching behind target emits fast-forward pull',async()=>{
