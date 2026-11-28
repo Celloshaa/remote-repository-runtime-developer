@@ -48,6 +48,9 @@ test('one shared endpoint preserves owner selection across fresh clients and imm
  assert(catalog.tools.some((tool:{name:string})=>tool.name==='select_runner'));
  assert.equal((await first('tools/call','manage_runners',{action:'list'})).structuredContent.selected_runner,'developer');
  const a=(await first('tools/call','open_ephemeral_workspace')).structuredContent.lease;
+ await first('tools/call','manage_runners',{action:'diagnose_runner',runner:'arsham'});
+ assert.equal(owners.at(-1),'arsham');
+ assert.equal((await first('tools/call','manage_runners',{action:'list'})).structuredContent.selected_runner,'developer');
  for(const op of ['discover_tools','files','shell'])await first('tools/call','invoke',{tool:op},a);
  const second=client();await second('tools/list');assert.equal(owners.at(-1),'developer');
  await second('tools/call','select_runner',{runner:'arsham'});

@@ -33,6 +33,13 @@ export async function sharedConnector(request:Request,env:Environment & Selectio
   if(rpc.method==='tools/call' && name==='manage_runners' && args.action==='list') {
     return toolReply({selected_runner:selected.runner,runners:runnerMappings(env).map(row=>({slug:row.slug,transport:row.transport??'tunnel',selected:row.slug===selected.runner}))});
   }
+  if(rpc.method==='tools/call' && (name==='manage_runners' || name==='get_logs') && typeof args.runner==='string') {
+    if(!runnerMappings(env).some(row=>row.slug===args.runner))return Response.json({error:'RunnerNotRegistered'},{status:404});
+    // Diagnostics name their subject explicitly, without changing the owner selection.
+    // The Windows authority retains its existing Access service credentials.
+    url.searchParams.set('runner',args.runner);
+    return dispatch(new Request(url,request));
+  }
   // Explicit lease affinity wins over the owner default, including after selection changes.
   const lease=request.headers.get(HEADER_MCP_PARAM_LEASE);
   const owner=lease?.split(':')[0];

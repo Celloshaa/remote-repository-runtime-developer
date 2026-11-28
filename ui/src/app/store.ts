@@ -297,6 +297,10 @@ export function createAppStore() {
         setState({ error: 'Close this tab\'s repository lease before navigating to another Runner.' });
         return;
       }
+      if (!desktopAvailable()) {
+        void selectRunner(requestedRunner);
+        return;
+      }
       clearRunnerContext();
       setState({ selectedRunner: requestedRunner });
       void listProjects().then(() => restoreNavigation());
