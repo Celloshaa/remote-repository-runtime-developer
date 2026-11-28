@@ -1,13 +1,68 @@
 //! Linux operator entry points. Remote registration is deliberately separate from local init.
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapCredentials {
+    github_token: String,
+    workers_ai: crate::retrieval::Settings,
+}
+
+fn import_credentials(config: &Path) -> Result<()> {
+    crate::observability::install(config)?;
+    let mut input = Vec::new();
+    let limit = crate::server::OWNER_CAPABILITY_BODY_LIMIT;
+    std::io::stdin()
+        .lock()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut input)?;
+    if input.len() > limit {
+        bail!("Credential bootstrap exceeds the owner request size limit");
+    }
+    let credentials: BootstrapCredentials = serde_json::from_slice(&input)
+        .map_err(|_| anyhow::anyhow!("Invalid credential bootstrap document"))?;
+    credentials.workers_ai.validate()?;
+    if matches!(credentials.workers_ai.state, crate::retrieval::State::Draft) {
+        bail!("Credential bootstrap requires active Workers AI settings");
+    }
+    let github_token = credentials.github_token.trim();
+    if github_token.is_empty() || github_token.chars().any(char::is_control) {
+        bail!("Invalid GitHub token in credential bootstrap");
+    }
+    let github_id = crate::core::GITHUB_CREDENTIAL_ID;
+    let github_exists = crate::vault::contains(config, github_id)?;
+    if github_exists && crate::vault::read(config, github_id)? != github_token {
+        bail!("Existing GitHub credential differs from the bootstrap");
+    }
+    let workers_exists = config.join("workers-ai.json").try_exists()?;
+    if workers_exists
+        && serde_json::to_value(crate::retrieval::load(config)?)?
+            != serde_json::to_value(&credentials.workers_ai)?
+    {
+        bail!("Existing Workers AI settings differ from the bootstrap");
+    }
+    tokio::runtime::Runtime::new()?.block_on(async {
+        if !github_exists {
+            crate::core::set_github_credential(config, github_token)
+                .await
+                .map_err(|_| anyhow::anyhow!("GitHub credential validation or save failed"))?;
+        }
+        if !workers_exists {
+            crate::retrieval::save(config, credentials.workers_ai)
+                .await
+                .map_err(|_| anyhow::anyhow!("Workers AI credential validation or save failed"))?;
+        }
+        Ok(())
+    })
+}
 
 pub(crate) fn command(args: &[String]) -> Result<bool> {
     let Some(command) = args.first().map(String::as_str) else {
@@ -20,7 +75,10 @@ pub(crate) fn command(args: &[String]) -> Result<bool> {
         println!("{}", crate::contract::RELEASE_VERSION);
         return Ok(true);
     }
-    if !matches!(command, "init" | "diagnose" | "configure-components") {
+    if !matches!(
+        command,
+        "init" | "diagnose" | "configure-components" | "import-credentials"
+    ) {
         return Ok(false);
     }
     if !(args.len() - 1).is_multiple_of(2) {
@@ -54,6 +112,11 @@ pub(crate) fn command(args: &[String]) -> Result<bool> {
     );
     if !config.is_absolute() {
         bail!("--config-dir must be absolute")
+    }
+    if command == "import-credentials" {
+        import_credentials(config)?;
+        println!("{}", json!({"credentials_ready": true}));
+        return Ok(true);
     }
     if command == "configure-components" {
         let bundle = Path::new(*flags.get("--bundle").context("--bundle is required")?);

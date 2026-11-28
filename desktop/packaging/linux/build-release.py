@@ -116,6 +116,10 @@ def main() -> None:
     os.chmod(package_root / "developer", 0o755)
     service = root / "desktop" / "packaging" / "linux" / "developer@.service"
     shutil.copy2(service, package_root / "developer@.service")
+    installer = service.with_name("install.sh")
+    subprocess.run(["sh", "-n", str(installer)], check=True)
+    shutil.copy2(installer, package_root / "install.sh")
+    os.chmod(package_root / "install.sh", 0o755)
 
     ldd = subprocess.run(
         ["ldd", str(package_root / "developer")],
@@ -134,6 +138,7 @@ def main() -> None:
         "target": target,
         "binary_sha256": digest(package_root / "developer"),
         "service_sha256": digest(package_root / "developer@.service"),
+        "installer_sha256": digest(package_root / "install.sh"),
         "component_archive_sha256": actual_component_sha,
         "component_manifest_sha256": digest(extracted_manifest),
         "component_bundle": "components",
