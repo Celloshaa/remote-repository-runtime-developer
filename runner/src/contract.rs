@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: ce39dff749a1a98f9360761c6f244eef12f412aacb665173fc25a918ad73c74f
+// sha256: a9754719a8a08256fd7e6ed9a19130d4f90f0b7ea3e0a11d4c633f8a50f8a5d5
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
