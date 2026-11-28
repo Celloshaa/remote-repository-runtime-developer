@@ -287,6 +287,84 @@ mod imp {
             .any(|window| window == expected.as_bytes())
     }
 
+    #[cfg(target_os = "linux")]
+    fn linux_process_stat(pid: u32) -> Option<(char, u32, String)> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let fields = stat.rsplit_once(") ")?.1.split_whitespace().collect::<Vec<_>>();
+        Some((
+            fields.first()?.chars().next()?,
+            fields.get(2)?.parse().ok()?,
+            fields.get(19)?.to_string(),
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_process_tree(root: u32) -> Vec<(u32, String)> {
+        let mut found = std::collections::BTreeSet::new();
+        let mut pending = vec![root];
+        while let Some(pid) = pending.pop() {
+            if !found.insert(pid) {
+                continue;
+            }
+            if let Ok(children) =
+                fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+            {
+                pending.extend(
+                    children
+                        .split_whitespace()
+                        .filter_map(|value| value.parse::<u32>().ok()),
+                );
+            }
+        }
+        found
+            .into_iter()
+            .filter_map(|pid| linux_process_stat(pid).map(|(_, _, start)| (pid, start)))
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_process_identity_is_live(pid: u32, start: &str) -> bool {
+        linux_process_stat(pid)
+            .is_some_and(|(state, _, current_start)| state != 'Z' && current_start == start)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_process_group(group: u32) -> Result<Vec<(u32, String)>> {
+        let mut identities = Vec::new();
+        for entry in fs::read_dir("/proc").context("cannot enumerate Linux processes")? {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if let Some((_, process_group, start)) = linux_process_stat(pid)
+                && process_group == group
+            {
+                identities.push((pid, start));
+            }
+        }
+        Ok(identities)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn terminate_process_identity(pid: u32, start: &str) -> Result<()> {
+        if !linux_process_identity_is_live(pid, start) {
+            return Ok(());
+        }
+        if unsafe { libc::kill(pid as i32, libc::SIGKILL) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error).with_context(|| format!("cannot terminate process {pid}"));
+            }
+        }
+        Ok(())
+    }
+
     #[derive(Clone, Copy)]
     pub(crate) struct ShellTermination {
         pid: Option<u32>,
@@ -298,6 +376,35 @@ mod imp {
                 return Ok(());
             };
             terminate_process_tree(pid)
+        }
+
+        pub(crate) async fn terminate_and_wait(&self) -> Result<()> {
+            let Some(pid) = self.pid else {
+                return Ok(());
+            };
+            #[cfg(target_os = "linux")]
+            {
+                let mut identities = linux_process_tree(pid)
+                    .into_iter()
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                for (member, start) in linux_process_group(pid)? {
+                    identities.insert(member, start);
+                }
+                terminate_process_tree(pid)?;
+                for (descendant, start) in &identities {
+                    terminate_process_identity(*descendant, start)?;
+                }
+                while identities.iter().any(|(descendant, start)| {
+                    linux_process_identity_is_live(*descendant, start)
+                }) {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                return Ok(());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                terminate_process_tree(pid)
+            }
         }
     }
 

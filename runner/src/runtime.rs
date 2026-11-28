@@ -2622,12 +2622,21 @@ impl Runtime {
 
         let collected = tokio::select! {
             _ = cancellation.cancelled() => {
+                #[cfg(unix)]
+                let _ = termination.terminate_and_wait().await;
+                #[cfg(windows)]
                 let _ = termination.terminate();
                 let _ = output.await;
                 return Err(ExecutionFailure::Cancelled);
             }
             result = &mut output => result.map_err(ExecutionFailure::Internal)?,
             _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+                #[cfg(unix)]
+                termination
+                    .terminate_and_wait()
+                    .await
+                    .map_err(ExecutionFailure::Internal)?;
+                #[cfg(windows)]
                 termination.terminate().map_err(ExecutionFailure::Internal)?;
                 let killed = output.await.map_err(ExecutionFailure::Internal)?;
                 return Ok(Self::bounded_shell_result(killed, true, max_output_bytes));

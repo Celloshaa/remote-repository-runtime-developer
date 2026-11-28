@@ -1564,7 +1564,11 @@ where
 }
 
 async fn finish_stopped_child(child: &mut crate::platform::ShellChild) {
-    let _ = child.terminate_tree();
+    let termination = child.termination();
+    #[cfg(unix)]
+    let _ = termination.terminate_and_wait().await;
+    #[cfg(windows)]
+    let _ = termination.terminate();
     let _ = child.wait().await;
 }
 
