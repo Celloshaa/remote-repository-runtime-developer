@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: a9754719a8a08256fd7e6ed9a19130d4f90f0b7ea3e0a11d4c633f8a50f8a5d5
+// sha256: 59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07";
+    "59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0";
 pub const RELEASE_VERSION: &str = "2.4.15";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -231,7 +231,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07",
+        "contract_sha256": "59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.15"
       }
@@ -6823,17 +6823,21 @@ impl CloseRepositoryInput {
         {
             return Err(format!("{} must have at least 1 character(s)", "review_of"));
         }
-        if let Some(value0) = self.source_commit_body.as_ref() {
-            let count = value0.chars().count();
-            if !(1..=4000).contains(&count) {
-                return Err(format!("{} must have between 1 and 4000 character(s)", "source_commit_body"));
-            }
+        if let Some(value0) = self.source_commit_body.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "source_commit_body"
+            ));
         }
-        if let Some(value0) = self.source_commit_subject.as_ref() {
-            let count = value0.chars().count();
-            if !(1..=200).contains(&count) {
-                return Err(format!("{} must have between 1 and 200 character(s)", "source_commit_subject"));
-            }
+        if let Some(value0) = self.source_commit_subject.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "source_commit_subject"
+            ));
         }
         if let Some(value0) = self.turn_id.as_ref()
             && value0.chars().count() < 1
@@ -7049,17 +7053,21 @@ impl FinalizeTurnInput {
         {
             return Err(format!("{} must have at least 1 character(s)", "review_of"));
         }
-        if let Some(value0) = self.source_commit_body.as_ref() {
-            let count = value0.chars().count();
-            if !(1..=4000).contains(&count) {
-                return Err(format!("{} must have between 1 and 4000 character(s)", "source_commit_body"));
-            }
+        if let Some(value0) = self.source_commit_body.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "source_commit_body"
+            ));
         }
-        if let Some(value0) = self.source_commit_subject.as_ref() {
-            let count = value0.chars().count();
-            if !(1..=200).contains(&count) {
-                return Err(format!("{} must have between 1 and 200 character(s)", "source_commit_subject"));
-            }
+        if let Some(value0) = self.source_commit_subject.as_ref()
+            && value0.chars().count() < 1
+        {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "source_commit_subject"
+            ));
         }
         if self.turn_id.chars().count() < 1 {
             return Err(format!("{} must have at least 1 character(s)", "turn_id"));

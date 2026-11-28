@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07
+// sha256: 59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07";
+export const CONTRACT_SHA256 = "59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0";
 export const RELEASE_VERSION = "2.4.15";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -145,7 +145,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "22d61927872bc4b8010afb0142e514558c427b97040cf78ed73bb8e7de3c6a07",
+        "contract_sha256": "59dcc3571e4ffc87b511ba4ccdd435c3d54c50237ac01b6cc656a1f7c880e6f0",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.15"
       }
@@ -5709,7 +5709,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
+    "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on any publication failure or ambiguous dirty baseline. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -5876,6 +5876,18 @@ export const PUBLIC_TOOLS = [
         },
         "review_of": {
           "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_commit_body": {
+          "description": "Model-authored human commit body for source publication. Required by runtime only when this Turn owns unpublished source changes.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_commit_subject": {
+          "description": "Model-authored human commit subject for source publication. Required by runtime only when this Turn owns unpublished source changes.",
+          "maxLength": 200,
           "minLength": 1,
           "type": "string"
         },
@@ -5964,7 +5976,7 @@ export const PUBLIC_TOOLS = [
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
+    "description": "Mandatory terminal repository-work step before the assistant sends its final user-visible response: finalize the current Turn and close only the referenced repository lease ownership. If this Turn owns unpublished source changes, source_commit_subject and source_commit_body must contain model-authored human commit prose; the backend appends Turn/Conversation/source-publication metadata, publishes only to the Project's canonical development branch, proves remote ancestry, and blocks terminalization on any publication failure or ambiguous dirty baseline. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. close requires review.turn_finalization=close. The same close carries only the final bounded handoff_delta plus next_action, with no acknowledgement-only round trip. When outcome is omitted, successful close records the Turn as completed. The Handoff remains one evolving structured current-state document, not a chronological log. Closing does not imply workflow success when an explicit non-success outcome is supplied. Finalizes an unfinished Turn and releases its execution lease; an already finalized Turn remains unchanged. Omitting outcome releases unfinished work as interrupted, never as proven completion. Conversation identity persists.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -6131,6 +6143,18 @@ export const PUBLIC_TOOLS = [
         },
         "review_of": {
           "description": "Exact latest linked_event_id for the current Turn when a prior linked tool result exists; omit before the first linked result.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_commit_body": {
+          "description": "Model-authored human commit body for source publication. Required by runtime only when this Turn owns unpublished source changes.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_commit_subject": {
+          "description": "Model-authored human commit subject for source publication. Required by runtime only when this Turn owns unpublished source changes.",
+          "maxLength": 200,
           "minLength": 1,
           "type": "string"
         },
@@ -6653,6 +6677,8 @@ export interface CloseRepositoryInput {
   "outcome"?: CloseRepositoryInputOutcome;
   "review"?: CloseRepositoryInputReview;
   "review_of"?: string;
+  "source_commit_body"?: string;
+  "source_commit_subject"?: string;
   "turn_id"?: string;
   "work_session"?: string;
 }
@@ -6700,6 +6726,8 @@ export interface FinalizeTurnInput {
   "outcome": FinalizeTurnInputOutcome;
   "review"?: FinalizeTurnInputReview;
   "review_of"?: string;
+  "source_commit_body"?: string;
+  "source_commit_subject"?: string;
   "turn_id": string;
   "work_session"?: string;
 }
