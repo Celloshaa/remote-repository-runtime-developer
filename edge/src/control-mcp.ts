@@ -5,7 +5,6 @@ import { z } from 'zod';
 import {
   CONTRACT_HEADER,
   CONTRACT_SHA256,
-  DEVELOPER_CAPABILITY_TAXONOMY,
   EDGE_PUBLIC_TOOLS,
   MCP_EVENT_DEFINITIONS,
   MCP_REVISION,
@@ -19,6 +18,7 @@ import {
   isSlug,
   runnerMappings,
   runnerOrigin,
+  runnerTransportHeaders,
   type RunnerEnvironment,
 } from './runners';
 import {
@@ -32,6 +32,7 @@ const EVENT_PRINCIPAL_HEADER = 'X-Developer-Event-Principal';
 const EVENT_AUTH_EXPIRES_HEADER = 'X-Developer-Event-Auth-Expires';
 
 export interface ControlEnvironment extends RunnerEnvironment, ObservabilityEnvironment {
+  PUBLIC_ORIGIN: string;
   CF_VERSION_METADATA?: { id: string };
   RUNNER_ACCESS_CLIENT_ID: string;
   RUNNER_ACCESS_CLIENT_SECRET: string;
@@ -125,8 +126,7 @@ export async function probeRunner(
   const transport = new StreamableHTTPClientTransport(new URL(`${origin}/r/${slug}`), {
     requestInit: {
       headers: {
-        'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-        'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+        ...runnerTransportHeaders(env, slug),
       },
       redirect: 'manual',
     },
@@ -179,8 +179,7 @@ async function restartRunner(env: ControlEnvironment, slug: string) {
     requestInit: {
       headers: {
         [CONTRACT_HEADER]: CONTRACT_SHA256,
-        'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-        'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+        ...runnerTransportHeaders(env, slug),
       },
       redirect: 'manual',
     },
@@ -217,7 +216,11 @@ async function manageRunners(env: ControlEnvironment, args: Record<string, unkno
   if (args.action === 'list' && keys === 'action') {
     try {
       return toolSuccess({
-        runners: runnerMappings(env).map(({ slug, origin }) => ({ slug, origin })),
+        runners: runnerMappings(env).map(({ slug, origin }) => {
+          const endpoint = new URL(env.PUBLIC_ORIGIN);
+          endpoint.searchParams.set('runner', slug);
+          return { slug, origin, mcp_url: endpoint.href };
+        }),
       });
     } catch (error) {
       return toolFailure(
@@ -256,6 +259,15 @@ async function manageRunners(env: ControlEnvironment, args: Record<string, unkno
     }
 
     try {
+      if (runner.transport === 'server') {
+        const probe = await probeRunner(env, runner.slug);
+        return toolSuccess({
+          kind: 'runner_diagnosis', runner: runner.slug,
+          summary: probe.ok ? 'Direct HTTPS MCP is ready.' : (probe.cause ?? 'Direct HTTPS MCP is unavailable.'),
+          reachable: probe.ok, failure_layer: probe.ok ? null : 'transport', probe,
+          tunnel: {applicable: false, transport: 'server'}, connections: [], recovery_commands: [],
+        }, runner.slug);
+      }
       const [state, probe] = await Promise.all([
         tunnelState(env, runner),
         probeRunner(env, runner.slug),
@@ -358,8 +370,7 @@ async function forwardEvent(
   const principal = await sha256Hex(auth.subject);
   const headers = new Headers({
     'Content-Type': 'application/json',
-    'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-    'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+    ...runnerTransportHeaders(env, slug),
     [EVENT_PRINCIPAL_HEADER]: principal,
     [EVENT_AUTH_EXPIRES_HEADER]: String(Math.floor(auth.expiresAt)),
   });
@@ -405,7 +416,7 @@ function createControlServer(
           },
         },
       },
-      instructions: SERVER_DISCOVER_RESULT.instructions,
+      instructions: 'Use select_runner with a registered machine name to change the owner default for future work. Open a repository or workspace, then use its lease for subsequent operations. Existing leases retain their original Runner. Machine health and restart are separate diagnostic operations.',
     },
   );
 
@@ -419,11 +430,6 @@ function createControlServer(
       ? args as Record<string, unknown>
       : {};
     switch (request.params.name) {
-      case 'capabilities':
-        return toolSuccess({
-          kind: 'developer_capabilities',
-          capabilities: [...DEVELOPER_CAPABILITY_TAXONOMY],
-        });
       case 'manage_runners':
         return manageRunners(env, input);
       case 'get_logs':

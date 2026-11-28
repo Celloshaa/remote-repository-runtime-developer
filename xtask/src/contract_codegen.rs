@@ -984,15 +984,19 @@ fn render_ts(
         serde_json::to_string_pretty(path(contract, "/mcpEvents/definitions")?)?
     ));
     lines.push(String::new());
-    lines.push(format!(
-        "export const PUBLIC_TOOLS = {} as const;",
-        serde_json::to_string_pretty(&tool_descriptors(
-            contract,
-            "/toolsList/order",
-            "toolsList.order",
-            false,
-        )?)?
-    ));
+    // Edge routes product requests; it does not publish a duplicate Runner catalog.
+    // UI retains descriptors for existing typed presentation; Runner owns wire discovery.
+    if output_path != "edge/src/contract.ts" {
+        lines.push(format!(
+            "export const PUBLIC_TOOLS = {} as const;",
+            serde_json::to_string_pretty(&tool_descriptors(
+                contract,
+                "/toolsList/order",
+                "toolsList.order",
+                false,
+            )?)?
+        ));
+    }
     lines.push(format!(
         "export const EDGE_PUBLIC_TOOLS = {} as const;",
         serde_json::to_string_pretty(&tool_descriptors(

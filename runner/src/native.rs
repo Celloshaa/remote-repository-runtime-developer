@@ -856,7 +856,7 @@ async fn open_ephemeral_workspace(
             ));
         }
         drop(project_read);
-        return open_ephemeral_workspace_output(existing);
+        return open_ephemeral_workspace_output(runner, existing, &input);
     }
 
     if let Err(error) = crate::workspace::preflight_ephemeral_mutation(&workspace) {
@@ -887,13 +887,16 @@ async fn open_ephemeral_workspace(
         ));
     }
     let token = lease::mint(&runner.lease_owner);
-    let entry = Arc::new(Lease::new(token, workspace, built.runtime, None));
+    let entry = Arc::new(Lease::new(
+        token, workspace, built.runtime,
+        crate::activity::transport::current_host_session_hash(),
+    ));
     if let Err(InsertRefusal::RepositoryInUse) = runner.leases.insert_exclusive(Arc::clone(&entry))
     {
         drop(project_read);
         entry.runtime.close().await;
         if let Some(existing) = runner.leases.get_by_workspace(&entry.workspace.id) {
-            return open_ephemeral_workspace_output(existing);
+            return open_ephemeral_workspace_output(runner, existing, &input);
         }
         return Ok(tool_error(
             ToolErrorContentCode::RepositoryInUse,
@@ -901,16 +904,28 @@ async fn open_ephemeral_workspace(
         ));
     }
     drop(project_read);
-    open_ephemeral_workspace_output(entry)
+    open_ephemeral_workspace_output(runner, entry, &input)
 }
 
-fn open_ephemeral_workspace_output(lease: Arc<Lease>) -> Result<Outcome> {
+fn open_ephemeral_workspace_output(
+    runner: &Runner, lease: Arc<Lease>, input: &OpenEphemeralWorkspaceInput,
+) -> Result<Outcome> {
+    if lease.conversation_conflicts(crate::activity::transport::current_host_session_hash().as_deref()) {
+        return Ok(tool_error(ToolErrorContentCode::SessionMismatch,
+            "workspace lease belongs to another host conversation"));
+    }
+    let session = open_access_session(&lease, input.title.as_deref())?;
+    let turn = match ensure_request_turn(runner, &lease, &session,
+        input.interaction_id.as_deref(), Some(&input.user_prompt), input.title.as_deref(), None) {
+        Ok(turn) => turn,
+        Err(outcome) => return Ok(outcome),
+    };
     let tools = match lease.runtime.catalog_output() {
         Ok(tools) => tools,
         Err(failure) => return core_failure(failure),
     };
     let instructions = format!(
-        "{}\n\n{}.\n\nWorkspace: durable ephemeral {}. Lease capabilities: {}.",
+        "{}\n\n{}.\n\nWorkspace: durable ephemeral {}. Lease capabilities: {}. Use invoke with the returned lease, turn_id and work_session to discover and run tools. Begin each new user interaction by reopening this workspace with its workspace identity and exact user_prompt. Finalize the Turn before answering; close_repository releases the workspace lease.",
         crate::engineering::bootstrap_instructions(
             &lease.project_instructions,
             &lease.runtime.skill_text("efficient-continuous-delivery")?,
@@ -921,6 +936,9 @@ fn open_ephemeral_workspace_output(lease: Arc<Lease>) -> Result<Outcome> {
     );
     structured(json!({
         "lease": lease.token(),
+        "conversation_id": session.id,
+        "work_session": session.id,
+        "turn_id": turn.turn_id,
         "workspace": lease.workspace.id,
         "workspace_kind": "ephemeral",
         "root": lease.workspace.root.to_string_lossy(),
@@ -2252,7 +2270,7 @@ fn ensure_request_turn(
         let Some(current_turn_id) = session.current_turn_id() else {
             return Err(tool_error(
                 ToolErrorContentCode::NoActiveTurn,
-                "No active Turn; call open_repository with the exact user_prompt first",
+                "No active Turn; call open_repository or open_ephemeral_workspace with the exact user_prompt first",
             ));
         };
         return history
@@ -2262,7 +2280,7 @@ fn ensure_request_turn(
             .ok_or_else(|| {
                 tool_error(
                     ToolErrorContentCode::NoActiveTurn,
-                    "No active Turn; call open_repository with the exact user_prompt first",
+                    "No active Turn; call open_repository or open_ephemeral_workspace with the exact user_prompt first",
                 )
             });
     }
@@ -2902,7 +2920,7 @@ async fn invoke(
     let Some(turn) = current.filter(|turn| turn.status == "active") else {
         return Ok(tool_error(
             ToolErrorContentCode::NoActiveTurn,
-            "No active Turn; call open_repository with the exact current user_prompt first",
+            "No active Turn; call open_repository or open_ephemeral_workspace with the exact current user_prompt first",
         ));
     };
     if session.current_turn_id().as_deref() != Some(turn.turn_id.as_str()) {
@@ -2918,7 +2936,7 @@ async fn invoke(
     {
         return Ok(tool_error(
             ToolErrorContentCode::NoActiveTurn,
-            "A new user prompt requires open_repository before invoke",
+            "A new user prompt requires open_repository or open_ephemeral_workspace before invoke",
         ));
     }
 
@@ -4285,6 +4303,90 @@ fn cancelled(message: &str) -> Outcome {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn ephemeral_workspace_turn_supports_invoke_resume_and_close() {
+        let root = std::env::temp_dir().join(format!("developer-ephemeral-turn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("install.json"), serde_json::to_vec(&json!({
+            "slug":"fixture", "lease_owner":"fixture", "listen":"127.0.0.1:57123",
+            "public_origin":"https://example.test", "transport":"server"
+        })).unwrap()).unwrap();
+        crate::execution_target::InstanceSettings::default().save(&root).unwrap();
+        let provider = root.join("files-fixture.py");
+        std::fs::write(&provider, r#"
+import json,sys
+for line in sys.stdin:
+    request=json.loads(line)
+    if 'id' not in request:
+        continue
+    method=request['method']
+    if method=='initialize':
+        result={'protocolVersion':request['params']['protocolVersion'],
+                'capabilities':{'tools':{}},'serverInfo':{'name':'files-fixture','version':'1'}}
+    elif method=='server/discover':
+        result={'supportedVersions':['2026-07-28'],'capabilities':{'tools':{}},
+                'serverInfo':{'name':'files-fixture','version':'1'}}
+    elif method=='tools/list':
+        result={'tools':[{'name':name,'description':'File fixture','inputSchema':{'type':'object'}}
+                         for name in ['view','text_editor','batch_edit','extract_lines']]}
+    elif method=='tools/call':
+        result={'content':[{'type':'text','text':'workspace-file-proof'}]}
+    else:
+        result={}
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
+"#).unwrap();
+        std::fs::write(root.join("runtime.json"), serde_json::to_vec(&json!({
+            "servers":{"octofs":{"command":"/usr/bin/python3", "args":[provider], "enabled":true,
+                "lifecycle":"owner", "execution_binding":"host",
+                "tools":["view","text_editor","batch_edit","extract_lines"]}}
+        })).unwrap()).unwrap();
+        let runner = Runner::load(root.clone()).unwrap();
+        let call = |name: &str, arguments: Value| ToolCall {
+            name:name.into(), arguments:arguments.as_object().unwrap().clone(),
+        };
+        let interaction = uuid::Uuid::new_v4().to_string();
+        let input = json!({"user_prompt":"Verify ephemeral work", "interaction_id":interaction});
+        let opened = outcome_value(dispatch_native(&runner, &call(OPEN_EPHEMERAL_WORKSPACE,input.clone()),
+            Some("fixture"), false, &CancellationToken::new()).await.unwrap());
+        assert_ne!(opened["isError"], true, "{opened}");
+        let opened = &opened["structuredContent"];
+        let token = opened["lease"].as_str().unwrap();
+        let turn = opened["turn_id"].as_str().unwrap();
+        let session = opened["work_session"].as_str().unwrap();
+        let lease = runner.leases.get(token).unwrap();
+        let mut last_link = None;
+        for tool in ["discover_tools", "octofs__view", "get_preview"] {
+            let mut args = json!({"lease":token,"turn_id":turn,"work_session":session,
+                "tool":tool,"arguments":{},"handoff_delta":{},"next_action":"Continue workspace acceptance"});
+            if let Some(link) = last_link.as_ref() {
+                args["review_of"] = json!(link);
+                args["review"] = json!({"finding":"", "decision":"", "milestone":"",
+                    "verification":"Previous result checked", "blocker":"", "continuation":"",
+                    "handoff_update":"unchanged", "turn_finalization":"continue", "runner_memory":"none"});
+            }
+            let result = outcome_value(dispatch_native(&runner, &call(INVOKE,args),Some("fixture"),false,
+                &CancellationToken::new()).await.unwrap());
+            assert_ne!(result["isError"],true,"{result}");
+            last_link = repository_history(&runner,&lease).unwrap().latest_log_item_id(turn).unwrap();
+        }
+        let mut resumed = input;
+        resumed["workspace"] = opened["workspace"].clone();
+        let repeated = outcome_value(dispatch_native(&runner,&call(OPEN_EPHEMERAL_WORKSPACE,resumed),
+            Some("fixture"),false,&CancellationToken::new()).await.unwrap());
+        assert_eq!(repeated["structuredContent"]["turn_id"],turn);
+        assert_eq!(repeated["structuredContent"]["lease"],token);
+        let closed = outcome_value(dispatch_native(&runner,&call(CLOSE_REPOSITORY,json!({
+            "lease":token,"turn_id":turn,"work_session":session,"handoff_delta":{},"next_action":"Acceptance complete",
+            "review_of":last_link,"review":{"finding":"", "decision":"", "milestone":"",
+                "verification":"Workspace discovery and preview worked", "blocker":"", "continuation":"",
+                "handoff_update":"unchanged", "turn_finalization":"close", "runner_memory":"none"}
+        })),Some("fixture"),false,&CancellationToken::new()).await.unwrap());
+        assert_eq!(closed["structuredContent"]["closed"],true,"{closed}");
+        assert!(runner.leases.get(token).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn managed_execution_run_accepts_a_stable_caller_idempotency_key() {
         let input = serde_json::json!({
@@ -5203,6 +5305,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     }
 
     #[test]
+    #[cfg(windows)]
     fn patch_249_owner_details_preserve_lazy_prompt_projection() {
         owner_repository_history_reads_latest_conversation_without_execution_lease();
     }

@@ -1928,6 +1928,71 @@
         "type": "object"
       }
     },
+    "get_preview": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Return ready interactive preview links for managed apps in this workspace. Call without a port when the owner says show me, put it online, or give me the online app link. Apps remain on the selected Runner. Use the returned public_url verbatim. Never configure Nginx/DNS, start CI, publish to GitHub Pages/Codespaces, or invent a URL. This read-only tool does not start an app or browser. Multiple apps return multiple links; primary_url is present only for one app.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "app_previews"
+          },
+          "previews": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "local_app"
+                },
+                "public_url": {
+                  "type": "string"
+                },
+                "local_url": {
+                  "type": "string"
+                },
+                "state": {
+                  "const": "ready"
+                },
+                "job": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "public_url",
+                "local_url",
+                "state",
+                "job",
+                "title"
+              ]
+            }
+          },
+          "primary_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "previews"
+        ],
+        "type": "object"
+      }
+    },
     "manage_execution": {
       "annotations": {
         "destructiveHint": true,
@@ -3275,7 +3340,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository. Retry the same final state safely; conflicting finalization is rejected.",
+      "description": "Finalize the current Developer Turn exactly once before the final answer, recording outcome, final_summary, verification in review, handoff_delta and next_action. The repository lease stays available and the durable Conversation remains unchanged. Further work needs a new Turn via open_repository or open_ephemeral_workspace. Retry the same final state safely; conflicting finalization is rejected.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3549,7 +3614,7 @@
         "readOnlyHint": false
       },
       "catalogRule": "A live lease uses the immutable Runner-owned + child-MCP catalog materialized by open_repository. runtime.json changes apply to a later materialization, not by mutating an existing lease.",
-      "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Call open_repository first for each new user interaction; invoke never begins an unrecorded or implicit Turn.",
+      "description": "Invoke one detailed tool from the immutable catalog of an open lease. If the current Turn already has a linked tool result, review_of must equal that latest linked_event_id and review must answer the six independent semantic questions plus Handoff-update, Turn-finalization and Runner-Memory questions; omit both before the first linked result. invoke requires review.turn_finalization=continue. The same call carries only the bounded handoff_delta plus next_action, with no acknowledgement-only round trip. The Runner atomically merges the delta into the single evolving structured Handoff before executing the next action. Non-empty semantic review answers are persisted into the current Turn chronology. Do not copy chronological tool activity into Handoff. Optional work_session selects the Work Session returned by open_repository. Every invocation must name the returned active turn_id. Call open_repository or open_ephemeral_workspace first for each new user interaction; invoke never begins an unrecorded or implicit Turn.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6271,6 +6336,10 @@
                       "minLength": 1,
                       "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
                       "type": "string"
+                    },
+                    "mcp_url": {
+                      "description": "Explicit selected-machine MCP URL on the shared public origin; use for Runner-owned discovery without a mirrored Edge product catalog.",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -6977,14 +7046,15 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Create a durable non-Git Ephemeral Workspace or resume one by explicit workspace identity, then return a Runner-bound lease. Omitting workspace creates a new isolated durable root. No Project, last-repository fallback, Git initialization, or implicit promotion occurs.",
+      "description": "Create or resume a durable non-Git workspace on the selected Runner and start one Turn for the current user request. Copy the exact user message into user_prompt. Omit workspace only to create a new workspace; reuse the returned workspace identity for later turns. Use the returned lease, turn_id and work_session with invoke to discover and execute tools. Finalize the Turn before answering and close_repository when releasing the lease.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "runner": {
             "minLength": 1,
             "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-            "type": "string"
+            "type": "string",
+            "description": "Optional explicit override for internal callers. Normal use inherits the owner-selected Runner."
           },
           "title": {
             "type": "string"
@@ -6992,9 +7062,25 @@
           "workspace": {
             "minLength": 1,
             "type": "string"
+          },
+          "user_prompt": {
+            "maxLength": 120000,
+            "minLength": 1,
+            "type": "string",
+            "description": "Exact current user message, copied verbatim. Establishes the workspace Turn before invoke can execute tools."
+          },
+          "interaction_id": {
+            "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
+            "maxLength": 36,
+            "minLength": 36,
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "type": "string"
           }
         },
-        "type": "object"
+        "type": "object",
+        "required": [
+          "user_prompt"
+        ]
       },
       "outputSchema": {
         "additionalProperties": false,
@@ -7022,6 +7108,21 @@
           },
           "workspace_kind": {
             "const": "ephemeral"
+          },
+          "turn_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Active Turn for this user request. Pass it to invoke and finalize_turn."
+          },
+          "work_session": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Work Session owning this workspace Turn. Reuse it with invoke and close_repository."
+          },
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Durable workspace conversation identity."
           }
         },
         "required": [
@@ -7032,12 +7133,15 @@
           "title",
           "instructions",
           "skills",
-          "tools"
+          "tools",
+          "turn_id",
+          "work_session",
+          "conversation_id"
         ],
         "type": "object"
       },
       "publicRunnerHeader": true,
-      "routingRule": "Public Edge requires runner and mirrors it into Mcp-Param-Runner; the unchanged body reaches that Runner. Returned leases remain Runner-bound and later lease-bound calls route from Mcp-Param-Lease."
+      "routingRule": "Pre-lease operations inherit the authenticated owner-selected Runner. Explicit overrides must match the routing context. The returned lease owns all later operations."
     },
     "open_repository": {
       "annotations": {
@@ -8516,28 +8620,13 @@
     "cachePolicyDecision": "Keep ttlMs=0 and cacheScope=private until an owner-approved stale window or explicit client invalidation/version-partition contract exists. MCP ttlMs is a freshness promise; release-version metadata alone does not invalidate an already cached tools/list result, so a positive TTL would intentionally permit stale schemas after rollout. Deterministic ordering is preserved now and a positive private TTL may be reconsidered after Phase 12 cache measurements or a stronger invalidation contract.",
     "doReads": 0,
     "edgeOrder": [
-      "capabilities",
       "manage_runners",
-      "runner_memory",
-      "manage_projects",
-      "manage_artifacts",
-      "manage_mcp",
-      "manage_skills",
-      "manage_components",
-      "manage_workspaces",
-      "open_repository",
-      "query_history",
-      "read_log_item",
-      "open_ephemeral_workspace",
-      "get_logs",
-      "invoke",
-      "finalize_turn",
-      "close_repository"
+      "get_logs"
     ],
     "handledBy": {
       "localMcp": "Runner",
       "managedRunnerMcp": "Runner",
-      "publicMcp": "SDK-backed Control MCP publishes the generated unified catalog; Runner-bound calls are subsequently forwarded by Thin Router to Runner/rmcp"
+      "publicMcp": "Before selection Edge exposes only machine inventory/diagnostics and Cloudflare logs. Selected Server discovery and complete product catalog come from that Runner/rmcp without an Edge product-schema mirror. Unchanged installed Windows retains its explicit bounded legacy Worker path."
     },
     "method": "tools/list",
     "openAiDeferredLoading": "This repository serves MCP and does not construct OpenAI Responses or Agents requests. Host integrations that use the Responses API SHOULD configure the MCP server with defer_loading=true and tool_search where supported; Agents API MCP integrations should rely on their supported automatic MCP discovery/deferred loading. Keep tool definitions/order stable for prompt-cache reuse. This requirement is host-owned and must not be implemented here as unused OpenAI client configuration.",

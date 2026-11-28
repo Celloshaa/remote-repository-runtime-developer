@@ -605,8 +605,11 @@ fn typed_browser_failure(result: CallToolResult) -> CallToolResult {
 async fn browser_cdp_connect() -> Result<BrowserCdpSocket> {
     #[cfg(windows)]
     let endpoint = crate::windows_release::browser_devtools_endpoint()?;
-    #[cfg(not(windows))]
-    let endpoint = bail!("Developer Browser proxy contexts are unavailable on this platform");
+    #[cfg(target_os = "linux")]
+    let endpoint = crate::linux_browser::endpoint().await?;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let endpoint: String =
+        bail!("Developer Browser proxy contexts are unavailable on this platform");
 
     let base = reqwest::Url::parse(&endpoint).context("invalid Developer Browser endpoint")?;
     if base.scheme() != "http"
@@ -1136,6 +1139,24 @@ impl Runtime {
         arguments: &JsonObject,
         cancellation: &CancellationToken,
     ) -> std::result::Result<CallToolResult, ExecutionFailure> {
+        #[cfg(target_os = "linux")]
+        if tool == "get_preview" {
+            if !arguments.is_empty() {
+                return Ok(CallToolResult::structured_error(
+                    json!({"message":"get_preview accepts no arguments; managed app ports are detected automatically"}),
+                ));
+            }
+            return Ok(
+                match crate::preview::list(&self.config_dir, Some(&self.repository), cancellation)
+                    .await
+                {
+                    Ok(value) => CallToolResult::structured(value),
+                    Err(error) => {
+                        CallToolResult::structured_error(json!({"message":error.to_string()}))
+                    }
+                },
+            );
+        }
         if tool == "gitnexus_readiness" {
             if !arguments.is_empty() {
                 return Ok(CallToolResult::structured_error(
@@ -2928,8 +2949,11 @@ async fn start_child(
         }
         let execution =
             local_server_execution_target(execution, config.execution_binding, server_name)?;
+        #[cfg(windows)]
         let release_component = config.lifecycle == ServerLifecycle::Release
             && crate::windows_release::parse_logical_command(command_name).is_some();
+        #[cfg(not(windows))]
+        let release_component = false;
         if matches!(execution, crate::execution_target::ExecutionTarget::Native) {
             crate::components::augment_tool_environment(config_dir, &mut environment)?;
         }
@@ -2996,8 +3020,25 @@ async fn start_child(
             )?
         };
         #[cfg(not(windows))]
-        let command =
-            execution.local_stdio_command(command_name, &config.args, repository, &environment)?;
+        let command = {
+            let mut args = config.args.clone();
+            #[cfg(target_os = "linux")]
+            if server_name == "lsp"
+                && config.lifecycle == crate::core::runtime_config::ServerLifecycle::Release
+            {
+                let mut scoped = crate::linux_components::lsp_arguments(config_dir, repository)?;
+                scoped.extend(args);
+                args = scoped;
+            }
+            #[cfg(target_os = "linux")]
+            if server_name == "chrome-devtools" {
+                let endpoint = crate::linux_browser::ensure(config_dir).await?;
+                args.push(format!("--browser-url={endpoint}"));
+                args.push(format!("--workspace={}", repository.display()));
+                args.push("--no-usage-statistics".into());
+            }
+            execution.local_stdio_command(command_name, &args, repository, &environment)?
+        };
         let mut command = command;
         command.kill_on_drop(true);
 
@@ -3222,6 +3263,8 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
     ];
     tools.push(contract_tool("discover_tools")?);
     tools.push(contract_tool("manage_execution")?);
+    #[cfg(target_os = "linux")]
+    tools.push(contract_tool("get_preview")?);
     tools.push(contract_tool("runner_memory")?);
     tools.push(contract_tool("manage_terminal")?);
     tools.push(contract_tool("verify_engineering")?);
@@ -3683,8 +3726,10 @@ for line in sys.stdin:
             serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
-        let a = Runtime::build(&root, &root.join("a"), "A").await.unwrap();
-        let b = Runtime::build(&root, &root.join("b"), "B").await.unwrap();
+        let a_workspace = crate::workspace::repository(&root, "A", &root.join("a")).unwrap();
+        let b_workspace = crate::workspace::repository(&root, "B", &root.join("b")).unwrap();
+        let a = Runtime::build(&root, &a_workspace).await.unwrap();
+        let b = Runtime::build(&root, &b_workspace).await.unwrap();
         for (runtime, repository) in [(&a, "a"), (&b, "b")] {
             let output = runtime
                 .execute_native(
@@ -3712,7 +3757,7 @@ for line in sys.stdin:
         )
         .await
         .unwrap();
-        let next = Runtime::build(&root, &root.join("a"), "A").await.unwrap();
+        let next = Runtime::build(&root, &a_workspace).await.unwrap();
         assert!(
             next.execute_native(
                 "shared__context",
@@ -3798,9 +3843,9 @@ for line in sys.stdin:
             serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
-        let runtime = Runtime::build(&root, &root.join("repository"), "Fixture")
-            .await
-            .unwrap();
+        let workspace =
+            crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap();
+        let runtime = Runtime::build(&root, &workspace).await.unwrap();
         (root, runtime)
     }
 
@@ -3817,9 +3862,12 @@ for line in sys.stdin:
                 .contains("Host file tools")
         );
         assert!(
-            crate::core::build_runtime(&root, &root.join("repository"), "Fixture")
-                .await
-                .is_err(),
+            crate::core::build_runtime(
+                &root,
+                &crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap()
+            )
+            .await
+            .is_err(),
             "model runtime refuses missing required files"
         );
         for (name, mode) in [("octofs", "files"), ("terminal", "pty")] {
@@ -3848,9 +3896,12 @@ for line in sys.stdin:
             .servers
             .insert("octofs".into(), runtime.providers["octofs"].config.clone());
         saved.save(&root).unwrap();
-        let model = crate::core::build_runtime(&root, &root.join("repository"), "Fixture")
-            .await
-            .unwrap();
+        let model = crate::core::build_runtime(
+            &root,
+            &crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap(),
+        )
+        .await
+        .unwrap();
         model.runtime.close().await;
         let cancel = CancellationToken::new();
         for (name, expected, hidden) in [

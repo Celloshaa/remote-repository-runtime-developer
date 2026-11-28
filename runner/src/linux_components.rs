@@ -1,0 +1,282 @@
+//! Linux bundle verification and registration in the existing component/runtime authorities.
+use crate::core::runtime_config::{RuntimeConfig, ServerConfig};
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
+
+const BUNDLE_ID: &str = "linux-runtime";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    schema: u32,
+    purpose: String,
+    version: String,
+    source_commit: String,
+    resources: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
+    symlinks: BTreeMap<String, String>,
+    system_dependencies: BTreeMap<String, String>,
+}
+
+fn file_digest(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn member(root: &Path, relative: &str) -> Result<PathBuf> {
+    let relative = Path::new(relative);
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        bail!("Linux component manifest contains an unsafe member")
+    }
+    let path = root.join(relative);
+    if !fs::canonicalize(&path)?.starts_with(root) {
+        bail!("Linux component member escapes its immutable bundle")
+    }
+    Ok(path)
+}
+
+fn definitions(resources: &BTreeMap<String, String>) -> Result<BTreeMap<String, ServerConfig>> {
+    let get = |key: &str| {
+        resources
+            .get(key)
+            .with_context(|| format!("Linux bundle is missing {key}"))
+            .cloned()
+    };
+    let node = get("node")?;
+    let mut servers = BTreeMap::new();
+    for (name, resource, binding, extra) in [
+        ("chrome-devtools", "browser", "host", vec![]),
+        ("gitnexus", "gitnexus", "repository", vec!["mcp"]),
+        ("shrimp", "shrimp", "repository", vec![]),
+        ("terminal", "terminal", "repository", vec![]),
+    ] {
+        let mut args = vec![get(resource)?];
+        args.extend(extra.into_iter().map(str::to_owned));
+        let mut definition = json!({"lifecycle":"release","execution_binding":binding,"command":node,"args":args,"env":{}});
+        if name == "shrimp" {
+            definition["env"] = json!({"DATA_DIR":".developer/planner","TEMPLATES_USE":"en"});
+        }
+        if name == "terminal" {
+            definition["tools"] = json!(crate::core::runtime_config::PTY_TOOLS);
+        }
+        servers.insert(name.into(), serde_json::from_value(definition)?);
+    }
+    servers.insert("octofs".into(),serde_json::from_value(json!({"lifecycle":"release","execution_binding":"host","command":get("octofs")?,"args":["mcp"],"env":{},"tools":crate::core::runtime_config::HOST_FILE_TOOLS}))?);
+    servers.insert("lsp".into(),serde_json::from_value(json!({"lifecycle":"release","execution_binding":"repository","command":get("mcpls")?,"args":[],"env":{}}))?);
+    Ok(servers)
+}
+
+pub(crate) fn configure(
+    config: &Path,
+    bundle: &Path,
+    expected_manifest: &str,
+    artifact_digest: &str,
+) -> Result<usize> {
+    crate::observability::install(config)?;
+    if !bundle.is_absolute() {
+        bail!("--bundle must be absolute")
+    }
+    let root = fs::canonicalize(bundle)?;
+    let manifest_path = root.join("linux-components.json");
+    if file_digest(&manifest_path)? != expected_manifest {
+        bail!("Linux component manifest integrity mismatch")
+    }
+    if artifact_digest.len() != 64 || !artifact_digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        bail!("invalid verified component archive digest")
+    }
+    let manifest: Manifest = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    if manifest.schema != 1
+        || manifest.purpose != "linux-components"
+        || manifest.source_commit.len() != 40
+        || !manifest
+            .source_commit
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        bail!("unsupported Linux component provenance")
+    }
+    semver::Version::parse(&manifest.version)?;
+    for (relative, expected) in &manifest.files {
+        let path = member(&root, relative)?;
+        if !fs::symlink_metadata(&path)?.is_file() || file_digest(&path)? != *expected {
+            bail!("Linux component file integrity mismatch: {relative}")
+        }
+    }
+    for (relative, target) in &manifest.symlinks {
+        let path = member(&root, relative)?;
+        if fs::read_link(path)?.as_os_str() != std::ffi::OsStr::new(target) {
+            bail!("Linux component symlink integrity mismatch")
+        }
+    }
+    for (name, path) in &manifest.system_dependencies {
+        if !Path::new(path).is_file() {
+            bail!("required Linux system dependency is missing: {name}")
+        }
+    }
+    let mut resources = BTreeMap::new();
+    for (name, relative) in manifest.resources {
+        if !manifest.files.contains_key(&relative) {
+            bail!("unverified Linux resource {name}")
+        }
+        resources.insert(
+            name,
+            member(&root, &relative)?.to_string_lossy().into_owned(),
+        );
+    }
+    resources.insert(
+        "manifest".into(),
+        manifest_path.to_string_lossy().into_owned(),
+    );
+    let next = definitions(&resources)?;
+    let previous = crate::components::active_receipt(config, BUNDLE_ID)
+        .map(|receipt| definitions(&receipt.resources))
+        .transpose()?
+        .unwrap_or_default();
+    let mut runtime = RuntimeConfig::load(config)?;
+    for (name, server) in &next {
+        if let Some(existing) = runtime.servers.get(name) {
+            let actual = serde_json::to_value(existing)?;
+            if actual != serde_json::to_value(server)?
+                && previous
+                    .get(name)
+                    .map(serde_json::to_value)
+                    .transpose()?
+                    .as_ref()
+                    != Some(&actual)
+            {
+                bail!(
+                    "provider {name} differs from the owned bundle; refusing to overwrite owner configuration"
+                )
+            }
+        }
+    }
+    let count = next.len();
+    runtime.servers.extend(next);
+    // Save through the same validated, atomic application-owned path as other runtime changes.
+    runtime.save(config)?;
+    crate::components::record_linux_bundle(
+        config,
+        crate::components::Receipt {
+            id: BUNDLE_ID.into(),
+            version: format!("{}+{}", manifest.version, &expected_manifest[..12]),
+            management: "developer".into(),
+            catalog_version: format!("github:{}", manifest.source_commit),
+            artifact_sha256: Some(artifact_digest.into()),
+            installed_at: crate::activity::now(),
+            resources,
+            path_resources: vec!["node".into(), "octofs".into(), "mcpls".into()],
+        },
+    )?;
+    Ok(count)
+}
+
+pub(crate) fn lsp_arguments(config: &Path, repository: &Path) -> Result<Vec<String>> {
+    let receipt = crate::components::active_receipt(config, BUNDLE_ID)
+        .context("Linux runtime bundle is not registered")?;
+    let resource = |name: &str| {
+        receipt
+            .resources
+            .get(name)
+            .with_context(|| format!("Linux LSP bundle is missing {name}"))
+    };
+    let node = serde_json::to_string(resource("node")?)?;
+    let root = serde_json::to_string(&repository.to_string_lossy())?;
+    let mut text = format!("[workspace]\nroots = [{root}]\n");
+    for (language, entry, patterns) in [
+        ("python", "pyright", vec!["**/*.py", "**/*.pyi"]),
+        ("typescript", "typescript_language_server", vec!["**/*.ts"]),
+        (
+            "typescriptreact",
+            "typescript_language_server",
+            vec!["**/*.tsx"],
+        ),
+    ] {
+        text.push_str(&format!("\n[[lsp_servers]]\nlanguage_id = {}\ncommand = {node}\nargs = [{}, \"--stdio\"]\nfile_patterns = {}\n",serde_json::to_string(language)?,serde_json::to_string(resource(entry)?)?,serde_json::to_string(&patterns)?));
+    }
+    let path = config.join("lsp").join(format!(
+        "{}.toml",
+        crate::digest::sha256_hex(text.as_bytes())
+    ));
+    fs::create_dir_all(path.parent().context("LSP configuration has no parent")?)?;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+    {
+        Ok(mut file) => {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if fs::read(&path)? != text.as_bytes() {
+                bail!("derived Linux LSP configuration was modified")
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(vec!["--config".into(), path.to_string_lossy().into_owned()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manifest_members_cannot_escape_bundle() {
+        let root = std::env::temp_dir();
+        for path in ["../outside", "/etc/passwd", "", "."] {
+            assert!(member(&root, path).is_err());
+        }
+    }
+    #[test]
+    fn bundle_provider_bindings_keep_files_on_host_and_terminal_in_repository() {
+        let resources = [
+            "node", "browser", "gitnexus", "shrimp", "terminal", "octofs", "mcpls",
+        ]
+        .into_iter()
+        .map(|name| (name.into(), format!("/immutable/{name}")))
+        .collect();
+        let definitions = definitions(&resources).unwrap();
+        assert!(matches!(
+            definitions["octofs"].execution_binding,
+            Some(crate::core::runtime_config::ServerExecutionBinding::Host)
+        ));
+        assert!(matches!(
+            definitions["terminal"].execution_binding,
+            Some(crate::core::runtime_config::ServerExecutionBinding::Repository)
+        ));
+        assert_eq!(
+            definitions["terminal"].tools.as_deref().unwrap(),
+            crate::core::runtime_config::PTY_TOOLS
+        );
+        assert_eq!(definitions["chrome-devtools"].args, ["/immutable/browser"]);
+    }
+}

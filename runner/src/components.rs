@@ -1014,6 +1014,14 @@ fn persist_receipt(config_dir: &Path, receipt: &Receipt) -> Result<()> {
     write_json(&active_receipt_path(config_dir, &receipt.id), receipt)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn record_linux_bundle(config_dir: &Path, receipt: Receipt) -> Result<()> {
+    if receipt.id != "linux-runtime" {
+        bail!("unexpected Linux bundle component identity")
+    }
+    persist_receipt(config_dir, &receipt)
+}
+
 async fn component_commit_guard<'a>(
     transition: Option<&'a tokio::sync::RwLock<()>>,
 ) -> Option<tokio::sync::RwLockWriteGuard<'a, ()>> {

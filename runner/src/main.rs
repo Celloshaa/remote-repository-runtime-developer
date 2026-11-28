@@ -22,6 +22,12 @@ mod execution_target;
 mod generation_host;
 mod host_job;
 mod lease;
+#[cfg(target_os = "linux")]
+mod linux_browser;
+#[cfg(target_os = "linux")]
+mod linux_components;
+#[cfg(target_os = "linux")]
+mod linux_server;
 mod mcp;
 mod mcp_lifecycle;
 mod mcp_server;
@@ -32,6 +38,8 @@ mod onboarding;
 mod owner_credentials;
 mod plan;
 mod platform;
+#[cfg(target_os = "linux")]
+mod preview;
 mod readiness;
 #[cfg(any(windows, test))]
 mod remote_access;
@@ -91,6 +99,10 @@ fn run() -> Result<()> {
     let mut raw = std::env::args();
     let _program = raw.next();
     let mut arguments = raw.collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    if linux_server::command(&arguments)? {
+        return Ok(());
+    }
 
     if arguments.first().map(String::as_str) == Some(PURGE_HISTORY) {
         arguments.remove(0);

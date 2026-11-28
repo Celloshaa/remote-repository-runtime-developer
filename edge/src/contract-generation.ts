@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { CONTRACT_IDENTITY, MCP_REVISION, RELEASE_VERSION } from './contract';
-import { runnerOrigin, type RunnerEnvironment } from './runners';
+import { runnerMappings, runnerOrigin, runnerTransportHeaders, type RunnerEnvironment } from './runners';
 
 export class ContractGenerationMismatch extends Error {
   constructor(readonly actual: unknown) {
@@ -24,8 +24,7 @@ export async function verifyRunnerContract(
     await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/r/${slug}`), {
       requestInit: {
         headers: {
-          'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID,
-          'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET,
+          ...runnerTransportHeaders(env, slug),
           'Cache-Control': 'no-cache',
         },
         redirect: 'manual',
@@ -34,7 +33,11 @@ export async function verifyRunnerContract(
     }));
     const discovery = client.getDiscoverResult() ?? await client.discover();
     const actual = discovery.capabilities.extensions?.['ir.7x0.developer/contractGeneration'] as Record<string, unknown> | undefined;
-    if (Object.entries(CONTRACT_IDENTITY).some(([key, value]) => actual?.[key] !== value)) {
+    const server=runnerMappings(env).find(binding=>binding.slug===slug)?.transport==='server';
+    const compatible=server
+      ? discovery.supportedVersions.includes(MCP_REVISION) && actual?.mcp_revision===MCP_REVISION
+      : Object.entries(CONTRACT_IDENTITY).every(([key,value])=>actual?.[key]===value);
+    if (!compatible) {
       throw new ContractGenerationMismatch(actual ?? null);
     }
   } finally {

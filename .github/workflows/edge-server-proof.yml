@@ -1,0 +1,56 @@
+name: Server ingress verification
+on:
+  push:
+    branches: ['codex/linux-server']
+    paths: ['edge/**', 'ui/**', 'pnpm-lock.yaml', 'release.toml', '.github/workflows/edge-server-proof.yml']
+permissions:
+  contents: read
+jobs:
+  ingress:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Read canonical toolchain pins
+        run: |
+          python3 - <<'PY'
+          import os,re
+          text=open('release.toml').read().split('[toolchain]',1)[1].split('[windows]',1)[0]
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+            for key,var in [('node_build','NODE_PIN'),('pnpm_build','PNPM_PIN')]:
+              f.write(var+'='+re.search(r'^'+key+r' = "([^"]+)"',text,re.M)[1]+'\n')
+          PY
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ env.NODE_PIN }}
+      - name: Frozen dependencies
+        run: |
+          corepack prepare "pnpm@$PNPM_PIN" --activate
+          corepack pnpm install --frozen-lockfile
+      - name: Type check ingress
+        run: |
+          corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
+          corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
+      - name: Targeted transport, ownership and protocol tests
+        run: |
+          node --test ui/tests/workspace-handoff.test.ts
+          corepack pnpm --filter repository-runtime-edge exec esbuild tests/shared-connector.test.ts --bundle --platform=node --format=esm --outfile=dist/shared-connector.test.mjs --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
+          node --test edge/dist/shared-connector.test.mjs
+          corepack pnpm --filter repository-runtime-edge exec esbuild tests/preview.test.ts tests/server-entry.test.ts tests/server-transport.test.ts tests/runner-inventory.test.ts tests/contract-generation.test.ts --bundle --platform=node --format=esm --outdir=dist/transport-tests --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
+          node --test edge/dist/transport-tests/preview.test.js edge/dist/transport-tests/server-entry.test.js edge/dist/transport-tests/server-transport.test.js edge/dist/transport-tests/runner-inventory.test.js edge/dist/transport-tests/contract-generation.test.js
+          corepack pnpm --filter repository-runtime-edge exec esbuild tests/mcp-protocol.test.ts --bundle --platform=node --format=esm --outfile=dist/transport-tests/mcp-protocol.test.js --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
+          node --test --test-name-pattern='control catalog does not duplicate' edge/dist/transport-tests/mcp-protocol.test.js
+      - name: Build verified ingress and provenance
+        run: |
+          corepack pnpm --filter repository-runtime-edge exec esbuild src/server-entry.ts --bundle --format=esm --platform=browser --target=es2023 --outfile=dist/server-entry.js --external:cloudflare:workers
+          corepack pnpm --filter repository-runtime-ui exec vite build
+          mkdir -p ingress-proof
+          cp edge/dist/server-entry.js ingress-proof/
+          cp -R ui/dist ingress-proof/owner-ui
+          printf '%s\n' "${{ github.sha }}" > ingress-proof/source-commit.txt
+          sha256sum ingress-proof/server-entry.js > ingress-proof/SHA256.txt
+          (cd ingress-proof && find owner-ui -type f -print0 | sort -z | xargs -0 sha256sum > owner-ui.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: developer-server-ingress-proof
+          path: ingress-proof/
+          if-no-files-found: error

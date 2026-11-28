@@ -140,7 +140,7 @@ fn current_install_path(config_dir: &Path) -> Option<String> {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn requirements(config_dir: &Path) -> OnboardingRequirements {
     OnboardingRequirements {
         network_ready: crate::execution_target::InstanceSettings::load(config_dir).is_ok(),
@@ -157,16 +157,34 @@ fn requirements(config_dir: &Path) -> OnboardingRequirements {
     }
 }
 
-#[cfg(not(any(windows, test)))]
-fn requirements(_config_dir: &Path) -> OnboardingRequirements {
-    // Non-Windows runners do not use Desktop first-run onboarding.
+#[cfg(not(windows))]
+fn requirements(config_dir: &Path) -> OnboardingRequirements {
+    // Headless presentation does not remove the underlying runtime prerequisites.
+    let host_files_configured = crate::core::runtime_config::RuntimeConfig::load(config_dir)
+        .ok()
+        .and_then(|config| config.servers.get("octofs").cloned())
+        .is_some_and(|server| {
+            server.enabled
+                && server
+                    .command
+                    .as_deref()
+                    .is_some_and(|command| Path::new(command).is_file())
+        });
     OnboardingRequirements {
-        network_ready: true,
-        cloudflare_credential_ready: true,
-        remote_configured: true,
-        github_credential_ready: true,
-        workspace_ready: true,
-        components_ready: true,
+        network_ready: crate::execution_target::InstanceSettings::load(config_dir).is_ok(),
+        cloudflare_credential_ready: crate::vault::contains(
+            config_dir,
+            crate::core::CLOUDFLARE_CREDENTIAL_ID,
+        )
+        .unwrap_or(false),
+        remote_configured: crate::observability::install(config_dir).is_ok()
+            && crate::observability::machine_channel_configured(config_dir),
+        github_credential_ready: crate::core::github_credential_configured(config_dir),
+        workspace_ready: crate::core::repository_root(config_dir)
+            .ok()
+            .flatten()
+            .is_some(),
+        components_ready: host_files_configured,
     }
 }
 
@@ -380,6 +398,17 @@ pub(crate) fn apply(config_dir: &Path, mutation: OnboardingMutation) -> Result<O
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headless_installation_cannot_claim_missing_runtime_prerequisites() {
+        let config =
+            std::env::temp_dir().join(format!("developer-onboarding-{}", uuid::Uuid::new_v4()));
+        let requirements = super::requirements(&config);
+        assert!(!requirements.remote_configured);
+        assert!(!requirements.github_credential_ready);
+        assert!(!requirements.components_ready);
+        assert!(!requirements.local_setup_ready());
+    }
     use super::*;
 
     fn state(step: &str) -> OnboardingState {

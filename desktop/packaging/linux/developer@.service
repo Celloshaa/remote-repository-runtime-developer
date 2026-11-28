@@ -1,0 +1,21 @@
+[Unit]
+Description=Developer Linux machine %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=developer
+Group=developer
+StateDirectory=developer
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/developer
+ExecStart=/opt/developer/current/developer serve --config-dir /var/lib/developer/%i
+Restart=on-failure
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

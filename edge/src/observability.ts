@@ -6,7 +6,7 @@
 // by this product and no health registry, queue, retry or fallback exists here.
 
 import type { GetLogsOutput, JsonObject } from './contract';
-import type { RunnerBinding } from './runners';
+import type { MachineBinding } from './runners';
 
 const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
 
@@ -220,9 +220,10 @@ function safeTunnelClients(values: unknown[] | undefined): JsonObject[] {
 
 export async function tunnelState(
   env: ObservabilityEnvironment,
-  runner: RunnerBinding,
+  runner: MachineBinding,
 ): Promise<{ tunnel: JsonObject; connections: JsonObject[] }> {
   const account = env.CLOUDFLARE_ACCOUNT_ID;
+  if (runner.transport === 'server') throw new Error('Server mode has no Cloudflare Tunnel');
   const tunnelId = runner.tunnel_id;
   const [tunnel, connections] = await Promise.all([
     cloudflare<JsonObject>(env, `/accounts/${account}/cfd_tunnel/${tunnelId}`),
@@ -238,7 +239,7 @@ export interface LogQuery {
 
 export async function recentLogs(
   env: ObservabilityEnvironment,
-  runner: RunnerBinding,
+  runner: MachineBinding,
   queryControl: LogQuery,
 ): Promise<GetLogsOutput> {
   const now = Date.now();

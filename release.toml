@@ -83,3 +83,10 @@ build_go = "1.27.3"
 [runner]
 server_name = "repository-runtime"
 binary_name = "repository-runner"
+
+[linux]
+release_target = "x86_64-unknown-linux-gnu"
+octofs_target = "x86_64-unknown-linux-musl"
+octofs_sha256 = "09c5a9725a5b82df96a790f2ea0d9eeee9755c6cd597f10476e4b35c2f3c8d48"
+mcpls_asset = "mcpls-x86_64-unknown-linux-gnu.tar.gz"
+mcpls_sha256 = "955e3b5bd46ccfe279b348a987f1d43c0074a5a8943b9adebbfd2a4cf1dd2ead"

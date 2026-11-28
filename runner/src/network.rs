@@ -266,6 +266,15 @@ pub(crate) struct BrowserProxyPolicy {
 pub(crate) fn browser_proxy_policy(config_dir: &Path) -> Result<BrowserProxyPolicy> {
     let settings = crate::execution_target::InstanceSettings::load(config_dir)?.network;
     settings.validate()?;
+    #[cfg(target_os = "linux")]
+    if settings.mode == NetworkMode::Direct {
+        return Ok(BrowserProxyPolicy {
+            server: "direct://".into(),
+            bypass: String::new(),
+            username: None,
+            password: None,
+        });
+    }
     if settings.mode != NetworkMode::Manual {
         bail!("configured Browser proxy is unavailable");
     }
@@ -747,6 +756,19 @@ mod tests {
         let root = std::env::temp_dir().join(format!("developer-network-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_direct_browser_uses_direct_policy_without_proxy_credentials() {
+        let root = root();
+        let mut settings = crate::execution_target::InstanceSettings::default();
+        settings.network.mode = NetworkMode::Direct;
+        settings.save(&root).unwrap();
+        let policy = browser_proxy_policy(&root).unwrap();
+        assert_eq!(policy.server, "direct://");
+        assert!(policy.username.is_none() && policy.password.is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

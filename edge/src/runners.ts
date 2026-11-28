@@ -5,6 +5,14 @@ const LEASE_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
 export interface RunnerEnvironment {
   RUNNERS: string;
+  SERVER_RUNNERS?: string;
+  RUNNER_SERVER_TOKENS?: string;
+}
+
+/** Explicit connection selection for discovery, before any product tool exists. */
+export function connectionRunner(request: Request): string | null {
+  const values = new URL(request.url).searchParams.getAll('runner');
+  return values.length === 0 ? null : values.length === 1 ? values[0] : '';
 }
 
 export interface RunnerBinding {
@@ -12,7 +20,18 @@ export interface RunnerBinding {
   lease_owner: string;
   origin: string;
   tunnel_id: string;
+  transport?: 'tunnel';
 }
+
+export interface ServerRunnerBinding {
+  slug: string;
+  lease_owner: string;
+  origin: string;
+  transport: 'server';
+  tunnel_id?: never;
+}
+
+export type MachineBinding = RunnerBinding | ServerRunnerBinding;
 
 export function isSlug(value: unknown): value is string {
   return typeof value === 'string' && SLUG_RE.test(value);
@@ -41,7 +60,7 @@ function isExactHttpsOrigin(value: unknown): value is string {
   }
 }
 
-export function runnerMappings(env: RunnerEnvironment): RunnerBinding[] {
+export function runnerMappings(env: RunnerEnvironment): MachineBinding[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(env.RUNNERS);
@@ -50,7 +69,7 @@ export function runnerMappings(env: RunnerEnvironment): RunnerBinding[] {
   }
   if (!Array.isArray(parsed)) throw new Error('RUNNERS must be a JSON array');
 
-  const runners: RunnerBinding[] = [];
+  const runners: MachineBinding[] = [];
   const slugs = new Set<string>();
   const leaseOwners = new Set<string>();
   const tunnels = new Set<string>();
@@ -91,7 +110,39 @@ export function runnerMappings(env: RunnerEnvironment): RunnerBinding[] {
       tunnel_id: candidate.tunnel_id,
     });
   }
+  const servers: unknown = JSON.parse(env.SERVER_RUNNERS ?? '[]');
+  if (!Array.isArray(servers)) throw new Error('SERVER_RUNNERS must be a JSON array');
+  for (const entry of servers) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+      || Object.keys(entry).sort().join(',') !== 'lease_owner,origin,slug'
+      || !isSlug(entry.slug) || !isLeaseOwner(entry.lease_owner) || !isExactHttpsOrigin(entry.origin)) {
+      throw new Error('SERVER_RUNNERS requires exact slug, lease_owner and HTTPS origin');
+    }
+    if (slugs.has(entry.slug) || leaseOwners.has(entry.lease_owner)) {
+      throw new Error('Machine slug and lease_owner must be unique across transports');
+    }
+    slugs.add(entry.slug);
+    leaseOwners.add(entry.lease_owner);
+    runners.push({slug: entry.slug, lease_owner: entry.lease_owner, origin: entry.origin, transport: 'server'});
+  }
   return runners;
+}
+
+/** Exactly one registered transport/authentication path; never retries another machine. */
+export function runnerTransportHeaders(
+  env: RunnerEnvironment & { RUNNER_ACCESS_CLIENT_ID: string; RUNNER_ACCESS_CLIENT_SECRET: string },
+  slug: string,
+): Record<string, string> {
+  const binding = runnerMappings(env).find((entry) => entry.slug === slug);
+  if (!binding) throw new Error('Runner mapping is absent');
+  if (binding.transport !== 'server') {
+    return {'CF-Access-Client-Id': env.RUNNER_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': env.RUNNER_ACCESS_CLIENT_SECRET};
+  }
+  const tokens: unknown = JSON.parse(env.RUNNER_SERVER_TOKENS ?? '{}');
+  if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) throw new Error('Invalid Server transport credential registry');
+  const token = (tokens as Record<string, unknown>)[slug];
+  if (typeof token !== 'string' || token === '' || /[\r\n]/.test(token)) throw new Error('Server transport credential is unavailable');
+  return {'X-Developer-Transport-Token': token};
 }
 
 export function registeredRunners(env: RunnerEnvironment): string[] {
