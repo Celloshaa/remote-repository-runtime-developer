@@ -1293,6 +1293,19 @@ impl TestRunningJob {
         let result = mcp::structured_result(json!({"exit_code": 0}));
         complete_state(&self.directory, state, &result, "completed")
     }
+
+    pub(crate) fn reap_after_stop(&mut self) -> Result<()> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if self.child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                bail!("test managed job did not exit after stop request");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 #[cfg(test)]

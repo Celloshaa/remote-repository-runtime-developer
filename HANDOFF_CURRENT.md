@@ -30,6 +30,7 @@ For every current and future repository, regardless of language/framework/stack:
 - publication is commit + push only and is separate from CI;
 - every executable repository verification/build/package/release operation uses GitHub Actions when a hosted path exists;
 - use minimum sufficient evidence: every gate must prove a distinct necessary property, and already-valid evidence is reused instead of rerun;
+- every hosted executable gate has a finite repository-appropriate budget, but the timeout is only a hard backstop: if a gate materially exceeds its normal/comparable duration or remains on the same step across one meaningful observation with no progress evidence, diagnose immediately instead of repeatedly polling; inspect the active step/log/process/cache/comparable run, and never raise a timeout merely to make unexplained slowness pass;
 - local/server work is limited to editing, inspection/navigation, Git/source-state operations, and non-compiling sanitation;
 - target runtime activation is the one explicit non-CI runtime primitive: the canonical updater consumes the already-built artifact, verifies it at the target trust boundary, activates/health-checks it, and rolls back if needed; it never compiles/tests/builds/packages source;
 - do not describe the rule using technology-specific test/build examples;

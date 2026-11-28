@@ -197,14 +197,17 @@ jobs:
 
       - name: Prepare immutable Linux components
         if: ${{ inputs.mode == 'build' }}
+        timeout-minutes: 10
         run: python3 desktop/packaging/linux/build-components.py
 
       - name: Build release Runner once
         if: ${{ inputs.mode == 'build' }}
+        timeout-minutes: 15
         run: cargo +"$RUST_PIN" build --locked --release -p repository-runner --bin repository-runner --target "$LINUX_TARGET"
 
       - name: Assemble canonical Linux artifact
         if: ${{ inputs.mode == 'build' }}
+        timeout-minutes: 5
         env:
           DEVELOPER_NATIVE_RUN_ID: ${{ env.DEVELOPER_VERIFIED_RUN_ID }}
           DEVELOPER_COMPONENT_RUN_ID: ${{ github.run_id }}
@@ -216,6 +219,7 @@ jobs:
 
       - name: Upload exact canonical Linux artifact
         if: ${{ inputs.mode == 'build' }}
+        timeout-minutes: 5
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -238,6 +242,7 @@ jobs:
     name: release
     if: ${{ inputs.mode == 'release' }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     permissions:
       contents: write
       actions: read

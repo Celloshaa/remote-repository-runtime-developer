@@ -8346,11 +8346,12 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
 
     #[tokio::test]
     async fn execution_wait_observes_completion_of_the_same_job() {
-        let (repository, lease, running) = execution_wait_fixture().await;
+        let (repository, lease, mut running) = execution_wait_fixture().await;
         let job_id = running.job_id().to_string();
         crate::host_job::request_stop(&repository, &repository, &job_id)
             .unwrap()
             .expect("running job should exist");
+        running.reap_after_stop().unwrap();
 
         let observed = outcome_value(
             managed_execution_wait(
@@ -8380,11 +8381,12 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     }
     #[tokio::test]
     async fn attached_terminal_observation_has_no_product_timeout() {
-        let (repository, lease, running) = execution_wait_fixture().await;
+        let (repository, lease, mut running) = execution_wait_fixture().await;
         let job_id = running.job_id().to_string();
         crate::host_job::request_stop(&repository, &repository, &job_id)
             .unwrap()
             .expect("fixture job should exist");
+        running.reap_after_stop().unwrap();
 
         let observed = outcome_value(
             managed_execution_wait_terminal(&lease, &job_id, &CancellationToken::new())
