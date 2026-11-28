@@ -4313,8 +4313,32 @@ mod tests {
             "public_origin":"https://example.test", "transport":"server"
         })).unwrap()).unwrap();
         crate::execution_target::InstanceSettings::default().save(&root).unwrap();
+        let provider = root.join("files-fixture.py");
+        std::fs::write(&provider, r#"
+import json,sys
+for line in sys.stdin:
+    request=json.loads(line)
+    if 'id' not in request:
+        continue
+    method=request['method']
+    if method=='initialize':
+        result={'protocolVersion':request['params']['protocolVersion'],
+                'capabilities':{'tools':{}},'serverInfo':{'name':'files-fixture','version':'1'}}
+    elif method=='server/discover':
+        result={'supportedVersions':['2026-07-28'],'capabilities':{'tools':{}},
+                'serverInfo':{'name':'files-fixture','version':'1'}}
+    elif method=='tools/list':
+        result={'tools':[{'name':name,'description':'File fixture','inputSchema':{'type':'object'}}
+                         for name in ['view','text_editor','batch_edit','extract_lines']]}
+    elif method=='tools/call':
+        result={'content':[{'type':'text','text':'workspace-file-proof'}]}
+    else:
+        result={}
+    print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}),flush=True)
+"#).unwrap();
         std::fs::write(root.join("runtime.json"), serde_json::to_vec(&json!({
-            "servers":{"octofs":{"command":"/bin/true", "enabled":true,
+            "servers":{"octofs":{"command":"/usr/bin/python3", "args":[provider], "enabled":true,
+                "lifecycle":"owner", "execution_binding":"host",
                 "tools":["view","text_editor","batch_edit","extract_lines"]}}
         })).unwrap()).unwrap();
         let runner = Runner::load(root.clone()).unwrap();
@@ -4332,7 +4356,7 @@ mod tests {
         let session = opened["work_session"].as_str().unwrap();
         let lease = runner.leases.get(token).unwrap();
         let mut last_link = None;
-        for tool in ["discover_tools", "get_preview"] {
+        for tool in ["discover_tools", "view", "get_preview"] {
             let mut args = json!({"lease":token,"turn_id":turn,"work_session":session,
                 "tool":tool,"arguments":{},"handoff_delta":{},"next_action":"Continue workspace acceptance"});
             if let Some(link) = last_link.as_ref() {
