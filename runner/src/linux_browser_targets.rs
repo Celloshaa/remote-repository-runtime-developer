@@ -419,22 +419,42 @@ fn is_top_level_document_response(params: &Value, main_frame: &str) -> bool {
 }
 
 async fn configure_window(cdp: &Cdp, target: &str, session: &str) -> Result<()> {
-    if cdp.supports("Browser.getWindowForTarget") && cdp.supports("Browser.setWindowBounds") {
+    let window_id = if cdp.supports("Browser.getWindowForTarget") && cdp.supports("Browser.setWindowBounds") {
         let window = cdp.call("Browser.getWindowForTarget", json!({"targetId":target}), None).await?;
         let id = window["windowId"].as_i64().context("Browser window ID absent")?;
         cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"windowState":"normal"}}), None).await?;
         // Leave room for Chrome's toolbar above the 768px content viewport.
         cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"left":0,"top":0,"width":1365,"height":855}}), None).await?;
+        Some(id)
+    } else { None };
+    cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
+    // Setting browser-side bounds alone does not present the popup's renderer
+    // view. Activate/show it after metrics setup, including when navigation
+    // reuses a page target with a newly committed view. Do not fabricate JS
+    // window rectangles or substitute emulated viewport dimensions for them.
+    if cdp.supports("Target.activateTarget") {
+        cdp.call("Target.activateTarget", json!({"targetId":target}), None).await?;
+    }
+    if cdp.supports("Page.bringToFront") {
+        cdp.call("Page.bringToFront", json!({}), Some(session)).await?;
+    }
+    if let Some(id) = window_id {
         if cdp.supports("Browser.getWindowBounds") {
             let bounds = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
-            let width = bounds["bounds"]["width"].as_u64().unwrap_or(0);
-            let height = bounds["bounds"]["height"].as_u64().unwrap_or(0);
-            if !(1365..=1440).contains(&width) || !(768..=900).contains(&height) {
-                bail!("BROWSER_PREFLIGHT_FAILED: invalid actual browser window bounds");
-            }
+            validate_window_bounds(&bounds["bounds"])?;
         }
     }
-    cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
+    Ok(())
+}
+
+fn validate_window_bounds(bounds: &Value) -> Result<()> {
+    let width = bounds["width"].as_u64().unwrap_or(0);
+    let height = bounds["height"].as_u64().unwrap_or(0);
+    // Restored dimensions alone can look valid for a hidden/minimized window.
+    if bounds["windowState"] != "normal"
+        || !(1365..=1440).contains(&width) || !(768..=900).contains(&height) {
+        bail!("BROWSER_PREFLIGHT_FAILED: invalid actual browser window bounds: {bounds}");
+    }
     Ok(())
 }
 
@@ -509,11 +529,11 @@ pub(super) fn validate(metrics: &Value) -> Result<()> {
 mod tests {
     use super::*;
 
-    async fn callback_response_window_fixture(valid_bounds: bool) {
+    async fn callback_response_window_fixture(valid_bounds: bool, activation_failure: bool) {
         let (requests, mut commands) = mpsc::unbounded_channel::<Request>();
         let cdp = Cdp {
             requests,
-            methods: Arc::new(["Browser.getWindowForTarget", "Browser.setWindowBounds", "Browser.getWindowBounds"]
+            methods: Arc::new(["Browser.getWindowForTarget", "Browser.setWindowBounds", "Browser.getWindowBounds", "Target.activateTarget", "Page.bringToFront"]
                 .into_iter().map(str::to_owned).collect()),
             deadline: Duration::from_secs(crate::core::runtime_config::RuntimeConfig::default()
                 .task_policy.child_call_timeout_secs),
@@ -524,16 +544,18 @@ mod tests {
             "sessionId":"page-session","targetInfo":{"type":"page","targetId":"main"}}})).unwrap();
         events.send(json!({"method":"Fetch.requestPaused","sessionId":"page-session","params":{
             "requestId":"callback-response","resourceType":"Document","frameId":"main","responseStatusCode":200}})).unwrap();
-        let bounds = if valid_bounds { json!({"width":1365,"height":855}) } else { json!({"width":0,"height":0}) };
+        let bounds = if valid_bounds { json!({"width":1365,"height":855,"windowState":"normal"}) } else { json!({"width":0,"height":0,"windowState":"normal"}) };
         let mut expected = vec![
             ("Browser.getWindowForTarget", json!({"windowId":7})),
             ("Browser.setWindowBounds", json!({})),
             ("Browser.setWindowBounds", json!({})),
-            ("Browser.getWindowBounds", json!({"bounds":bounds})),
+            ("Emulation.setDeviceMetricsOverride", json!({})),
+            ("Target.activateTarget", json!({})),
         ];
-        if valid_bounds {
-            expected.push(("Emulation.setDeviceMetricsOverride", json!({})));
-            expected.push(("Fetch.continueRequest", json!({})));
+        if !activation_failure {
+            expected.push(("Page.bringToFront", json!({})));
+            expected.push(("Browser.getWindowBounds", json!({"bounds":bounds})));
+            if valid_bounds { expected.push(("Fetch.continueRequest", json!({}))); }
         }
         for (method, response) in expected {
             let request = commands.recv().await.expect("navigation owner stopped before expected command");
@@ -541,14 +563,27 @@ mod tests {
             if method == "Browser.getWindowForTarget" {
                 assert_eq!(request.params["targetId"], "main");
             }
+            if method == "Target.activateTarget" {
+                assert_eq!(request.params["targetId"], "main");
+                assert!(request.session.is_none());
+            }
+            if method == "Page.bringToFront" {
+                assert_eq!(request.session.as_deref(), Some("page-session"));
+            }
             if method == "Fetch.continueRequest" {
                 assert_eq!(request.params["requestId"], "callback-response");
             }
-            request.reply.send(Ok(response)).unwrap();
+            let result = if method == "Target.activateTarget" && activation_failure {
+                Err(anyhow::Error::new(CdpCommandError(json!({"code":-32000,"message":"Cannot activate target"}))))
+            } else { Ok(response) };
+            request.reply.send(result).unwrap();
         }
         drop(events);
         let error = navigation.await.unwrap().unwrap_err();
-        if valid_bounds {
+        if activation_failure {
+            assert!(error.to_string().contains("Cannot activate target"));
+            assert!(commands.recv().await.is_none());
+        } else if valid_bounds {
             assert!(error.to_string().contains("navigation event stream closed"));
         } else {
             assert!(error.to_string().contains("invalid actual browser window bounds"));
@@ -559,12 +594,28 @@ mod tests {
 
     #[tokio::test]
     async fn callback_response_is_released_only_after_actual_window_verification() {
-        callback_response_window_fixture(true).await;
+        callback_response_window_fixture(true, false).await;
     }
 
     #[tokio::test]
     async fn callback_response_with_zero_actual_bounds_is_not_released() {
-        callback_response_window_fixture(false).await;
+        callback_response_window_fixture(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn callback_response_is_not_released_when_window_activation_fails() {
+        callback_response_window_fixture(true, true).await;
+    }
+
+    #[test]
+    fn actual_window_requires_normal_state_as_well_as_nonzero_bounds() {
+        let normal = json!({"width":1365,"height":855,"windowState":"normal"});
+        assert!(validate_window_bounds(&normal).is_ok());
+        for state in [json!("minimized"), json!("maximized"), json!("fullscreen"), Value::Null] {
+            let mut bounds = normal.clone();
+            bounds["windowState"] = state;
+            assert!(validate_window_bounds(&bounds).is_err());
+        }
     }
 
     #[test]
