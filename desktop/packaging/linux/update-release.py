@@ -40,6 +40,18 @@ def fail(message: str) -> None:
     raise RuntimeError(message)
 
 
+def ensure_browser_display_dependency() -> None:
+    """Provision only the minimal headful Chrome display stack before activation."""
+    if all(shutil.which(tool) for tool in ("Xvfb", "xvfb-run", "xauth")):
+        return
+    if not shutil.which("apt-get"):
+        fail("Install Xvfb, xvfb-run and xauth before activating Developer Browser")
+    run("apt-get", "update")
+    run("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth")
+    if not all(shutil.which(tool) for tool in ("Xvfb", "xvfb-run", "xauth")):
+        fail("Developer Browser display dependencies are unavailable after provisioning")
+
+
 def digest(path: Path) -> str:
     value = hashlib.sha256()
     with path.open("rb") as source:
@@ -784,6 +796,7 @@ def main() -> None:
             candidate_release, _ = stage_release_archive(
                 release_archive, destination, source_sha
             )
+        ensure_browser_display_dependency()
         root_access = provision_root_access(destination)
 
         # Stage hosted Worker/UI while both production surfaces still point to previous.

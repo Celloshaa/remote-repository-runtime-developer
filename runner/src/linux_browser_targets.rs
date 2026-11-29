@@ -1,0 +1,390 @@
+//! Browser-wide CDP ownership. No page scripts, UA overrides, or automation overrides.
+//! The transport keeps reading events while commands are pending: a popup must
+//! never be lost while its parent's configuration is in flight.
+use anyhow::{Context, Result, bail};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::{collections::{HashMap, HashSet}, path::Path, sync::{Arc, Mutex}, time::Duration};
+use tokio::{sync::{mpsc, oneshot}, task::JoinHandle};
+use tokio_tungstenite::tungstenite::Message;
+
+const AUTO_ATTACH: &str = "Target.setAutoAttach";
+const PREFLIGHT: &str = r#"(() => {
+ const canvas = document.createElement('canvas');
+ const gl = canvas.getContext('webgl');
+ const gl2 = document.createElement('canvas').getContext('webgl2');
+ const debug = gl && gl.getExtension('WEBGL_debug_renderer_info');
+ return {
+  screenWidth: screen.width, screenHeight: screen.height,
+  availWidth: screen.availWidth, availHeight: screen.availHeight,
+  colorDepth: screen.colorDepth,
+  innerWidth, innerHeight, outerWidth, outerHeight, devicePixelRatio,
+  userAgent: navigator.userAgent,
+  userAgentData: navigator.userAgentData ? navigator.userAgentData.toJSON() : null,
+  platform: navigator.platform, language: navigator.language,
+  languages: Array.from(navigator.languages),
+  locale: Intl.DateTimeFormat().resolvedOptions().locale,
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  webdriver: navigator.webdriver,
+  webgl: !!gl, webgl2: !!gl2,
+  renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : null
+ };
+})()"#;
+
+#[derive(Clone)]
+struct Environment {
+    timezone: String,
+    locale: String,
+}
+impl Environment {
+    fn load() -> Result<Self> {
+        let timezone = std::env::var("DEVELOPER_BROWSER_TIMEZONE")
+            .or_else(|_| std::env::var("TZ"))
+            .unwrap_or_else(|_| std::fs::read_to_string("/etc/timezone")
+                .unwrap_or_else(|_| "UTC".into()).trim().to_owned());
+        let locale = std::env::var("DEVELOPER_BROWSER_LOCALE")
+            .unwrap_or_else(|_| "en-US".into());
+        if timezone.is_empty() || timezone.starts_with('/') || timezone.split('/').any(|p| p == "..")
+            || !timezone.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
+            || !Path::new("/usr/share/zoneinfo").join(&timezone).is_file()
+        { bail!("BROWSER_CONFIGURATION_INVALID: configure a valid IANA timezone"); }
+        let locale = locale.split('.').next().unwrap_or("").replace('_', "-");
+        if locale.is_empty() || !locale.split('-').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric())) {
+            bail!("BROWSER_CONFIGURATION_INVALID: configure a valid browser locale");
+        }
+        Ok(Self { timezone, locale })
+    }
+}
+
+/// Passed to the owned Chrome/display process tree, including managed restarts.
+pub(crate) fn environment() -> Result<Vec<(String, String)>> {
+    let env = Environment::load()?;
+    let posix = format!("{}.UTF-8", env.locale.replace('-', "_"));
+    Ok(vec![("TZ".into(), env.timezone), ("LANG".into(), posix.clone()),
+        ("LC_ALL".into(), posix), ("LANGUAGE".into(), env.locale)])
+}
+
+struct Request {
+    method: String,
+    params: Value,
+    session: Option<String>,
+    reply: oneshot::Sender<Result<Value>>,
+}
+#[derive(Clone)]
+struct Cdp {
+    requests: mpsc::UnboundedSender<Request>,
+    methods: Arc<HashSet<String>>,
+    deadline: Duration,
+}
+impl Cdp {
+    fn supports(&self, method: &str) -> bool { self.methods.contains(method) }
+    async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
+        let (reply, response) = oneshot::channel();
+        self.requests.send(Request { method: method.into(), params,
+            session: session.map(str::to_owned), reply })
+            .map_err(|_| anyhow::anyhow!("BROWSER_CDP_UNAVAILABLE: supervisor transport stopped"))?;
+        tokio::time::timeout(self.deadline, response).await
+            .with_context(|| format!("BROWSER_PREFLIGHT_FAILED: {method} exceeded provider deadline"))?
+            .context("BROWSER_CDP_UNAVAILABLE: browser disconnected")?
+    }
+}
+
+pub(crate) struct Guard {
+    transport: JoinHandle<()>,
+    supervisor: JoinHandle<()>,
+    failure: Arc<Mutex<Option<String>>>,
+}
+impl Drop for Guard {
+    fn drop(&mut self) { self.supervisor.abort(); self.transport.abort(); }
+}
+impl Guard {
+    pub(crate) fn check(&self) -> Result<()> {
+        if let Some(error) = self.failure.lock().expect("Browser guard state").as_ref() {
+            bail!("BROWSER_PREFLIGHT_FAILED: {error}");
+        }
+        if self.transport.is_finished() || self.supervisor.is_finished() {
+            bail!("BROWSER_CDP_UNAVAILABLE: browser target supervisor stopped");
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn start(config: &Path, endpoint: &str) -> Result<Self> {
+        let deadline = Duration::from_secs(crate::core::runtime_config::RuntimeConfig::load(config)?
+            .task_policy.child_call_timeout_secs);
+        let env = Environment::load()?;
+        let base = reqwest::Url::parse(endpoint)?;
+        if base.scheme() != "http" || base.host_str() != Some("127.0.0.1")
+            || base.port().is_none_or(|p| p == 0) || !base.username().is_empty()
+            || base.password().is_some() || base.query().is_some() || base.fragment().is_some()
+        { bail!("BROWSER_CDP_INVALID: expected private nonzero loopback endpoint"); }
+        let client = reqwest::Client::builder().no_proxy().timeout(deadline).build()?;
+        let version: Value = client.get(base.join("/json/version")?).send().await?
+            .error_for_status()?.json().await?;
+        let websocket = version["webSocketDebuggerUrl"].as_str()
+            .context("BROWSER_CDP_INVALID: browser WebSocket absent")?;
+        let socket_url = reqwest::Url::parse(websocket)?;
+        if socket_url.scheme() != "ws" || socket_url.host_str() != Some("127.0.0.1")
+            || socket_url.port() != base.port() || !socket_url.path().starts_with("/devtools/browser/")
+            || !socket_url.username().is_empty() || socket_url.password().is_some()
+            || socket_url.query().is_some() || socket_url.fragment().is_some()
+        { bail!("BROWSER_CDP_INVALID: unexpected browser WebSocket authority"); }
+        // Chrome publishes its exact installed protocol; experimental methods are
+        // used only when advertised, rather than inferred from a version number.
+        let protocol: Value = client.get(base.join("/json/protocol")?).send().await?
+            .error_for_status()?.json().await?;
+        let mut methods = HashSet::new();
+        if let Some(domains) = protocol["domains"].as_array() {
+            for domain in domains {
+                if let (Some(name), Some(commands)) = (domain["domain"].as_str(), domain["commands"].as_array()) {
+                    for command in commands {
+                        if let Some(command) = command["name"].as_str() { methods.insert(format!("{name}.{command}")); }
+                    }
+                }
+            }
+        }
+        let (mut socket, _) = tokio::time::timeout(deadline, tokio_tungstenite::connect_async(websocket))
+            .await.context("BROWSER_CDP_UNAVAILABLE: browser connect deadline")??;
+        let (tx, mut requests) = mpsc::unbounded_channel::<Request>();
+        let (events_tx, mut events) = mpsc::unbounded_channel::<Value>();
+        let failure = Arc::new(Mutex::new(None));
+        let transport_failure = failure.clone();
+        let transport = tokio::spawn(async move {
+            let mut next_id = 0u64;
+            let mut pending = HashMap::new();
+            let result: Result<()> = async {
+                loop {
+                    tokio::select! {
+                        request = requests.recv() => {
+                            let Some(request) = request else { bail!("Browser command owner disconnected"); };
+                            next_id += 1;
+                            let mut message = json!({"id":next_id,"method":request.method,"params":request.params});
+                            if let Some(session) = request.session { message["sessionId"] = json!(session); }
+                            pending.insert(next_id, request.reply);
+                            socket.send(Message::Text(message.to_string().into())).await?;
+                        }
+                        message = socket.next() => {
+                            match message.context("Browser WebSocket closed")?? {
+                                Message::Text(text) => {
+                                    let value: Value = serde_json::from_str(&text)?;
+                                    if let Some(id) = value["id"].as_u64() {
+                                        if let Some(reply) = pending.remove(&id) {
+                                            let result = if let Some(error) = value.get("error") {
+                                                Err(anyhow::anyhow!("Browser CDP command rejected: {error}"))
+                                            } else { Ok(value["result"].clone()) };
+                                            let _ = reply.send(result);
+                                        }
+                                    } else { events_tx.send(value).map_err(|_| anyhow::anyhow!("Browser event owner disconnected"))?; }
+                                }
+                                Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await?,
+                                Message::Close(_) => bail!("Browser WebSocket closed"),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }.await;
+            *transport_failure.lock().expect("Browser guard state") = Some(format!("{}", result.unwrap_err()));
+        });
+        let cdp = Cdp { requests: tx, methods: Arc::new(methods), deadline };
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let supervisor_failure = failure.clone();
+        let supervisor = tokio::spawn(async move {
+            let mut ready = Some(ready_tx);
+            let result: Result<()> = async {
+                cdp.call("Target.setDiscoverTargets", json!({"discover":true}), None).await?;
+                cdp.call(AUTO_ATTACH, auto_attach(), None).await?;
+                let targets = cdp.call("Target.getTargets", json!({}), None).await?;
+                let mut waiting: HashSet<String> = targets["targetInfos"].as_array()
+                    .context("Browser targets absent")?.iter()
+                    .filter(|t| t["type"] == "page")
+                    .filter_map(|t| t["targetId"].as_str().map(str::to_owned)).collect();
+                if waiting.is_empty() {
+                    let target = cdp.call("Target.createTarget", json!({"url":"about:blank"}), None).await?;
+                    waiting.insert(target["targetId"].as_str().context("Browser initial target absent")?.into());
+                }
+                let mut configured = HashSet::new();
+                let mut page_sessions = HashMap::new();
+                if cdp.supports("SystemInfo.getProcessInfo") {
+                    let processes = cdp.call("SystemInfo.getProcessInfo", json!({}), None).await?;
+                    let gpu = processes["processInfo"].as_array().is_some_and(|items|
+                        items.iter().any(|item| item["type"] == "GPU"));
+                    eprintln!("Browser preflight gpu_process_available={gpu}");
+                }
+                loop {
+                    let event = if ready.is_some() {
+                        tokio::time::timeout(deadline, events.recv()).await
+                            .context("Browser initial target attachment deadline")?
+                    } else { events.recv().await };
+                    let event = event.context("Browser target event stream closed")?;
+                    match event["method"].as_str() {
+                        Some("Target.attachedToTarget") => {
+                            let params = &event["params"];
+                            let session = params["sessionId"].as_str().context("Browser attachment lacks session")?;
+                            let target = params["targetInfo"]["targetId"].as_str().context("Browser attachment lacks target")?;
+                            let configured_target: Result<()> = async {
+                                // Auto-attachment is session scoped. Pages and OOPIFs
+                                // must catch descendants; workers have no Target domain.
+                                if matches!(params["targetInfo"]["type"].as_str(), Some("page" | "iframe")) {
+                                    cdp.call(AUTO_ATTACH, auto_attach(), Some(session)).await?;
+                                }
+                                if params["targetInfo"]["type"] == "page" {
+                                    configure(&cdp, &env, target, session).await?;
+                                    configured.insert(target.to_owned());
+                                    page_sessions.insert(session.to_owned(), target.to_owned());
+                                    waiting.remove(target);
+                                }
+                                cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
+                                Ok(())
+                            }.await;
+                            if let Err(error) = configured_target {
+                                // Closing a popup is an ordinary lifecycle event. A live
+                                // target that cannot be configured is a readiness failure.
+                                let targets = cdp.call("Target.getTargets", json!({}), None).await?;
+                                if targets["targetInfos"].as_array().context("Browser targets absent")?
+                                    .iter().any(|item| item["targetId"] == target) {
+                                    return Err(error);
+                                }
+                                waiting.remove(target);
+                                configured.remove(target);
+                                page_sessions.remove(session);
+                            }
+                        }
+                        Some("Target.detachedFromTarget") => {
+                            if let Some(session) = event["params"]["sessionId"].as_str() {
+                                if let Some(target) = page_sessions.remove(session) {
+                                    let targets = cdp.call("Target.getTargets", json!({}), None).await?;
+                                    if targets["targetInfos"].as_array().is_some_and(|items|
+                                        items.iter().any(|item| item["targetId"] == target)) {
+                                        bail!("Browser lost supervision of a live page target");
+                                    }
+                                    waiting.remove(&target);
+                                    configured.remove(&target);
+                                }
+                            }
+                        }
+                        Some("Target.targetDestroyed") => {
+                            if let Some(target) = event["params"]["targetId"].as_str() {
+                                waiting.remove(target);
+                                configured.remove(target);
+                            }
+                        }
+                        Some("Target.targetCrashed") | Some("Inspector.targetCrashed") => bail!("Browser page crashed"),
+                        _ => {}
+                    }
+                    if waiting.is_empty() && !configured.is_empty() {
+                        if let Some(ready) = ready.take() { let _ = ready.send(Ok(())); }
+                    }
+                }
+            }.await;
+            let error = format!("{:#}", result.unwrap_err());
+            *supervisor_failure.lock().expect("Browser guard state") = Some(error.clone());
+            if let Some(ready) = ready.take() { let _ = ready.send(Err(anyhow::anyhow!(error))); }
+        });
+        let guard = Self { transport, supervisor, failure };
+        tokio::time::timeout(deadline, ready_rx).await
+            .context("BROWSER_PREFLIGHT_FAILED: target startup deadline")?
+            .context("BROWSER_PREFLIGHT_FAILED: supervisor stopped during startup")??;
+        guard.check()?;
+        Ok(guard)
+    }
+}
+
+fn auto_attach() -> Value {
+    // Include all related target types; workers/frames are resumed but do not
+    // receive desktop window commands. Chrome's default excludes browser/tab.
+    json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true})
+}
+
+async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) -> Result<()> {
+    if cdp.supports("Browser.getWindowForTarget") && cdp.supports("Browser.setWindowBounds") {
+        let window = cdp.call("Browser.getWindowForTarget", json!({"targetId":target}), None).await?;
+        let id = window["windowId"].as_i64().context("Browser window ID absent")?;
+        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"windowState":"normal"}}), None).await?;
+        // Leave room for Chrome's toolbar above the 768px content viewport.
+        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"left":0,"top":0,"width":1365,"height":855}}), None).await?;
+        if cdp.supports("Browser.getWindowBounds") {
+            let bounds = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
+            let width = bounds["bounds"]["width"].as_u64().unwrap_or(0);
+            let height = bounds["bounds"]["height"].as_u64().unwrap_or(0);
+            if !(1365..=1440).contains(&width) || !(768..=900).contains(&height) {
+                bail!("BROWSER_PREFLIGHT_FAILED: invalid actual browser window bounds");
+            }
+        }
+    }
+    cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
+    if cdp.supports("Emulation.setTimezoneOverride") {
+        cdp.call("Emulation.setTimezoneOverride", json!({"timezoneId":env.timezone}), Some(session)).await?;
+    }
+    if cdp.supports("Emulation.setLocaleOverride") {
+        cdp.call("Emulation.setLocaleOverride", json!({"locale":env.locale}), Some(session)).await?;
+    }
+    let result = cdp.call("Runtime.evaluate", json!({"expression":PREFLIGHT,"returnByValue":true}), Some(session)).await?;
+    if result.get("exceptionDetails").is_some() { bail!("BROWSER_PREFLIGHT_FAILED: diagnostic evaluation failed"); }
+    let metrics = &result["result"]["value"];
+    validate(metrics)?;
+    // Timezone aliases (e.g. Etc/UTC) are canonicalized by Intl itself.
+    let expected = cdp.call("Runtime.evaluate", json!({"expression":format!(
+        "new Intl.DateTimeFormat({}, {{timeZone:{}}}).resolvedOptions()",
+        serde_json::to_string(&env.locale)?, serde_json::to_string(&env.timezone)?),"returnByValue":true}), Some(session)).await?;
+    if metrics["timezone"] != expected["result"]["value"]["timeZone"]
+        || metrics["locale"] != expected["result"]["value"]["locale"]
+        || !metrics["language"].as_str().is_some_and(|language| language.eq_ignore_ascii_case(&env.locale))
+        || metrics["languages"][0] != metrics["language"] {
+        bail!("BROWSER_PREFLIGHT_FAILED: target timezone/locale differs from configuration");
+    }
+    // Full diagnostics stay in Runner logs, not tool schemas or page-visible JS.
+    eprintln!("Browser preflight target={target} metrics={metrics}");
+    Ok(())
+}
+
+pub(super) fn validate(metrics: &Value) -> Result<()> {
+    for (key, lower, upper) in [
+        ("screenWidth",1440,1440), ("screenHeight",900,900),
+        ("availWidth",1365,1440), ("availHeight",768,900),
+        ("innerWidth",1365,1365), ("innerHeight",768,768),
+        ("outerWidth",1365,1440), ("outerHeight",768,900),
+    ] {
+        let value = metrics[key].as_u64().unwrap_or(0);
+        if value <= 1 || value < lower || value > upper {
+            bail!("BROWSER_PREFLIGHT_FAILED: {key}={value} outside canonical desktop range");
+        }
+    }
+    if metrics["devicePixelRatio"].as_f64() != Some(1.0) || metrics["colorDepth"].as_u64() != Some(24) {
+        bail!("BROWSER_PREFLIGHT_FAILED: unexpected desktop DPR/color depth");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_rejects_tiny_or_out_of_range_geometry() {
+        let good = json!({"screenWidth":1440,"screenHeight":900,"availWidth":1440,"availHeight":900,
+            "innerWidth":1365,"innerHeight":768,"outerWidth":1365,"outerHeight":855,
+            "devicePixelRatio":1,"colorDepth":24});
+        assert!(validate(&good).is_ok());
+        for key in ["screenWidth", "screenHeight", "availWidth", "availHeight", "innerWidth", "innerHeight", "outerWidth", "outerHeight"] {
+            for bad in [0, 1, 168, 99999] {
+                let mut metrics = good.clone();
+                metrics[key] = json!(bad);
+                assert!(validate(&metrics).is_err(), "accepted {key}={bad}");
+            }
+        }
+        for key in ["devicePixelRatio", "colorDepth"] {
+            let mut metrics = good.clone();
+            metrics[key] = json!(0);
+            assert!(validate(&metrics).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn dead_supervisor_fails_closed() {
+        let transport = tokio::spawn(std::future::pending());
+        let supervisor = tokio::spawn(async {});
+        while !supervisor.is_finished() { tokio::task::yield_now().await; }
+        let guard = Guard { transport, supervisor, failure: Arc::new(Mutex::new(None)) };
+        assert!(guard.check().is_err());
+    }
+}

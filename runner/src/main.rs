@@ -25,6 +25,8 @@ mod lease;
 #[cfg(target_os = "linux")]
 mod linux_browser;
 #[cfg(target_os = "linux")]
+mod linux_browser_targets;
+#[cfg(target_os = "linux")]
 mod linux_components;
 #[cfg(target_os = "linux")]
 mod linux_server;
