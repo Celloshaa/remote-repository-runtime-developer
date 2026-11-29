@@ -196,12 +196,12 @@ jobs:
             developer-build-rust-
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
+        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui')) }}
         with:
           node-version: ${{ env.NODE_PIN }}
 
       - name: Install frozen JS dependencies
-        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
+        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui')) }}
         run: |
           corepack prepare "pnpm@$PNPM_PIN" --activate
           corepack pnpm install --frozen-lockfile
@@ -218,15 +218,18 @@ jobs:
           python3 - <<'PY'
           import ast
           from pathlib import Path
-
           for path in [
+              Path("desktop/packaging/linux/build-release.py"),
               Path("desktop/packaging/linux/update-release.py"),
               Path("desktop/packaging/linux/root_access.py"),
+              Path("desktop/packaging/linux/deploy-online-surface.py"),
               Path("desktop/packaging/linux/test_update_release.py"),
+              Path("desktop/packaging/linux/test_deploy_online_surface.py"),
           ]:
               ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
           PY
           python3 desktop/packaging/linux/test_update_release.py
+          python3 desktop/packaging/linux/test_deploy_online_surface.py
 
       - name: Verify Runner behavior
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'runner') }}
@@ -264,6 +267,19 @@ jobs:
             edge/dist/transport-tests/contract-generation.test.js
           node --test --test-name-pattern='control catalog does not duplicate' \
             edge/dist/transport-tests/mcp-protocol.test.js
+
+      - name: Build canonical online surface
+        if: ${{ inputs.mode == 'build' }}
+        run: |
+          corepack pnpm --filter repository-runtime-ui exec vite build
+          corepack pnpm --filter repository-runtime-edge exec esbuild \
+            src/worker.ts \
+            --bundle \
+            --format=esm \
+            --platform=browser \
+            --external:cloudflare:workers \
+            --target=es2023 \
+            --outfile=dist/worker.js
 
       - name: Prepare immutable Linux components
         if: ${{ inputs.mode == 'build' }}

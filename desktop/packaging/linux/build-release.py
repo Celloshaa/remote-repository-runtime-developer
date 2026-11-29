@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import struct
 import tarfile
 
 
@@ -28,6 +29,105 @@ def read_pins(path: Path) -> dict[str, str]:
         elif match := re.fullmatch(r'([a-z0-9_]+)\s*=\s*"([^"]+)"', line.strip()):
             pins[f"{section}.{match[1]}"] = match[2]
     return pins
+
+
+def contract_digest(path: Path) -> str:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    canonical = json.dumps(
+        data, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def edge_compatibility_date(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r'"compatibility_date"\s*:\s*"(\d{4}-\d{2}-\d{2})"', text)
+    if not match:
+        raise RuntimeError("edge/wrangler.jsonc has no valid compatibility_date")
+    return match.group(1)
+
+
+def online_surface_digest(
+    worker: bytes, edge_json: bytes, assets: list[tuple[str, bytes]]
+) -> str:
+    value = hashlib.sha256()
+    value.update(struct.pack("<Q", len(worker)))
+    value.update(worker)
+    value.update(struct.pack("<Q", len(edge_json)))
+    value.update(edge_json)
+    for path, raw in sorted(assets, key=lambda item: item[0]):
+        encoded_path = path.encode("utf-8")
+        value.update(struct.pack("<Q", len(encoded_path)))
+        value.update(encoded_path)
+        value.update(struct.pack("<Q", len(raw)))
+        value.update(raw)
+    return value.hexdigest()
+
+
+def build_online_surface(root: Path, package_root: Path, source_commit: str) -> dict:
+    ui = root / "ui" / "dist"
+    worker_file = root / "edge" / "dist" / "worker.js"
+    if not ui.is_dir() or not any(path.is_file() for path in ui.rglob("*")):
+        raise RuntimeError("ui/dist is missing or empty after canonical UI build")
+    for path in ui.rglob("*"):
+        if path.is_symlink():
+            raise RuntimeError(f"online UI contains a symlink: {path}")
+    if not worker_file.is_file():
+        raise RuntimeError("edge/dist/worker.js is missing after canonical Worker build")
+
+    contract = contract_digest(root / "CONTRACT.json")
+    worker = worker_file.read_bytes() + (
+        f"\nvoid {json.dumps(contract)};\n".encode("utf-8")
+    )
+    compatibility_date = edge_compatibility_date(root / "edge" / "wrangler.jsonc")
+    edge_bytes = (
+        json.dumps(
+            {"compatibility_date": compatibility_date},
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode("utf-8")
+
+    surface = package_root / "online-surface"
+    assets_root = surface / "assets"
+    assets_root.mkdir(parents=True)
+    shutil.copytree(ui, assets_root, dirs_exist_ok=True)
+    (surface / "worker.mjs").write_bytes(worker)
+    (surface / "edge.json").write_bytes(edge_bytes)
+
+    assets: list[tuple[str, bytes]] = []
+    files: dict[str, str] = {
+        "worker.mjs": hashlib.sha256(worker).hexdigest(),
+        "edge.json": hashlib.sha256(edge_bytes).hexdigest(),
+    }
+    for path in sorted(assets_root.rglob("*")):
+        if path.is_symlink():
+            raise RuntimeError(f"online UI contains a symlink: {path}")
+        if not path.is_file():
+            continue
+        relative = path.relative_to(surface).as_posix()
+        raw = path.read_bytes()
+        files[relative] = hashlib.sha256(raw).hexdigest()
+        assets.append(("/" + path.relative_to(assets_root).as_posix(), raw))
+    if not assets:
+        raise RuntimeError("online UI contains no assets")
+
+    surface_digest = online_surface_digest(worker, edge_bytes, assets)
+    manifest = {
+        "schema": 1,
+        "purpose": "developer-online-surface",
+        "source_commit": source_commit,
+        "compatibility_date": compatibility_date,
+        "online_surface_digest": surface_digest,
+        "asset_count": len(assets),
+        "files": files,
+    }
+    (surface / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
 
 
 def require_hex_sha(value: str, label: str) -> None:
@@ -128,6 +228,16 @@ def main() -> None:
     compile(root_access.read_text(encoding="utf-8"), str(root_access), "exec")
     shutil.copy2(root_access, package_root / "root_access.py")
     os.chmod(package_root / "root_access.py", 0o755)
+
+    online_deployer = service.with_name("deploy-online-surface.py")
+    compile(
+        online_deployer.read_text(encoding="utf-8"),
+        str(online_deployer),
+        "exec",
+    )
+    shutil.copy2(online_deployer, package_root / "deploy-online-surface.py")
+    os.chmod(package_root / "deploy-online-surface.py", 0o755)
+    online_surface = build_online_surface(root, package_root, source_commit)
     skill_name = "efficient-continuous-delivery"
     shutil.copytree(root / "skills" / skill_name, package_root / "skills" / skill_name)
 
@@ -151,6 +261,10 @@ def main() -> None:
         "installer_sha256": digest(package_root / "install.sh"),
         "updater_sha256": digest(package_root / "update-release.py"),
         "root_access_sha256": digest(package_root / "root_access.py"),
+        "online_deployer_sha256": digest(package_root / "deploy-online-surface.py"),
+        "online_surface_manifest_sha256": digest(package_root / "online-surface" / "manifest.json"),
+        "online_surface_digest": online_surface["online_surface_digest"],
+        "online_surface_asset_count": online_surface["asset_count"],
         "component_archive_sha256": actual_component_sha,
         "component_manifest_sha256": digest(extracted_manifest),
         "component_bundle": "components",

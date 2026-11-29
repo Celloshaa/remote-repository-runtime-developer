@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Focused regressions for Developer online-surface deployment."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+
+
+HERE = Path(__file__).resolve().parent
+SPEC = importlib.util.spec_from_file_location(
+    "developer_deploy_online_surface", HERE / "deploy-online-surface.py"
+)
+if SPEC is None or SPEC.loader is None:
+    raise RuntimeError("cannot load online-surface deployer module")
+DEPLOY = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(DEPLOY)
+
+
+def reference_asset_hash(path: str, raw: bytes) -> str:
+    extension = path.rsplit(".", 1)[1] if "." in path.rsplit("/", 1)[-1] else ""
+    return hashlib.sha256(base64.b64encode(raw) + extension.encode()).hexdigest()[:32]
+
+
+def reference_surface_digest(worker: bytes, edge: bytes, assets: list[tuple[str, bytes]]) -> str:
+    value = hashlib.sha256()
+    value.update(struct.pack("<Q", len(worker)))
+    value.update(worker)
+    value.update(struct.pack("<Q", len(edge)))
+    value.update(edge)
+    for path, raw in sorted(assets):
+        encoded = path.encode()
+        value.update(struct.pack("<Q", len(encoded)))
+        value.update(encoded)
+        value.update(struct.pack("<Q", len(raw)))
+        value.update(raw)
+    return value.hexdigest()
+
+
+class DigestTests(unittest.TestCase):
+    def test_asset_hash_matches_setup_algorithm(self) -> None:
+        raw = b"console.log('developer');\n"
+        self.assertEqual(
+            DEPLOY.asset_hash("/_assets/app.js", raw),
+            reference_asset_hash("/_assets/app.js", raw),
+        )
+
+    def test_online_surface_digest_matches_setup_algorithm(self) -> None:
+        worker = b"export default {};\n"
+        edge = b'{"compatibility_date":"2026-08-13"}\n'
+        assets = [("/index.html", b"<html/>"), ("/_assets/app.js", b"app")]
+        self.assertEqual(
+            DEPLOY.online_surface_digest(worker, edge, assets),
+            reference_surface_digest(worker, edge, assets),
+        )
+
+
+class BindingTests(unittest.TestCase):
+    def settings(self) -> dict:
+        return {
+            "bindings": [
+                {"type": "plain_text", "name": "PUBLIC_ORIGIN", "text": "https://developer.7x0.ir"},
+                {"type": "plain_text", "name": "WORKER_SCRIPT", "text": "developer"},
+                {
+                    "type": "plain_text",
+                    "name": "RUNNERS",
+                    "text": '[{"slug":"arsham","lease_owner":"arsham","origin":"https://runner-arsham.7x0.ir","tunnel_id":"t1"}]',
+                },
+                {"type": "plain_text", "name": "ACCESS_TEAM_DOMAIN", "text": "team.example"},
+                {"type": "plain_text", "name": "DEVELOPER_RELEASE_DIGEST", "text": "a" * 64},
+                {"type": "secret_text", "name": "CLOUDFLARE_API_TOKEN"},
+                {"type": "secret_text", "name": "RUNNER_ACCESS_CLIENT_SECRET"},
+                {"type": "version_metadata", "name": "CF_VERSION_METADATA"},
+                {"type": "assets", "name": "ASSETS"},
+            ]
+        }
+
+    def test_deployment_bindings_preserve_visible_and_secret_baseline(self) -> None:
+        bindings, baseline = DEPLOY.deployment_bindings(self.settings(), "b" * 64)
+        rendered = {
+            item["name"]: item
+            for item in bindings
+            if item["type"] == "plain_text"
+        }
+        self.assertEqual(rendered["PUBLIC_ORIGIN"]["text"], "https://developer.7x0.ir")
+        self.assertEqual(rendered["WORKER_SCRIPT"]["text"], "developer")
+        self.assertEqual(rendered["DEVELOPER_RELEASE_DIGEST"]["text"], "b" * 64)
+        self.assertNotIn("CLOUDFLARE_API_TOKEN", {item["name"] for item in bindings})
+        self.assertEqual(
+            baseline["secrets"],
+            {
+                "CLOUDFLARE_API_TOKEN": "secret_text",
+                "RUNNER_ACCESS_CLIENT_SECRET": "secret_text",
+            },
+        )
+        self.assertNotIn("DEVELOPER_RELEASE_DIGEST", baseline["plain"])
+
+    def test_unknown_binding_type_is_rejected(self) -> None:
+        settings = self.settings()
+        settings["bindings"].append({"type": "kv_namespace", "name": "UNEXPECTED"})
+        with self.assertRaisesRegex(RuntimeError, "unsupported binding type"):
+            DEPLOY.binding_snapshot(settings)
+
+
+class DiscoveryTests(unittest.TestCase):
+    class FakeCloudflare:
+        def __init__(self, origin: str):
+            self.origin = origin
+
+        def get(self, path: str):
+            if path.startswith("/accounts?"):
+                return [{"id": "account"}]
+            if path.startswith("/zones?"):
+                if "name=7x0.ir" in path:
+                    return [{"id": "zone", "name": "7x0.ir"}]
+                return []
+            if path == "/accounts/account/workers/domains":
+                return [
+                    {
+                        "hostname": "developer.7x0.ir",
+                        "service": "developer",
+                        "environment": "production",
+                    }
+                ]
+            if path == "/accounts/account/workers/scripts/developer/settings":
+                return {
+                    "bindings": [
+                        {"type": "plain_text", "name": "PUBLIC_ORIGIN", "text": self.origin},
+                        {"type": "plain_text", "name": "WORKER_SCRIPT", "text": "developer"},
+                        {"type": "plain_text", "name": "RUNNERS", "text": "[]"},
+                        {"type": "secret_text", "name": "CLOUDFLARE_API_TOKEN"},
+                        {"type": "version_metadata", "name": "CF_VERSION_METADATA"},
+                        {"type": "assets", "name": "ASSETS"},
+                    ]
+                }
+            raise AssertionError(path)
+
+    def test_discovery_requires_exact_public_origin_ownership(self) -> None:
+        account, zone, service, _ = DEPLOY.discover_target(
+            self.FakeCloudflare("https://developer.7x0.ir"),
+            "https://developer.7x0.ir",
+        )
+        self.assertEqual((account, zone, service), ("account", "zone", "developer"))
+        with self.assertRaisesRegex(RuntimeError, "ownership binding"):
+            DEPLOY.discover_target(
+                self.FakeCloudflare("https://other.7x0.ir"),
+                "https://developer.7x0.ir",
+            )
+
+
+class SurfaceTests(unittest.TestCase):
+    def test_verified_surface_requires_exact_inventory_and_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            surface = Path(directory)
+            assets = surface / "assets"
+            assets.mkdir()
+            worker = b"export default {};\n"
+            edge = b'{"compatibility_date":"2026-08-13"}\n'
+            html = b"<html>Developer</html>\n"
+            (surface / "worker.mjs").write_bytes(worker)
+            (surface / "edge.json").write_bytes(edge)
+            (assets / "index.html").write_bytes(html)
+            asset_entries = [("/index.html", html)]
+            surface_digest = reference_surface_digest(worker, edge, asset_entries)
+            files = {
+                "worker.mjs": hashlib.sha256(worker).hexdigest(),
+                "edge.json": hashlib.sha256(edge).hexdigest(),
+                "assets/index.html": hashlib.sha256(html).hexdigest(),
+            }
+            manifest = {
+                "schema": 1,
+                "purpose": "developer-online-surface",
+                "source_commit": "a" * 40,
+                "compatibility_date": "2026-08-13",
+                "online_surface_digest": surface_digest,
+                "files": files,
+            }
+            (surface / "manifest.json").write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+            verified, actual_worker, actual_edge, actual_assets = DEPLOY.verify_surface(
+                surface, "a" * 40
+            )
+            self.assertEqual(verified["online_surface_digest"], surface_digest)
+            self.assertEqual(actual_worker, worker)
+            self.assertEqual(actual_edge["compatibility_date"], "2026-08-13")
+            self.assertEqual(actual_assets, asset_entries)
+
+            (assets / "unexpected.txt").write_text("not in manifest", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "inventory"):
+                DEPLOY.verify_surface(surface, "a" * 40)
+
+
+if __name__ == "__main__":
+    unittest.main()

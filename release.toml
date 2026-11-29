@@ -3,8 +3,8 @@
 # Every build/package/verify step, including manifest generation, reads pins from this file only.
 
 [release]
-version = "2.4.18"
-package_version = "9.0.20"
+version = "2.4.19"
+package_version = "9.0.21"
 mcp_revision = "2026-07-28"
 
 [upstream]

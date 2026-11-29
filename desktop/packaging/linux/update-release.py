@@ -218,6 +218,53 @@ def component_member(root: Path, relative: str) -> Path:
     return path
 
 
+def verify_online_surface(package: Path, release: dict, source_sha: str) -> dict:
+    surface = package / "online-surface"
+    manifest = read_json(surface / "manifest.json", "online-surface manifest")
+    expected_digest = str(release.get("online_surface_digest", "")).lower()
+    if (
+        manifest.get("schema") != 1
+        or manifest.get("purpose") != "developer-online-surface"
+        or manifest.get("source_commit") != source_sha
+        or manifest.get("online_surface_digest") != expected_digest
+        or not HEX64.fullmatch(expected_digest)
+    ):
+        fail("online-surface manifest provenance mismatch")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files:
+        fail("online-surface manifest file inventory is invalid")
+    expected_files = set()
+    for relative, expected in files.items():
+        if (
+            not isinstance(relative, str)
+            or not isinstance(expected, str)
+            or not HEX64.fullmatch(expected.lower())
+        ):
+            fail("online-surface manifest file digest entry is invalid")
+        posix = safe_relative(relative, "online-surface manifest")
+        path = surface.joinpath(*posix.parts)
+        resolved = path.resolve(strict=True)
+        canonical = surface.resolve(strict=True)
+        if resolved != canonical and canonical not in resolved.parents:
+            fail(f"online-surface member escapes payload: {relative}")
+        if not path.is_file() or path.is_symlink() or digest(path) != expected.lower():
+            fail(f"online-surface checksum mismatch: {relative}")
+        expected_files.add(relative)
+    actual_files = {
+        path.relative_to(surface).as_posix()
+        for path in surface.rglob("*")
+        if path.is_file() and not path.is_symlink() and path != surface / "manifest.json"
+    }
+    if actual_files != expected_files:
+        fail("online-surface manifest inventory does not match the payload tree")
+    if not (surface / "worker.mjs").is_file() or not (surface / "edge.json").is_file():
+        fail("online-surface payload is incomplete")
+    assets = surface / "assets"
+    if not assets.is_dir() or not any(path.is_file() for path in assets.rglob("*")):
+        fail("online-surface contains no UI assets")
+    return manifest
+
+
 def verify_release_tree(
     package: Path, source_sha: str, *, require_updater: bool = True
 ) -> tuple[dict, dict]:
@@ -239,6 +286,8 @@ def verify_release_tree(
     if require_updater:
         required_hashes["update-release.py"] = "updater_sha256"
         required_hashes["root_access.py"] = "root_access_sha256"
+        required_hashes["deploy-online-surface.py"] = "online_deployer_sha256"
+        required_hashes["online-surface/manifest.json"] = "online_surface_manifest_sha256"
     for relative, field in required_hashes.items():
         expected = str(release.get(field, "")).lower()
         if not HEX64.fullmatch(expected):
@@ -246,6 +295,9 @@ def verify_release_tree(
         path = package / relative
         if not path.is_file() or digest(path) != expected:
             fail(f"release checksum mismatch: {relative}")
+
+    if require_updater:
+        verify_online_surface(package, release, source_sha)
 
     component_root = package / "components"
     manifest = read_json(component_root / "linux-components.json", "Linux component manifest")
@@ -397,6 +449,45 @@ def probe_active_release(release_root: Path, manifest: dict) -> dict:
     }
 
 
+def reconcile_online_surface(release_root: Path, release: dict) -> dict:
+    deployer = release_root / "deploy-online-surface.py"
+    surface = release_root / "online-surface"
+    result = run(
+        "runuser",
+        "-u",
+        "developer",
+        "--",
+        sys.executable,
+        deployer,
+        "--state",
+        STATE,
+        "--surface",
+        surface,
+        "--expected-source",
+        release["source_commit"],
+        check=False,
+        capture=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or "").strip()[-2000:]
+        fail(
+            "hosted Worker/UI reconciliation failed"
+            + (f": {detail}" if detail else "")
+        )
+    try:
+        online = json.loads(result.stdout.strip())
+    except ValueError as error:
+        fail(f"online-surface deployer returned invalid JSON: {error}")
+    if (
+        not isinstance(online, dict)
+        or online.get("source_commit") != release["source_commit"]
+        or online.get("release_digest") != release["online_surface_digest"]
+        or online.get("public_origin") is None
+    ):
+        fail("online-surface deployer returned mismatched release identity")
+    return online
+
+
 def cleanup_orphan_stages() -> list[str]:
     if not RELEASES.exists():
         return []
@@ -448,6 +539,29 @@ def prune_releases(active: Path, previous: Path) -> tuple[list[str], list[str]]:
         except OSError as error:
             errors.append(f"{path.name}: {error}")
     return pruned, errors
+
+
+def previous_release_candidate(active: Path) -> Path | None:
+    candidates: list[tuple[tuple[int, int, int], Path]] = []
+    for path in RELEASES.iterdir():
+        if (
+            path.name == active.name
+            or not HEX40.fullmatch(path.name)
+            or path.is_symlink()
+            or not path.is_dir()
+        ):
+            continue
+        try:
+            release = read_json(path / "release.json", f"{path.name} release.json")
+        except RuntimeError:
+            continue
+        if release.get("source_commit") != path.name:
+            continue
+        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(release.get("version", "")))
+        if not match:
+            continue
+        candidates.append((tuple(int(value) for value in match.groups()), path))
+    return max(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
 def require_current_release() -> tuple[Path, dict, dict]:
@@ -519,6 +633,13 @@ def main() -> None:
             helper = previous / "root_access.py"
             if helper.is_file():
                 root_access = provision_root_access(previous)
+            online = reconcile_online_surface(previous, previous_release)
+            prior = previous_release_candidate(previous)
+            pruned_releases, prune_errors = (
+                prune_releases(previous, prior) if prior is not None else ([], [])
+            )
+            for error in prune_errors:
+                print(f"Developer release prune warning: {error}", file=sys.stderr)
             print(json.dumps({
                 "changed": False,
                 "source_sha": source_sha,
@@ -529,6 +650,9 @@ def main() -> None:
                 "orphan_stages_removed": orphan_stages_removed,
                 "root_access": root_access,
                 "health": live,
+                "online_surface": online,
+                "pruned_releases": pruned_releases,
+                "prune_errors": prune_errors,
             }, sort_keys=True))
             return
 
@@ -570,9 +694,6 @@ def main() -> None:
 
             atomic_copy(destination / "update-release.py", STABLE_UPDATER, 0o755)
             atomic_copy(destination / "root_access.py", STABLE_ROOT_ACCESS, 0o755)
-            pruned_releases, prune_errors = prune_releases(destination, previous)
-            for error in prune_errors:
-                print(f"Developer release prune warning: {error}", file=sys.stderr)
         except Exception as activation_error:
             try:
                 rollback(previous, previous_release, runtime_snapshot, receipt_snapshot)
@@ -583,6 +704,19 @@ def main() -> None:
             raise RuntimeError(
                 f"candidate activation failed and the previous release was restored: {activation_error}"
             ) from activation_error
+
+        try:
+            online = reconcile_online_surface(destination, candidate_release)
+        except Exception as online_error:
+            raise RuntimeError(
+                "local release activation succeeded but hosted Worker/UI reconciliation failed; "
+                "rerun this exact source SHA to retry online promotion without rebuilding or "
+                f"rolling back the healthy local release: {online_error}"
+            ) from online_error
+
+        pruned_releases, prune_errors = prune_releases(destination, previous)
+        for error in prune_errors:
+            print(f"Developer release prune warning: {error}", file=sys.stderr)
 
         print(json.dumps({
             "changed": True,
@@ -598,6 +732,7 @@ def main() -> None:
             "active_release": str(destination),
             "health": live,
             "root_access": root_access,
+            "online_surface": online,
         }, sort_keys=True))
 
 
