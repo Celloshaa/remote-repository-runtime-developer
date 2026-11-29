@@ -431,8 +431,11 @@ async fn configure_window(cdp: &Cdp, target: &str, session: &str) -> Result<()> 
         let window = cdp.call("Browser.getWindowForTarget", json!({"targetId":target}), None).await?;
         let id = window["windowId"].as_i64().context("Browser window ID absent")?;
         cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"windowState":"normal"}}), None).await?;
-        // Leave room for Chrome's toolbar above the 768px content viewport.
-        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"left":0,"top":0,"width":1365,"height":855}}), None).await?;
+        // On headful Chrome/Xvfb, Browser.setWindowBounds height maps to the
+        // pre-emulation content height with a one-pixel border. Keep the native
+        // popup itself at a 768px content viewport so its first document cannot
+        // observe the feature-requested tiny/default geometry before CDP metrics.
+        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"left":0,"top":0,"width":1365,"height":769}}), None).await?;
         Some(id)
     } else { None };
     // Present the real popup/tab first. Chrome can resize/recreate the active
