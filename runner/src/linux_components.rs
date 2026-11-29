@@ -120,23 +120,23 @@ fn preserve_supported_owner_override(
     previous: Option<&ServerConfig>,
     existing: &ServerConfig,
     next: &mut ServerConfig,
-) -> bool {
+) -> Result<bool> {
     if name != "shrimp" {
-        return false;
+        return Ok(false);
     }
     let (Some(previous), Some(data_dir)) = (previous, existing.env.get("DATA_DIR").cloned()) else {
-        return false;
+        return Ok(false);
     };
     if !previous.env.contains_key("DATA_DIR") || !next.env.contains_key("DATA_DIR") {
-        return false;
+        return Ok(false);
     }
     let mut expected = previous.clone();
     expected.env.insert("DATA_DIR".into(), data_dir.clone());
-    if &expected != existing {
-        return false;
+    if serde_json::to_value(&expected)? != serde_json::to_value(existing)? {
+        return Ok(false);
     }
     next.env.insert("DATA_DIR".into(), data_dir);
-    true
+    Ok(true)
 }
 
 pub(crate) fn configure(
@@ -208,19 +208,26 @@ pub(crate) fn configure(
         .unwrap_or_default();
     let mut runtime = RuntimeConfig::load(config)?;
     for (name, server) in &mut next {
-        if let Some(existing) = runtime.servers.get(name)
-            && existing != server
-            && previous.get(name) != Some(existing)
-            && !preserve_supported_owner_override(
-                name,
-                previous.get(name),
-                existing,
-                server,
-            )
-        {
-            bail!(
-                "provider {name} differs from the owned bundle; refusing to overwrite owner configuration"
-            )
+        if let Some(existing) = runtime.servers.get(name) {
+            let actual = serde_json::to_value(existing)?;
+            if actual != serde_json::to_value(&*server)?
+                && previous
+                    .get(name)
+                    .map(serde_json::to_value)
+                    .transpose()?
+                    .as_ref()
+                    != Some(&actual)
+                && !preserve_supported_owner_override(
+                    name,
+                    previous.get(name),
+                    existing,
+                    server,
+                )?
+            {
+                bail!(
+                    "provider {name} differs from the owned bundle; refusing to overwrite owner configuration"
+                )
+            }
         }
     }
     let count = next.len();
@@ -387,7 +394,8 @@ mod tests {
             Some(&previous),
             &existing,
             &mut next,
-        ));
+        )
+        .unwrap());
         assert_eq!(
             next.env["DATA_DIR"],
             "/var/lib/developer/instance/planner"
@@ -420,7 +428,8 @@ mod tests {
             Some(&previous),
             &existing,
             &mut next,
-        ));
+        )
+        .unwrap());
         assert_eq!(next.env["DATA_DIR"], ".developer/planner");
     }
 }
