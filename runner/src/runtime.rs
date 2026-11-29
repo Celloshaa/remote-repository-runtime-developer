@@ -546,6 +546,18 @@ fn browser_page_matching(value: &Value, marker: &str) -> Option<u32> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn browser_resize_arguments(page_id: u32) -> JsonObject {
+    json!({
+        "pageId": page_id,
+        "width": crate::linux_browser::VIEWPORT_WIDTH,
+        "height": crate::linux_browser::VIEWPORT_HEIGHT,
+    })
+    .as_object()
+    .expect("Browser resize arguments")
+    .clone()
+}
+
 fn browser_result_is_error(result: &CallToolResult) -> bool {
     serde_json::to_value(result)
         .ok()
@@ -1445,13 +1457,7 @@ impl Runtime {
 
         #[cfg(target_os = "linux")]
         {
-            let resize_arguments = json!({
-                "width": crate::linux_browser::VIEWPORT_WIDTH,
-                "height": crate::linux_browser::VIEWPORT_HEIGHT,
-            })
-            .as_object()
-            .expect("Browser resize arguments")
-            .clone();
+            let resize_arguments = browser_resize_arguments(page_id);
             let resized = match self
                 .call_provider_tool(
                     "chrome-devtools",
@@ -4793,6 +4799,21 @@ Start-Sleep -Seconds 600
         assert_eq!(
             serde_json::to_value(typed_browser_failure(result)).unwrap()["structuredContent"]["code"],
             "BrowserProxyUnavailable"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn browser_linux_resize_arguments_keep_page_identity_and_viewport() {
+        let arguments = browser_resize_arguments(42);
+        assert_eq!(arguments.get("pageId"), Some(&json!(42)));
+        assert_eq!(
+            arguments.get("width"),
+            Some(&json!(crate::linux_browser::VIEWPORT_WIDTH))
+        );
+        assert_eq!(
+            arguments.get("height"),
+            Some(&json!(crate::linux_browser::VIEWPORT_HEIGHT))
         );
     }
 
