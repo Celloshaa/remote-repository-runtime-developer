@@ -13,6 +13,7 @@ const gl2 = document.createElement('canvas').getContext('webgl2');
 const debug = gl && gl.getExtension('WEBGL_debug_renderer_info');
 const metrics = {
   phase: location.pathname,
+  topLevel: window === window.top,
   screenWidth: screen.width, screenHeight: screen.height,
   availWidth: screen.availWidth, availHeight: screen.availHeight,
   innerWidth, innerHeight, outerWidth, outerHeight,

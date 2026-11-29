@@ -417,7 +417,13 @@ mod tests {
     }
 
     fn compare_desktop(parent: &serde_json::Value, page: &serde_json::Value) {
-        super::super::linux_browser_targets::validate(page).unwrap();
+        // This fixture expects top-level tabs/popups. Do not silently mistake a
+        // descendant record for one, or relax popup validation based on a nearby
+        // iframe attachment log from the independently running supervisor.
+        assert_eq!(page["topLevel"], true, "unexpected descendant fixture record: {page}");
+        super::super::linux_browser_targets::validate(page).unwrap_or_else(|error| {
+            panic!("top-level fixture geometry failed: {error}; record={page}");
+        });
         for key in ["screenWidth", "screenHeight", "availWidth", "availHeight", "innerWidth", "innerHeight",
             "outerWidth", "outerHeight", "devicePixelRatio", "userAgent", "userAgentData", "platform",
             "language", "languages", "locale", "timezone", "webdriver"] {
@@ -449,7 +455,10 @@ mod tests {
             cdp(&mut first_socket, 10, "Target.createTarget", serde_json::json!({"url":format!("{origin}/parent")})).await;
             let parent = records.recv().await.unwrap();
             assert_eq!(parent["phase"], "/parent");
-            super::super::linux_browser_targets::validate(&parent).unwrap();
+            assert_eq!(parent["topLevel"], true, "unexpected descendant parent record: {parent}");
+            super::super::linux_browser_targets::validate(&parent).unwrap_or_else(|error| {
+                panic!("parent fixture geometry failed: {error}; record={parent}");
+            });
             assert!(parent["userAgent"].as_str().unwrap().contains("Linux"));
             assert!(parent["platform"].as_str().unwrap().starts_with("Linux"));
             assert_eq!(parent["userAgentData"]["platform"], "Linux");
