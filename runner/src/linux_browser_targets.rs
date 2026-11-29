@@ -400,7 +400,7 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
                 if is_top_level_document_response(params, &page.main_frame) {
                     // Redirect/callback documents usually reuse the page target.
                     // Re-establish actual window bounds before allowing commit.
-                    configure_window(cdp, &page.target, session).await?;
+                    configure_window(cdp, &page.target, session, false).await?;
                 }
                 cdp.call("Fetch.continueRequest", json!({"requestId":request}), Some(session)).await?;
             }
@@ -409,7 +409,7 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
                     if let Some(page) = pages.get_mut(session) {
                         if page.frame_navigated(&params["frame"])? {
                             // Refresh identity before reasserting native bounds.
-                            configure_window(cdp, &page.target, session).await?;
+                            configure_window(cdp, &page.target, session, false).await?;
                         }
                     }
                 }
@@ -426,7 +426,7 @@ fn is_top_level_document_response(params: &Value, main_frame: &str) -> bool {
         && params["responseStatusCode"].as_u64().is_some()
 }
 
-async fn configure_window(cdp: &Cdp, target: &str, session: &str) -> Result<()> {
+async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout: bool) -> Result<()> {
     let window_id = if cdp.supports("Browser.getWindowForTarget") && cdp.supports("Browser.setWindowBounds") {
         let window = cdp.call("Browser.getWindowForTarget", json!({"targetId":target}), None).await?;
         let id = window["windowId"].as_i64().context("Browser window ID absent")?;
@@ -446,11 +446,14 @@ async fn configure_window(cdp: &Cdp, target: &str, session: &str) -> Result<()> 
         cdp.call("Page.bringToFront", json!({}), Some(session)).await?;
     }
     cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
-    // Do not release a paused top-level target merely because the emulation
-    // command returned. Force Chrome to materialize the effective layout and
-    // prove the canonical content viewport through CDP before scripts run.
-    let layout = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
-    validate_layout_viewport(&layout)?;
+    if verify_layout {
+        // Initial auto-attached targets are still paused here. Materialize the
+        // effective layout and prove the canonical viewport before scripts run.
+        // Navigation response handlers must not issue layout queries while Fetch
+        // is holding the response because that waits on the blocked commit.
+        let layout = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
+        validate_layout_viewport(&layout)?;
+    }
     if let Some(id) = window_id {
         if cdp.supports("Browser.getWindowBounds") {
             let bounds = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
@@ -483,7 +486,7 @@ fn validate_window_bounds(bounds: &Value) -> Result<()> {
 }
 
 async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) -> Result<()> {
-    configure_window(cdp, target, session).await?;
+    configure_window(cdp, target, session, true).await?;
     if cdp.supports("Emulation.setTimezoneOverride") {
         cdp.call("Emulation.setTimezoneOverride", json!({"timezoneId":env.timezone}), Some(session)).await?;
     }
@@ -578,7 +581,6 @@ mod tests {
         if !activation_failure {
             expected.push(("Page.bringToFront", json!({})));
             expected.push(("Emulation.setDeviceMetricsOverride", json!({})));
-            expected.push(("Page.getLayoutMetrics", json!({"cssLayoutViewport":{"clientWidth":1365.0,"clientHeight":768.0}})));
             expected.push(("Browser.getWindowBounds", json!({"bounds":bounds})));
             if valid_bounds { expected.push(("Fetch.continueRequest", json!({}))); }
         }
