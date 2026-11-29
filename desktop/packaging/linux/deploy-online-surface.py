@@ -243,6 +243,9 @@ def binding_snapshot(settings: dict) -> tuple[dict[str, str], dict[str, str], se
             plain[name] = text
         elif kind in KEEP_BINDINGS:
             secret_types[name] = kind
+        elif (kind, name) in {("d1", "OWNER_SELECTION"), ("service", "LEGACY_WINDOWS")}:
+            # The shared connector's existing typed bindings are copied separately.
+            continue
         elif kind == "assets":
             assets.add(name)
         elif kind == "version_metadata":
@@ -275,6 +278,21 @@ def deployment_bindings(settings: dict, target_digest: str) -> tuple[list[dict],
         {"type": "plain_text", "name": name, "text": value}
         for name, value in plain.items()
     )
+    for entry in settings["bindings"]:
+        name, kind = entry["name"], entry["type"]
+        if (kind, name) == ("d1", "OWNER_SELECTION"):
+            database_id = entry.get("id") or entry.get("database_id")
+            if not isinstance(database_id, str) or not database_id:
+                fail("Worker OWNER_SELECTION has no database identity")
+            bindings.append({"type": kind, "name": name, "id": database_id})
+        elif (kind, name) == ("service", "LEGACY_WINDOWS"):
+            target = entry.get("service")
+            if not isinstance(target, str) or not target:
+                fail("Worker LEGACY_WINDOWS has no service identity")
+            service_binding = {"type": kind, "name": name, "service": target}
+            if isinstance(entry.get("environment"), str):
+                service_binding["environment"] = entry["environment"]
+            bindings.append(service_binding)
     baseline = {
         "plain": {key: value for key, value in plain.items() if key != "DEVELOPER_RELEASE_DIGEST"},
         "secrets": secrets_before,
@@ -308,18 +326,18 @@ def discover_target(api: Cloudflare, public_origin: str) -> tuple[str, str, str,
     if len(set(matches)) != 1:
         fail("Cloudflare zone ownership for Developer PUBLIC_ORIGIN is ambiguous")
     account_id, zone_id = matches[0]
-    domains = api.get(f"/accounts/{account_id}/workers/domains")
+    # An exact Worker Route runs in front of a custom-domain Worker for the
+    # same hostname. The latter remains the separate legacy Windows service.
+    routes = api.get(f"/zones/{zone_id}/workers/routes")
     exact = [
-        item
-        for item in (domains if isinstance(domains, list) else [])
+        item.get("script")
+        for item in (routes if isinstance(routes, list) else [])
         if isinstance(item, dict)
-        and item.get("hostname") == hostname
-        and item.get("environment") == "production"
-        and isinstance(item.get("service"), str)
+        and item.get("pattern") in {f"{hostname}/*", f"https://{hostname}/*"}
     ]
-    if len(exact) != 1:
-        fail("Developer custom domain does not resolve to exactly one production Worker")
-    service = exact[0]["service"]
+    if len(exact) != 1 or not isinstance(exact[0], str) or not exact[0]:
+        fail("Developer public route does not resolve to exactly one shared production Worker")
+    service = exact[0]
     settings = api.get(f"/accounts/{account_id}/workers/scripts/{service}/settings")
     if not isinstance(settings, dict):
         fail("Developer Worker settings are not readable")
@@ -328,6 +346,8 @@ def discover_target(api: Cloudflare, public_origin: str) -> tuple[str, str, str,
         fail("Developer Worker PUBLIC_ORIGIN ownership binding does not match this deployment")
     if plain.get("WORKER_SCRIPT") not in (None, service):
         fail("Developer Worker service differs from WORKER_SCRIPT binding")
+    if "SERVER_RUNNERS" not in plain:
+        fail("Developer public route has no Server Runner registry")
     return account_id, zone_id, service, settings
 
 
@@ -442,6 +462,16 @@ def stage(
     previous_deployment_id, previous_version_id = current_deployment(api, account, service)
     bindings, _ = deployment_bindings(settings, target_digest)
     current_digest = binding_snapshot(settings)[0].get("DEVELOPER_RELEASE_DIGEST")
+    if current_digest == target_digest:
+        # Script settings can describe a staged Version. Verify the digest on
+        # the actual traffic-serving version before treating the retry as done.
+        active = api.get(f"/accounts/{account}/workers/scripts/{service}/versions/{previous_version_id}")
+        active_bindings = active.get("resources", {}).get("bindings", []) if isinstance(active, dict) else []
+        current_digest = next(
+            (item.get("text") for item in active_bindings
+             if isinstance(item, dict) and item.get("name") == "DEVELOPER_RELEASE_DIGEST"),
+            None,
+        )
     if current_digest == target_digest:
         return {
             "operation": "stage",

@@ -300,7 +300,7 @@ jobs:
         run: |
           corepack pnpm --filter repository-runtime-ui exec vite build
           corepack pnpm --filter repository-runtime-edge exec esbuild \
-            src/worker.ts \
+            src/server-entry.ts \
             --bundle \
             --format=esm \
             --platform=browser \

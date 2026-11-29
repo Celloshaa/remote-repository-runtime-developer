@@ -79,6 +79,8 @@ class BindingTests(unittest.TestCase):
                 {"type": "secret_text", "name": "RUNNER_ACCESS_CLIENT_SECRET"},
                 {"type": "version_metadata", "name": "CF_VERSION_METADATA"},
                 {"type": "assets", "name": "ASSETS"},
+                {"type": "service", "name": "LEGACY_WINDOWS", "service": "developer", "environment": "production"},
+                {"type": "d1", "name": "OWNER_SELECTION", "id": "owner-selection-database"},
             ]
         }
 
@@ -101,6 +103,8 @@ class BindingTests(unittest.TestCase):
             },
         )
         self.assertNotIn("DEVELOPER_RELEASE_DIGEST", baseline["plain"])
+        self.assertIn({"type": "d1", "name": "OWNER_SELECTION", "id": "owner-selection-database"}, bindings)
+        self.assertIn({"type": "service", "name": "LEGACY_WINDOWS", "service": "developer", "environment": "production"}, bindings)
 
     def test_unknown_binding_type_is_rejected(self) -> None:
         settings = self.settings()
@@ -121,20 +125,15 @@ class DiscoveryTests(unittest.TestCase):
                 if "name=7x0.ir" in path:
                     return [{"id": "zone", "name": "7x0.ir"}]
                 return []
-            if path == "/accounts/account/workers/domains":
-                return [
-                    {
-                        "hostname": "developer.7x0.ir",
-                        "service": "developer",
-                        "environment": "production",
-                    }
-                ]
-            if path == "/accounts/account/workers/scripts/developer/settings":
+            if path == "/zones/zone/workers/routes":
+                return [{"pattern": "developer.7x0.ir/*", "script": "developer-server-router"}]
+            if path == "/accounts/account/workers/scripts/developer-server-router/settings":
                 return {
                     "bindings": [
                         {"type": "plain_text", "name": "PUBLIC_ORIGIN", "text": self.origin},
-                        {"type": "plain_text", "name": "WORKER_SCRIPT", "text": "developer"},
+                        {"type": "plain_text", "name": "WORKER_SCRIPT", "text": "developer-server-router"},
                         {"type": "plain_text", "name": "RUNNERS", "text": "[]"},
+                        {"type": "plain_text", "name": "SERVER_RUNNERS", "text": "[]"},
                         {"type": "secret_text", "name": "CLOUDFLARE_API_TOKEN"},
                         {"type": "version_metadata", "name": "CF_VERSION_METADATA"},
                         {"type": "assets", "name": "ASSETS"},
@@ -147,7 +146,7 @@ class DiscoveryTests(unittest.TestCase):
             self.FakeCloudflare("https://developer.7x0.ir"),
             "https://developer.7x0.ir",
         )
-        self.assertEqual((account, zone, service), ("account", "zone", "developer"))
+        self.assertEqual((account, zone, service), ("account", "zone", "developer-server-router"))
         with self.assertRaisesRegex(RuntimeError, "ownership binding"):
             DEPLOY.discover_target(
                 self.FakeCloudflare("https://other.7x0.ir"),
