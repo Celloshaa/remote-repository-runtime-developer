@@ -64,6 +64,24 @@ pub(crate) fn environment() -> Result<Vec<(String, String)>> {
         ("LC_ALL".into(), posix), ("LANGUAGE".into(), env.locale)])
 }
 
+// Keep the protocol code/message available for narrowly scoped recovery.
+// Display remains the same as the existing diagnostic for rejected commands.
+#[derive(Debug)]
+struct CdpCommandError(Value);
+impl std::fmt::Display for CdpCommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Browser CDP command rejected: {}", self.0)
+    }
+}
+impl std::error::Error for CdpCommandError {}
+
+fn locale_override_already_active(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<CdpCommandError>().is_some_and(|error| {
+        error.0["code"].as_i64() == Some(-32000)
+            && error.0["message"].as_str() == Some("Another locale override is already in effect")
+    })
+}
+
 struct Request {
     method: String,
     params: Value,
@@ -174,7 +192,7 @@ impl Guard {
                                     if let Some(id) = value["id"].as_u64() {
                                         if let Some(reply) = pending.remove(&id) {
                                             let result = if let Some(error) = value.get("error") {
-                                                Err(anyhow::anyhow!("Browser CDP command rejected: {error}"))
+                                                Err(anyhow::Error::new(CdpCommandError(error.clone())))
                                             } else { Ok(value["result"].clone()) };
                                             let _ = reply.send(result);
                                         }
@@ -327,7 +345,14 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
         cdp.call("Emulation.setTimezoneOverride", json!({"timezoneId":env.timezone}), Some(session)).await?;
     }
     if cdp.supports("Emulation.setLocaleOverride") {
-        cdp.call("Emulation.setLocaleOverride", json!({"locale":env.locale}), Some(session)).await?;
+        match cdp.call("Emulation.setLocaleOverride", json!({"locale":env.locale}), Some(session)).await {
+            Ok(_) => {}
+            // Related page targets can share an active renderer locale override.
+            // This error alone does not prove equivalence: retain it and require
+            // the effective Intl/navigator locale checks below to pass.
+            Err(error) if locale_override_already_active(&error) => {}
+            Err(error) => return Err(error),
+        }
     }
     // A window.open popup may need its startup pause released before its
     // document/execution context can initialize. Install bounds and environment
@@ -342,14 +367,19 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
     let expected = cdp.call("Runtime.evaluate", json!({"expression":format!(
         "new Intl.DateTimeFormat({}, {{timeZone:{}}}).resolvedOptions()",
         serde_json::to_string(&env.locale)?, serde_json::to_string(&env.timezone)?),"returnByValue":true}), Some(session)).await?;
-    if metrics["timezone"] != expected["result"]["value"]["timeZone"]
-        || metrics["locale"] != expected["result"]["value"]["locale"]
-        || !metrics["language"].as_str().is_some_and(|language| language.eq_ignore_ascii_case(&env.locale))
+    verify_environment(metrics, &expected["result"]["value"], &env.locale)?;
+    // Full diagnostics stay in Runner logs, not tool schemas or page-visible JS.
+    eprintln!("Browser preflight target={target} metrics={metrics}");
+    Ok(())
+}
+
+fn verify_environment(metrics: &Value, expected: &Value, locale: &str) -> Result<()> {
+    if metrics["timezone"] != expected["timeZone"]
+        || metrics["locale"] != expected["locale"]
+        || !metrics["language"].as_str().is_some_and(|language| language.eq_ignore_ascii_case(locale))
         || metrics["languages"][0] != metrics["language"] {
         bail!("BROWSER_PREFLIGHT_FAILED: target timezone/locale differs from configuration");
     }
-    // Full diagnostics stay in Runner logs, not tool schemas or page-visible JS.
-    eprintln!("Browser preflight target={target} metrics={metrics}");
     Ok(())
 }
 
@@ -374,6 +404,39 @@ pub(super) fn validate(metrics: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locale_override_recovery_requires_exact_protocol_error() {
+        let message = "Another locale override is already in effect";
+        let error = anyhow::Error::new(CdpCommandError(json!({"code":-32000,"message":message})));
+        assert!(locale_override_already_active(&error));
+        for response in [
+            json!({"code":-32601,"message":message}),
+            json!({"code":-32000,"message":"Invalid locale"}),
+            json!({"message":message}),
+        ] {
+            assert!(!locale_override_already_active(&anyhow::Error::new(CdpCommandError(response))));
+        }
+        // A transport error containing similar text is never a protocol collision.
+        assert!(!locale_override_already_active(&anyhow::anyhow!(message)));
+    }
+
+    #[test]
+    fn existing_locale_override_must_match_effective_target_environment() {
+        let expected = json!({"locale":"en-US","timeZone":"UTC"});
+        let matching = json!({"locale":"en-US","language":"en-US","languages":["en-US"],"timezone":"UTC"});
+        assert!(verify_environment(&matching, &expected, "en-US").is_ok());
+        for (field, wrong) in [
+            ("locale", json!("fr-FR")),
+            ("language", json!("fr-FR")),
+            ("languages", json!(["fr-FR"])),
+            ("timezone", json!("Europe/Paris")),
+        ] {
+            let mut mismatch = matching.clone();
+            mismatch[field] = wrong;
+            assert!(verify_environment(&mismatch, &expected, "en-US").is_err(), "accepted mismatched {field}");
+        }
+    }
 
     #[test]
     fn preflight_rejects_tiny_or_out_of_range_geometry() {
