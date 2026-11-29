@@ -11,6 +11,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 
 HERE = Path(__file__).resolve().parent
@@ -199,5 +200,100 @@ class SurfaceTests(unittest.TestCase):
                 DEPLOY.verify_surface(surface, "a" * 40)
 
 
+
+
+class TransactionTests(unittest.TestCase):
+    def test_stage_uploads_version_without_deployment(self) -> None:
+        api = mock.Mock()
+        api.multipart.return_value = {"id": "candidate-version"}
+        settings = {"bindings": []}
+        with (
+            mock.patch.object(
+                DEPLOY,
+                "verify_surface",
+                return_value=(
+                    {"online_surface_digest": "b" * 64},
+                    b"worker",
+                    {"compatibility_date": "2026-08-13"},
+                    [("/index.html", b"html")],
+                ),
+            ),
+            mock.patch.object(
+                DEPLOY,
+                "discover_target",
+                return_value=("account", "zone", "developer", settings),
+            ),
+            mock.patch.object(
+                DEPLOY,
+                "current_deployment",
+                side_effect=[
+                    ("previous-deployment", "previous-version"),
+                    ("previous-deployment", "previous-version"),
+                ],
+            ),
+            mock.patch.object(
+                DEPLOY,
+                "deployment_bindings",
+                return_value=([{"type": "plain_text", "name": "X", "text": "Y"}], {}),
+            ),
+            mock.patch.object(
+                DEPLOY,
+                "binding_snapshot",
+                return_value=({"DEVELOPER_RELEASE_DIGEST": "a" * 64}, {}, set(), set()),
+            ),
+            mock.patch.object(DEPLOY, "upload_assets", return_value="asset-jwt"),
+        ):
+            result = DEPLOY.stage(
+                api,
+                "https://developer.7x0.ir",
+                Path("/surface"),
+                "c" * 40,
+            )
+
+        api.multipart.assert_called_once()
+        method, path, fields, _ = api.multipart.call_args.args
+        self.assertEqual(method, "POST")
+        self.assertEqual(path, "/accounts/account/workers/scripts/developer/versions")
+        metadata = json.loads(fields["metadata"])
+        self.assertEqual(metadata["annotations"]["workers/commit_sha"], "c" * 40)
+        api.post_json.assert_not_called()
+        self.assertEqual(result["candidate_version_id"], "candidate-version")
+        self.assertEqual(result["previous_version_id"], "previous-version")
+
+    def test_promote_creates_explicit_100_percent_deployment(self) -> None:
+        api = mock.Mock()
+        api.post_json.return_value = {"id": "new-deployment"}
+        with (
+            mock.patch.object(
+                DEPLOY,
+                "verify_surface",
+                return_value=({"online_surface_digest": "b" * 64}, b"", {}, []),
+            ),
+            mock.patch.object(
+                DEPLOY,
+                "discover_target",
+                return_value=("account", "zone", "developer", {"bindings": []}),
+            ),
+            mock.patch.object(
+                DEPLOY,
+                "current_deployment",
+                return_value=("new-deployment", "candidate-version"),
+            ),
+        ):
+            result = DEPLOY.deploy_version(
+                api,
+                "https://developer.7x0.ir",
+                Path("/surface"),
+                "c" * 40,
+                "candidate-version",
+                "promote",
+            )
+
+        _, payload = api.post_json.call_args.args
+        self.assertEqual(
+            payload["versions"],
+            [{"version_id": "candidate-version", "percentage": 100}],
+        )
+        self.assertEqual(result["version_id"], "candidate-version")
 if __name__ == "__main__":
     unittest.main()

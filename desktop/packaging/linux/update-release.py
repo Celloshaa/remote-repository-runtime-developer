@@ -449,29 +449,38 @@ def probe_active_release(release_root: Path, manifest: dict) -> dict:
     }
 
 
-def reconcile_online_surface(release_root: Path, release: dict) -> dict:
-    deployer = release_root / "deploy-online-surface.py"
-    surface = release_root / "online-surface"
-    result = run(
+def run_online_surface(
+    deployer_root: Path,
+    surface_root: Path,
+    release: dict,
+    operation: str,
+    version_id: str | None = None,
+) -> dict:
+    deployer = deployer_root / "deploy-online-surface.py"
+    surface = surface_root / "online-surface"
+    command = [
         "runuser",
         "-u",
         "developer",
         "--",
         sys.executable,
         deployer,
+        "--operation",
+        operation,
         "--state",
         STATE,
         "--surface",
         surface,
         "--expected-source",
         release["source_commit"],
-        check=False,
-        capture=True,
-    )
+    ]
+    if version_id is not None:
+        command.extend(["--version-id", version_id])
+    result = run(*command, check=False, capture=True)
     if result.returncode != 0:
         detail = (result.stderr or "").strip()[-2000:]
         fail(
-            "hosted Worker/UI reconciliation failed"
+            f"hosted Worker/UI {operation} failed"
             + (f": {detail}" if detail else "")
         )
     try:
@@ -480,12 +489,53 @@ def reconcile_online_surface(release_root: Path, release: dict) -> dict:
         fail(f"online-surface deployer returned invalid JSON: {error}")
     if (
         not isinstance(online, dict)
+        or online.get("operation") != operation
         or online.get("source_commit") != release["source_commit"]
         or online.get("release_digest") != release["online_surface_digest"]
         or online.get("public_origin") is None
     ):
         fail("online-surface deployer returned mismatched release identity")
+    if operation == "stage":
+        if not isinstance(online.get("candidate_version_id"), str) or not isinstance(
+            online.get("previous_version_id"), str
+        ):
+            fail("online-surface stage returned incomplete version identities")
+    elif online.get("version_id") != version_id:
+        fail("online-surface deployment returned the wrong version identity")
     return online
+
+
+def rollback_after_acceptance(previous_sha: str, previous_worker_version_id: str) -> dict:
+    current, current_release, _ = require_current_release()
+    previous = RELEASES / previous_sha
+    if previous == current:
+        fail("rollback target is already active")
+    previous_release, previous_components = verify_release_tree(
+        previous, previous_sha, require_updater=False
+    )
+
+    hosted = run_online_surface(
+        current,
+        previous,
+        previous_release,
+        "rollback",
+        previous_worker_version_id,
+    )
+    run("systemctl", "stop", UNIT, check=False)
+    replace_pointer(previous)
+    atomic_copy(previous / "developer@.service", UNIT_PATH, 0o644)
+    configure_components(previous, previous_components)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", UNIT)
+    live = probe_active_release(previous, previous_release)
+    return {
+        "changed": True,
+        "rolled_back_from_sha": current_release["source_commit"],
+        "source_sha": previous_sha,
+        "active_release": str(previous),
+        "health": live,
+        "online_surface": hosted,
+    }
 
 
 def cleanup_orphan_stages() -> list[str]:
@@ -595,11 +645,13 @@ def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Activate one exact verified Developer GitHub Actions artifact."
     )
-    parser.add_argument("--artifact-id", required=True)
-    parser.add_argument("--artifact-url", required=True)
-    parser.add_argument("--artifact-digest", required=True)
-    parser.add_argument("--source-sha", required=True)
-    parser.add_argument("--repository", required=True)
+    parser.add_argument("--artifact-id")
+    parser.add_argument("--artifact-url")
+    parser.add_argument("--artifact-digest")
+    parser.add_argument("--source-sha")
+    parser.add_argument("--repository")
+    parser.add_argument("--rollback-to-sha")
+    parser.add_argument("--rollback-worker-version-id")
     return parser.parse_args()
 
 
@@ -609,22 +661,52 @@ def main() -> None:
         fail("release update requires root")
     if sys.platform != "linux" or os.uname().machine != "x86_64":
         fail("release update supports Linux x86_64 only")
-    if not re.fullmatch(r"[0-9]+", arguments.artifact_id):
-        fail("artifact identity must be a numeric GitHub Actions artifact id")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", arguments.repository):
-        fail("repository must be exact owner/repository form")
-    source_sha = arguments.source_sha.lower()
-    if not HEX40.fullmatch(source_sha):
-        fail("source SHA must be one full Git commit")
-    artifact_digest = arguments.artifact_digest.lower()
-    if not artifact_digest.startswith("sha256:") or not HEX64.fullmatch(artifact_digest[7:]):
-        fail("artifact digest must be sha256:<64 lowercase-or-uppercase hex characters>")
-    repository = artifact_identity(arguments.artifact_url, arguments.artifact_id, arguments.repository)
 
     ROOT.mkdir(mode=0o755, exist_ok=True)
     lock_path = ROOT / ".install.lock"
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+
+        if arguments.rollback_to_sha or arguments.rollback_worker_version_id:
+            previous_sha = str(arguments.rollback_to_sha or "").lower()
+            previous_worker_version_id = str(arguments.rollback_worker_version_id or "")
+            if not HEX40.fullmatch(previous_sha) or not previous_worker_version_id:
+                fail("rollback requires --rollback-to-sha and --rollback-worker-version-id")
+            result = rollback_after_acceptance(previous_sha, previous_worker_version_id)
+            active = Path(result["active_release"])
+            current_before = RELEASES / result["rolled_back_from_sha"]
+            pruned_releases, prune_errors = prune_releases(active, current_before)
+            result["pruned_releases"] = pruned_releases
+            result["prune_errors"] = prune_errors
+            for error in prune_errors:
+                print(f"Developer release prune warning: {error}", file=sys.stderr)
+            print(json.dumps(result, sort_keys=True))
+            return
+
+        required = {
+            "--artifact-id": arguments.artifact_id,
+            "--artifact-url": arguments.artifact_url,
+            "--artifact-digest": arguments.artifact_digest,
+            "--source-sha": arguments.source_sha,
+            "--repository": arguments.repository,
+        }
+        missing = [name for name, value in required.items() if not value]
+        if missing:
+            fail("release update is missing required arguments: " + ", ".join(missing))
+        if not re.fullmatch(r"[0-9]+", arguments.artifact_id):
+            fail("artifact identity must be a numeric GitHub Actions artifact id")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", arguments.repository):
+            fail("repository must be exact owner/repository form")
+        source_sha = arguments.source_sha.lower()
+        if not HEX40.fullmatch(source_sha):
+            fail("source SHA must be one full Git commit")
+        artifact_digest = arguments.artifact_digest.lower()
+        if not artifact_digest.startswith("sha256:") or not HEX64.fullmatch(artifact_digest[7:]):
+            fail("artifact digest must be sha256:<64 lowercase-or-uppercase hex characters>")
+        repository = artifact_identity(
+            arguments.artifact_url, arguments.artifact_id, arguments.repository
+        )
+
         orphan_stages_removed = cleanup_orphan_stages()
         previous, previous_release, _ = require_current_release()
         if previous.name == source_sha:
@@ -633,7 +715,29 @@ def main() -> None:
             helper = previous / "root_access.py"
             if helper.is_file():
                 root_access = provision_root_access(previous)
-            online = reconcile_online_surface(previous, previous_release)
+            online_stage = run_online_surface(
+                previous, previous, previous_release, "stage"
+            )
+            candidate_version_id = online_stage["candidate_version_id"]
+            previous_version_id = online_stage["previous_version_id"]
+            online = (
+                run_online_surface(
+                    previous,
+                    previous,
+                    previous_release,
+                    "promote",
+                    candidate_version_id,
+                )
+                if candidate_version_id != previous_version_id
+                else {
+                    "operation": "promote",
+                    "changed": False,
+                    "source_commit": previous_release["source_commit"],
+                    "release_digest": previous_release["online_surface_digest"],
+                    "public_origin": online_stage["public_origin"],
+                    "version_id": candidate_version_id,
+                }
+            )
             prior = previous_release_candidate(previous)
             pruned_releases, prune_errors = (
                 prune_releases(previous, prior) if prior is not None else ([], [])
@@ -650,7 +754,9 @@ def main() -> None:
                 "orphan_stages_removed": orphan_stages_removed,
                 "root_access": root_access,
                 "health": live,
+                "online_stage": online_stage,
                 "online_surface": online,
+                "rollback_worker_version_id": previous_version_id,
                 "pruned_releases": pruned_releases,
                 "prune_errors": prune_errors,
             }, sort_keys=True))
@@ -680,6 +786,13 @@ def main() -> None:
             )
         root_access = provision_root_access(destination)
 
+        # Stage hosted Worker/UI while both production surfaces still point to previous.
+        online_stage = run_online_surface(
+            destination, destination, candidate_release, "stage"
+        )
+        candidate_version_id = online_stage["candidate_version_id"]
+        previous_version_id = online_stage["previous_version_id"]
+
         try:
             # Refuse to update from an already unhealthy baseline: rollback depends on it.
             probe_active_release(previous, previous_release)
@@ -706,12 +819,38 @@ def main() -> None:
             ) from activation_error
 
         try:
-            online = reconcile_online_surface(destination, candidate_release)
+            online = run_online_surface(
+                destination,
+                destination,
+                candidate_release,
+                "promote",
+                candidate_version_id,
+            )
         except Exception as online_error:
+            hosted_rollback_error = None
+            local_rollback_error = None
+            try:
+                run_online_surface(
+                    destination,
+                    previous,
+                    previous_release,
+                    "rollback",
+                    previous_version_id,
+                )
+            except Exception as error:
+                hosted_rollback_error = error
+            try:
+                rollback(previous, previous_release, runtime_snapshot, receipt_snapshot)
+            except Exception as error:
+                local_rollback_error = error
+            if hosted_rollback_error or local_rollback_error:
+                raise RuntimeError(
+                    "hosted promotion failed and rollback was incomplete: "
+                    f"promotion={online_error}; hosted_rollback={hosted_rollback_error}; "
+                    f"local_rollback={local_rollback_error}"
+                ) from online_error
             raise RuntimeError(
-                "local release activation succeeded but hosted Worker/UI reconciliation failed; "
-                "rerun this exact source SHA to retry online promotion without rebuilding or "
-                f"rolling back the healthy local release: {online_error}"
+                f"hosted promotion failed and both previous Worker/UI and Runner were restored: {online_error}"
             ) from online_error
 
         pruned_releases, prune_errors = prune_releases(destination, previous)
@@ -732,7 +871,9 @@ def main() -> None:
             "active_release": str(destination),
             "health": live,
             "root_access": root_access,
+            "online_stage": online_stage,
             "online_surface": online,
+            "rollback_worker_version_id": previous_version_id,
         }, sort_keys=True))
 
 

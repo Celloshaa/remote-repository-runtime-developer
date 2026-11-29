@@ -31,6 +31,21 @@ on:
         required: false
         type: string
         default: ""
+      accepted_artifact_id:
+        description: Exact canonical artifact id that passed live production acceptance; release mode only
+        required: false
+        type: string
+        default: ""
+      accepted_artifact_digest:
+        description: Exact sha256 digest of the accepted canonical artifact; release mode only
+        required: false
+        type: string
+        default: ""
+      accepted_build_run_id:
+        description: Exact successful canonical build run that produced the accepted artifact; release mode only
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       mode:
@@ -48,6 +63,18 @@ on:
         default: full
       runner_test_filter:
         description: Optional cargo test name/substring; valid only with verify_scope=runner
+        required: false
+        type: string
+        default: ""
+      accepted_artifact_id:
+        required: false
+        type: string
+        default: ""
+      accepted_artifact_digest:
+        required: false
+        type: string
+        default: ""
+      accepted_build_run_id:
         required: false
         type: string
         default: ""
@@ -326,9 +353,12 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
-      actions: read
+      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
+      ACCEPTED_ARTIFACT_ID: ${{ inputs.accepted_artifact_id }}
+      ACCEPTED_ARTIFACT_DIGEST: ${{ inputs.accepted_artifact_digest }}
+      ACCEPTED_BUILD_RUN_ID: ${{ inputs.accepted_build_run_id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -338,10 +368,11 @@ jobs:
       - name: Prove exact releasable candidate
         run: |
           printf '%s' "$DEVELOPER_SOURCE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'
+          printf '%s' "$ACCEPTED_ARTIFACT_ID" | grep -Eq '^[0-9]+$'
+          printf '%s' "$ACCEPTED_BUILD_RUN_ID" | grep -Eq '^[0-9]+$'
+          printf '%s' "$ACCEPTED_ARTIFACT_DIGEST" | grep -Eq '^sha256:[0-9a-fA-F]{64}$'
           test "$(git rev-parse HEAD)" = "$DEVELOPER_SOURCE_SHA"
-          git fetch --no-tags origin \
-            "+refs/heads/$DEVELOPMENT_BRANCH:refs/remotes/origin/$DEVELOPMENT_BRANCH" \
-            "+refs/heads/main:refs/remotes/origin/main"
+          git fetch --no-tags origin             "+refs/heads/$DEVELOPMENT_BRANCH:refs/remotes/origin/$DEVELOPMENT_BRANCH"             "+refs/heads/main:refs/remotes/origin/main"
           git merge-base --is-ancestor "$DEVELOPER_SOURCE_SHA" "refs/remotes/origin/$DEVELOPMENT_BRANCH"
           git merge-base --is-ancestor refs/remotes/origin/main "$DEVELOPER_SOURCE_SHA"
           python3 - <<'PY'
@@ -361,20 +392,23 @@ jobs:
           repo = os.environ["GITHUB_REPOSITORY"]
           source = os.environ["DEVELOPER_SOURCE_SHA"].lower()
           name = os.environ["ARTIFACT_NAME"]
+          accepted_id = os.environ["ACCEPTED_ARTIFACT_ID"]
+          accepted_digest = os.environ["ACCEPTED_ARTIFACT_DIGEST"].lower()
+          accepted_run = os.environ["ACCEPTED_BUILD_RUN_ID"]
           raw = subprocess.check_output([
               "gh", "api", "--method", "GET", f"repos/{repo}/actions/artifacts",
               "-f", f"name={name}", "-f", "per_page=100",
           ], text=True)
-          candidates = [
-              item for item in json.loads(raw).get("artifacts", [])
-              if not item.get("expired") and item.get("name") == name and item.get("digest")
-          ]
-          candidates.sort(key=lambda item: item.get("created_at", ""), reverse=True)
           chosen = None
-          chosen_run = None
-          for item in candidates:
+          for item in json.loads(raw).get("artifacts", []):
               run_id = str((item.get("workflow_run") or {}).get("id") or "")
-              if not run_id:
+              if (
+                  str(item.get("id")) != accepted_id
+                  or item.get("expired")
+                  or item.get("name") != name
+                  or str(item.get("digest", "")).lower() != accepted_digest
+                  or run_id != accepted_run
+              ):
                   continue
               run = json.loads(subprocess.check_output(
                   ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"], text=True
@@ -387,17 +421,16 @@ jobs:
                       ".github/workflows/linux.yml",
                   }
               ):
-                  chosen, chosen_run = item, run
+                  chosen = item
                   break
           if not chosen:
-              raise SystemExit("No successful canonical build artifact exists for this exact source SHA")
-          digest = chosen["digest"]
-          if not digest.startswith("sha256:"):
-              raise SystemExit("Canonical GitHub artifact has no sha256 digest")
+              raise SystemExit(
+                  "Accepted production artifact identity does not match one successful canonical exact-SHA build"
+              )
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"artifact_id={chosen['id']}\n")
-              out.write(f"artifact_digest={digest}\n")
-              out.write(f"build_run_id={chosen_run['id']}\n")
+              out.write(f"artifact_digest={chosen['digest']}\n")
+              out.write(f"build_run_id={accepted_run}\n")
           PY
 
       - name: Advance main to the accepted exact candidate
@@ -426,6 +459,67 @@ jobs:
               --title "Developer $RELEASE_VERSION" \
               --notes "$notes"
           fi
+
+      - name: Retain current and previous accepted canonical artifacts
+        env:
+          CURRENT_ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          current_id = os.environ["CURRENT_ARTIFACT_ID"]
+          current_tag = "v" + os.environ["RELEASE_VERSION"]
+          releases = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/releases?per_page=100"], text=True
+          ))
+          accepted = [
+              item for item in releases
+              if not item.get("draft") and not item.get("prerelease")
+          ]
+          accepted.sort(
+              key=lambda item: item.get("published_at") or item.get("created_at") or "",
+              reverse=True,
+          )
+          keep = {current_id}
+          previous = next(
+              (item for item in accepted if item.get("tag_name") != current_tag),
+              None,
+          )
+          if previous is not None:
+              match = re.search(r"(?m)^Artifact id:\s*(\d+)\s*$", previous.get("body") or "")
+              if not match:
+                  raise SystemExit(
+                      "Previous accepted GitHub Release has no canonical Artifact id; refusing unsafe cleanup"
+                  )
+              keep.add(match.group(1))
+          artifacts = []
+          page = 1
+          while True:
+              batch = json.loads(subprocess.check_output(
+                  [
+                      "gh", "api",
+                      f"repos/{repo}/actions/artifacts?per_page=100&page={page}",
+                  ],
+                  text=True,
+              )).get("artifacts", [])
+              artifacts.extend(batch)
+              if len(batch) < 100:
+                  break
+              page += 1
+          prefix = "developer-linux-release-x86_64-"
+          for artifact in artifacts:
+              artifact_id = str(artifact.get("id") or "")
+              if (
+                  artifact_id
+                  and str(artifact.get("name") or "").startswith(prefix)
+                  and artifact_id not in keep
+              ):
+                  subprocess.check_call([
+                      "gh", "api", "--method", "DELETE",
+                      f"repos/{repo}/actions/artifacts/{artifact_id}",
+                  ])
+          print("kept_canonical_artifact_ids=" + ",".join(sorted(keep)))
+          PY
 
       - name: Record release identity
         run: |

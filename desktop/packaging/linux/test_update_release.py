@@ -176,7 +176,7 @@ class OnlineSurfaceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "inventory"):
                 UPDATER.verify_online_surface(package, release, "a" * 40)
 
-    def test_reconcile_requires_exact_release_identity(self) -> None:
+    def test_online_surface_operation_requires_exact_release_identity(self) -> None:
         release = {
             "source_commit": "a" * 40,
             "online_surface_digest": "b" * 64,
@@ -185,29 +185,99 @@ class OnlineSurfaceTests(unittest.TestCase):
             returncode=0,
             stdout=__import__("json").dumps(
                 {
+                    "operation": "stage",
                     "changed": True,
                     "source_commit": "a" * 40,
                     "release_digest": "b" * 64,
                     "public_origin": "https://developer.7x0.ir",
+                    "candidate_version_id": "candidate",
+                    "previous_version_id": "previous",
                 }
             ),
             stderr="",
         )
-        with mock.patch.object(UPDATER, "run", return_value=response):
-            online = UPDATER.reconcile_online_surface(Path("/release"), release)
-        self.assertTrue(online["changed"])
+        with mock.patch.object(UPDATER, "run", return_value=response) as run:
+            online = UPDATER.run_online_surface(
+                Path("/release"),
+                Path("/release"),
+                release,
+                "stage",
+            )
+        self.assertEqual(online["candidate_version_id"], "candidate")
+        command = run.call_args.args
+        self.assertIn("--operation", command)
+        self.assertIn("stage", command)
 
         response.stdout = __import__("json").dumps(
             {
+                "operation": "stage",
                 "changed": False,
                 "source_commit": "c" * 40,
                 "release_digest": "b" * 64,
                 "public_origin": "https://developer.7x0.ir",
+                "candidate_version_id": "candidate",
+                "previous_version_id": "previous",
             }
         )
         with mock.patch.object(UPDATER, "run", return_value=response):
             with self.assertRaisesRegex(RuntimeError, "mismatched release identity"):
-                UPDATER.reconcile_online_surface(Path("/release"), release)
+                UPDATER.run_online_surface(
+                    Path("/release"),
+                    Path("/release"),
+                    release,
+                    "stage",
+                )
+
+    def test_acceptance_rollback_restores_hosted_before_local_pointer(self) -> None:
+        previous_sha = "b" * 40
+        current = Path("/releases") / ("a" * 40)
+        previous = Path("/releases") / previous_sha
+        current_release = {
+            "source_commit": "a" * 40,
+            "online_surface_digest": "c" * 64,
+        }
+        previous_release = {
+            "source_commit": previous_sha,
+            "online_surface_digest": "d" * 64,
+        }
+        events: list[str] = []
+
+        with (
+            mock.patch.object(UPDATER, "RELEASES", Path("/releases")),
+            mock.patch.object(
+                UPDATER,
+                "require_current_release",
+                return_value=(current, current_release, {}),
+            ),
+            mock.patch.object(
+                UPDATER,
+                "verify_release_tree",
+                return_value=(previous_release, {"component_manifest_sha256": "x", "component_archive_sha256": "y"}),
+            ),
+            mock.patch.object(
+                UPDATER,
+                "run_online_surface",
+                side_effect=lambda *args, **kwargs: events.append("hosted")
+                or {"version_id": "previous-worker"},
+            ),
+            mock.patch.object(UPDATER, "run", return_value=mock.Mock(returncode=0)),
+            mock.patch.object(
+                UPDATER,
+                "replace_pointer",
+                side_effect=lambda *args, **kwargs: events.append("local-pointer"),
+            ),
+            mock.patch.object(UPDATER, "atomic_copy"),
+            mock.patch.object(UPDATER, "configure_components"),
+            mock.patch.object(
+                UPDATER,
+                "probe_active_release",
+                return_value={"build_sha256": "ok"},
+            ),
+        ):
+            result = UPDATER.rollback_after_acceptance(previous_sha, "previous-worker")
+
+        self.assertLess(events.index("hosted"), events.index("local-pointer"))
+        self.assertEqual(result["source_sha"], previous_sha)
 
 if __name__ == "__main__":
     unittest.main()

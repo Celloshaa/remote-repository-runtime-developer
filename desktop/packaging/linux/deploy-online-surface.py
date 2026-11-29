@@ -409,7 +409,28 @@ def upload_assets(api: Cloudflare, account: str, service: str, assets: list[tupl
     return completion
 
 
-def deploy(
+def current_deployment(api: Cloudflare, account: str, service: str) -> tuple[str, str]:
+    result = api.get(f"/accounts/{account}/workers/scripts/{service}/deployments")
+    deployments = result.get("deployments") if isinstance(result, dict) else result
+    if not isinstance(deployments, list) or not deployments:
+        fail("Developer Worker has no current deployment")
+    current = deployments[0]
+    versions = current.get("versions") if isinstance(current, dict) else None
+    if not isinstance(current, dict) or not isinstance(current.get("id"), str):
+        fail("Developer Worker current deployment identity is invalid")
+    if not isinstance(versions, list) or len(versions) != 1:
+        fail("Developer Worker current deployment is not one exact production version")
+    version = versions[0]
+    if (
+        not isinstance(version, dict)
+        or not isinstance(version.get("version_id"), str)
+        or float(version.get("percentage", 0)) != 100.0
+    ):
+        fail("Developer Worker current deployment is not 100% on one version")
+    return current["id"], version["version_id"]
+
+
+def stage(
     api: Cloudflare,
     public_origin: str,
     surface: Path,
@@ -418,10 +439,12 @@ def deploy(
     manifest, worker, edge, assets = verify_surface(surface, expected_source)
     target_digest = manifest["online_surface_digest"]
     account, zone, service, settings = discover_target(api, public_origin)
-    bindings, baseline = deployment_bindings(settings, target_digest)
+    previous_deployment_id, previous_version_id = current_deployment(api, account, service)
+    bindings, _ = deployment_bindings(settings, target_digest)
     current_digest = binding_snapshot(settings)[0].get("DEVELOPER_RELEASE_DIGEST")
     if current_digest == target_digest:
         return {
+            "operation": "stage",
             "changed": False,
             "account_id": account,
             "zone_id": zone,
@@ -429,7 +452,11 @@ def deploy(
             "public_origin": canonical_public_origin(public_origin)[0],
             "release_digest": target_digest,
             "source_commit": expected_source,
+            "candidate_version_id": previous_version_id,
+            "previous_version_id": previous_version_id,
+            "previous_deployment_id": previous_deployment_id,
         }
+
     assets_jwt = upload_assets(api, account, service, assets)
     metadata = {
         "main_module": "worker.mjs",
@@ -449,26 +476,28 @@ def deploy(
             },
         },
         "assets": {"jwt": assets_jwt, "config": {"run_worker_first": RUN_WORKER_FIRST}},
+        "annotations": {
+            "workers/commit_sha": expected_source,
+            "workers/message": f"Developer staged release {expected_source}",
+            "workers/tag": f"developer-{expected_source[:12]}",
+        },
     }
-    api.multipart(
-        "PUT",
-        f"/accounts/{account}/workers/scripts/{service}",
+    version = api.multipart(
+        "POST",
+        f"/accounts/{account}/workers/scripts/{service}/versions",
         {"metadata": json.dumps(metadata, separators=(",", ":"))},
         [("worker.mjs", "worker.mjs", "application/javascript+module", worker)],
     )
-    after = api.get(f"/accounts/{account}/workers/scripts/{service}/settings")
-    if not isinstance(after, dict):
-        fail("Developer Worker settings are unreadable after deployment")
-    after_plain, after_secrets, after_assets, after_versions = binding_snapshot(after)
-    if after_plain.get("DEVELOPER_RELEASE_DIGEST") != target_digest:
-        fail("Developer Worker release digest did not advance")
-    if {key: value for key, value in after_plain.items() if key != "DEVELOPER_RELEASE_DIGEST"} != baseline["plain"]:
-        fail("Developer Worker plain-text bindings drifted during deployment")
-    if after_secrets != baseline["secrets"]:
-        fail("Developer Worker secret bindings drifted during deployment")
-    if after_assets != {"ASSETS"} or after_versions != {"CF_VERSION_METADATA"}:
-        fail("Developer Worker managed binding identities drifted during deployment")
+    candidate_version_id = version.get("id") if isinstance(version, dict) else None
+    if not isinstance(candidate_version_id, str) or not candidate_version_id:
+        fail("Cloudflare Version upload returned no candidate version identity")
+
+    deployment_after, version_after = current_deployment(api, account, service)
+    if deployment_after != previous_deployment_id or version_after != previous_version_id:
+        fail("Cloudflare Version staging unexpectedly changed production deployment")
+
     return {
+        "operation": "stage",
         "changed": True,
         "account_id": account,
         "zone_id": zone,
@@ -476,14 +505,61 @@ def deploy(
         "public_origin": canonical_public_origin(public_origin)[0],
         "release_digest": target_digest,
         "source_commit": expected_source,
+        "candidate_version_id": candidate_version_id,
+        "previous_version_id": previous_version_id,
+        "previous_deployment_id": previous_deployment_id,
+    }
+
+
+def deploy_version(
+    api: Cloudflare,
+    public_origin: str,
+    surface: Path,
+    expected_source: str,
+    version_id: str,
+    operation: str,
+) -> dict:
+    manifest, _, _, _ = verify_surface(surface, expected_source)
+    account, zone, service, _ = discover_target(api, public_origin)
+    deployed = api.post_json(
+        f"/accounts/{account}/workers/scripts/{service}/deployments",
+        {
+            "strategy": "percentage",
+            "versions": [{"version_id": version_id, "percentage": 100}],
+            "annotations": {
+                "workers/message": f"Developer {operation} {expected_source}",
+            },
+        },
+    )
+    deployment_id = deployed.get("id") if isinstance(deployed, dict) else None
+    if not isinstance(deployment_id, str) or not deployment_id:
+        fail(f"Cloudflare {operation} returned no deployment identity")
+    active_deployment_id, active_version_id = current_deployment(api, account, service)
+    if active_version_id != version_id:
+        fail(f"Cloudflare {operation} did not activate the requested version")
+    return {
+        "operation": operation,
+        "changed": True,
+        "account_id": account,
+        "zone_id": zone,
+        "worker_script": service,
+        "public_origin": canonical_public_origin(public_origin)[0],
+        "release_digest": manifest["online_surface_digest"],
+        "source_commit": expected_source,
+        "version_id": version_id,
+        "deployment_id": active_deployment_id,
     }
 
 
 def parse_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Promote one verified Developer Worker/UI surface.")
+    parser = argparse.ArgumentParser(
+        description="Stage, promote, or roll back one verified Developer Worker/UI surface."
+    )
+    parser.add_argument("--operation", required=True, choices=("stage", "promote", "rollback"))
     parser.add_argument("--state", required=True)
     parser.add_argument("--surface", required=True)
     parser.add_argument("--expected-source", required=True)
+    parser.add_argument("--version-id")
     return parser.parse_args()
 
 
@@ -504,7 +580,22 @@ def main() -> None:
         fail("Developer install identity has no public_origin")
     credential = state / "credentials" / CREDENTIAL
     token = credential.read_text(encoding="utf-8").strip()
-    result = deploy(Cloudflare(token), public_origin, surface, source)
+    api = Cloudflare(token)
+    if arguments.operation == "stage":
+        if arguments.version_id:
+            fail("--version-id is invalid for stage")
+        result = stage(api, public_origin, surface, source)
+    else:
+        if not isinstance(arguments.version_id, str) or not arguments.version_id:
+            fail(f"--version-id is required for {arguments.operation}")
+        result = deploy_version(
+            api,
+            public_origin,
+            surface,
+            source,
+            arguments.version_id,
+            arguments.operation,
+        )
     print(json.dumps(result, sort_keys=True))
 
 
