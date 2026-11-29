@@ -157,12 +157,21 @@ fn profile_roots(profile: &Path) -> Result<Vec<u32>> {
     for entry in fs::read_dir("/proc")?.flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else { continue };
         let Ok(bytes) = fs::read(entry.path().join("cmdline")) else { continue };
-        let args: Vec<_> = bytes.split(|byte| *byte == 0).collect();
-        if args.contains(&expected.as_bytes()) && !args.iter().any(|arg| arg.starts_with(b"--type=")) {
+        let Ok(executable) = fs::read_link(entry.path().join("exe")) else { continue };
+        if is_chrome_profile_root(&executable, &bytes, expected.as_bytes()) {
             roots.push(pid);
         }
     }
     Ok(roots)
+}
+
+fn is_chrome_profile_root(executable: &Path, cmdline: &[u8], expected_profile: &[u8]) -> bool {
+    // xvfb-run retains Chrome's arguments while waiting for it. Match the actual
+    // Chrome executable, not shells/env wrappers with the same profile argument.
+    let args: Vec<_> = cmdline.split(|byte| *byte == 0).collect();
+    executable.file_name().is_some_and(|name| name == "chrome")
+        && args.contains(&expected_profile)
+        && !args.iter().any(|arg| arg.starts_with(b"--type="))
 }
 
 fn available_loopback_port() -> Result<u16> {
@@ -493,6 +502,29 @@ mod tests {
         }).await.expect("managed browser fixture exceeded provider startup policy");
         server.abort();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn browser_profile_root_excludes_display_wrappers_and_chrome_children() {
+        let profile = b"--user-data-dir=/persistent/profile";
+        let wrapper = b"/bin/sh\0/usr/bin/xvfb-run\0/usr/bin/env\0/usr/bin/google-chrome-stable\0--user-data-dir=/persistent/profile\0";
+        assert!(!is_chrome_profile_root(
+            Path::new("/usr/bin/dash"), wrapper, profile,
+        ));
+        assert!(!is_chrome_profile_root(
+            Path::new("/usr/bin/env"), wrapper, profile,
+        ));
+        let browser = b"/usr/bin/google-chrome-stable\0--user-data-dir=/persistent/profile\0";
+        assert!(is_chrome_profile_root(
+            Path::new("/opt/google/chrome/chrome"), browser, profile,
+        ));
+        let renderer = b"/opt/google/chrome/chrome\0--user-data-dir=/persistent/profile\0--type=renderer\0";
+        assert!(!is_chrome_profile_root(
+            Path::new("/opt/google/chrome/chrome"), renderer, profile,
+        ));
+        assert!(!is_chrome_profile_root(
+            Path::new("/opt/google/chrome/chrome"), browser, b"--user-data-dir=/another/profile",
+        ));
     }
 
     #[test]
