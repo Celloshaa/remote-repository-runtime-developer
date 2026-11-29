@@ -238,7 +238,8 @@ class OnlineSurfaceTests(unittest.TestCase):
         }
         previous_release = {
             "source_commit": previous_sha,
-            "online_surface_digest": "d" * 64,
+            "component_manifest_sha256": "x",
+            "component_archive_sha256": "y",
         }
         events: list[str] = []
 
@@ -267,7 +268,7 @@ class OnlineSurfaceTests(unittest.TestCase):
                 side_effect=lambda *args, **kwargs: events.append("local-pointer"),
             ),
             mock.patch.object(UPDATER, "atomic_copy"),
-            mock.patch.object(UPDATER, "configure_components"),
+            mock.patch.object(UPDATER, "configure_components") as configure,
             mock.patch.object(
                 UPDATER,
                 "probe_active_release",
@@ -277,6 +278,7 @@ class OnlineSurfaceTests(unittest.TestCase):
             result = UPDATER.rollback_after_acceptance(previous_sha, "previous-worker")
 
         self.assertLess(events.index("hosted"), events.index("local-pointer"))
+        configure.assert_called_once_with(previous, previous_release)
         self.assertEqual(result["source_sha"], previous_sha)
 
 if __name__ == "__main__":

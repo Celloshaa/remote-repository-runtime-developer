@@ -277,7 +277,7 @@ class TransactionTests(unittest.TestCase):
             mock.patch.object(
                 DEPLOY,
                 "current_deployment",
-                return_value=("new-deployment", "candidate-version"),
+                side_effect=[("old-deployment", "previous-version"), ("new-deployment", "candidate-version")],
             ),
         ):
             result = DEPLOY.deploy_version(
@@ -295,5 +295,23 @@ class TransactionTests(unittest.TestCase):
             [{"version_id": "candidate-version", "percentage": 100}],
         )
         self.assertEqual(result["version_id"], "candidate-version")
+
+    def test_rollback_uses_retained_worker_version_without_legacy_surface(self) -> None:
+        api = mock.Mock()
+        api.post_json.return_value = {"id": "restored-deployment"}
+        with (
+            mock.patch.object(DEPLOY, "verify_surface") as verify,
+            mock.patch.object(DEPLOY, "discover_target", return_value=("account", "zone", "developer", {})),
+            mock.patch.object(DEPLOY, "current_deployment", side_effect=[
+                ("candidate-deployment", "candidate"), ("restored-deployment", "legacy"),
+            ]),
+        ):
+            result = DEPLOY.deploy_version(
+                api, "https://developer.7x0.ir", Path("/legacy/absent"), "b" * 40, "legacy", "rollback",
+            )
+        verify.assert_not_called()
+        self.assertEqual(api.post_json.call_args.args[1]["versions"], [{"version_id": "legacy", "percentage": 100}])
+        self.assertEqual(result["version_id"], "legacy")
+        self.assertIsNone(result["release_digest"])
 if __name__ == "__main__":
     unittest.main()

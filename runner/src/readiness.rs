@@ -111,7 +111,16 @@ pub async fn status(
     let Ok(receipt) = serde_json::from_slice::<Value>(&output.stdout) else {
         return json!({"state":"unknown","repository":repository,"remediation":"Official status did not return a JSON receipt; inspect the configured CLI version."});
     };
-    project_receipt(repository, &resolved_command, &receipt, remediation)
+    #[cfg(target_os = "linux")]
+    let remediation = {
+        let quote = |arg: &str| format!("'{}'", arg.replace('\'', "'\"'\"'"));
+        let analyze = std::iter::once(resolved_command.as_str())
+            .chain(resolved_args[..resolved_args.len() - 2].iter().map(String::as_str))
+            .chain(["analyze", "--index-only"])
+            .map(quote).collect::<Vec<_>>().join(" ");
+        format!("If the index is missing or stale, run this from the repository: {analyze}. Then repeat readiness. Keep a healthy index.")
+    };
+    project_receipt(repository, &resolved_command, &receipt, remediation.as_ref())
 }
 
 fn project_receipt(repository: &Path, command: &str, receipt: &Value, remediation: &str) -> Value {

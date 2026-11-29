@@ -37,7 +37,7 @@ The end-to-end boundary is now fixed:
    - if Runner is healthy, create an explicit Cloudflare Deployment sending 100% traffic to the staged candidate Worker/UI version.
 10. Run one production live-acceptance pass.
 11. If hosted promotion/acceptance fails after the candidate became active, deploy the captured previous Worker version back to 100%, then restore the previous Runner. Do not intentionally leave split-version production.
-12. Only after live acceptance is green invoke GitHub `mode=release`: advance `main`, create/confirm `v2.4.19` + GitHub Release metadata, and clean obsolete canonical Actions artifacts.
+12. Final GitHub Release/tag publication is a separate explicit owner action after production acceptance. The Linux deployment does not advance `main` or create a tag.
 13. Retention:
    - Linux: active + previous;
    - Cloudflare: native version retention/rollback; no extra store;
@@ -131,4 +131,8 @@ Use the cheapest hosted gate that can falsify the changed deployment logic, then
 
 ## Control-access invariant
 
-The deployment controller must be a transient root-owned systemd unit launched through the existing localhost-only root SSH bridge. The bridge and ingress are independent of the Runner release. Runner restart may temporarily interrupt the data plane, but must not kill the deployment process or permanently remove model control access.
+The deployment controller runs as a transient root-owned systemd unit launched through the existing localhost-only root SSH bridge. The bridge and ingress are independent of `developer@instance.service`. Shared MCP negotiation and control stay at Edge. Repository tools remain Runner-owned and resume with a new lease for the same repository and conversation.
+
+Read the active release from `/opt/developer/current/release.json`. Installation metadata identifies the instance. If a promotion, restart, or rollback times out, inspect the existing updater unit and journal, active release, and deployed Worker version before retrying. An unauthenticated Cloudflare Access challenge is expected. Verify application health with an authenticated probe.
+
+The existing persistent Chrome runs in its own transient systemd unit. Restarting the Runner closes current transport connections, but the same Chrome targets and saved preview registrations remain available when it returns. Closing a viewer leaves Chrome running. Rollback restores the retained Cloudflare Worker version before switching the Runner, and uses the previous release metadata to configure its components. An older package may have no online-surface directory.

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {sharedConnector} from '../src/shared-connector';
 import type {Environment} from '../src/worker';
 import type {SelectionEnvironment} from '../src/selection';
+import {MCP_REVISION} from '../src/contract';
 const keys=crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const b64=(bytes:Uint8Array)=>Buffer.from(bytes).toString('base64url');
 const previewId='1234567890abcdef1234567890abcdef';
@@ -31,19 +32,33 @@ test('one shared endpoint preserves owner selection across fresh clients and imm
  });
  const token=await assertion('main-audience');
  const owners:string[]=[];
+ let runnerAvailable=true;
  const dispatch=async(request:Request)=>{
   const owner=new URL(request.url).searchParams.get('runner')!;owners.push(owner);
+  if(!runnerAvailable)return Response.json({error:'RunnerUnreachable'},{status:502});
   const rpc=await request.json() as {method:string;id:number;params?:{name:string}};
   return Response.json({jsonrpc:'2.0',id:rpc.id,result:rpc.method==='tools/list'?{tools:[{name:'open_ephemeral_workspace'},{name:'invoke'},{name:'close_repository'}]}:{content:[],structuredContent:{runner:owner,lease:owner+':fixture'}}});
  };
  const client=()=>async(method:string,name?:string,args:unknown={},lease?:string)=>{
-  const h:Record<string,string>={'Cf-Access-Jwt-Assertion':token,'Content-Type':'application/json'};
+  const h:Record<string,string>={'Cf-Access-Jwt-Assertion':token,'Content-Type':'application/json',
+   'Accept':'application/json, text/event-stream','Mcp-Method':method,'MCP-Protocol-Version':MCP_REVISION};
   if(lease)h['Mcp-Param-Lease']=lease;
-  const req=new Request(env.PUBLIC_ORIGIN,{method:'POST',headers:h,body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:{name,arguments:args}})});
+  const req=new Request(env.PUBLIC_ORIGIN,{method:'POST',headers:h,body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:{
+   name,arguments:args,_meta:{'io.modelcontextprotocol/protocolVersion':MCP_REVISION,'io.modelcontextprotocol/clientCapabilities':{}}
+  }})});
   const response=await sharedConnector(req,env,dispatch);assert(response);assert.equal(response.status,200);
   return (await response.json() as {result:any}).result;
  };
- const first=client(); const catalog=await first('tools/list');
+ const first=client();
+ runnerAvailable=false;
+ const discovery=await first('server/discover');
+ assert(discovery.supportedVersions.includes(MCP_REVISION));
+ assert.equal(owners.length,0);
+ const recovery=await first('tools/list');
+ assert(recovery.tools.some((tool:{name:string})=>tool.name==='manage_runners'));
+ assert(!recovery.tools.some((tool:{name:string})=>tool.name==='invoke'));
+ runnerAvailable=true;
+ const catalog=await first('tools/list');
  assert(catalog.tools.some((tool:{name:string})=>tool.name==='open_ephemeral_workspace'));
  assert(catalog.tools.some((tool:{name:string})=>tool.name==='select_runner'));
  assert.equal((await first('tools/call','manage_runners',{action:'list'})).structuredContent.selected_runner,'developer');

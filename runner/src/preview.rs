@@ -54,8 +54,8 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-// Ephemeral runtime state only; restart invalidates IDs. Closed previews keep their stable identity
-// only while the exact logical target still exists; reconciliation removes dead targets.
+// App registrations track live jobs. Browser registrations are restored from the
+// instance directory and reconciled against the independently managed Chrome.
 #[derive(Clone, Debug)]
 struct Registration {
     listener: Listener,
@@ -430,7 +430,7 @@ pub(crate) async fn list(
             "local_url":format!("http://localhost:{}/",listener.port),"state":state,
             "job":format!("job:{}",listener.job),"title":format!("Local app :{}",listener.port)}));
     }
-    previews.extend(browser_previews(&public).await?);
+    previews.extend(browser_previews(config, &public).await?);
     let mut result = json!({"kind":"app_previews","previews":previews});
     if result["previews"].as_array().is_some_and(|a| a.len() == 1 && a[0]["state"] == "open") {
         result["primary_url"] = result["previews"][0]["public_url"].clone();
@@ -451,7 +451,9 @@ pub(crate) async fn set_open(
     if !live {
         bail!("Preview expired or unavailable");
     }
-    set_preview_open(id, open)
+    let result = set_preview_open(id, open)?;
+    persist_browser_previews(config)?;
+    Ok(result)
 }
 
 fn strip_private_headers(headers: &mut hyper::HeaderMap) {
@@ -514,7 +516,7 @@ pub(crate) async fn proxy(
     }
     let listener = registration.listener;
     if let Some(browser) = listener.browser {
-        return browser_proxy(request, id, path, browser, shutdown).await;
+        return browser_proxy(config, request, id, path, browser, shutdown).await;
     }
     let port = listener.port;
     let budget = Duration::from_secs(
@@ -631,7 +633,7 @@ pub(crate) async fn proxy(
 }
 
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct BrowserTarget {
     endpoint: String,
     target: String,
@@ -728,19 +730,73 @@ fn browser_input_command(method: &str, params: &Value) -> Option<(&'static str, 
     }
 }
 
-async fn browser_previews(public: &str) -> Result<Vec<Value>> {
-    let endpoint = match crate::linux_browser::endpoint().await {
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredBrowserPreview {
+    target: BrowserTarget,
+    open: bool,
+}
+
+fn browser_listener(browser: BrowserTarget) -> Listener {
+    let job = format!("browser:{}", browser.target);
+    Listener {browser:Some(browser),repository:PathBuf::new(),job,
+        pid:0,inode:String::new(),start:String::new(),host:Ipv4Addr::LOCALHOST.into(),port:0}
+}
+
+fn load_browser_previews(config: &Path) -> Result<()> {
+    static LOADED: OnceLock<std::sync::Mutex<BTreeSet<PathBuf>>> = OnceLock::new();
+    let mut loaded = LOADED.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+    if loaded.contains(config) { return Ok(()); }
+    let path = config.join("browser-previews.json");
+    let records: BTreeMap<String, StoredBrowserPreview> = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let mut mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
+    for (id, record) in records {
+        if valid_id(&id) {
+            mappings.entry(id).or_insert_with(|| Registration {
+                listener: browser_listener(record.target), open: record.open,
+            });
+        }
+    }
+    loaded.insert(config.to_owned());
+    Ok(())
+}
+
+fn persist_browser_previews(config: &Path) -> Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mappings = registry().lock().unwrap_or_else(|p| p.into_inner());
+    let records: BTreeMap<_, _> = mappings.iter().filter_map(|(id, registration)| {
+        registration.listener.browser.as_ref().map(|target| (id, StoredBrowserPreview {
+            target: target.clone(), open: registration.open,
+        }))
+    }).collect();
+    let path = config.join("browser-previews.json");
+    let bytes = serde_json::to_vec(&records)?;
+    if std::fs::read(&path).is_ok_and(|old| old == bytes) { return Ok(()); }
+    let temporary = config.join(format!(".browser-previews-{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        let mut file = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(temporary); }
+    result
+}
+
+async fn browser_previews(config: &Path, public: &str) -> Result<Vec<Value>> {
+    let endpoint = match crate::linux_browser::existing_endpoint(config).await {
         Ok(endpoint) => endpoint,
         Err(_) => {
-            registry()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .retain(|_, registration| registration.listener.browser.is_none());
             return Ok(Vec::new());
         }
     };
     let tabs: Vec<Value> = reqwest::Client::builder().no_proxy().build()?
         .get(format!("{endpoint}/json/list")).send().await?.error_for_status()?.json().await?;
+    load_browser_previews(config)?;
     let targets: BTreeSet<String> = tabs.iter().filter(|tab| tab["type"] == "page")
         .filter_map(|tab| tab["id"].as_str().map(str::to_owned)).collect();
     registry().lock().unwrap_or_else(|p| p.into_inner()).retain(|_, registration| {
@@ -749,24 +805,24 @@ async fn browser_previews(public: &str) -> Result<Vec<Value>> {
         })
     });
     let mut output = Vec::new();
-    for tab in tabs.iter().filter(|tab| tab["type"] == "page") {
+    for tab in tabs.iter().filter(|tab| tab["type"] == "page" && tab["url"] != "chrome://newtab/") {
         let Some(target) = tab["id"].as_str() else {continue};
         let browser = BrowserTarget {endpoint:endpoint.clone(), target:target.into()};
-        let listener = Listener {browser:Some(browser),repository:PathBuf::new(),job:format!("browser:{target}"),
-            pid:0,inode:String::new(),start:String::new(),host:Ipv4Addr::LOCALHOST.into(),port:0};
+        let listener = browser_listener(browser);
         let id = assign_id(&listener);
         let state = preview_state(&id).context("Preview registration disappeared")?;
         output.push(json!({"id":id,"kind":"browser","public_url":format!("{}/",origin(public,&id)?),
             "local_url":tab["url"],"state":state,"job":listener.job,
             "title":tab["title"].as_str().unwrap_or("Developer Browser"),"target_id":target}));
     }
+    persist_browser_previews(config)?;
     Ok(output)
 }
 
-async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
+async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, path: &str,
     target: BrowserTarget, shutdown: &CancellationToken) -> Result<Response<crate::server::HttpBody>> {
     use tokio_tungstenite::{connect_async, tungstenite::{Message, protocol::Role}};
-    let endpoint = crate::linux_browser::endpoint().await?;
+    let endpoint = crate::linux_browser::existing_endpoint(config).await?;
     if endpoint != target.endpoint { bail!("Browser preview expired") }
     let tabs: Vec<Value> = reqwest::Client::builder().no_proxy().build()?
         .get(format!("{endpoint}/json/list")).send().await?.error_for_status()?.json().await?;
@@ -784,6 +840,7 @@ async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
         if !host.starts_with(&format!("p-{id}.")) {bail!("Preview origin mismatch")}
 
         set_preview_open(id, false)?;
+        persist_browser_previews(config)?;
         return Ok(Response::new(Full::new(Bytes::from_static(b"Preview closed")).boxed_unsync()));
     }
     if path != "/interaction" || request.method() != hyper::Method::GET {bail!("Unknown Browser preview route")}
@@ -808,18 +865,6 @@ async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
             let mut sequence = 1u64;
             cdp.send(Message::Text(json!({
                 "id":sequence,
-                "method":"Emulation.setDeviceMetricsOverride",
-                "params":crate::linux_browser::viewport_metrics()
-            }).to_string().into())).await?;
-            sequence += 1;
-            cdp.send(Message::Text(json!({
-                "id":sequence,
-                "method":"Emulation.setTouchEmulationEnabled",
-                "params":{"enabled":true,"maxTouchPoints":5}
-            }).to_string().into())).await?;
-            sequence += 1;
-            cdp.send(Message::Text(json!({
-                "id":sequence,
                 "method":"Page.startScreencast",
                 "params":{
                     "format":"jpeg",
@@ -833,7 +878,14 @@ async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
                 tokio::select! {
                     _ = stop.cancelled() => break,
                     message = cdp.next() => {
-                        let Some(Ok(Message::Text(text))) = message else {break};
+                        let text = match message {
+                            Some(Ok(Message::Text(text))) => text,
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => { cdp.flush().await?; continue; }
+                            Some(Ok(Message::Close(frame))) => { eprintln!("Browser target closed preview {id}: {frame:?}"); break; }
+                            Some(Err(error)) => return Err(error.into()),
+                            Some(Ok(_)) => continue,
+                            None => break,
+                        };
                         let value: Value = serde_json::from_str(&text)?;
                         if value["method"] == "Page.screencastFrame" {
                             if !preview_is_open(&id) {break}
@@ -846,7 +898,13 @@ async fn browser_proxy(mut request: Request<Incoming>, id: &str, path: &str,
                         }
                     },
                     message = owner.next() => {
-                        let Some(Ok(Message::Text(text))) = message else {break};
+                        let text = match message {
+                            Some(Ok(Message::Text(text))) => text,
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => { owner.flush().await?; continue; }
+                            Some(Ok(Message::Close(_))) | None => break,
+                            Some(Err(error)) => return Err(error.into()),
+                            Some(Ok(_)) => continue,
+                        };
                         if !preview_is_open(&id) {break}
                         let value: Value = serde_json::from_str(&text)?;
                         let method=value["method"].as_str().unwrap_or("");

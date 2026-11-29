@@ -416,7 +416,7 @@ function createControlServer(
           },
         },
       },
-      instructions: 'Use select_runner with a registered machine name to change the owner default for future work. Open a repository or workspace, then use its lease for subsequent operations. Existing leases retain their original Runner. Machine health and restart are separate diagnostic operations.',
+      instructions: 'Use select_runner with a registered machine name to change the owner default for future work. Open a repository or workspace, then use its lease for subsequent operations. Existing leases retain their original Runner. After a restart or lease loss, diagnose the same Runner and reopen the same repository and conversation to obtain a fresh lease. For a timed-out update, inspect the active release and existing updater result before retrying. Reconnect never authorizes another deployment.',
     },
   );
 

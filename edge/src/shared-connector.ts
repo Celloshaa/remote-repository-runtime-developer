@@ -1,6 +1,7 @@
 import {verifyAccess} from './auth';
 import {EDGE_PUBLIC_TOOLS, HEADER_MCP_PARAM_LEASE, HEADER_MCP_PARAM_RUNNER} from './contract';
 import {runnerMappings} from './runners';
+import {routeControlMcp} from './control-mcp';
 import {ownerSelection,SELECT_RUNNER_TOOL,RUNNER_INVENTORY_SCHEMA,type SelectionEnvironment} from './selection';
 import type {Environment} from './worker';
 
@@ -25,6 +26,9 @@ export async function sharedConnector(request:Request,env:Environment & Selectio
   const toolReply=(value:unknown)=>reply({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value});
   const name=rpc.params?.name;
   const args=rpc.params?.arguments??{};
+  const auth={subject:identity.subject,expiresAt:identity.expiresAt};
+  // The connector belongs to Edge, including negotiation while a Runner restarts.
+  if(rpc.method==='server/discover')return routeControlMcp(request,env,auth);
   if(rpc.method==='tools/call' && name==='select_runner') {
     if(typeof args.runner!=='string' || Object.keys(args).length!==1)return reply({isError:true,content:[{type:'text',text:'Provide only a registered runner name.'}]});
     return toolReply(await ownerSelection(env,identity.subject,args.runner));
@@ -48,15 +52,20 @@ export async function sharedConnector(request:Request,env:Environment & Selectio
   if(explicit!==null && explicit!==(owner??selected.runner))return Response.json({error:'MachineSelectionConflict'},{status:409});
   const target=owner??selected.runner;
   url.searchParams.set('runner',target);
-  const response=await dispatch(new Request(url,request));
+  let response=await dispatch(new Request(url,request));
   if(rpc.method!=='tools/list')return response;
+  if(response.status>=500) {
+    // Keep control tools available during a Runner outage. Product schemas still come from Runner.
+    response=await routeControlMcp(request,env,auth);
+  }
   if(!response.ok)return response;
   const body=await response.json() as {result?:{tools?:Array<{name:string}>}};
   if(!Array.isArray(body.result?.tools))return Response.json({error:'SelectedRunnerDiscoveryFailed',runner:target},{status:502});
   const names=new Set(body.result.tools.map(tool=>tool.name));
-  body.result.tools.push(...EDGE_PUBLIC_TOOLS.filter(tool=>!names.has(tool.name)).map(tool=>tool.name==='manage_runners'
+  body.result.tools=body.result.tools.filter(tool=>!EDGE_PUBLIC_TOOLS.some(control=>control.name===tool.name));
+  body.result.tools.push(...EDGE_PUBLIC_TOOLS.map(tool=>tool.name==='manage_runners'
     ? {...tool,description:'List registered machines and the owner-selected Runner, diagnose a machine, or explicitly request its restart. Use select_runner to change the default for future work. Existing leases retain their machine.',
        outputSchema:{anyOf:[{oneOf:[RUNNER_INVENTORY_SCHEMA,...tool.outputSchema.anyOf[0].oneOf.slice(1)]},...tool.outputSchema.anyOf.slice(1)]}}
-    :tool),SELECT_RUNNER_TOOL);
+    :tool),...(!names.has(SELECT_RUNNER_TOOL.name)?[SELECT_RUNNER_TOOL]:[]));
   return Response.json(body,{headers:{'Cache-Control':'no-store'}});
 }

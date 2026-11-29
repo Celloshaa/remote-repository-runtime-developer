@@ -491,7 +491,7 @@ def run_online_surface(
         not isinstance(online, dict)
         or online.get("operation") != operation
         or online.get("source_commit") != release["source_commit"]
-        or online.get("release_digest") != release["online_surface_digest"]
+        or (operation != "rollback" and online.get("release_digest") != release["online_surface_digest"])
         or online.get("public_origin") is None
     ):
         fail("online-surface deployer returned mismatched release identity")
@@ -510,7 +510,7 @@ def rollback_after_acceptance(previous_sha: str, previous_worker_version_id: str
     previous = RELEASES / previous_sha
     if previous == current:
         fail("rollback target is already active")
-    previous_release, previous_components = verify_release_tree(
+    previous_release, _ = verify_release_tree(
         previous, previous_sha, require_updater=False
     )
 
@@ -524,7 +524,7 @@ def rollback_after_acceptance(previous_sha: str, previous_worker_version_id: str
     run("systemctl", "stop", UNIT, check=False)
     replace_pointer(previous)
     atomic_copy(previous / "developer@.service", UNIT_PATH, 0o644)
-    configure_components(previous, previous_components)
+    configure_components(previous, previous_release)
     run("systemctl", "daemon-reload")
     run("systemctl", "start", UNIT)
     live = probe_active_release(previous, previous_release)

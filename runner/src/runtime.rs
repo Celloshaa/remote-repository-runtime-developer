@@ -1458,7 +1458,9 @@ impl Runtime {
         #[cfg(target_os = "linux")]
         {
             let resize_arguments = browser_resize_arguments(page_id);
-            let resized = match self
+            // The exact page was just selected. Viewport adjustment is optional
+            // and cannot invalidate a successfully created target.
+            match self
                 .call_provider_tool(
                     "chrome-devtools",
                     provider,
@@ -1467,17 +1469,9 @@ impl Runtime {
                 )
                 .await
             {
-                Ok(result) if !browser_result_is_error(&result) => result,
-                Ok(result) => {
-                    let _ = dispose_browser_proxy_context(context).await;
-                    return Ok(result);
-                }
-                Err(error) => {
-                    let _ = dispose_browser_proxy_context(context).await;
-                    return Err(error);
-                }
-            };
-            drop(resized);
+                Ok(result) if !browser_result_is_error(&result) => {}
+                _ => eprintln!("Browser viewport adjustment failed for the newly selected page"),
+            }
         }
 
         let mut navigate_arguments = json!({"pageId":page_id,"type":"url","url":url})

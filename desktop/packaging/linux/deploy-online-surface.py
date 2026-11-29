@@ -519,32 +519,37 @@ def deploy_version(
     version_id: str,
     operation: str,
 ) -> dict:
-    manifest, _, _, _ = verify_surface(surface, expected_source)
+    # A retained Cloudflare version carries its own code, assets and bindings.
+    # The old Runner package may predate the online-surface layout entirely.
+    manifest = None if operation == "rollback" else verify_surface(surface, expected_source)[0]
     account, zone, service, _ = discover_target(api, public_origin)
-    deployed = api.post_json(
-        f"/accounts/{account}/workers/scripts/{service}/deployments",
-        {
-            "strategy": "percentage",
-            "versions": [{"version_id": version_id, "percentage": 100}],
-            "annotations": {
-                "workers/message": f"Developer {operation} {expected_source}",
-            },
-        },
-    )
-    deployment_id = deployed.get("id") if isinstance(deployed, dict) else None
-    if not isinstance(deployment_id, str) or not deployment_id:
-        fail(f"Cloudflare {operation} returned no deployment identity")
     active_deployment_id, active_version_id = current_deployment(api, account, service)
+    changed = active_version_id != version_id
+    if changed:
+        deployed = api.post_json(
+            f"/accounts/{account}/workers/scripts/{service}/deployments",
+            {
+                "strategy": "percentage",
+                "versions": [{"version_id": version_id, "percentage": 100}],
+                "annotations": {
+                    "workers/message": f"Developer {operation} {expected_source}",
+                },
+            },
+        )
+        deployment_id = deployed.get("id") if isinstance(deployed, dict) else None
+        if not isinstance(deployment_id, str) or not deployment_id:
+            fail(f"Cloudflare {operation} returned no deployment identity")
+        active_deployment_id, active_version_id = current_deployment(api, account, service)
     if active_version_id != version_id:
         fail(f"Cloudflare {operation} did not activate the requested version")
     return {
         "operation": operation,
-        "changed": True,
+        "changed": changed,
         "account_id": account,
         "zone_id": zone,
         "worker_script": service,
         "public_origin": canonical_public_origin(public_origin)[0],
-        "release_digest": manifest["online_surface_digest"],
+        "release_digest": manifest["online_surface_digest"] if manifest else None,
         "source_commit": expected_source,
         "version_id": version_id,
         "deployment_id": active_deployment_id,

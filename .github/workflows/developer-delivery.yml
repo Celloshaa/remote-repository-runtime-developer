@@ -162,11 +162,11 @@ jobs:
           current = os.environ["GITHUB_RUN_ID"]
           raw = subprocess.check_output([
               "gh", "api", "--method", "GET", f"repos/{repo}/actions/runs",
-              "-f", f"head_sha={sha}", "-f", "status=success", "-f", "per_page=100",
+              "-f", f"head_sha={sha}", "-f", "per_page=100",
           ], text=True)
           verified_run = None
           for run in json.loads(raw).get("workflow_runs", []):
-              if str(run.get("id")) == current or run.get("path") not in {
+              if run.get("head_sha") != sha or str(run.get("id")) == current or run.get("path") not in {
                   ".github/workflows/developer-delivery.yml",
                   ".github/workflows/linux.yml",
               }:
