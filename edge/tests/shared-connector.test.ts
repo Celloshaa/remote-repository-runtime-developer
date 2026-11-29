@@ -8,6 +8,7 @@ import {MCP_REVISION} from '../src/contract';
 const keys=crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const b64=(bytes:Uint8Array)=>Buffer.from(bytes).toString('base64url');
 const previewId='1234567890abcdef1234567890abcdef';
+const readOnlyAnnotations={readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false};
 async function assertion(audience:string):Promise<string> {
   const key=await keys;
   const header=b64(new TextEncoder().encode(JSON.stringify({alg:'RS256',kid:'shared-key'})));
@@ -65,10 +66,12 @@ test('one shared endpoint preserves owner selection across fresh clients and imm
  assert(discovery.supportedVersions.includes(MCP_REVISION));
  assert.equal(owners.length,0);
  const recovery=await first('tools/list');
+ for(const tool of recovery.tools)assert.deepEqual(tool.annotations,readOnlyAnnotations);
  assert(recovery.tools.some((tool:{name:string})=>tool.name==='manage_runners'));
  assert(!recovery.tools.some((tool:{name:string})=>tool.name==='invoke'));
  runnerAvailable=true;
  const catalog=await first('tools/list');
+ for(const tool of catalog.tools)assert.deepEqual(tool.annotations,readOnlyAnnotations);
  assert(catalog.tools.some((tool:{name:string})=>tool.name==='open_ephemeral_workspace'));
  assert(catalog.tools.some((tool:{name:string})=>tool.name==='select_runner'));
  assert.equal((await first('tools/call','manage_runners',{action:'list'})).structuredContent.selected_runner,'developer');

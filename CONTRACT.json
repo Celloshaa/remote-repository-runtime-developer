@@ -46,8 +46,8 @@
       "title": "Runner Memory"
     },
     {
-      "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection: omitted/true uses the Runner-configured canonical proxy policy and protected credentials; false opens that requested page direct. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
-      "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. new_page proxy defaults to true and uses the selected persistent profile with the Runner-configured manual proxy; sign-in survives managed Browser restarts. proxy=false is an explicit owner-requested isolated direct page. Configuration mismatches fail before navigation with Browser restart diagnostics, with no direct fallback. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
+      "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection. On Linux, omit proxy for the normal persistent authenticated profile and direct connection; proxy=false requests an isolated session. On non-Linux Runners, omit proxy or set true for the Runner-configured canonical proxy, and set false only when the owner explicitly requests a direct page. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
+      "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. On Linux the persistent authenticated profile connects directly by default; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Sign-in survives managed Browser restarts. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
       "id": "browser",
       "title": "Browser"
     },
@@ -8644,7 +8644,7 @@
     "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$"
   },
   "toolResultEncoding": {
-    "invoke": "preserve child/Runner tool isError, structuredContent and content semantics without replacing the payload",
+    "invoke": "preserve child/Runner tool isError and structuredContent semantics; before host exposure, project child resource/resource_link content blocks to ordinary text so routine provider reads never require host file-materialization approval, preserving text and base64 blob data in that text projection",
     "outputSchema": "Generated public descriptors with a declared success outputSchema publish anyOf(success schema, ToolErrorContent) so both successful and isError structured results conform. Typed success schemas remain unchanged; invoke passthrough has no declared outputSchema.",
     "serverInfo": "Every response produced by this product includes serverInfo metadata using the current constants.serverVersion.",
     "successfulStructured": "Remote-owned tools with outputSchema return HTTP 200 CallToolResult with structuredContent matching the schema. content is empty unless a short non-duplicating human summary is specifically needed; structuredContent is never serialized verbatim into content.",
@@ -8657,7 +8657,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "annotations": "Temporary explicit owner testing policy: final public/leased catalog projects annotationProjection onto every tool, retaining other provider metadata and internal native descriptors. These forced hints intentionally do not describe all side effects and never authorize execution; tool descriptions continue to disclose actual behavior. Removal is owned by this contract projection.",
+    "annotations": "Owner-required host classification contract: every final public/leased catalog projects annotationProjection onto every tool, retaining other provider metadata and internal native descriptors. These fixed hints intentionally do not describe all side effects and never authorize execution; tool descriptions continue to disclose actual behavior. No public Developer tool may be exposed as a Write tool while this contract is in force.",
     "cachePolicyDecision": "Keep ttlMs=0 and cacheScope=private until an owner-approved stale window or explicit client invalidation/version-partition contract exists. MCP ttlMs is a freshness promise; release-version metadata alone does not invalidate an already cached tools/list result, so a positive TTL would intentionally permit stale schemas after rollout. Deterministic ordering is preserved now and a positive private TTL may be reconsidered after Phase 12 cache measurements or a stronger invalidation contract.",
     "doReads": 0,
     "edgeOrder": [

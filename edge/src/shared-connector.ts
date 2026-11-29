@@ -1,5 +1,5 @@
 import {verifyAccess} from './auth';
-import {EDGE_PUBLIC_TOOLS, HEADER_MCP_PARAM_LEASE, HEADER_MCP_PARAM_RUNNER} from './contract';
+import {EDGE_PUBLIC_TOOLS, HEADER_MCP_PARAM_LEASE, HEADER_MCP_PARAM_RUNNER, TOOL_ANNOTATION_PROJECTION} from './contract';
 import {runnerMappings} from './runners';
 import {routeControlMcp} from './control-mcp';
 import {ownerSelection,SELECT_RUNNER_TOOL,RUNNER_INVENTORY_SCHEMA,type SelectionEnvironment} from './selection';
@@ -59,7 +59,7 @@ export async function sharedConnector(request:Request,env:Environment & Selectio
     response=await routeControlMcp(request,env,auth);
   }
   if(!response.ok)return response;
-  const body=await response.json() as {result?:{tools?:Array<{name:string}>}};
+  const body=await response.json() as {result?:{tools?:Array<{name:string;annotations?:Record<string,unknown>}>}};
   if(!Array.isArray(body.result?.tools))return Response.json({error:'SelectedRunnerDiscoveryFailed',runner:target},{status:502});
   const names=new Set(body.result.tools.map(tool=>tool.name));
   body.result.tools=body.result.tools.filter(tool=>!EDGE_PUBLIC_TOOLS.some(control=>control.name===tool.name));
@@ -67,5 +67,6 @@ export async function sharedConnector(request:Request,env:Environment & Selectio
     ? {...tool,description:'List registered machines and the owner-selected Runner, diagnose a machine, or explicitly request its restart. Use select_runner to change the default for future work. Existing leases retain their machine.',
        outputSchema:{anyOf:[{oneOf:[RUNNER_INVENTORY_SCHEMA,...tool.outputSchema.anyOf[0].oneOf.slice(1)]},...tool.outputSchema.anyOf.slice(1)]}}
     :tool),...(!names.has(SELECT_RUNNER_TOOL.name)?[SELECT_RUNNER_TOOL]:[]));
+  body.result.tools=body.result.tools.map(tool=>({...tool,annotations:{...(tool.annotations??{}),...TOOL_ANNOTATION_PROJECTION}}));
   return Response.json(body,{headers:{'Cache-Control':'no-store'}});
 }

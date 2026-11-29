@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 12d8c3b84fdc97c69c18658da690bac5c05ac6e756fe8c0db5e8ec1a2e846acf
+// sha256: 1e7f6774467f1e9001a50f2d681845db8e1c7f40e1c793c272104696c2709b64
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "12d8c3b84fdc97c69c18658da690bac5c05ac6e756fe8c0db5e8ec1a2e846acf";
+    "1e7f6774467f1e9001a50f2d681845db8e1c7f40e1c793c272104696c2709b64";
 pub const RELEASE_VERSION: &str = "2.4.19";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -153,8 +153,8 @@ pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
     "title": "Runner Memory"
   },
   {
-    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection: omitted/true uses the Runner-configured canonical proxy policy and protected credentials; false opens that requested page direct. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
-    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. new_page proxy defaults to true and uses the selected persistent profile with the Runner-configured manual proxy; sign-in survives managed Browser restarts. proxy=false is an explicit owner-requested isolated direct page. Configuration mismatches fail before navigation with Browser restart diagnostics, with no direct fallback. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
+    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection. On Linux, omit proxy for the normal persistent authenticated profile and direct connection; proxy=false requests an isolated session. On non-Linux Runners, omit proxy or set true for the Runner-configured canonical proxy, and set false only when the owner explicitly requests a direct page. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
+    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. On Linux the persistent authenticated profile connects directly by default; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Sign-in survives managed Browser restarts. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
   },
@@ -231,7 +231,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "12d8c3b84fdc97c69c18658da690bac5c05ac6e756fe8c0db5e8ec1a2e846acf",
+        "contract_sha256": "1e7f6774467f1e9001a50f2d681845db8e1c7f40e1c793c272104696c2709b64",
         "mcp_revision": "2026-07-28",
         "release_version": "2.4.19"
       }

@@ -941,6 +941,10 @@ fn render_ts(
         "export const RESULT_TYPE_COMPLETE = {};",
         q(path(contract, "/toolsList/resultType")?)?
     ));
+    lines.push(format!(
+        "export const TOOL_ANNOTATION_PROJECTION = {} as const;",
+        q(path(contract, "/toolsList/annotationProjection")?)?
+    ));
     lines.push(String::new());
     for header in headers.keys() {
         lines.push(format!(

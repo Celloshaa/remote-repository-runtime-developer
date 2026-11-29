@@ -11,7 +11,7 @@ export const SELECT_RUNNER_TOOL = {
   inputSchema: {type:'object',additionalProperties:false,required:['runner'],properties:{
     runner:{type:'string',minLength:1,description:'Registered machine name, such as developer or arsham.'},
   }},
-  annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:false,openWorldHint:false},
   outputSchema:{type:'object',additionalProperties:false,required:['runner','transport'],properties:{
     runner:{type:'string',description:'Saved owner-selected machine name.'},
     transport:{type:'string',enum:['server','tunnel'],description:'Backend transport, managed by Developer.'},

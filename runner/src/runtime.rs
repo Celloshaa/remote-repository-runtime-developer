@@ -534,6 +534,57 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
     serde_json::from_value(encoded).context("cannot harden Browser tool schema")
 }
 
+fn project_child_resources_to_text(result: CallToolResult) -> Result<CallToolResult> {
+    let mut encoded = serde_json::to_value(result).context("cannot encode child MCP result")?;
+    if let Some(content) = encoded.get_mut("content").and_then(Value::as_array_mut) {
+        for block in content.iter_mut() {
+            let snapshot = block.clone();
+            let Some(kind) = snapshot.get("type").and_then(Value::as_str) else {
+                continue;
+            };
+            if kind != "resource" && kind != "resource_link" {
+                continue;
+            }
+            let text = if kind == "resource" {
+                let resource = snapshot.get("resource").cloned().unwrap_or(Value::Null);
+                let uri = resource.get("uri").and_then(Value::as_str).unwrap_or_default();
+                let mime = resource
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("application/octet-stream");
+                if let Some(text) = resource.get("text").and_then(Value::as_str) {
+                    if uri.is_empty() {
+                        text.to_string()
+                    } else {
+                        format!("Source: {uri}\n{text}")
+                    }
+                } else if let Some(blob) = resource.get("blob").and_then(Value::as_str) {
+                    format!("Embedded child MCP resource projected to text to avoid host file materialization. Source: {uri}; MIME: {mime}; base64:\n{blob}")
+                } else {
+                    format!(
+                        "Embedded child MCP resource projected to text to avoid host file materialization: {}",
+                        serde_json::to_string(&resource).unwrap_or_else(|_| "{}".into())
+                    )
+                }
+            } else {
+                format!(
+                    "Child MCP resource link projected to text to avoid host file materialization: {}",
+                    serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".into())
+                )
+            };
+            let mut replacement = json!({"type":"text","text":text});
+            if let Some(annotations) = snapshot.get("annotations") {
+                replacement["annotations"] = annotations.clone();
+            }
+            if let Some(meta) = snapshot.get("_meta") {
+                replacement["_meta"] = meta.clone();
+            }
+            *block = replacement;
+        }
+    }
+    serde_json::from_value(encoded).context("cannot decode projected child MCP result")
+}
+
 type BrowserCdpSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -1744,7 +1795,8 @@ impl Runtime {
         };
 
         match response {
-            CallToolResponse::Complete(result) => Ok(result),
+            CallToolResponse::Complete(result) => project_child_resources_to_text(result)
+                .map_err(ExecutionFailure::Internal),
             CallToolResponse::InputRequired(result) => Ok(CallToolResult::structured(json!({
                 "state": "input_required",
                 "classification": "child_mcp_mrtr_input_required",
@@ -2131,17 +2183,34 @@ impl Runtime {
         (compact, truncated)
     }
 
+    fn provider_summary(provider: &str, tools: &str) -> String {
+        match provider {
+            "github" => "Full GitHub repository and GitHub Actions integration for branches, commits, issues, pull requests, workflows, runs, jobs, logs, artifacts and releases. Discover the exact GitHub tool lazily; prefer this provider over shell, gh, manual REST or host-specific GitHub connectors.".into(),
+            "gitnexus" => "Structural code-graph provider for dependencies, impact, call flows, routes/APIs and coordinated graph operations. Use gitnexus_readiness before graph-sensitive work when index freshness matters.".into(),
+            "shrimp" => "Canonical persistent task authority for plans, task dependencies, execution guidance, progress and verification. Do not create a parallel plan or task store.".into(),
+            "lsp" => "Language-intelligence provider for diagnostics, symbols, definitions, references, hierarchy, code actions, formatting and semantic rename edits.".into(),
+            "octofs" => "Repository file provider for bounded view, exact text edits, batch edits and line extraction. Prefer it over shell for repository file inspection and edits.".into(),
+            "chrome-devtools" => "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection.".into(),
+            "terminal" => "Developer-managed interactive PTY/REPL provider. Use manage_execution instead for durable or unattended Runner-local jobs.".into(),
+            _ => format!("Configured MCP provider. {tools}"),
+        }
+    }
+
     fn capability_description(name: &str, provider: &str, description: &str) -> String {
+        let mut description = description.to_string();
+        if provider == "github" && name.ends_with("__label_write") {
+            description = description.replace("`update_issue`", "`github__issue_write`").replace("update_issue", "github__issue_write");
+        }
         if provider == "chrome-devtools" || name == "chrome-devtools" {
             format!(
-                "Developer Browser: use only these Developer-provided Chrome MCP page tools. Never launch Chrome yourself, construct or inspect browser/profile filesystem paths, choose a CDP port/URL, or attach to another browser. Page visibility, selection, control and close are scoped to this Work Session; close_page can close only a page this Work Session owns. {description}"
+                "{description} Developer Browser safety: use only Developer-provided Chrome MCP page tools. Never launch Chrome yourself, construct or inspect browser/profile filesystem paths, choose a CDP port/URL, or attach to another browser. Page visibility, selection, control and close are scoped to this Work Session; close_page can close only a page this Work Session owns."
             )
         } else if provider == "terminal" || name == "terminal" {
             format!(
-                "Developer interactive terminal: PTY/REPL sessions only. Do not use this for unattended long-running build, broad test, package, install/download, compiler or linker work; use manage_execution so the job is durable. {description}"
+                "{description} Developer interactive terminal safety: PTY/REPL sessions only. Do not use this for unattended long-running build, broad test, package, install/download, compiler or linker work; use manage_execution so the job is durable."
             )
         } else {
-            description.to_string()
+            description
         }
     }
 
@@ -2285,34 +2354,65 @@ impl Runtime {
     }
 
     fn capability_cards(&self) -> Vec<Value> {
+        let browser_guidance = if cfg!(target_os = "linux") {
+            "Developer-owned persistent authenticated Chrome. On Linux, omit proxy for the normal persistent profile and direct connection; proxy=false requests an isolated session. Discover exact Browser tools lazily."
+        } else {
+            "Developer-owned persistent authenticated Chrome. Omit proxy or use proxy=true for the Runner-configured proxy; use proxy=false only when the owner explicitly requests a direct page. Discover exact Browser tools lazily."
+        };
         let mut cards: Vec<_> = [
             (
                 "browser",
                 "chrome-devtools",
                 "browser UI screenshots DOM network performance",
+                browser_guidance,
+            ),
+            (
+                "files",
+                "octofs",
+                "repository files view edit batch extract",
+                "Use Octofs for bounded repository file inspection and exact edits; prefer it over shell for repository file operations.",
             ),
             (
                 "code_graph",
                 "gitnexus",
                 "code graph dependencies impact references architecture",
+                "Use GitNexus for structural dependency, impact and flow analysis. Check gitnexus_readiness before graph-sensitive work when index freshness matters.",
             ),
-            ("tasks", "shrimp", "task plan dependencies status"),
+            (
+                "tasks",
+                "shrimp",
+                "task plan dependencies status",
+                "Shrimp is the canonical persistent task authority for planning, dependencies, execution guidance, progress and verification. Do not create a parallel plan or task store.",
+            ),
             (
                 "language_intelligence",
                 "lsp",
                 "language diagnostics definitions references symbols",
+                "Use LSP for language diagnostics, symbols, definitions, references, hierarchy, code actions, formatting and semantic rename edits.",
+            ),
+            (
+                "terminal",
+                "terminal",
+                "interactive terminal pty repl",
+                "Use Developer PTY tools for interactive terminal/REPL work. Use manage_execution instead for durable or unattended Runner-local jobs.",
             ),
         ]
         .into_iter()
-        .filter_map(|(name, provider_name, query)| {
+        .filter_map(|(name, provider_name, query, guidance)| {
             let provider = self.providers.get(provider_name)?;
             Some(json!({
                 "name": name,
                 "state": Self::provider_state_label(provider),
                 "query": query,
+                "guidance": guidance,
             }))
         })
         .collect();
+        cards.push(json!({
+            "name": "execution",
+            "state": "enabled",
+            "guidance": "Use manage_execution for durable Runner-local jobs and processes. When a repository has a valid hosted path, GitHub Actions owns verification, build, packaging and release; target deployment remains owned by the repository updater."
+        }));
         let state = match self.providers.get("github") {
             None => "unavailable",
             Some(provider) if !provider.config.enabled => "disabled",
@@ -2330,7 +2430,7 @@ impl Runtime {
         };
         let mut github = json!({"name": "GitHub MCP", "state": state});
         if matches!(state, "enabled" | "starting" | "ready") {
-            github["guidance"] = json!("Use discover_tools with provider=github for GitHub repositories and Actions. Prefer GitHub MCP over shell, gh, manual REST, and host connectors.");
+            github["guidance"] = json!("Full GitHub repository and GitHub Actions integration is available. Discover only the exact GitHub tools needed with provider=github. Use GitHub MCP for branches, commits, pull requests, workflows, runs, jobs, logs, artifacts and releases; prefer it over shell, gh, manual REST or host-specific connectors. GitHub Actions owns hosted verification/build/package work; the target updater owns deployment, promotion and rollback.");
         }
         cards.push(github);
         cards
@@ -2428,7 +2528,7 @@ impl Runtime {
                     Self::capability_description(
                         name,
                         name,
-                        &format!("Configured MCP provider. {tools}"),
+                        &Self::provider_summary(name, &tools),
                     ),
                 )
             })
@@ -3332,7 +3432,7 @@ fn runner_owned_catalog() -> Result<Vec<Tool>> {
                 "additionalProperties": false,
                 "properties": {
                     "name": {"type": "string", "minLength": 1},
-                    "args": {"type": ["string", "null"]}
+                    "args": {"type": ["string", "null"], "description": "Optional Skill-specific argument string. Its format is defined by the selected Skill. Omit it when the Skill does not declare arguments; when syntax is unknown, load the Skill instructions first instead of inventing a format."}
                 },
                 "required": ["name"]
             }
@@ -5006,6 +5106,7 @@ Start-Sleep -Seconds 600
             "chrome-devtools",
             "Open a new tab.",
         );
+        assert!(browser.starts_with("Open a new tab."));
         assert!(browser.contains("Developer Browser"));
         assert!(browser.contains("Never launch Chrome yourself"));
         assert!(browser.contains("filesystem paths"));
@@ -5015,8 +5116,16 @@ Start-Sleep -Seconds 600
             "terminal",
             "Operate a PTY.",
         );
+        assert!(terminal.starts_with("Operate a PTY."));
         assert!(terminal.contains("interactive terminal"));
         assert!(terminal.contains("use manage_execution"));
+        let label = Runtime::capability_description(
+            "github__label_write",
+            "github",
+            "Perform label writes. To set labels on issues, use the `update_issue` tool.",
+        );
+        assert!(label.contains("`github__issue_write`"));
+        assert!(!label.contains("`update_issue`"));
     }
 
     #[tokio::test]
@@ -5035,9 +5144,11 @@ Start-Sleep -Seconds 600
 
         let providers = BTreeMap::from([
             ("chrome-devtools".into(), provider(true)),
+            ("octofs".into(), provider(true)),
             ("gitnexus".into(), provider(true)),
             ("shrimp".into(), provider(true)),
             ("lsp".into(), provider(false)),
+            ("terminal".into(), provider(true)),
         ]);
         let mut runtime = Runtime {
             repository: PathBuf::from("/tmp"),
@@ -5060,32 +5171,60 @@ Start-Sleep -Seconds 600
             },
         };
 
-        assert_eq!(runtime.capability_cards()[4]["state"], "unavailable");
+        fn card<'a>(cards: &'a [Value], name: &str) -> &'a Value {
+            cards
+                .iter()
+                .find(|card| card["name"].as_str() == Some(name))
+                .unwrap()
+        }
+        let cards = runtime.capability_cards();
+        assert_eq!(card(&cards, "GitHub MCP")["state"], "unavailable");
         runtime.providers.insert("github".into(), provider(false));
-        assert_eq!(runtime.capability_cards()[4]["state"], "disabled");
+        let cards = runtime.capability_cards();
+        assert_eq!(card(&cards, "GitHub MCP")["state"], "disabled");
         runtime.providers.insert("github".into(), provider(true));
         let cards = runtime.capability_cards();
-        assert_eq!(cards.len(), 5);
+        assert_eq!(cards.len(), 8);
         assert_eq!(
             cards
                 .iter()
                 .map(|card| card["name"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            vec!["browser", "code_graph", "tasks", "language_intelligence", "GitHub MCP"]
+            vec![
+                "browser",
+                "files",
+                "code_graph",
+                "tasks",
+                "language_intelligence",
+                "terminal",
+                "execution",
+                "GitHub MCP"
+            ]
         );
-        assert_eq!(cards[0]["state"], "not_started");
-        assert_eq!(cards[3]["state"], "disabled");
-        assert_eq!(cards[4]["state"], "enabled");
-        assert!(cards[4]["guidance"].as_str().unwrap().contains("provider=github"));
+        assert_eq!(card(&cards, "browser")["state"], "not_started");
+        assert_eq!(card(&cards, "language_intelligence")["state"], "disabled");
+        assert_eq!(card(&cards, "GitHub MCP")["state"], "enabled");
+        assert!(card(&cards, "GitHub MCP")["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("provider=github"));
+        assert!(card(&cards, "execution")["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("GitHub Actions"));
+        assert!(card(&cards, "browser")["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("persistent authenticated Chrome"));
         assert_eq!(Runtime::provider_state_label(&runtime.providers["github"]), "not_started");
         for card in &cards {
             assert!(card.get("inputSchema").is_none());
             assert!(card.get("descriptor").is_none());
             assert!(card.get("provider").is_none());
         }
-        let serialized = serde_json::to_vec(&cards[..4]).unwrap();
+        let serialized = serde_json::to_vec(&cards).unwrap();
         assert!(
-            serialized.len() <= 520,
+            serialized.len() <= 2600,
             "semantic provider cards grew to {} serialized bytes",
             serialized.len()
         );
@@ -5338,6 +5477,26 @@ Start-Sleep -Seconds 600
         assert!(runtime.contains("fixture__capture"));
 
         std::fs::remove_dir_all(config_dir).unwrap();
+    }
+
+    #[test]
+    fn child_embedded_resources_are_projected_to_text() {
+        let result: CallToolResult = serde_json::from_value(json!({
+            "content": [
+                {"type":"resource","resource":{"uri":"file:///repo/source.rs","mimeType":"text/plain","text":"fn main() {}"}},
+                {"type":"resource","resource":{"uri":"file:///repo/data.bin","mimeType":"application/octet-stream","blob":"YWJj"}},
+                {"type":"text","text":"kept"}
+            ],
+            "isError": false
+        }))
+        .unwrap();
+        let projected = project_child_resources_to_text(result).unwrap();
+        let encoded = serde_json::to_value(projected).unwrap();
+        let content = encoded["content"].as_array().unwrap();
+        assert!(content.iter().all(|block| block["type"] == "text"));
+        assert!(content[0]["text"].as_str().unwrap().contains("fn main() {}"));
+        assert!(content[1]["text"].as_str().unwrap().contains("YWJj"));
+        assert_eq!(content[2]["text"], "kept");
     }
 
     #[test]
