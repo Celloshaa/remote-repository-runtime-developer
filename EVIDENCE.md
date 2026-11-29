@@ -1142,3 +1142,49 @@ After final-media verification, repository `dist` (~0.655 GiB) and `target` (~4.
 Known integrity caveat: remote release reconciliation trusts `DEVELOPER_RELEASE_DIGEST` and Runner mapping rather than independently hashing the deployed Worker module bytes. A hypothetical out-of-band Worker edit that preserves the expected digest binding could evade drift detection; no current drift evidence exists. Byte-level provider verification is optional future hardening, not a 2.4.14 blocker.
 
 The only remaining product acceptance is one owner-performed cold reboot: after Windows login, launch Developer normally from Start with no manual PowerShell/Scheduled Task/reconnect action, then verify Agent ready, one generation-host and active core, cloudflared automatic start, Tunnel ready, Public MCP HTTP 200, and visible Online state.
+
+## Developer Browser desktop runtime — source batch, 2026-11-29
+
+The owner reported screen/window heights of 1, a Meta window value of 168x1,
+and newly opened OAuth targets escaping page-local repair. Direct source inspection
+confirmed `--ozone-platform=headless`, a 390x844 canonical viewport, preview-only
+metrics repair and no browser-wide target supervisor. This section records source
+intent and verification obligations; it does not claim passing tests or deployment.
+
+The existing Linux Browser owner now launches real installed Google Chrome through
+`xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24 -nolisten tcp'`.
+The same persistent profile is retained. The window is 1365x855 to accommodate
+Chrome's toolbar above 1365x768 content. Installed ownership remains the existing
+systemd cgroup; local ownership uses a dedicated process group so startup failure
+cannot orphan the display/Chrome tree. No desktop environment, GPU-disabling flag,
+unsafe SwiftShader flag, UA override or automation override is introduced.
+
+Necessity ledger: Xvfb supplies the real screen absent on the host; Browser window
+bounds supply real normal windows; target auto-attachment supplies pre-execution
+configuration for popups; the independent CDP reader prevents dropped attachment
+events during command responses; the guard's readiness signal and health check
+prevent tools/preview from exposing failed configuration. These elements are
+required by the explicit owner acceptance criteria. Installer/updater provision
+only Xvfb and xauth; Chrome remains an installed system dependency. Profile-owner
+and service-cgroup checks prevent a second root or unrelated Chrome from being
+adopted. Legacy headless services fail with an explicit clean-restart requirement.
+
+`DEVELOPER_BROWSER_TIMEZONE` accepts an installed IANA timezone (default `TZ`, then
+host `/etc/timezone`, then UTC); configure it for the legitimate network route.
+`DEVELOPER_BROWSER_LOCALE` defaults to en-US. TZ/LANG/LC_ALL/LANGUAGE and Chrome's
+language flag are stable. Advertised CDP timezone/locale commands reinforce them
+on every page. A persistent profile whose language preference contradicts that
+configuration fails preflight rather than receiving a fabricated UA/header.
+The exact installed `/json/protocol` supplies optional-command capability evidence.
+Protocol authority: https://chromedevtools.github.io/devtools-protocol/tot/Target/
+and https://chromedevtools.github.io/devtools-protocol/tot/Browser/ .
+
+The executable source fixture measures the first script in a new tab, a popup
+requesting 168x1, holding/HTTP-redirect/callback, nested popup, guard reattachment,
+and full browser restart. Shared cookies/localStorage prove profile continuity.
+Malformed geometry and dead-supervisor fixtures exercise readiness failure.
+WebGL/WebGL2/renderer and the GPU process are reported as observed, without a
+requirement to manufacture graphics support. Pending hosted verification starts
+with `verify_scope=runner`, `runner_test_filter=linux_browser`; the updater scope
+is also invalidated. Full exact-SHA verification, artifact build, deployment,
+resource comparison and live acceptance remain pending and were not run locally.
