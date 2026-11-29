@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Developer Browser desktop acceptance</title>
+<button id="oauth" onclick="window.open('/holding', '_blank', 'width=168,height=1')">Local OAuth</button>
+<script>
+// Measurements are taken in the first script, before tools can repair a page.
+if (location.pathname === '/parent') {
+  localStorage.setItem('developer_browser_acceptance', 'retained');
+  document.cookie = 'developer_browser_acceptance=retained; Path=/; Max-Age=86400; SameSite=Lax';
+}
+const gl = document.createElement('canvas').getContext('webgl');
+const gl2 = document.createElement('canvas').getContext('webgl2');
+const debug = gl && gl.getExtension('WEBGL_debug_renderer_info');
+const metrics = {
+  phase: location.pathname,
+  screenWidth: screen.width, screenHeight: screen.height,
+  availWidth: screen.availWidth, availHeight: screen.availHeight,
+  innerWidth, innerHeight, outerWidth, outerHeight,
+  colorDepth: screen.colorDepth, devicePixelRatio,
+  userAgent: navigator.userAgent,
+  userAgentData: navigator.userAgentData ? navigator.userAgentData.toJSON() : null,
+  platform: navigator.platform, language: navigator.language,
+  languages: Array.from(navigator.languages),
+  locale: Intl.DateTimeFormat().resolvedOptions().locale,
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  webdriver: navigator.webdriver,
+  webgl: !!gl, webgl2: !!gl2,
+  renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : null,
+  marker: localStorage.getItem('developer_browser_acceptance'),
+  cookie: document.cookie
+};
+window.recorded = fetch('/record', {method: 'POST', body: JSON.stringify(metrics)});
+if (location.pathname === '/holding') {
+  window.recorded.then(() => location.replace('/redirect'));
+}
+</script>

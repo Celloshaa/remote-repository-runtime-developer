@@ -23,6 +23,33 @@ UPDATER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(UPDATER)
 
 
+class BrowserDisplayTests(unittest.TestCase):
+    def test_existing_display_stack_requires_no_install(self) -> None:
+        with mock.patch.object(UPDATER.shutil, "which", return_value="/usr/bin/tool"), mock.patch.object(UPDATER, "run") as run:
+            UPDATER.ensure_browser_display_dependency()
+            run.assert_not_called()
+
+    def test_missing_stack_installs_only_xvfb_and_xauth(self) -> None:
+        installed = False
+
+        def which(tool):
+            return "/usr/bin/" + tool if tool == "apt-get" or installed else None
+
+        def install(*args):
+            nonlocal installed
+            if "install" in args:
+                installed = True
+
+        with mock.patch.object(UPDATER.shutil, "which", side_effect=which), mock.patch.object(UPDATER, "run", side_effect=install) as run:
+            UPDATER.ensure_browser_display_dependency()
+            run.assert_any_call("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth")
+
+    def test_missing_package_manager_fails_before_activation(self) -> None:
+        with mock.patch.object(UPDATER.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Install Xvfb"):
+                UPDATER.ensure_browser_display_dependency()
+
+
 class SnapshotTests(unittest.TestCase):
     def test_restore_preserves_original_owner_mode_and_content(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
