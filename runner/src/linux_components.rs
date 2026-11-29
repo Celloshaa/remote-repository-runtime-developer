@@ -115,6 +115,30 @@ fn definitions(
     Ok(servers)
 }
 
+fn preserve_supported_owner_override(
+    name: &str,
+    previous: Option<&ServerConfig>,
+    existing: &ServerConfig,
+    next: &mut ServerConfig,
+) -> bool {
+    if name != "shrimp" {
+        return false;
+    }
+    let (Some(previous), Some(data_dir)) = (previous, existing.env.get("DATA_DIR").cloned()) else {
+        return false;
+    };
+    if !previous.env.contains_key("DATA_DIR") || !next.env.contains_key("DATA_DIR") {
+        return false;
+    }
+    let mut expected = previous.clone();
+    expected.env.insert("DATA_DIR".into(), data_dir.clone());
+    if &expected != existing {
+        return false;
+    }
+    next.env.insert("DATA_DIR".into(), data_dir);
+    true
+}
+
 pub(crate) fn configure(
     config: &Path,
     bundle: &Path,
@@ -177,27 +201,26 @@ pub(crate) fn configure(
         "manifest".into(),
         manifest_path.to_string_lossy().into_owned(),
     );
-    let next = definitions(&resources, true)?;
+    let mut next = definitions(&resources, true)?;
     let previous = crate::components::active_receipt(config, BUNDLE_ID)
         .map(|receipt| definitions(&receipt.resources, false))
         .transpose()?
         .unwrap_or_default();
     let mut runtime = RuntimeConfig::load(config)?;
-    for (name, server) in &next {
-        if let Some(existing) = runtime.servers.get(name) {
-            let actual = serde_json::to_value(existing)?;
-            if actual != serde_json::to_value(server)?
-                && previous
-                    .get(name)
-                    .map(serde_json::to_value)
-                    .transpose()?
-                    .as_ref()
-                    != Some(&actual)
-            {
-                bail!(
-                    "provider {name} differs from the owned bundle; refusing to overwrite owner configuration"
-                )
-            }
+    for (name, server) in &mut next {
+        if let Some(existing) = runtime.servers.get(name)
+            && existing != server
+            && previous.get(name) != Some(existing)
+            && !preserve_supported_owner_override(
+                name,
+                previous.get(name),
+                existing,
+                server,
+            )
+        {
+            bail!(
+                "provider {name} differs from the owned bundle; refusing to overwrite owner configuration"
+            )
         }
     }
     let count = next.len();
@@ -329,5 +352,75 @@ mod tests {
         assert!(previous_definitions.contains_key("terminal"));
         assert!(previous_definitions.contains_key("octofs"));
         assert!(definitions(&resources, true).is_err());
+    }
+
+    #[test]
+    fn shrimp_data_dir_owner_override_survives_release_upgrade() {
+        let old_resources = [
+            "node", "browser", "gitnexus", "shrimp", "terminal", "github", "octofs", "mcpls",
+        ]
+        .into_iter()
+        .map(|name| (name.into(), format!("/old/{name}")))
+        .collect();
+        let new_resources = [
+            "node", "browser", "gitnexus", "shrimp", "terminal", "github", "octofs", "mcpls",
+        ]
+        .into_iter()
+        .map(|name| (name.into(), format!("/new/{name}")))
+        .collect();
+        let previous = definitions(&old_resources, true)
+            .unwrap()
+            .remove("shrimp")
+            .unwrap();
+        let mut existing = previous.clone();
+        existing.env.insert(
+            "DATA_DIR".into(),
+            "/var/lib/developer/instance/planner".into(),
+        );
+        let mut next = definitions(&new_resources, true)
+            .unwrap()
+            .remove("shrimp")
+            .unwrap();
+
+        assert!(preserve_supported_owner_override(
+            "shrimp",
+            Some(&previous),
+            &existing,
+            &mut next,
+        ));
+        assert_eq!(
+            next.env["DATA_DIR"],
+            "/var/lib/developer/instance/planner"
+        );
+        assert_eq!(next.command.as_deref(), Some("/new/node"));
+        assert_eq!(next.args, ["/new/shrimp"]);
+    }
+
+    #[test]
+    fn shrimp_override_rejects_any_additional_owner_change() {
+        let resources = [
+            "node", "browser", "gitnexus", "shrimp", "terminal", "github", "octofs", "mcpls",
+        ]
+        .into_iter()
+        .map(|name| (name.into(), format!("/immutable/{name}")))
+        .collect();
+        let previous = definitions(&resources, true)
+            .unwrap()
+            .remove("shrimp")
+            .unwrap();
+        let mut existing = previous.clone();
+        existing.env.insert("DATA_DIR".into(), "/custom/planner".into());
+        existing
+            .env
+            .insert("TEMPLATES_USE".into(), "custom".into());
+        let mut next = previous.clone();
+
+        assert!(!preserve_supported_owner_override(
+            "shrimp",
+            Some(&previous),
+            &existing,
+            &mut next,
+        ));
+        assert_eq!(next.env["DATA_DIR"], ".developer/planner");
     }
 }
