@@ -13,15 +13,35 @@ use tokio::{
     sync::Mutex,
 };
 
-pub(crate) const VIEWPORT_WIDTH: u32 = 390;
-pub(crate) const VIEWPORT_HEIGHT: u32 = 844;
+pub(crate) const VIEWPORT_WIDTH: u32 = 1365;
+pub(crate) const VIEWPORT_HEIGHT: u32 = 768;
 pub(crate) const VIEWPORT_DEVICE_SCALE_FACTOR: u32 = 1;
 
 struct Browser {
     profile: PathBuf,
     endpoint: String,
-    child: Option<Child>,
+    child: Option<DisplayChild>,
+    guard: super::linux_browser_targets::Guard,
 }
+// A local fixture/development owner must not leave Chrome or Xvfb orphaned
+// when startup fails. Installed ownership is the systemd service cgroup.
+struct DisplayChild(Child);
+impl std::ops::Deref for DisplayChild {
+    type Target = Child;
+    fn deref(&self) -> &Child { &self.0 }
+}
+impl std::ops::DerefMut for DisplayChild {
+    fn deref_mut(&mut self) -> &mut Child { &mut self.0 }
+}
+impl Drop for DisplayChild {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.id() {
+            // SAFETY: this child was spawned as leader of its own process group.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGTERM); }
+        }
+    }
+}
+
 const BROWSER_UNIT: &str = "developer-browser.service";
 const INSTALLED_INSTANCE: &str = "/var/lib/developer/instance";
 static BROWSER: OnceLock<Mutex<Option<Browser>>> = OnceLock::new();
@@ -37,6 +57,10 @@ pub(crate) async fn endpoint() -> Result<String> {
     if let Some(child) = &mut browser.child && child.try_wait()?.is_some() {
         bail!("BROWSER_EXITED: retry the Developer browser provider; inspect browser/chrome.log")
     }
+    if profile_roots(&browser.profile)?.len() != 1 {
+        bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome profile owner");
+    }
+    browser.guard.check()?;
     Ok(browser.endpoint.clone())
 }
 
@@ -48,7 +72,7 @@ async fn start_managed(config: &Path, args: &[String]) -> Result<()> {
     }
     let keys = config.join("root-ssh");
     let mut command = format!(
-        "systemd-run --quiet --collect --unit={BROWSER_UNIT} --uid=developer --gid=developer --property=Type=exec --property=UMask=0077 --property=PrivateTmp=yes -- /usr/bin/google-chrome-stable"
+        "systemd-run --quiet --collect --unit={BROWSER_UNIT} --uid=developer --gid=developer --property=Type=exec --property=UMask=0077 --property=PrivateTmp=yes -- /usr/bin/xvfb-run --auto-servernum --server-args='-screen 0 1440x900x24 -nolisten tcp' /usr/bin/env"
     );
     for arg in args {
         command.push(' ');
@@ -77,11 +101,21 @@ async fn managed_endpoint(profile: &Path) -> Result<Option<String>> {
     }
     let pid: u32 = String::from_utf8(output.stdout)?.trim().parse()?;
     if pid == 0 { return Ok(None); }
-    let cmdline = fs::read(format!("/proc/{pid}/cmdline"))?;
+    // xvfb-run owns the service; Chrome is its descendant. Inspect the sole
+    // Chrome root for this profile instead of mistaking the wrapper for Chrome.
+    let roots = profile_roots(profile)?;
+    if roots.len() != 1 { bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome profile owner"); }
+    if fs::read(format!("/proc/{}/cgroup", roots[0]))? != fs::read(format!("/proc/{pid}/cgroup"))? {
+        bail!("BROWSER_INSTANCE_MISMATCH: Chrome is outside its managed service");
+    }
+    let cmdline = fs::read(format!("/proc/{}/cmdline", roots[0]))?;
     let args: Vec<_> = std::str::from_utf8(&cmdline)?.split('\0').collect();
     let expected_profile = format!("--user-data-dir={}", profile.display());
     if !args.contains(&expected_profile.as_str()) || !args.contains(&"--remote-debugging-address=127.0.0.1") {
         bail!("BROWSER_INSTANCE_MISMATCH: managed Chrome has a different profile or listener");
+    }
+    if !args.contains(&"--ozone-platform=x11") || args.iter().any(|arg| arg.starts_with("--headless")) {
+        bail!("BROWSER_RESTART_REQUIRED: close the previous Browser runtime cleanly; headful Xvfb is required");
     }
     let port: u16 = args.iter().find_map(|arg| arg.strip_prefix("--remote-debugging-port="))
         .context("managed Chrome has no DevTools port")?.parse()?;
@@ -92,7 +126,43 @@ async fn managed_endpoint(profile: &Path) -> Result<Option<String>> {
 pub(crate) async fn existing_endpoint(config: &Path) -> Result<String> {
     if config != Path::new(INSTALLED_INSTANCE) { return endpoint().await; }
     let profile = crate::resource_resolver::Resolver::new(config).browser_profile()?.path;
-    managed_endpoint(&profile).await?.context("BROWSER_NOT_STARTED: use the Developer browser provider")
+    let endpoint = managed_endpoint(&profile).await?
+        .context("BROWSER_NOT_STARTED: use the Developer browser provider")?;
+    let mut current = state().lock().await;
+    attach_managed(config, profile, endpoint, &mut current).await
+}
+
+
+
+// The Chrome/Xvfb service survives Runner restarts. Rebuild only its CDP guard;
+// rediscovery never starts another Chrome or substitutes a fresh profile.
+async fn attach_managed(
+    config: &Path, profile: PathBuf, endpoint: String, current: &mut Option<Browser>,
+) -> Result<String> {
+    if let Some(browser) = current.as_ref() {
+        if browser.profile != profile || browser.endpoint != endpoint {
+            bail!("BROWSER_INSTANCE_MISMATCH: managed browser identity changed");
+        }
+        browser.guard.check()?;
+        return Ok(endpoint);
+    }
+    let guard = super::linux_browser_targets::Guard::start(config, &endpoint).await?;
+    *current = Some(Browser { profile, endpoint: endpoint.clone(), child: None, guard });
+    Ok(endpoint)
+}
+
+fn profile_roots(profile: &Path) -> Result<Vec<u32>> {
+    let expected = format!("--user-data-dir={}", profile.display());
+    let mut roots = Vec::new();
+    for entry in fs::read_dir("/proc")?.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else { continue };
+        let Ok(bytes) = fs::read(entry.path().join("cmdline")) else { continue };
+        let args: Vec<_> = bytes.split(|byte| *byte == 0).collect();
+        if args.contains(&expected.as_bytes()) && !args.iter().any(|arg| arg.starts_with(b"--type=")) {
+            roots.push(pid);
+        }
+    }
+    Ok(roots)
 }
 
 fn available_loopback_port() -> Result<u16> {
@@ -110,8 +180,8 @@ pub(crate) fn viewport_metrics() -> serde_json::Value {
         "height": VIEWPORT_HEIGHT,
         "deviceScaleFactor": VIEWPORT_DEVICE_SCALE_FACTOR,
         "mobile": false,
-        "screenWidth": VIEWPORT_WIDTH,
-        "screenHeight": VIEWPORT_HEIGHT,
+        "screenWidth": 1440,
+        "screenHeight": 900,
         "positionX": 0,
         "positionY": 0,
         "dontSetVisibleSize": false
@@ -126,17 +196,23 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     let mut current = state().lock().await;
     let managed = config == Path::new(INSTALLED_INSTANCE);
     if managed && let Some(endpoint) = managed_endpoint(&profile).await? {
-        *current = Some(Browser { profile, endpoint: endpoint.clone(), child: None });
-        return Ok(endpoint);
+        return attach_managed(config, profile, endpoint, &mut current).await;
     }
     if let Some(browser) = current.as_mut() {
         if browser.profile != profile {
             bail!("BROWSER_INSTANCE_MISMATCH: refusing a second profile")
         }
         if let Some(child) = &mut browser.child && child.try_wait()?.is_none() {
+            if profile_roots(&profile)?.len() != 1 {
+                bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome profile owner");
+            }
+            browser.guard.check()?;
             return Ok(browser.endpoint.clone());
         }
         *current = None;
+    }
+    if !profile_roots(&profile)?.is_empty() {
+        bail!("BROWSER_INSTANCE_MISMATCH: an unmanaged Chrome already owns the persistent profile");
     }
     fs::create_dir_all(&profile)?;
     fs::set_permissions(&profile, fs::Permissions::from_mode(0o700))?;
@@ -149,7 +225,10 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     let port = available_loopback_port()?;
     let endpoint = format!("http://127.0.0.1:{port}");
     let mut args = [
-            "--ozone-platform=headless",
+            "--ozone-platform=x11",
+            "--window-size=1365,855",
+            "--window-position=0,0",
+            "--profile-directory=Default",
             "--remote-debugging-address=127.0.0.1",
             "--no-first-run",
             "--no-default-browser-check",
@@ -157,18 +236,29 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     args.push(format!("--remote-debugging-port={port}"));
     args.push(format!("--user-data-dir={}", profile.display()));
     args.push("--no-proxy-server".into());
+    args.insert(0, "/usr/bin/google-chrome-stable".into());
+    let environment = super::linux_browser_targets::environment()?;
+    let locale = environment.iter().find(|(key, _)| key == "LANGUAGE")
+        .context("Browser locale environment absent")?.1.clone();
+    args.push(format!("--lang={locale}"));
+    for (key, value) in &environment {
+        // Keep the real Chrome process environment consistent with every target.
+        args.insert(0, format!("{key}={value}"));
+    }
+    // systemd and the local launcher both invoke env before Chrome.
     let mut child = if managed {
         start_managed(config, &args).await?;
         None
-    } else { Some(Command::new("/usr/bin/google-chrome-stable").args(&args)
+    } else { Some(DisplayChild(Command::new("/usr/bin/xvfb-run").args(["--auto-servernum", "--server-args=-screen 0 1440x900x24 -nolisten tcp", "/usr/bin/env"]).args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)
         .kill_on_drop(true)
+        .process_group(0)
         .spawn()
         .context(
-            "BROWSER_START_FAILED: install the Google Chrome Stable Linux system dependency",
-        )?) };
+            "BROWSER_START_FAILED: install Google Chrome Stable, Xvfb and xauth",
+        )?)) };
     let timeout = crate::core::runtime_config::RuntimeConfig::load(config)?
         .task_policy
         .child_call_timeout_secs;
@@ -197,10 +287,15 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }).await.context("BROWSER_START_FAILED: no ready Chrome listener within the configured provider startup deadline; inspect browser/chrome.log")??;
+    if profile_roots(&profile)?.len() != 1 {
+        bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome root after startup");
+    }
+    let guard = super::linux_browser_targets::Guard::start(config, &ready).await?;
     *current = Some(Browser {
         profile,
         endpoint: ready.clone(),
         child,
+        guard,
     });
     Ok(ready)
 }
@@ -267,6 +362,60 @@ mod tests {
             .0
     }
 
+    async fn fixture_server() -> (String, tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>, tokio::task::JoinHandle<()>) {
+        use http_body_util::{BodyExt, Full};
+        use hyper::{Response, body::Bytes, service::service_fn};
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                        let tx = tx.clone();
+                        async move {
+                            let response = match request.uri().path() {
+                                "/record" => {
+                                    let body = request.into_body().collect().await.unwrap().to_bytes();
+                                    tx.send(serde_json::from_slice(&body).unwrap()).unwrap();
+                                    Response::new(Full::new(Bytes::from_static(b"recorded")))
+                                }
+                                "/redirect" => Response::builder().status(302).header("location", "/callback")
+                                    .body(Full::new(Bytes::new())).unwrap(),
+                                _ => Response::builder().header("content-type", "text/html; charset=utf-8")
+                                    .body(Full::new(Bytes::from_static(include_bytes!("../tests/fixtures/browser-desktop.html")))).unwrap(),
+                            };
+                            Ok::<_, std::convert::Infallible>(response)
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(socket), service).await;
+                });
+            }
+        });
+        (origin, rx, server)
+    }
+
+    async fn page_socket(endpoint: &str, url: &str) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+        let pages: serde_json::Value = reqwest::Client::builder().no_proxy().build().unwrap()
+            .get(format!("{endpoint}/json/list")).send().await.unwrap().json().await.unwrap();
+        let page = pages.as_array().unwrap().iter().find(|page| page["url"] == url).unwrap();
+        tokio_tungstenite::connect_async(page["webSocketDebuggerUrl"].as_str().unwrap()).await.unwrap().0
+    }
+
+    fn compare_desktop(parent: &serde_json::Value, page: &serde_json::Value) {
+        super::super::linux_browser_targets::validate(page).unwrap();
+        for key in ["screenWidth", "screenHeight", "availWidth", "availHeight", "innerWidth", "innerHeight",
+            "outerWidth", "outerHeight", "devicePixelRatio", "userAgent", "userAgentData", "platform",
+            "language", "languages", "locale", "timezone", "webdriver"] {
+            assert_eq!(parent[key], page[key], "target environment differs: {key}");
+        }
+        assert_eq!(page["marker"], "retained");
+        assert!(page["cookie"].as_str().unwrap().contains("developer_browser_acceptance=retained"));
+    }
+
     #[tokio::test]
     async fn managed_browser_reuses_one_process_and_retains_profile_after_restart() {
         let root = std::env::temp_dir().join(format!("developer-browser-{}", uuid::Uuid::new_v4()));
@@ -275,6 +424,7 @@ mod tests {
         let mut settings = crate::execution_target::InstanceSettings::default();
         settings.network.mode = crate::network::NetworkMode::Direct;
         settings.save(&root).unwrap();
+        let (origin, mut records, server) = fixture_server().await;
         // The same configured provider deadline bounds this integration fixture.
         tokio::time::timeout(std::time::Duration::from_secs(runtime.task_policy.child_call_timeout_secs), async {
             let first = ensure(&root).await.unwrap();
@@ -282,6 +432,46 @@ mod tests {
             assert_eq!(ensure(&root).await.unwrap(), first);
             assert_eq!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
             let mut first_socket = socket(&first).await;
+            cdp(&mut first_socket, 10, "Target.createTarget", serde_json::json!({"url":format!("{origin}/parent")})).await;
+            let parent = records.recv().await.unwrap();
+            assert_eq!(parent["phase"], "/parent");
+            super::super::linux_browser_targets::validate(&parent).unwrap();
+            assert!(parent["userAgent"].as_str().unwrap().contains("Linux"));
+            assert!(parent["platform"].as_str().unwrap().starts_with("Linux"));
+            assert_eq!(parent["userAgentData"]["platform"], "Linux");
+            assert_eq!(parent["userAgentData"]["mobile"], false);
+            cdp(&mut first_socket, 11, "Target.createTarget", serde_json::json!({"url":format!("{origin}/new-tab")})).await;
+            let tab = records.recv().await.unwrap();
+            assert_eq!(tab["phase"], "/new-tab");
+            compare_desktop(&parent, &tab);
+            let mut parent_socket = page_socket(&first, &format!("{origin}/parent")).await;
+            cdp(&mut parent_socket, 12, "Runtime.evaluate", serde_json::json!({"expression":"document.getElementById('oauth').click()", "userGesture":true})).await;
+            let holding = records.recv().await.unwrap();
+            assert_eq!(holding["phase"], "/holding");
+            compare_desktop(&parent, &holding);
+            let callback = records.recv().await.unwrap();
+            assert_eq!(callback["phase"], "/callback");
+            compare_desktop(&parent, &callback);
+            let mut callback_socket = page_socket(&first, &format!("{origin}/callback")).await;
+            cdp(&mut callback_socket, 13, "Runtime.evaluate", serde_json::json!({"expression":"window.open('/nested-popup', '_blank', 'width=1,height=1'); void 0", "userGesture":true})).await;
+            let nested = records.recv().await.unwrap();
+            assert_eq!(nested["phase"], "/nested-popup");
+            compare_desktop(&parent, &nested);
+
+            // Simulate loss of Runner memory while retaining the Chrome owner.
+            let previous = state().lock().await.take().unwrap();
+            drop(previous.guard);
+            {
+                let mut current = state().lock().await;
+                attach_managed(&root, previous.profile, first.clone(), &mut current).await.unwrap();
+                current.as_mut().unwrap().child = previous.child;
+            }
+            assert_eq!(existing_endpoint(&root).await.unwrap(), first);
+            assert_eq!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
+            cdp(&mut callback_socket, 14, "Runtime.evaluate", serde_json::json!({"expression":"window.open('/after-guard-restart', '_blank'); void 0", "userGesture":true})).await;
+            let reattached = records.recv().await.unwrap();
+            assert_eq!(reattached["phase"], "/after-guard-restart");
+            compare_desktop(&parent, &reattached);
             let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 86400;
             cdp(&mut first_socket, 1, "Storage.setCookies", serde_json::json!({"cookies":[{"name":"developer_profile_fixture","value":"retained","domain":"localhost","path":"/","expires":expires}]})).await;
             first_socket.send(tokio_tungstenite::tungstenite::Message::Text("{\"id\":2,\"method\":\"Browser.close\"}".into())).await.unwrap();
@@ -289,20 +479,27 @@ mod tests {
             let second = ensure(&root).await.unwrap();
             assert_ne!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
             let mut second_socket = socket(&second).await;
+            // A new target after a full Chrome restart reads the same origin's
+            // localStorage/cookie without rewriting either marker.
+            cdp(&mut second_socket, 15, "Target.createTarget", serde_json::json!({"url":format!("{origin}/restart")})).await;
+            let restarted = records.recv().await.unwrap();
+            assert_eq!(restarted["phase"], "/restart");
+            compare_desktop(&parent, &restarted);
             let cookies = cdp(&mut second_socket, 3, "Storage.getCookies", serde_json::json!({})).await;
             assert!(cookies["cookies"].as_array().unwrap().iter().any(|cookie| cookie["name"] == "developer_profile_fixture" && cookie["value"] == "retained"));
             second_socket.send(tokio_tungstenite::tungstenite::Message::Text("{\"id\":4,\"method\":\"Browser.close\"}".into())).await.unwrap();
             let mut browser = state().lock().await.take().unwrap();
             browser.child.as_mut().unwrap().wait().await.unwrap();
         }).await.expect("managed browser fixture exceeded provider startup policy");
+        server.abort();
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn browser_uses_a_nonzero_loopback_port_and_canonical_viewport() {
         assert_ne!(available_loopback_port().unwrap(), 0);
-        assert_eq!(VIEWPORT_WIDTH, 390);
-        assert_eq!(VIEWPORT_HEIGHT, 844);
+        assert_eq!(VIEWPORT_WIDTH, 1365);
+        assert_eq!(VIEWPORT_HEIGHT, 768);
         assert_eq!(VIEWPORT_DEVICE_SCALE_FACTOR, 1);
     }
 }
