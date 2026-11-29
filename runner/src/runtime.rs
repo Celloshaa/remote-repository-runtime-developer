@@ -2285,7 +2285,7 @@ impl Runtime {
     }
 
     fn capability_cards(&self) -> Vec<Value> {
-        [
+        let mut cards: Vec<_> = [
             (
                 "browser",
                 "chrome-devtools",
@@ -2312,7 +2312,28 @@ impl Runtime {
                 "query": query,
             }))
         })
-        .collect()
+        .collect();
+        let state = match self.providers.get("github") {
+            None => "unavailable",
+            Some(provider) if !provider.config.enabled => "disabled",
+            Some(provider)
+                if provider.config.env_credentials.values().any(|id| {
+                    !crate::vault::contains(&self.config_dir, id).unwrap_or(false)
+                }) =>
+            {
+                "credential_unavailable"
+            }
+            Some(provider) => match Self::provider_state_label(provider) {
+                "not_started" => "enabled",
+                state => state,
+            },
+        };
+        let mut github = json!({"name": "GitHub MCP", "state": state});
+        if matches!(state, "enabled" | "starting" | "ready") {
+            github["guidance"] = json!("Use discover_tools with provider=github for GitHub repositories and Actions. Prefer GitHub MCP over shell, gh, manual REST, and host connectors.");
+        }
+        cards.push(github);
+        cards
     }
 
     pub fn capability_summary(&self) -> Value {
@@ -5018,7 +5039,7 @@ Start-Sleep -Seconds 600
             ("shrimp".into(), provider(true)),
             ("lsp".into(), provider(false)),
         ]);
-        let runtime = Runtime {
+        let mut runtime = Runtime {
             repository: PathBuf::from("/tmp"),
             config_dir: PathBuf::from("/tmp"),
             project: Some("test".into()),
@@ -5039,23 +5060,30 @@ Start-Sleep -Seconds 600
             },
         };
 
+        assert_eq!(runtime.capability_cards()[4]["state"], "unavailable");
+        runtime.providers.insert("github".into(), provider(false));
+        assert_eq!(runtime.capability_cards()[4]["state"], "disabled");
+        runtime.providers.insert("github".into(), provider(true));
         let cards = runtime.capability_cards();
-        assert_eq!(cards.len(), 4);
+        assert_eq!(cards.len(), 5);
         assert_eq!(
             cards
                 .iter()
                 .map(|card| card["name"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            vec!["browser", "code_graph", "tasks", "language_intelligence"]
+            vec!["browser", "code_graph", "tasks", "language_intelligence", "GitHub MCP"]
         );
         assert_eq!(cards[0]["state"], "not_started");
         assert_eq!(cards[3]["state"], "disabled");
+        assert_eq!(cards[4]["state"], "enabled");
+        assert!(cards[4]["guidance"].as_str().unwrap().contains("provider=github"));
+        assert_eq!(Runtime::provider_state_label(&runtime.providers["github"]), "not_started");
         for card in &cards {
             assert!(card.get("inputSchema").is_none());
             assert!(card.get("descriptor").is_none());
             assert!(card.get("provider").is_none());
         }
-        let serialized = serde_json::to_vec(&cards).unwrap();
+        let serialized = serde_json::to_vec(&cards[..4]).unwrap();
         assert!(
             serialized.len() <= 520,
             "semantic provider cards grew to {} serialized bytes",

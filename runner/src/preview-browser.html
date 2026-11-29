@@ -6,7 +6,33 @@
 <body><main id="stage"><img id="tab" tabindex="0" draggable="false" alt="Interactive Developer Browser tab"><div id="hud"><span id="state">Connecting</span><button id="keyboard" type="button" aria-label="Open phone keyboard" title="Keyboard">⌨</button><button id="revoke" type="button" aria-label="Stop sharing" title="Stop sharing">×</button></div><textarea id="ime" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Remote keyboard input"></textarea></main>
 <script>
 const tab=document.querySelector('#tab'),status=document.querySelector('#state'),ime=document.querySelector('#ime');
-const socket=new WebSocket(location.origin.replace('https:','wss:')+'/interaction');
+let socket,retryAfterFrame=true,stopped=false;
+function connect(){
+  status.textContent='Connecting';
+  const endpoint=new URL('/interaction',location.href);
+  endpoint.protocol=endpoint.protocol==='https:'?'wss:':'ws:';
+  const current=new WebSocket(endpoint);
+  socket=current;
+  current.onopen=()=>{status.textContent='Waiting for tab';};
+  current.onmessage=event=>{
+    const frame=JSON.parse(event.data);
+    if(!frame.image)return;
+    const firstFrame=status.textContent!=='Live';
+    tab.src='data:image/jpeg;base64,'+frame.image;
+    document.body.classList.remove('disconnected');
+    status.textContent='Live';
+    if(firstFrame&&document.activeElement===document.body)tab.focus({preventScroll:true});
+  };
+  current.onclose=()=>{
+    if(stopped||socket!==current)return;
+    document.body.classList.add('disconnected');
+    if(retryAfterFrame&&tab.hasAttribute('src')){
+      retryAfterFrame=false;
+      connect();
+    }else status.textContent='Disconnected';
+  };
+}
+connect();
 const touches=new Map();let pendingMove=null,moveFrame=0;
 const send=(method,params)=>{if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({method,params}));};
 const modifiers=e=>({alt:!!e.altKey,ctrl:!!e.ctrlKey,meta:!!e.metaKey,shift:!!e.shiftKey});
@@ -16,10 +42,6 @@ function mouse(event,type){const p=point(event);if(!p)return;send('pointer',{typ
 function sendTouches(type,event){send('touch',{type,points:[...touches.entries()].map(([id,p])=>({id,...p})),...modifiers(event)});}
 function key(event,type){const allowed=['Tab','Enter','Backspace','Delete','Escape','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'];if(!allowed.includes(event.key))return false;send('key',{type,key:event.key,...modifiers(event)});return true;}
 function remoteText(text){if(text)send('text',{text});}
-socket.onopen=()=>{document.body.classList.remove('disconnected');status.textContent='Live';tab.focus({preventScroll:true});};
-socket.onmessage=event=>{const frame=JSON.parse(event.data);if(frame.image)tab.src='data:image/jpeg;base64,'+frame.image;};
-socket.onclose=()=>{document.body.classList.add('disconnected');status.textContent='Disconnected';};
-socket.onerror=()=>{status.textContent='Connection error';};
 tab.addEventListener('pointerdown',event=>{event.preventDefault();tab.setPointerCapture?.(event.pointerId);const p=point(event);if(!p)return;if(event.pointerType==='touch'){touches.set(event.pointerId,p);sendTouches('touchStart',event);}else{tab.focus({preventScroll:true});mouse(event,'mousePressed');}});
 tab.addEventListener('pointermove',event=>{const p=point(event);if(!p)return;if(event.pointerType==='touch'){if(!touches.has(event.pointerId))return;touches.set(event.pointerId,p);sendTouches('touchMove',event);return;}pendingMove=event;if(!moveFrame)moveFrame=requestAnimationFrame(()=>{moveFrame=0;if(pendingMove){mouse(pendingMove,'mouseMoved');pendingMove=null;}});});
 tab.addEventListener('pointerup',event=>{event.preventDefault();if(event.pointerType==='touch'){if(!touches.has(event.pointerId))return;touches.delete(event.pointerId);sendTouches('touchEnd',event);}else mouse(event,'mouseReleased');});
@@ -33,5 +55,5 @@ ime.addEventListener('beforeinput',event=>{if(event.isComposing)return;if(event.
 ime.addEventListener('compositionend',event=>{remoteText(event.data||'');ime.value='';});
 ime.addEventListener('input',event=>{if(!event.isComposing&&ime.value){remoteText(ime.value);ime.value='';}});
 ime.addEventListener('paste',event=>{event.preventDefault();remoteText(event.clipboardData?.getData('text/plain')||'');});
-document.querySelector('#revoke').onclick=async()=>{await fetch('/revoke',{method:'POST'});socket.close();tab.removeAttribute('src');status.textContent='Stopped';};
+document.querySelector('#revoke').onclick=async()=>{const response=await fetch('/revoke',{method:'POST'});if(!response.ok)return;stopped=true;socket.close();tab.removeAttribute('src');status.textContent='Stopped';};
 </script></body></html>

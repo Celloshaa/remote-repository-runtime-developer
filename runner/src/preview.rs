@@ -882,15 +882,24 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
                     "everyNthFrame":1
                 }
             }).to_string().into())).await?;
+            // Cloudflare closes idle WebSockets. Keep static tabs active and
+            // check revocation even when Chrome emits no new images.
+            let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(30));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            heartbeat.tick().await;
             loop {
                 tokio::select! {
                     _ = stop.cancelled() => break,
+                    _ = heartbeat.tick() => {
+                        if !preview_is_open(&id) { break; }
+                        owner.send(Message::Ping(Bytes::new())).await.context("preview viewer heartbeat")?;
+                    }
                     message = cdp.next() => {
                         let text = match message {
                             Some(Ok(Message::Text(text))) => text,
                             Some(Ok(Message::Ping(_) | Message::Pong(_))) => { cdp.flush().await?; continue; }
                             Some(Ok(Message::Close(frame))) => { eprintln!("Browser target closed preview {id}: {frame:?}"); break; }
-                            Some(Err(error)) => return Err(error.into()),
+                            Some(Err(error)) => return Err(error).context("Chrome preview stream"),
                             Some(Ok(_)) => continue,
                             None => break,
                         };
@@ -910,7 +919,7 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
                             Some(Ok(Message::Text(text))) => text,
                             Some(Ok(Message::Ping(_) | Message::Pong(_))) => { owner.flush().await?; continue; }
                             Some(Ok(Message::Close(_))) | None => break,
-                            Some(Err(error)) => return Err(error.into()),
+                            Some(Err(error)) => return Err(error).context("preview viewer stream"),
                             Some(Ok(_)) => continue,
                         };
                         if !preview_is_open(&id) {break}

@@ -11,7 +11,9 @@ If a repository has a valid GitHub Actions path, every executable repository ver
 
 `manage_execution` and GitHub MCP are intentionally disjoint. Use `manage_execution` only for durable Runner-local host commands and internally adapted child MCP Tasks. Use GitHub MCP for GitHub workflow/run/job/log/artifact operations and the repository's GitHub Actions delivery path. When a valid hosted path exists, never route repository verification/build/package/release through `manage_execution`; GitHub MCP likewise never replaces `manage_execution` for Runner-local host work.
 
-Discover the installed GitHub provider's Actions tools through `invoke`. Read the repository's workflow and inputs first, publish the intended source, then use the workflow's trigger for that ref. Confirm the run's exact source SHA, read the relevant job conclusions, and obtain the artifact ID and digest from that run. If a dispatch times out, look for the existing matching run before retrying. Keep this workflow independent of the project's language or build tool.
+Use Developer's repository tools for source and safe Git synchronization. Use the installed GitHub MCP for GitHub operations. Read the lease's GitHub capability card, then call `invoke` with `tool=discover_tools`, `provider=github` and a query for the specific operation. Use the matching tool for workflow discovery or dispatch, runs, jobs, logs, artifacts, branches, and release metadata. Keep credentials in Developer's vault and use its GitHub integration instead of shell, `gh`, manual REST, or a host-specific connector.
+
+Read the workflow inputs, push the intended ref, and verify the exact SHA. Run only invalidated hosted checks while iterating. Once source is frozen, run one full verification and one build for that SHA. Record successful jobs and the exact artifact ID and digest. The target updater downloads and deploys that artifact, promotes Runner and Worker/UI, and owns rollback. GitHub Actions does not SSH into production. After a timeout, inspect the run, artifact or target state before repeating any dispatch, deployment, promotion, rollback, or publication.
 
 ## Default workflow
 
