@@ -15,6 +15,22 @@ on:
         description: Exact published source commit
         required: true
         type: string
+      verify_scope:
+        description: Verification scope; full is mandatory before build
+        required: true
+        type: choice
+        default: full
+        options:
+          - full
+          - generated
+          - linux-updater
+          - runner
+          - ingress-ui
+      runner_test_filter:
+        description: Optional cargo test name/substring; valid only with verify_scope=runner
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -29,4 +45,6 @@ jobs:
     with:
       mode: ${{ inputs.mode }}
       source_sha: ${{ inputs.source_sha }}
+      verify_scope: ${{ inputs.verify_scope }}
+      runner_test_filter: ${{ inputs.runner_test_filter }}
     secrets: inherit

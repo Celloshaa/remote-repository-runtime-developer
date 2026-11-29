@@ -15,6 +15,22 @@ on:
         description: Exact published source commit to verify, build, or release
         required: true
         type: string
+      verify_scope:
+        description: Verification scope; full is mandatory before build
+        required: true
+        type: choice
+        default: full
+        options:
+          - full
+          - generated
+          - linux-updater
+          - runner
+          - ingress-ui
+      runner_test_filter:
+        description: Optional cargo test name/substring; valid only with verify_scope=runner
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       mode:
@@ -25,22 +41,34 @@ on:
         description: Exact published source commit to verify, build, or release
         required: true
         type: string
+      verify_scope:
+        description: Verification scope; full is mandatory before build
+        required: false
+        type: string
+        default: full
+      runner_test_filter:
+        description: Optional cargo test name/substring; valid only with verify_scope=runner
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: developer-delivery-${{ inputs.mode }}-${{ inputs.source_sha }}
+  group: developer-delivery-${{ inputs.mode }}-${{ inputs.verify_scope }}-${{ inputs.source_sha }}
   cancel-in-progress: false
 
 env:
   DEVELOPMENT_BRANCH: codex/linux-server
   DEVELOPER_SOURCE_SHA: ${{ inputs.source_sha }}
+  VERIFY_SCOPE: ${{ inputs.verify_scope }}
+  RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
 
 jobs:
   candidate:
-    name: ${{ inputs.mode }}
+    name: ${{ inputs.mode == 'verify' && format('verify-{0}', inputs.verify_scope) || inputs.mode }}
     if: ${{ inputs.mode != 'release' }}
     runs-on: ubuntu-22.04
     steps:
@@ -53,11 +81,26 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
           SOURCE_SHA: ${{ inputs.source_sha }}
+          VERIFY_SCOPE: ${{ inputs.verify_scope }}
+          RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
         run: |
           case "$MODE" in
             verify|build) ;;
             *) echo "Unsupported candidate mode: $MODE" >&2; exit 2 ;;
           esac
+          if [ "$MODE" = verify ]; then
+            case "$VERIFY_SCOPE" in
+              full|generated|linux-updater|runner|ingress-ui) ;;
+              *) echo "Unsupported verify scope: $VERIFY_SCOPE" >&2; exit 2 ;;
+            esac
+            if [ -n "$RUNNER_TEST_FILTER" ] && [ "$VERIFY_SCOPE" != runner ]; then
+              echo "runner_test_filter is valid only with verify_scope=runner" >&2
+              exit 2
+            fi
+          elif [ "$VERIFY_SCOPE" != full ] || [ -n "$RUNNER_TEST_FILTER" ]; then
+            echo "verify_scope/runner_test_filter apply only to verify mode" >&2
+            exit 2
+          fi
           printf '%s' "$SOURCE_SHA" | grep -Eq '^[0-9a-fA-F]{40}$'
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git fetch --no-tags origin "+refs/heads/$DEVELOPMENT_BRANCH:refs/remotes/origin/$DEVELOPMENT_BRANCH"
@@ -106,7 +149,7 @@ jobs:
               ], text=True)).get("jobs", [])
               if any(
                   job.get("conclusion") == "success"
-                  and str(job.get("name", "")).split("/")[-1].strip() == "verify"
+                  and str(job.get("name", "")).split("/")[-1].strip() == "verify-full"
                   for job in jobs
               ):
                   verified_run = str(run["id"])
@@ -119,21 +162,25 @@ jobs:
           PY
 
       - name: Install pinned Rust
+        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner')) }}
         run: |
           rustup toolchain install "$RUST_PIN" --profile minimal
-          if [ "${{ inputs.mode }}" = verify ]; then
+          if [ "${{ inputs.mode }}" = verify ] && { [ "${{ inputs.verify_scope }}" = full ] || [ "${{ inputs.verify_scope }}" = generated ]; }; then
             rustup component add rustfmt --toolchain "$RUST_PIN"
           fi
 
       - name: Restore verify cache
-        if: ${{ inputs.mode == 'verify' }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner') }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target/debug
-          key: developer-verify-rust-${{ hashFiles('release.toml', 'Cargo.lock', '**/Cargo.toml', 'patches/**') }}
+          key: developer-verify-rust-v2-${{ hashFiles('Cargo.lock', 'patches/**') }}
+          restore-keys: |
+            developer-verify-rust-v2-
+            developer-verify-rust-
 
       - name: Restore build cache
         if: ${{ inputs.mode == 'build' }}
@@ -143,27 +190,30 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/*/release
-          key: developer-build-rust-${{ hashFiles('release.toml', 'Cargo.lock', '**/Cargo.toml', 'patches/**') }}
+          key: developer-build-rust-v2-${{ hashFiles('Cargo.lock', 'patches/**') }}
+          restore-keys: |
+            developer-build-rust-v2-
+            developer-build-rust-
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: ${{ inputs.mode == 'verify' }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
         with:
           node-version: ${{ env.NODE_PIN }}
 
       - name: Install frozen JS dependencies
-        if: ${{ inputs.mode == 'verify' }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
         run: |
           corepack prepare "pnpm@$PNPM_PIN" --activate
           corepack pnpm install --frozen-lockfile
 
       - name: Verify generated source
-        if: ${{ inputs.mode == 'verify' }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated') }}
         run: |
           cargo +"$RUST_PIN" run --locked -p xtask --bin xtask -- sync
           git diff --exit-code
 
       - name: Verify Linux updater
-        if: ${{ inputs.mode == 'verify' }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'linux-updater') }}
         run: |
           python3 - <<'PY'
           import ast
@@ -179,11 +229,18 @@ jobs:
           python3 desktop/packaging/linux/test_update_release.py
 
       - name: Verify Runner behavior
-        if: ${{ inputs.mode == 'verify' }}
-        run: cargo +"$RUST_PIN" test --locked -p repository-runner
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'runner') }}
+        env:
+          FILTER: ${{ inputs.runner_test_filter }}
+        run: |
+          if [ -n "$FILTER" ]; then
+            cargo +"$RUST_PIN" test --locked -p repository-runner "$FILTER"
+          else
+            cargo +"$RUST_PIN" test --locked -p repository-runner
+          fi
 
       - name: Verify ingress and UI
-        if: ${{ inputs.mode == 'verify' }}
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
         run: |
           corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
