@@ -232,8 +232,9 @@ impl Guard {
                                     configured.insert(target.to_owned());
                                     page_sessions.insert(session.to_owned(), target.to_owned());
                                     waiting.remove(target);
+                                } else {
+                                    cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
                                 }
-                                cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
                                 Ok(())
                             }.await;
                             if let Err(error) = configured_target {
@@ -318,6 +319,11 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
     if cdp.supports("Emulation.setLocaleOverride") {
         cdp.call("Emulation.setLocaleOverride", json!({"locale":env.locale}), Some(session)).await?;
     }
+    // A window.open popup may need its startup pause released before its
+    // document/execution context can initialize. Install bounds and environment
+    // while paused, then resume before evaluating JS to avoid a circular wait.
+    // The caller marks the page configured only after this preflight succeeds.
+    cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
     let result = cdp.call("Runtime.evaluate", json!({"expression":PREFLIGHT,"returnByValue":true}), Some(session)).await?;
     if result.get("exceptionDetails").is_some() { bail!("BROWSER_PREFLIGHT_FAILED: diagnostic evaluation failed"); }
     let metrics = &result["result"]["value"];
