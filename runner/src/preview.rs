@@ -505,6 +505,10 @@ pub(crate) async fn proxy(
     }
     let active = listeners(config, None)?;
     reconcile_registry(&active);
+    if preview_state(id).is_none() {
+        // An owner link can be the first Preview request after a Runner restart.
+        load_browser_previews(config)?;
+    }
     let registration = registry()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
