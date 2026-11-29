@@ -156,14 +156,7 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
         ].map(str::to_owned).to_vec();
     args.push(format!("--remote-debugging-port={port}"));
     args.push(format!("--user-data-dir={}", profile.display()));
-    let settings = crate::execution_target::InstanceSettings::load(config)?;
-    if settings.network.mode == crate::network::NetworkMode::Manual {
-        let proxy = crate::network::browser_proxy_policy(config)?;
-        args.push(format!("--proxy-server={}", proxy.server));
-        args.push(format!("--proxy-bypass-list={}", proxy.bypass));
-    } else {
-        args.push("--no-proxy-server".into());
-    }
+    args.push("--no-proxy-server".into());
     let mut child = if managed {
         start_managed(config, &args).await?;
         None

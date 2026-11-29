@@ -493,7 +493,11 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
                 json!({
                     "type":"boolean",
                     "default":true,
-                    "description":"Use the Runner-configured Browser proxy for this new page. Omit proxy or set true by default. Set false ONLY when the owner explicitly asks in the current request for a direct/no-proxy page; never choose false merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Proxy configuration and credentials are never model-visible."
+                    "description":if cfg!(target_os = "linux") {
+                        "Omit this field on Linux. The Browser always connects directly with its persistent profile by default. An explicit false uses an isolated session."
+                    } else {
+                        "Use the Runner-configured Browser proxy for this new page. Omit proxy or set true by default. Set false ONLY when the owner explicitly asks in the current request for a direct/no-proxy page; never choose false merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Proxy configuration and credentials are never model-visible."
+                    }
                 }),
             );
         }
@@ -516,11 +520,14 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
             .get("description")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let network = if cfg!(target_os = "linux") {
+            "Linux Browser connections are direct. Omit proxy to use the persistent profile."
+        } else {
+            "Network selection is Developer-owned: proxy defaults to true and MUST be used unless the owner explicitly asks in the current request for a direct/no-proxy page. Set proxy=false only for that explicit owner request; never choose direct mode merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Never supply proxy/server/auth/PAC/environment/Chrome/CDP/profile/lifecycle configuration."
+        };
         object.insert(
             "description".into(),
-            Value::String(format!(
-                "{current} Network selection is Developer-owned: proxy defaults to true and MUST be used unless the owner explicitly asks in the current request for a direct/no-proxy page. Set proxy=false only for that explicit owner request; never choose direct mode merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Never supply proxy/server/auth/PAC/environment/Chrome/CDP/profile/lifecycle configuration."
-            )),
+            Value::String(format!("{current} {network}")),
         );
     }
 
@@ -1377,7 +1384,7 @@ impl Runtime {
             .get("proxy")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let policy = if persistent {
+        let policy = if persistent && !cfg!(target_os = "linux") {
             match crate::network::browser_proxy_policy(&self.config_dir) {
                 Ok(policy) => policy,
                 Err(_) => return Ok(browser_proxy_unavailable_result()),
@@ -4840,11 +4847,14 @@ Start-Sleep -Seconds 600
             .pointer("/inputSchema/properties/proxy/description")
             .and_then(Value::as_str)
             .unwrap();
-        assert!(proxy_description.contains("ONLY when the owner explicitly asks"));
-        assert!(proxy_description.contains("never choose false merely for convenience"));
         let tool_description = encoded.get("description").and_then(Value::as_str).unwrap();
-        assert!(tool_description.contains("MUST be used unless the owner explicitly asks"));
-        assert!(tool_description.contains("never choose direct mode merely for convenience"));
+        if cfg!(target_os = "linux") {
+            assert!(proxy_description.contains("always connects directly"));
+            assert!(tool_description.contains("Linux Browser connections are direct"));
+        } else {
+            assert!(proxy_description.contains("ONLY when the owner explicitly asks"));
+            assert!(tool_description.contains("MUST be used unless the owner explicitly asks"));
+        }
         assert!(
             encoded
                 .pointer("/inputSchema/properties/proxyServer")

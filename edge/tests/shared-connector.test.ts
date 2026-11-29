@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {sharedConnector} from '../src/shared-connector';
 import type {Environment} from '../src/worker';
+import worker from '../src/worker';
 import type {SelectionEnvironment} from '../src/selection';
 import {MCP_REVISION} from '../src/contract';
 const keys=crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
@@ -24,8 +25,17 @@ test('one shared endpoint preserves owner selection across fresh clients and imm
  })})})};
  const env={PUBLIC_ORIGIN:'https://developer.example.test',ACCESS_TEAM_DOMAIN:'team.example.test',ACCESS_AUD_BROWSER:'main-audience',
  RUNNERS:JSON.stringify([{slug:'arsham',lease_owner:'arsham',origin:'https://windows.example.test',tunnel_id:'existing'}]),
- SERVER_RUNNERS:JSON.stringify([{slug:'developer',lease_owner:'developer',origin:'https://linux.example.test'}]),OWNER_SELECTION:database} as unknown as Environment & SelectionEnvironment;
- t.mock.method(globalThis,'fetch',async(input:unknown)=>{
+ SERVER_RUNNERS:JSON.stringify([{slug:'developer',lease_owner:'developer',origin:'https://linux.example.test'}]),
+ RUNNER_SERVER_TOKENS:JSON.stringify({developer:'server-test-channel'}),OWNER_SELECTION:database} as unknown as Environment & SelectionEnvironment;
+ let historyWrites=0;
+ t.mock.method(globalThis,'fetch',async(input:unknown,init?:RequestInit)=>{
+  if(String(input).startsWith('https://linux.example.test/r/developer/history?')) {
+   assert.equal(init?.method,'PUT');
+   assert.equal(new URL(String(input)).searchParams.get('action'),'close_turn');
+   assert.equal(new Headers(init?.headers).get('X-Developer-Transport-Token'),'server-test-channel');
+   historyWrites++;
+   return Response.json({closed:true});
+  }
   assert(String(input).endsWith('/cdn-cgi/access/certs'));
   const jwk=await crypto.subtle.exportKey('jwk',(await keys).publicKey);
   return Response.json({keys:[{...jwk,kid:'shared-key'}]});
@@ -76,4 +86,9 @@ test('one shared endpoint preserves owner selection across fresh clients and imm
  await third('tools/call','close_repository',{},a);await third('tools/call','close_repository',{},b);
  const ui=await sharedConnector(new Request(env.PUBLIC_ORIGIN+'/r/_selection',{headers:{'Cf-Access-Jwt-Assertion':token}}),env,dispatch);
  assert.equal((await ui!.json() as {runner:string}).runner,'arsham');
+ const close=await worker.fetch(new Request(env.PUBLIC_ORIGIN+'/r/developer/history?action=close_turn&project=fixture&conversation_id=c&turn_id=t',{
+  method:'PUT',headers:{'Cf-Access-Jwt-Assertion':token,Origin:env.PUBLIC_ORIGIN},
+ }),env,{} as ExecutionContext);
+ assert.equal(close.status,200);
+ assert.equal(historyWrites,1);
 });

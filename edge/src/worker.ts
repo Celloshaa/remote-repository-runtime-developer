@@ -144,11 +144,11 @@ export default {
     const history = /^\/r\/([^/]+)\/history(?:\/(?:log|observe))?$/.exec(url.pathname);
     if (history) {
       const historySuffix = url.pathname.endsWith('/history/log') || url.pathname.endsWith('/history/observe');
-      const methodAllowed = request.method === 'GET' || (!historySuffix && request.method === 'DELETE');
+      const methodAllowed = request.method === 'GET' || (!historySuffix && ['PUT', 'DELETE'].includes(request.method));
       if (!methodAllowed) {
         return new Response(null, {
           status: 405,
-          headers: { Allow: historySuffix ? 'GET' : 'GET, DELETE' },
+          headers: { Allow: historySuffix ? 'GET' : 'GET, PUT, DELETE' },
         });
       }
       if (!await verifyAccess(request, env)) return forbidden();

@@ -11,6 +11,8 @@ If a repository has a valid GitHub Actions path, every executable repository ver
 
 `manage_execution` and GitHub MCP are intentionally disjoint. Use `manage_execution` only for durable Runner-local host commands and internally adapted child MCP Tasks. Use GitHub MCP for GitHub workflow/run/job/log/artifact operations and the repository's GitHub Actions delivery path. When a valid hosted path exists, never route repository verification/build/package/release through `manage_execution`; GitHub MCP likewise never replaces `manage_execution` for Runner-local host work.
 
+Discover the installed GitHub provider's Actions tools through `invoke`. Read the repository's workflow and inputs first, publish the intended source, then use the workflow's trigger for that ref. Confirm the run's exact source SHA, read the relevant job conclusions, and obtain the artifact ID and digest from that run. If a dispatch times out, look for the existing matching run before retrying. Keep this workflow independent of the project's language or build tool.
+
 ## Default workflow
 
 1. Inspect current source, task authority, dirty work, acceptance criteria, existing evidence, dependencies, toolchain authority, and preserved state.
