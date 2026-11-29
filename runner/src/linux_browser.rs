@@ -322,6 +322,7 @@ mod tests {
         method: &str,
         params: serde_json::Value,
     ) -> serde_json::Value {
+        eprintln!("BROWSER_FIXTURE_COMMAND begin id={id} method={method}");
         socket
             .send(tokio_tungstenite::tungstenite::Message::Text(
                 serde_json::json!({"id":id,"method":method,"params":params})
@@ -342,6 +343,7 @@ mod tests {
                     value.get("error").is_none(),
                     "synthetic browser fixture command failed"
                 );
+                eprintln!("BROWSER_FIXTURE_COMMAND end id={id} method={method}");
                 return value["result"].clone();
             }
         }
@@ -434,12 +436,15 @@ mod tests {
         settings.network.mode = crate::network::NetworkMode::Direct;
         settings.save(&root).unwrap();
         let (origin, mut records, server) = fixture_server().await;
-        // The same configured provider deadline bounds this integration fixture.
-        tokio::time::timeout(std::time::Duration::from_secs(runtime.task_policy.child_call_timeout_secs), async {
+        // Keep the same deadline; identify the suspended stage instead of
+        // reporting every missing event as an undifferentiated outer timeout.
+        let stage = std::cell::Cell::new("initial Browser readiness");
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(runtime.task_policy.child_call_timeout_secs), async {
             let first = ensure(&root).await.unwrap();
             let first_pid = state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id();
             assert_eq!(ensure(&root).await.unwrap(), first);
             assert_eq!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
+            stage.set("parent target creation/record");
             let mut first_socket = socket(&first).await;
             cdp(&mut first_socket, 10, "Target.createTarget", serde_json::json!({"url":format!("{origin}/parent")})).await;
             let parent = records.recv().await.unwrap();
@@ -449,25 +454,34 @@ mod tests {
             assert!(parent["platform"].as_str().unwrap().starts_with("Linux"));
             assert_eq!(parent["userAgentData"]["platform"], "Linux");
             assert_eq!(parent["userAgentData"]["mobile"], false);
+            stage.set("new-tab target creation/record");
             cdp(&mut first_socket, 11, "Target.createTarget", serde_json::json!({"url":format!("{origin}/new-tab")})).await;
             let tab = records.recv().await.unwrap();
             assert_eq!(tab["phase"], "/new-tab");
             compare_desktop(&parent, &tab);
+            stage.set("OAuth opener command");
             let mut parent_socket = page_socket(&first, &format!("{origin}/parent")).await;
-            cdp(&mut parent_socket, 12, "Runtime.evaluate", serde_json::json!({"expression":"document.getElementById('oauth').click()", "userGesture":true})).await;
+            let opened = cdp(&mut parent_socket, 12, "Runtime.evaluate", serde_json::json!({"expression":"document.getElementById('oauth').click(); Boolean(window.oauthPopup)", "userGesture":true, "returnByValue":true})).await;
+            assert_eq!(opened["result"]["value"], true, "OAuth popup was blocked or opener evaluation failed: {opened}");
+            stage.set("OAuth holding page record");
             let holding = records.recv().await.unwrap();
             assert_eq!(holding["phase"], "/holding");
             compare_desktop(&parent, &holding);
+            stage.set("OAuth redirect/callback record");
             let callback = records.recv().await.unwrap();
             assert_eq!(callback["phase"], "/callback");
             compare_desktop(&parent, &callback);
+            stage.set("nested popup opener command");
             let mut callback_socket = page_socket(&first, &format!("{origin}/callback")).await;
-            cdp(&mut callback_socket, 13, "Runtime.evaluate", serde_json::json!({"expression":"window.open('/nested-popup', '_blank', 'width=1,height=1'); void 0", "userGesture":true})).await;
+            let opened = cdp(&mut callback_socket, 13, "Runtime.evaluate", serde_json::json!({"expression":"Boolean(window.open('/nested-popup', '_blank', 'width=1,height=1'))", "userGesture":true, "returnByValue":true})).await;
+            assert_eq!(opened["result"]["value"], true, "Nested popup was blocked or opener evaluation failed: {opened}");
+            stage.set("nested popup record");
             let nested = records.recv().await.unwrap();
             assert_eq!(nested["phase"], "/nested-popup");
             compare_desktop(&parent, &nested);
 
             // Simulate loss of Runner memory while retaining the Chrome owner.
+            stage.set("guard reattachment");
             let previous = state().lock().await.take().unwrap();
             drop(previous.guard);
             {
@@ -477,16 +491,22 @@ mod tests {
             }
             assert_eq!(existing_endpoint(&root).await.unwrap(), first);
             assert_eq!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
-            cdp(&mut callback_socket, 14, "Runtime.evaluate", serde_json::json!({"expression":"window.open('/after-guard-restart', '_blank'); void 0", "userGesture":true})).await;
+            stage.set("popup opener after guard reattachment");
+            let opened = cdp(&mut callback_socket, 14, "Runtime.evaluate", serde_json::json!({"expression":"Boolean(window.open('/after-guard-restart', '_blank'))", "userGesture":true, "returnByValue":true})).await;
+            assert_eq!(opened["result"]["value"], true, "Popup after guard reattachment was blocked or evaluation failed: {opened}");
+            stage.set("popup record after guard reattachment");
             let reattached = records.recv().await.unwrap();
             assert_eq!(reattached["phase"], "/after-guard-restart");
             compare_desktop(&parent, &reattached);
+            stage.set("cookie persistence write/first Chrome shutdown");
             let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 86400;
             cdp(&mut first_socket, 1, "Storage.setCookies", serde_json::json!({"cookies":[{"name":"developer_profile_fixture","value":"retained","domain":"localhost","path":"/","expires":expires}]})).await;
             first_socket.send(tokio_tungstenite::tungstenite::Message::Text("{\"id\":2,\"method\":\"Browser.close\"}".into())).await.unwrap();
             state().lock().await.as_mut().unwrap().child.as_mut().unwrap().wait().await.unwrap();
+            stage.set("full Chrome restart readiness");
             let second = ensure(&root).await.unwrap();
             assert_ne!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
+            stage.set("persistent profile record after Chrome restart");
             let mut second_socket = socket(&second).await;
             // A new target after a full Chrome restart reads the same origin's
             // localStorage/cookie without rewriting either marker.
@@ -494,13 +514,22 @@ mod tests {
             let restarted = records.recv().await.unwrap();
             assert_eq!(restarted["phase"], "/restart");
             compare_desktop(&parent, &restarted);
+            stage.set("persistent cookie verification/final Chrome shutdown");
             let cookies = cdp(&mut second_socket, 3, "Storage.getCookies", serde_json::json!({})).await;
             assert!(cookies["cookies"].as_array().unwrap().iter().any(|cookie| cookie["name"] == "developer_profile_fixture" && cookie["value"] == "retained"));
             second_socket.send(tokio_tungstenite::tungstenite::Message::Text("{\"id\":4,\"method\":\"Browser.close\"}".into())).await.unwrap();
             let mut browser = state().lock().await.take().unwrap();
             browser.child.as_mut().unwrap().wait().await.unwrap();
-        }).await.expect("managed browser fixture exceeded provider startup policy");
+        }).await;
         server.abort();
+        if let Err(error) = outcome {
+            let browser = state().lock().await.take();
+            let health = browser.as_ref().map(|browser| browser.guard.check());
+            // Dropping the local owner terminates its Chrome/Xvfb process group.
+            // Preserve the fixture profile/log for failure diagnosis.
+            drop(browser);
+            panic!("managed browser fixture exceeded provider startup policy at stage={}: {error}; guard={health:?}", stage.get());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

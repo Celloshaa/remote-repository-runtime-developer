@@ -79,13 +79,18 @@ struct Cdp {
 impl Cdp {
     fn supports(&self, method: &str) -> bool { self.methods.contains(method) }
     async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {
+        #[cfg(test)]
+        eprintln!("BROWSER_GUARD_COMMAND begin method={method} session={session:?}");
         let (reply, response) = oneshot::channel();
         self.requests.send(Request { method: method.into(), params,
             session: session.map(str::to_owned), reply })
             .map_err(|_| anyhow::anyhow!("BROWSER_CDP_UNAVAILABLE: supervisor transport stopped"))?;
-        tokio::time::timeout(self.deadline, response).await
+        let result = tokio::time::timeout(self.deadline, response).await
             .with_context(|| format!("BROWSER_PREFLIGHT_FAILED: {method} exceeded provider deadline"))?
-            .context("BROWSER_CDP_UNAVAILABLE: browser disconnected")?
+            .context("BROWSER_CDP_UNAVAILABLE: browser disconnected")?;
+        #[cfg(test)]
+        eprintln!("BROWSER_GUARD_COMMAND end method={method} session={session:?} ok={}", result.is_ok());
+        result
     }
 }
 
@@ -221,6 +226,9 @@ impl Guard {
                             let params = &event["params"];
                             let session = params["sessionId"].as_str().context("Browser attachment lacks session")?;
                             let target = params["targetInfo"]["targetId"].as_str().context("Browser attachment lacks target")?;
+                            #[cfg(test)]
+                            eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} type={} waiting={}",
+                                params["targetInfo"]["type"], params["waitingForDebugger"]);
                             let configured_target: Result<()> = async {
                                 // Auto-attachment is session scoped. Pages and OOPIFs
                                 // must catch descendants; workers have no Target domain.
@@ -278,6 +286,8 @@ impl Guard {
                 }
             }.await;
             let error = format!("{:#}", result.unwrap_err());
+            #[cfg(test)]
+            eprintln!("BROWSER_GUARD_FAILED {error}");
             *supervisor_failure.lock().expect("Browser guard state") = Some(error.clone());
             if let Some(ready) = ready.take() { let _ = ready.send(Err(anyhow::anyhow!(error))); }
         });

@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Developer Browser desktop acceptance</title>
-<button id="oauth" onclick="window.open('/holding', '_blank', 'width=168,height=1')">Local OAuth</button>
+<button id="oauth" onclick="window.oauthPopup = window.open('/holding', '_blank', 'width=168,height=1')">Local OAuth</button>
 <script>
 // Measurements are taken in the first script, before tools can repair a page.
 if (location.pathname === '/parent') {
