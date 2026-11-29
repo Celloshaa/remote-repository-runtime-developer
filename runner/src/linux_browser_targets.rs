@@ -427,17 +427,16 @@ async fn configure_window(cdp: &Cdp, target: &str, session: &str) -> Result<()> 
         cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"left":0,"top":0,"width":1365,"height":855}}), None).await?;
         Some(id)
     } else { None };
-    cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
-    // Setting browser-side bounds alone does not present the popup's renderer
-    // view. Activate/show it after metrics setup, including when navigation
-    // reuses a page target with a newly committed view. Do not fabricate JS
-    // window rectangles or substitute emulated viewport dimensions for them.
+    // Present the real popup/tab first. Chrome can resize/recreate the active
+    // view while activating it, so the canonical viewport override must be the
+    // final geometry operation before the target is allowed to execute.
     if cdp.supports("Target.activateTarget") {
         cdp.call("Target.activateTarget", json!({"targetId":target}), None).await?;
     }
     if cdp.supports("Page.bringToFront") {
         cdp.call("Page.bringToFront", json!({}), Some(session)).await?;
     }
+    cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
     if let Some(id) = window_id {
         if cdp.supports("Browser.getWindowBounds") {
             let bounds = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
@@ -549,11 +548,11 @@ mod tests {
             ("Browser.getWindowForTarget", json!({"windowId":7})),
             ("Browser.setWindowBounds", json!({})),
             ("Browser.setWindowBounds", json!({})),
-            ("Emulation.setDeviceMetricsOverride", json!({})),
             ("Target.activateTarget", json!({})),
         ];
         if !activation_failure {
             expected.push(("Page.bringToFront", json!({})));
+            expected.push(("Emulation.setDeviceMetricsOverride", json!({})));
             expected.push(("Browser.getWindowBounds", json!({"bounds":bounds})));
             if valid_bounds { expected.push(("Fetch.continueRequest", json!({}))); }
         }
