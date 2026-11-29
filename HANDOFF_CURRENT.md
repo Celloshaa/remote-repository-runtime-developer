@@ -9,68 +9,126 @@ Canonical Shrimp task: `7352cae4-7525-4dc1-ae88-e4d692c61531`
 
 This is the only text handoff. Do not create a parallel handoff or implementation plan.
 
-## Non-negotiable delivery principles
+## Objective
 
-Developer must remain simple, single-path, low-overhead, and resource-efficient.
+Finish Developer 2.4.19 with one simple, rollback-safe release path for the three production surfaces:
 
-- Local/Runner work: source editing, inspection/navigation, Git/source-state operations, and non-compiling sanitation only.
-- Repository verification, build, packaging, and release: GitHub Actions only when a hosted path exists.
-- Routine source publication is separate from executable CI and must not trigger CI by itself.
-- Verify once for an exact SHA. Build consumes that exact-SHA verification evidence; it must not rerun the suite.
-- Build the canonical artifact once. Release consumes the exact successful build/artifact identity; it must not rebuild, redownload, rehash, or duplicate unchanged artifact bytes.
-- The single target updater is the only artifact-consumption/activation path. It verifies the artifact at the target boundary, activates it, health-checks it, and rolls back if required. No server build/test/package, no SSH-from-Actions, no self-hosted Actions, no second updater.
-- No arbitrary repository-defined runtime limits. Duration is an observation signal, not a correctness gate.
-- Whenever the model observes a hosted run/gate, if it is materially slower than comparable runs or unchanged across one meaningful observation with no evidence of progress, diagnose immediately: `active step -> logs -> process/fixture -> cache -> nearest comparable successful run`. Do not repeatedly poll unchanged status and do not add a runtime limit to mask unexplained slowness.
+- Linux Runner/backend;
+- shared Cloudflare Worker;
+- hosted UI assets carried by that Worker version.
 
-## Current source state
+Do not generalize other repositories in this task. Generic skill/policy work for other repos is separate.
 
-The published base before this final handoff turn is:
+## Validated release architecture
 
-`af6ace50b8c1b87e5b3552edd875eb49969772b2`
+The end-to-end boundary is now fixed:
 
-That base already includes:
+1. Development changes publish to `codex/linux-server`; routine publication does not start executable CI.
+2. During iteration, run only the smallest invalidated GitHub-hosted verify scope.
+3. Freeze the final exact SHA.
+4. Run exactly one `verify_scope=full`.
+5. Build exactly one canonical artifact for that SHA. It contains the Linux release plus the exact Worker/UI online surface.
+6. Target-side updater, supervised by a transient root systemd unit through the localhost-only root SSH bridge, downloads/verifies the exact artifact.
+7. Stage the Linux release side-by-side under `/opt/developer/releases/<sha>`; current production stays unchanged.
+8. Stage the hosted candidate with Cloudflare **Worker Version Upload**, not Script Upload. Uploading the version must not change production traffic. Capture both candidate version ID and currently deployed previous version ID.
+9. Only after both candidates are ready:
+   - atomically promote Runner; restart; run the existing health/model-access probe;
+   - if Runner fails, restore previous Runner; Cloudflare production was never changed;
+   - if Runner is healthy, create an explicit Cloudflare Deployment sending 100% traffic to the staged candidate Worker/UI version.
+10. Run one production live-acceptance pass.
+11. If hosted promotion/acceptance fails after the candidate became active, deploy the captured previous Worker version back to 100%, then restore the previous Runner. Do not intentionally leave split-version production.
+12. Only after live acceptance is green invoke GitHub `mode=release`: advance `main`, create/confirm `v2.4.19` + GitHub Release metadata, and clean obsolete canonical Actions artifacts.
+13. Retention:
+   - Linux: active + previous;
+   - Cloudflare: native version retention/rollback; no extra store;
+   - GitHub canonical artifacts: current accepted + previous accepted production artifact; delete older/superseded canonical artifacts after acceptance.
 
-- the original hosted observability hang fix;
-- fixes for the subsequently demonstrated Runner failures;
-- the second shell-backed fixture lifecycle fix: synthetic stopped children are reaped before terminal-state observation while production no-timeout semantics remain unchanged;
-- minimum-sufficient-evidence delivery flow;
-- source-publication, permanent GitHub MCP, Browser/Preview/Turn UI, canonical build/release/updater work accumulated in the migration.
+No local blue/green Runner, no second updater, no SSH from GitHub Actions, no self-hosted Actions, no server build/test/package, no mandatory Cloudflare Preview, and no GitHub Release duplicate of the artifact bytes.
 
-This final handoff turn adds the remaining process/runtime-awareness cleanup:
+Cloudflare Version URLs are optional narrow diagnostics only; they are not a mandatory release gate.
 
-1. **All explicit `timeout-minutes` values are removed from `.github/workflows/developer-delivery.yml`.** No verify/build/release stage is intentionally capped by repository policy.
-2. `skills/efficient-continuous-delivery/SKILL.md` now says not to impose repository-defined runtime limits merely to control waiting; abnormal duration triggers diagnosis instead of repeated polling.
-3. `runner/src/mcp_server.rs` now carries a canonical `RUN_OBSERVATION_GUIDANCE` reminder and conditionally injects it into both visible and structured Post-tool review output when the nested observed tool is `manage_execution` or a GitHub workflow/run/job observation tool. Unrelated file/code tools do not get the reminder.
-4. One focused mcp_server unit test covers that scoping.
-5. There are no other text handoff files in the repository; only this `HANDOFF_CURRENT.md` is canonical. UI source files named around handoff are product code and remain untouched.
+## Why this is the chosen path
 
-## Hosted-run history relevant to continuation
+- GitHub Actions remains the compute authority for verification/build/package.
+- The production host already has a localhost-only root control bridge independent of the Runner, so deployment survives the Runner restart without introducing public SSH, server credentials in GitHub, or a self-hosted Actions runner.
+- Cloudflare natively separates Worker Version upload from Deployment. A Worker version carries code, static assets, bindings, and compatibility settings; production traffic does not move until an explicit Deployment.
+- Cloudflare natively retains recent/deployed versions and supports rollback to a previous Worker version, so no custom hosted rollback store is needed.
+- The single Runner architecture may have a short controlled restart. Zero-request-loss local blue/green would add disproportionate complexity and is intentionally out of scope.
 
-- `46176318238`: generated source passed; Runner gate reached the prior 10-minute repository timeout and exposed a remaining shell-backed test-process issue. GitHub cleanup killed `cargo`, `repository_runner`, and an orphan `sh`, proving it was not simply a slow build.
-- `46177956927`: started on `af6ace5...`, but became obsolete when this final no-hardcoded-timeout/model-visible-guidance work began. Cancellation was accepted by GitHub (`202`). Do not use it as final evidence.
+## Current exact state
 
-There should be **no active final-candidate verify run** at handoff. This is intentional: starting a verify before committing this handoff would create another obsolete SHA/run.
+Current clean/published development HEAD:
 
-## What the next chat must do
+`c093008eaf3b6bc0241a95caa56f0f47d3d9d3db`
 
-1. Read this file completely, inspect current `git status`, current HEAD, and `origin/codex/linux-server`.
-2. Confirm the worktree is clean and the final handoff/source commit is published exactly on `origin/codex/linux-server`.
-3. Dispatch **one** canonical GitHub Actions `verify` for the exact current development HEAD. Do not start a second verify.
-4. On every observation of that run, use the adaptive slow-run rule above. If duration is abnormal, diagnose; do not poll blindly.
-5. If verify fails, patch only the demonstrated cause, publish the new exact SHA, and invalidate only evidence affected by that change.
-6. When verify is green, dispatch **one build** for the same SHA. Build must consume prior verification evidence without rerunning verification.
-7. When the one canonical artifact succeeds, dispatch **one release** using that exact artifact identity; no rebuild or duplicate artifact-byte verification.
-8. Activate the same Actions artifact through the single target updater.
-9. Perform only live acceptance that hosted/static evidence cannot prove, especially:
-   - installed `/version` / source-build identity;
-   - permanent GitHub MCP availability through Developer's own discovery;
-   - actual per-Turn automatic source commit/push on the new runtime;
-   - Browser persistent same-session behavior;
-   - Preview close/reopen/stable identity;
-   - Turn UI lifecycle/model access;
-   - updater rollback safety if activation fails.
-10. Only after deployed acceptance is green, retire any migration-only bootstrap path and mark the canonical task complete.
+`origin/codex/linux-server` matches that SHA. Worktree was clean when this handoff was prepared.
 
-## Important operational note
+`v2.4.19` does **not** exist yet.
 
-The currently installed runtime may still predate some of the new automatic source-publication/GitHub-MCP behavior. Until the new artifact is deployed and accepted, migration publication may still require the documented bootstrap path. Do not create a second GitHub MCP, second updater, second branch flow, or parallel task/handoff authority.
+Existing successful evidence on `c093008...`:
+
+- targeted Linux updater verify: run `46243124680`;
+- targeted ingress/UI verify: run `46243131713`;
+- targeted Runner verify: run `46243258140`;
+- full verify: run `46243502512`;
+- canonical build: run `46243744822`;
+- artifact ID: `15303576928`;
+- artifact digest: `sha256:1d2be3cd226d15eff75d12a5671ac0663fdbb0168f5325e39867812eb9fa3a1a`.
+
+Important: that artifact becomes obsolete as soon as the remaining deployer/updater/workflow source is changed. Do not release it. Do not repeat its already-green tests before the new implementation invalidates them.
+
+Current remaining defects are architectural, not product-feature defects:
+
+1. `deploy-online-surface.py` still uses immediate Script Upload `PUT /workers/scripts/{service}`, so Worker/UI cannot be staged separately from production.
+2. `update-release.py` currently activates the new Runner before hosted reconciliation and can leave Runner-new / Worker+UI-old if hosted promotion fails.
+3. `.github/workflows/developer-delivery.yml` currently advances `main` and creates final tag/release metadata before production deployment/live acceptance.
+
+## Next chat: implementation order
+
+Do not re-plan. Implement this bounded batch in this order:
+
+1. Refactor `desktop/packaging/linux/deploy-online-surface.py`:
+   - add stage operation using `POST /accounts/{account}/workers/scripts/{service}/versions`;
+   - preserve the existing binding/asset/compatibility/release-digest safeguards;
+   - record candidate version ID and previous deployed version ID;
+   - add explicit promote operation using Worker Deployments at 100% candidate;
+   - add rollback operation using 100% previous version.
+2. Update `desktop/packaging/linux/update-release.py`:
+   - download/verify/stage exact artifact;
+   - stage hosted Worker/UI candidate before any production switch;
+   - promote Runner + health;
+   - promote hosted candidate;
+   - preserve previous local + hosted identities until final acceptance;
+   - never intentionally finish in split-version state.
+3. Update only the focused Python tests for those semantics.
+4. Update `.github/workflows/developer-delivery.yml` so `mode=release` is final publication/cleanup only, invoked after deployed acceptance; it must not rebuild or deploy.
+5. Cheap non-executable sanitation only.
+6. Publish the source-changing Turn to `codex/linux-server`.
+7. Hosted verification cadence:
+   - one targeted `verify_scope=linux-updater`;
+   - add another targeted scope only if its source was actually changed and the full verify would otherwise be speculative;
+   - on failure rerun only the failed/invalidated scope;
+   - then exactly one `verify_scope=full`;
+   - exactly one canonical build.
+8. Deploy that exact artifact through one transient root systemd unit. No rebuild/test on target.
+9. Run one live acceptance pass on production: exact Runner/source identity, Worker/UI release identity, Browser same-session, Preview lifecycle, Turn UI, permanent GitHub MCP/model access.
+10. If acceptance is green, invoke `mode=release` once to publish main/tag/GitHub Release and clean old canonical Actions artifacts.
+11. Mark the Shrimp task complete only after final published/deployed identities are recorded.
+
+## Verification discipline
+
+Do not:
+
+- run full verification after each fix;
+- rebuild after release/deployment;
+- rerun unrelated Runner/UI/updater suites;
+- clean caches speculatively;
+- add arbitrary workflow timeouts;
+- repeatedly poll unchanged GitHub jobs instead of diagnosing abnormal progress;
+- add temporary production infrastructure just to obtain another gate.
+
+Use the cheapest hosted gate that can falsify the changed deployment logic, then one final full gate.
+
+## Control-access invariant
+
+The deployment controller must be a transient root-owned systemd unit launched through the existing localhost-only root SSH bridge. The bridge and ingress are independent of the Runner release. Runner restart may temporarily interrupt the data plane, but must not kill the deployment process or permanently remove model control access.
