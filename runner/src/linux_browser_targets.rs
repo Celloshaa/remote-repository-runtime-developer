@@ -345,44 +345,64 @@ fn auto_attach() -> Value {
     json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true})
 }
 
+struct NavigationPage {
+    target: String,
+    main_frame: String,
+}
+impl NavigationPage {
+    fn new(target: &str) -> Self {
+        // In Chrome a page target identifies its root frame. This supplies the
+        // initial identity before the first intercepted document has committed;
+        // subsequent parentless Page.frameNavigated events refresh that identity.
+        Self { target: target.into(), main_frame: target.into() }
+    }
+
+    fn frame_navigated(&mut self, frame: &Value) -> Result<bool> {
+        if frame.get("parentId").is_some() { return Ok(false); }
+        self.main_frame = frame["id"].as_str().context("Browser main frame ID absent")?.into();
+        Ok(true)
+    }
+}
+
 // This reader is independent of initial JS preflight. A navigation response
 // must be released even while the target supervisor is waiting for a renderer
 // command whose execution context depends on that response being committed.
 async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) -> Result<()> {
-    let mut pages = HashMap::<String, String>::new();
+    let mut pages = HashMap::<String, NavigationPage>::new();
     while let Some(event) = events.recv().await {
         let params = &event["params"];
         match event["method"].as_str() {
             Some("Target.attachedToTarget") if params["targetInfo"]["type"] == "page" => {
                 let session = params["sessionId"].as_str().context("Browser page attachment lacks session")?;
                 let target = params["targetInfo"]["targetId"].as_str().context("Browser page attachment lacks target")?;
-                pages.insert(session.into(), target.into());
+                pages.insert(session.into(), NavigationPage::new(target));
             }
             Some("Target.detachedFromTarget") => {
                 if let Some(session) = params["sessionId"].as_str() { pages.remove(session); }
             }
             Some("Target.targetDestroyed") => {
-                if let Some(target) = params["targetId"].as_str() { pages.retain(|_, id| id.as_str() != target); }
+                if let Some(target) = params["targetId"].as_str() { pages.retain(|_, page| page.target != target); }
             }
             Some("Fetch.requestPaused") => {
                 let session = event["sessionId"].as_str().context("Browser response pause lacks session")?;
-                let target = pages.get(session).context("Browser response pause lacks page owner")?;
+                let page = pages.get(session).context("Browser response pause lacks page owner")?;
                 let request = params["requestId"].as_str().context("Browser response pause lacks request")?;
-                let tree = cdp.call("Page.getFrameTree", json!({}), Some(session)).await?;
-                let main_frame = tree["frameTree"]["frame"]["id"].as_str().context("Browser main frame absent")?;
-                if is_top_level_document_response(params, main_frame) {
+                // Never query the renderer's frame tree while holding its
+                // navigation response: the query can wait on this very commit.
+                if is_top_level_document_response(params, &page.main_frame) {
                     // Redirect/callback documents usually reuse the page target.
                     // Re-establish actual window bounds before allowing commit.
-                    configure_window(cdp, target, session).await?;
+                    configure_window(cdp, &page.target, session).await?;
                 }
                 cdp.call("Fetch.continueRequest", json!({"requestId":request}), Some(session)).await?;
             }
-            Some("Page.frameNavigated") if params["frame"].get("parentId").is_none() => {
+            Some("Page.frameNavigated") => {
                 if let Some(session) = event["sessionId"].as_str() {
-                    if let Some(target) = pages.get(session) {
-                        // A commit can replace its renderer view without a new
-                        // page target; verify the native window again afterwards.
-                        configure_window(cdp, target, session).await?;
+                    if let Some(page) = pages.get_mut(session) {
+                        if page.frame_navigated(&params["frame"])? {
+                            // Refresh identity before reasserting native bounds.
+                            configure_window(cdp, &page.target, session).await?;
+                        }
                     }
                 }
             }
@@ -501,12 +521,11 @@ mod tests {
         let (events, receiver) = mpsc::unbounded_channel();
         let navigation = tokio::spawn(async move { navigation_loop(&cdp, receiver).await });
         events.send(json!({"method":"Target.attachedToTarget","params":{
-            "sessionId":"page-session","targetInfo":{"type":"page","targetId":"oauth-popup"}}})).unwrap();
+            "sessionId":"page-session","targetInfo":{"type":"page","targetId":"main"}}})).unwrap();
         events.send(json!({"method":"Fetch.requestPaused","sessionId":"page-session","params":{
             "requestId":"callback-response","resourceType":"Document","frameId":"main","responseStatusCode":200}})).unwrap();
         let bounds = if valid_bounds { json!({"width":1365,"height":855}) } else { json!({"width":0,"height":0}) };
         let mut expected = vec![
-            ("Page.getFrameTree", json!({"frameTree":{"frame":{"id":"main"}}})),
             ("Browser.getWindowForTarget", json!({"windowId":7})),
             ("Browser.setWindowBounds", json!({})),
             ("Browser.setWindowBounds", json!({})),
@@ -520,7 +539,7 @@ mod tests {
             let request = commands.recv().await.expect("navigation owner stopped before expected command");
             assert_eq!(request.method, method);
             if method == "Browser.getWindowForTarget" {
-                assert_eq!(request.params["targetId"], "oauth-popup");
+                assert_eq!(request.params["targetId"], "main");
             }
             if method == "Fetch.continueRequest" {
                 assert_eq!(request.params["requestId"], "callback-response");
@@ -546,6 +565,21 @@ mod tests {
     #[tokio::test]
     async fn callback_response_with_zero_actual_bounds_is_not_released() {
         callback_response_window_fixture(false).await;
+    }
+
+    #[test]
+    fn navigation_frame_identity_is_available_before_commit_and_tracks_only_root_commits() {
+        let mut page = NavigationPage::new("initial-root");
+        let initial = json!({"resourceType":"Document","frameId":"initial-root","responseStatusCode":200});
+        assert!(is_top_level_document_response(&initial, &page.main_frame));
+        assert!(!page.frame_navigated(&json!({"id":"child","parentId":"initial-root"})).unwrap());
+        assert_eq!(page.main_frame, "initial-root");
+        assert!(page.frame_navigated(&json!({"id":"replacement-root"})).unwrap());
+        assert_eq!(page.target, "initial-root");
+        let callback = json!({"resourceType":"Document","frameId":"replacement-root","responseStatusCode":200});
+        assert!(is_top_level_document_response(&callback, &page.main_frame));
+        assert!(!is_top_level_document_response(&initial, &page.main_frame));
+        assert!(page.frame_navigated(&json!({})).is_err());
     }
 
     #[test]
