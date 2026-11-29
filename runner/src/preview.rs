@@ -863,6 +863,14 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
             let upgraded = upgrade.await?;
             let mut owner = tokio_tungstenite::WebSocketStream::from_raw_socket(TokioIo::new(upgraded),Role::Server,None).await;
             let mut sequence = 1u64;
+            // The headless compositor may have a zero-sized viewport even
+            // after the provider successfully opens the target.
+            cdp.send(Message::Text(json!({
+                "id":sequence,
+                "method":"Emulation.setDeviceMetricsOverride",
+                "params":crate::linux_browser::viewport_metrics()
+            }).to_string().into())).await?;
+            sequence += 1;
             cdp.send(Message::Text(json!({
                 "id":sequence,
                 "method":"Page.startScreencast",
@@ -871,7 +879,7 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
                     "quality":75,
                     "maxWidth":crate::linux_browser::VIEWPORT_WIDTH,
                     "maxHeight":crate::linux_browser::VIEWPORT_HEIGHT,
-                    "everyNthFrame":2
+                    "everyNthFrame":1
                 }
             }).to_string().into())).await?;
             loop {
