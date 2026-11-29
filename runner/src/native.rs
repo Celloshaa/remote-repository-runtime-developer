@@ -4164,8 +4164,18 @@ fn publish_turn_source(
         .get("head")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .context("Turn opening Git baseline has no HEAD")?;
+        .filter(|value| {
+            (7..=64).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .context("Turn opening Git baseline has no valid HEAD")?;
+    // The model-facing Git context stores an abbreviated hash. Resolve it to
+    // the exact commit before comparing it with the full current HEAD.
+    let before_head = git_text(
+        &runner.config_dir,
+        &lease.canonical_repository,
+        &["rev-parse".to_owned(), "--verify".to_owned(), format!("{before_head}^{{commit}}")],
+    )
+    .context("cannot resolve the Turn opening HEAD to an exact commit")?;
 
     let branch = canonical_source_publication_branch(runner, lease)?;
     let head = git_text(
@@ -4635,7 +4645,12 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         ));
     }
 
-    let source_publication = if lease.workspace.is_repository() {
+    let release_only = !finalize_only
+        && input.outcome.is_none()
+        && repository_history(runner, &lease)?
+            .turn(&session.id, &turn_id)?
+            .is_some_and(|turn| turn.completed_at.is_some());
+    let source_publication = if lease.workspace.is_repository() && !release_only {
         match publish_turn_source(runner, &lease, &session.id, &turn_id, &input) {
             Ok(publication) => publication,
             Err(error) => {
