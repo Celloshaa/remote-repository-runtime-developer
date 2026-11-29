@@ -269,6 +269,14 @@ impl Guard {
                             eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} type={} waiting={}",
                                 params["targetInfo"]["type"], params["waitingForDebugger"]);
                             let configured_target: Result<()> = async {
+                                // Apply the canonical page viewport immediately on attachment,
+                                // before any recursive target/window work can race the first
+                                // document script. configure_window() reasserts it after the
+                                // native window is activated/presented.
+                                if params["targetInfo"]["type"] == "page" {
+                                    cdp.call("Emulation.setDeviceMetricsOverride",
+                                        super::linux_browser::viewport_metrics(), Some(session)).await?;
+                                }
                                 // Auto-attachment is session scoped. Pages and OOPIFs
                                 // must catch descendants; workers have no Target domain.
                                 if matches!(params["targetInfo"]["type"].as_str(), Some("page" | "iframe")) {
