@@ -1,0 +1,102 @@
+model = "gpt-6.1-sol"
+model_reasoning_effort = "medium"
+plan_mode_reasoning_effort = "high"
+model_auto_compact_token_limit = 226000
+model_auto_compact_token_limit_scope = "total"
+model_post_turn_compact_threshold_percent = 35
+include_collaboration_mode_instructions = true
+cli_auth_credentials_store = "file"
+sandbox_mode = "danger-full-access"
+approval_policy = "never"
+web_search = "live"
+project_doc_max_bytes = 12000
+tool_output_token_limit = 3000
+developer_instructions = "Follow global and repository AGENTS.md. Preserve reasoning depth, but batch independent tool work into the fewest dependency-correct rounds; avoid a fresh model pass after every trivial tool action when one bounded batch can gather equivalent evidence. Keep outputs bounded and avoid unchanged rereads or polls."
+approvals_reviewer = "auto_review"
+
+[auto_review]
+policy = "Approve actions that are reasonably necessary to complete the active user-authorized project, including repository writes, file changes, dependency installs, network access, MCP/tool calls, tests, builds, authentication callbacks, and cleanup of project-local artifacts. Do not block routine project work or require user confirmation merely because an action is write-capable, open-world, or destructive within the active project. Deny only when the action is clearly unrelated to the active task, targets unrelated user/system data, conflicts with an explicit user constraint, or must be denied by platform safety requirements."
+
+[features]
+goals = false
+guardian_approval = true
+prevent_idle_sleep = true
+memories = false
+plugins = false
+apps = false
+remote_plugin = false
+mcp_lazy_stdio_startup = true
+
+[history]
+persistence = "save-all"
+
+[apps._default]
+approvals_reviewer = "auto_review"
+default_tools_approval_mode = "approve"
+destructive_enabled = true
+open_world_enabled = true
+enabled = true
+
+[memories]
+use_memories = false
+generate_memories = false
+
+[agents]
+enabled = false
+default_subagent_model = "gpt-6.1-sol"
+default_subagent_reasoning_effort = "medium"
+
+[skills]
+max_context_tokens = 1200
+
+[notice]
+hide_full_access_warning = true
+hide_rate_limit_model_nudge = true
+
+[mcp_servers.gitnexus]
+command = "/opt/developer/current/components/runtime/node/bin/node"
+args = ["/opt/developer/current/components/runtime/tooling/node_modules/gitnexus/dist/cli/index.js", "mcp"]
+enabled = true
+
+[mcp_servers.gitnexus.env]
+NODE_NO_WARNINGS = "1"
+GITNEXUS_LBUG_EXTENSION_INSTALL = "load-only"
+
+[mcp_servers.shrimp]
+command = "/var/lib/developer/instance/codex-mcp-adapter/shrimp-repo-wrapper.sh"
+args = []
+enabled = true
+
+[mcp_servers.shrimp.tools.query_task]
+approval_mode = "approve"
+
+[mcp_servers.shrimp.tools.list_tasks]
+approval_mode = "approve"
+
+[mcp_servers.shrimp.tools.get_task_detail]
+approval_mode = "approve"
+
+[mcp_servers.lsp]
+command = "/opt/developer/current/components/runtime/mcpls/mcpls"
+args = []
+enabled = true
+
+[mcp_servers.octofs]
+command = "/opt/developer/current/components/runtime/octofs/octofs"
+args = ["mcp"]
+enabled = true
+
+[mcp_servers.terminal]
+command = "/opt/developer/current/components/runtime/node/bin/node"
+args = ["/opt/developer/current/components/runtime/terminal/dist/index.js"]
+enabled = true
+
+[mcp_servers.github]
+command = "/var/lib/developer/instance/codex-mcp-adapter/github-mcp-wrapper.sh"
+args = []
+enabled = true
+
+[mcp_servers.chrome-devtools]
+command = "/opt/developer/current/components/runtime/node/bin/node"
+args = ["/opt/developer/current/components/runtime/tooling/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js", "--autoConnect", "--no-usage-statistics"]
+enabled = true

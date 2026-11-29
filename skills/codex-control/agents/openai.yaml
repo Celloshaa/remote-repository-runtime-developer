@@ -1,0 +1,3 @@
+interface:
+  display_name: "Codex Control"
+  short_description: "Inspect, prompt, stop, resume, configure, and switch Codex PAT accounts safely."

@@ -1,0 +1,26 @@
+{
+  "servers": {
+    "codex": {
+      "args": [
+        "/var/lib/developer/instance/codex-mcp-adapter/server.py"
+      ],
+      "command": "/var/lib/developer/instance/codex-mcp-adapter/venv/bin/python",
+      "enabled": true,
+      "env": {
+        "CODEX_BIN": "/var/lib/developer/.local/bin/codex",
+        "HOME": "/var/lib/developer"
+      },
+      "execution_binding": "host",
+      "lifecycle": "owner"
+    },
+    "shrimp": {
+      "args": [],
+      "command": "/var/lib/developer/instance/codex-mcp-adapter/shrimp-repo-wrapper.sh",
+      "enabled": true,
+      "env": {},
+      "execution_binding": "repository",
+      "http_headers": {},
+      "lifecycle": "owner"
+    }
+  }
+}

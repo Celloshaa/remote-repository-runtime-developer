@@ -24,6 +24,10 @@ Run `DeveloperSetup.exe` on Windows. The installer provisions the selected insta
 
 Updates are staged and cut over through the Windows product pipeline. Unsupported downgrade/cross-platform migration paths are not retained.
 
+### Manual Codex control setup
+
+Codex is intentionally not embedded into the Developer release package. The canonical manual Linux/server setup, dual-PAT restore procedure, global Codex config/AGENTS payload, shared MCP wiring, Skill installation, acceptance checks and recovery rules are documented in [`docs/CODEX_CONTROL_MANUAL_SETUP.md`](docs/CODEX_CONTROL_MANUAL_SETUP.md). Reusable payloads live under `ops/codex/`; the global Runner Skill source is `skills/codex-control/`.
+
 ## Windows and WSL execution
 
 WSL can be selected as an execution target from the Windows product. Any Linux-format helper bytes carried under the Windows package exist only to service that Windows WSL capability; they are not a Linux product, installer, release target or deployment authority.
