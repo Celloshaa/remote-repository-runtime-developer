@@ -933,18 +933,73 @@ impl RepositoryHistory {
         status: &str,
         final_state: Option<&Value>,
     ) -> Result<()> {
+        self.finalize_turn_transaction(conversation_id, turn_id, completed_at, status, final_state, None)?;
+        Ok(())
+    }
+
+    /// The owner may submit until this transaction either claims Guidance or closes the Turn.
+    pub(crate) fn finalize_model_turn(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        completed_at: u64,
+        status: &str,
+        final_state: Option<&Value>,
+        tool: &str,
+    ) -> Result<Option<String>> {
+        self.finalize_turn_transaction(conversation_id, turn_id, completed_at, status, final_state, Some(tool))
+    }
+
+    fn finalize_turn_transaction(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        completed_at: u64,
+        status: &str,
+        final_state: Option<&Value>,
+        model_tool: Option<&str>,
+    ) -> Result<Option<String>> {
         validate_identity("conversation", conversation_id)?;
         validate_identity("turn", turn_id)?;
         if status.trim().is_empty() {
             bail!("repository history turn status is empty");
         }
         let mut connection = self.connection()?;
-        let transaction = connection.transaction()?;
-        let previous: Option<Vec<u8>> = transaction.query_row(
-            "SELECT metadata_json FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (previous, existing_status): (Option<Vec<u8>>, String) = transaction.query_row(
+            "SELECT metadata_json, status FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
             params![conversation_id, turn_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        if existing_status == "active" && let Some(tool) = model_tool {
+            let event = format!("guidance-finalization:{}", Uuid::new_v4());
+            let claimed = transaction.execute(
+                "UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND answer_text IS NULL",
+                params![turn_id, event],
+            )?;
+            if claimed > 0 {
+                let ordinal = next_ordinal(
+                    &transaction,
+                    "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM log_items WHERE turn_id = ?1",
+                    turn_id,
+                )?;
+                insert_log_item(&transaction, &LogItemWrite {
+                    item_id: &event,
+                    turn_id,
+                    ordinal: sql_u64(ordinal)?,
+                    occurred_at: completed_at,
+                    kind: "called",
+                    tool: Some(tool),
+                    summary: "Turn remains active for pending Live Guidance",
+                    status: Some("failed"),
+                    request_preview: None,
+                    result_preview: None,
+                    detail: None,
+                }, None, None)?;
+                transaction.commit()?;
+                return Ok(Some(event));
+            }
+        }
         let mut metadata = decode_optional_json(previous)?.unwrap_or_else(|| serde_json::json!({}));
         if let Some(final_state) = final_state {
             if let Some(existing) = metadata.get("final_state")
@@ -953,11 +1008,6 @@ impl RepositoryHistory {
                 bail!("Turn final state is already recorded and cannot be changed");
             }
             if metadata.get("final_state").is_none() {
-                let existing_status: String = transaction.query_row(
-                    "SELECT status FROM turns WHERE conversation_id = ?1 AND turn_id = ?2",
-                    params![conversation_id, turn_id],
-                    |row| row.get(0),
-                )?;
                 if existing_status != "active" {
                     bail!("A terminal Turn cannot acquire a new final state");
                 }
@@ -1003,7 +1053,7 @@ impl RepositoryHistory {
                 )
                 .optional()?;
             if existing.as_deref() == Some(status) {
-                return Ok(());
+                return Ok(None);
             }
             bail!(
                 "repository history turn is unavailable or already finalized with a different outcome"
@@ -1016,7 +1066,7 @@ impl RepositoryHistory {
             params![conversation_id, sql_i64(completed_at)?, turn_id],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) fn turn_title(&self, turn_id: &str) -> Result<Option<String>> {
@@ -1057,19 +1107,16 @@ impl RepositoryHistory {
             return Ok(None);
         }
         let records = guidance_with_connection(&transaction, turn_id)?;
-        let close = records.iter().any(|record| record.answer_text.is_none() && record.close_after_response);
-        let thread = records.into_iter().map(|record| serde_json::json!({
-            "id": record.guidance_id,
-            "owner": record.owner_text,
-            "answer": record.answer_text,
-            "close_after_response": record.close_after_response,
-        })).collect::<Vec<_>>();
         transaction.commit()?;
-        Ok(Some(serde_json::json!({
-            "thread": thread,
-            "close_after_response": close,
-            "instruction": "Reply to each unanswered owner message in assistant commentary before doing more work. Include the same replies in review.guidance_answers on the next Turn-scoped call so they appear in the Turn chat. For a close request, use finalize_turn or close_repository with turn_finalization=close.",
-        })))
+        Ok(Some(guidance_payload(records)))
+    }
+
+    pub(crate) fn claimed_guidance(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
+        let records = self.guidance(turn_id)?;
+        Ok(records.iter().any(|record| record.answer_text.is_none() && record.delivered_event_id.as_deref() == Some(event))
+            .then(|| guidance_payload(records.into_iter().filter(|record| {
+                record.answer_text.is_some() || record.delivered_event_id.as_deref() == Some(event)
+            }).collect())))
     }
 
     pub(crate) fn validate_guidance_answers(&self, turn_id: &str, event: &str, review: &Value) -> Result<()> {
@@ -1923,6 +1970,21 @@ fn log_item_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogItemRecord> {
     })
 }
 
+fn guidance_payload(records: Vec<GuidanceRecord>) -> Value {
+    let close = records.iter().any(|record| record.answer_text.is_none() && record.close_after_response);
+    let thread = records.into_iter().map(|record| serde_json::json!({
+        "id": record.guidance_id,
+        "owner": record.owner_text,
+        "answer": record.answer_text,
+        "close_after_response": record.close_after_response,
+    })).collect::<Vec<_>>();
+    serde_json::json!({
+        "thread": thread,
+        "close_after_response": close,
+        "instruction": "Reply to each unanswered owner message in assistant commentary before doing more work. Include the same replies in review.guidance_answers on the next Turn-scoped call so they appear in the Turn chat. For a close request, use finalize_turn or close_repository with turn_finalization=close.",
+    })
+}
+
 fn log_items_with_connection(connection: &Connection, turn_id: &str) -> Result<Vec<LogItemRecord>> {
     let mut statement = connection.prepare(
         "SELECT item_id, turn_id, ordinal, occurred_at, kind, tool, summary, status,
@@ -2469,6 +2531,61 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let history = RepositoryHistory::open_key(&root, &"a".repeat(64)).unwrap();
         (root, history)
+    }
+
+    #[test]
+    fn live_guidance_messages_after_an_ordinary_claim_go_to_the_next_result() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history.ensure_turn("chat", Some("first"), Some(b"work"), 2, None).unwrap();
+        history.append_guidance("chat", &turn.turn_id, "A", false, 3).unwrap();
+        let first = history.deliver_guidance(&turn.turn_id, "result-1").unwrap().unwrap();
+        assert_eq!(first["thread"].as_array().unwrap().len(), 1);
+        history.append_guidance("chat", &turn.turn_id, "B", false, 4).unwrap();
+        let second = history.deliver_guidance(&turn.turn_id, "result-2").unwrap().unwrap();
+        assert_eq!(second["thread"][1]["owner"], "B");
+        let records = history.guidance(&turn.turn_id).unwrap();
+        assert_eq!(records[0].delivered_event_id.as_deref(), Some("result-1"));
+        assert_eq!(records[1].delivered_event_id.as_deref(), Some("result-2"));
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_guidance_finalization_and_insertion_serialize() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history.ensure_turn("chat", Some("first"), Some(b"work"), 2, None).unwrap();
+        let id = turn.turn_id.as_str();
+        let start = std::sync::Barrier::new(2);
+        let (insert, finalize) = std::thread::scope(|scope| {
+            let insert = scope.spawn(|| {
+                start.wait();
+                history.append_guidance("chat", id, "Concurrent note", false, 3)
+            });
+            start.wait();
+            let finalize = history.finalize_model_turn("chat", id, 4, "completed", None, "finalize_turn");
+            (insert.join().unwrap(), finalize.unwrap())
+        });
+        match (insert, finalize) {
+            (Ok(message), Some(event)) => {
+                assert_eq!(history.turn("chat", id).unwrap().unwrap().status, "active");
+                assert_eq!(history.latest_log_item_id(id).unwrap().as_deref(), Some(event.as_str()));
+                assert_eq!(history.claimed_guidance(id, &event).unwrap().unwrap()["thread"][0]["id"], message.guidance_id);
+                history.answer_guidance(id, &event, &json!({
+                    "turn_finalization":"close",
+                    "guidance_answers":[{"guidance_id":message.guidance_id,"answer":"Understood"}],
+                }), 5).unwrap();
+                assert!(history.finalize_model_turn("chat", id, 6, "completed", None, "finalize_turn").unwrap().is_none());
+            }
+            (Err(error), None) => assert!(error.to_string().contains("requires an active Turn"), "{error}"),
+            pair => panic!("a successful finalization skipped Guidance or blocked without a message: {pair:?}"),
+        }
+        assert_eq!(history.turn("chat", id).unwrap().unwrap().status, "completed");
+        assert!(history.append_guidance("chat", id, "After completion", false, 7).is_err());
+        assert!(history.guidance(id).unwrap().iter().all(|message| message.answer_text.is_some()));
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

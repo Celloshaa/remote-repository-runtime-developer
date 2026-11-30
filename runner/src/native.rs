@@ -53,6 +53,9 @@ pub(crate) fn result_guidance(runner: &Runner, correlation: Option<&Value>) -> R
     ) else { return Ok(None); };
     let history = repository_history_for_repository(runner, std::path::Path::new(repository))?;
     if history.turn(conversation, turn)?.is_none_or(|t| t.status != "active") { return Ok(None); }
+    if matches!(correlation["tool"].as_str(), Some("finalize_turn" | "close_repository")) {
+        return history.claimed_guidance(turn, event);
+    }
     history.deliver_guidance(turn, event)
 }
 
@@ -4717,12 +4720,12 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         return Ok(tool_error(ToolErrorContentCode::InvalidConfig, &message));
     }
 
-    if let Err(error) = repository_history(runner, &lease).and_then(|history| {
+    match repository_history(runner, &lease).and_then(|history| {
         let turn = history
             .turn(&session.id, &turn_id)?
             .context("Turn is unavailable")?;
         if !finalize_only && input.outcome.is_none() && turn.completed_at.is_some() {
-            return Ok(());
+            return Ok(None);
         }
         let state = input.final_summary.as_ref().map(|summary| {
             let previous = turn
@@ -4747,15 +4750,25 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                 "source_publication":source_publication,
             })
         });
-        history.finalize_turn_with_state(
+        history.finalize_model_turn(
             &session.id,
             &turn_id,
             crate::activity::now(),
             &status,
             state.as_ref(),
+            &call.name,
         )
     }) {
-        return Ok(Outcome::Tool(mcp::internal_tool_error(&error)));
+        Ok(Some(event)) => {
+            publish_post_tool_correlation(runner, &lease, &session, &event, &call.name);
+            session.changed.notify_waiters();
+            return Ok(tool_error(
+                ToolErrorContentCode::InvalidConfig,
+                "This Turn is still active. Reply to the pending Live Guidance and retry finalization with review.guidance_answers.",
+            ));
+        }
+        Ok(None) => {}
+        Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     }
 
     if finalize_only {
@@ -4835,7 +4848,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn delivery_guidance_ephemeral_workspace_turn_supports_invoke_resume_and_close() {
+    async fn live_guidance_ephemeral_workspace_turn_supports_invoke_resume_and_close() {
         let root = std::env::temp_dir().join(format!("developer-ephemeral-turn-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("install.json"), serde_json::to_vec(&json!({
@@ -4909,11 +4922,61 @@ for line in sys.stdin:
             Some("fixture"),false,&CancellationToken::new()).await.unwrap());
         assert_eq!(repeated["structuredContent"]["turn_id"],turn);
         assert_eq!(repeated["structuredContent"]["lease"],token);
-        let closed = outcome_value(dispatch_native(&runner,&call(CLOSE_REPOSITORY,json!({
+        let history = repository_history(&runner, &lease).unwrap();
+        let work = resolve_work_session(&lease, Some(session)).ok().unwrap();
+        let a = history.append_guidance(&work.id, turn, "A", false, crate::activity::now()).unwrap();
+        let b = history.append_guidance(&work.id, turn, "B", true, crate::activity::now()).unwrap();
+        let mut final_args = json!({
             "lease":token,"turn_id":turn,"work_session":session,"handoff_delta":{},"next_action":"Acceptance complete",
+            "outcome":"completed","final_summary":"Workspace acceptance complete",
             "review_of":last_link,"review":{"finding":"", "decision":"", "milestone":"",
                 "verification":"Workspace discovery and preview worked", "blocker":"", "continuation":"",
                 "handoff_update":"unchanged", "turn_finalization":"close", "runner_memory":"none"}
+        });
+        let finalize = |args| async {
+            let slot = Arc::new(Mutex::new(None));
+            let result = POST_TOOL_CORRELATION.scope(Arc::clone(&slot), async {
+                outcome_value(dispatch_native(&runner, &call("finalize_turn", args), Some("fixture"), false,
+                    &CancellationToken::new()).await.unwrap())
+            }).await;
+            let correlation = slot.lock().unwrap().clone();
+            (result, correlation)
+        };
+        let (blocked, correlation) = finalize(final_args.clone()).await;
+        assert_eq!(blocked["isError"], true, "{blocked}");
+        assert_eq!(history.turn(&work.id, turn).unwrap().unwrap().status, "active");
+        let correlation = correlation.unwrap();
+        let event = correlation["linked_event_id"].as_str().unwrap();
+        assert_eq!(history.latest_log_item_id(turn).unwrap().as_deref(), Some(event));
+        let c = history.append_guidance(&work.id, turn, "C", false, crate::activity::now()).unwrap();
+        let batch = result_guidance(&runner, Some(&correlation)).unwrap().unwrap();
+        assert_eq!(batch["thread"].as_array().unwrap().len(), 2);
+        assert_eq!(batch["thread"][0]["id"], a.guidance_id);
+        assert_eq!(batch["thread"][1]["id"], b.guidance_id);
+        assert_eq!(batch["close_after_response"], true);
+        final_args["review_of"] = json!(event);
+        let (missing_answers, retry_correlation) = finalize(final_args.clone()).await;
+        assert_eq!(missing_answers["isError"], true);
+        assert_eq!(retry_correlation, Some(correlation.clone()));
+
+        final_args["review"]["guidance_answers"] = json!([
+            {"guidance_id":a.guidance_id,"answer":"Answered A"},
+            {"guidance_id":b.guidance_id,"answer":"Answered B"},
+        ]);
+        let (blocked, correlation) = finalize(final_args.clone()).await;
+        assert_eq!(blocked["isError"], true);
+        let correlation = correlation.unwrap();
+        let batch = result_guidance(&runner, Some(&correlation)).unwrap().unwrap();
+        assert_eq!(batch["thread"][0]["answer"], "Answered A");
+        assert_eq!(batch["thread"][2]["id"], c.guidance_id);
+        final_args["review_of"] = correlation["linked_event_id"].clone();
+        final_args["review"]["guidance_answers"] = json!([{"guidance_id":c.guidance_id,"answer":"Answered C"}]);
+        let (completed, _) = finalize(final_args).await;
+        assert_eq!(completed["structuredContent"]["closed"], true, "{completed}");
+        assert_eq!(history.turn(&work.id, turn).unwrap().unwrap().status, "completed");
+        assert!(history.append_guidance(&work.id, turn, "Too late", false, crate::activity::now()).is_err());
+        let closed = outcome_value(dispatch_native(&runner,&call(CLOSE_REPOSITORY,json!({
+            "lease":token,"turn_id":turn,"work_session":session,"handoff_delta":{},"next_action":"Acceptance complete"
         })),Some("fixture"),false,&CancellationToken::new()).await.unwrap());
         assert_eq!(closed["structuredContent"]["closed"],true,"{closed}");
         assert!(runner.leases.get(token).is_none());
