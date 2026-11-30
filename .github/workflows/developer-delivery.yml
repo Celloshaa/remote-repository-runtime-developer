@@ -31,6 +31,14 @@ on:
         required: false
         type: string
         default: ""
+      artifact_transport:
+        description: Canonical package publication transport; release-asset avoids Actions artifact storage
+        required: false
+        type: choice
+        default: actions
+        options:
+          - actions
+          - release-asset
       accepted_artifact_id:
         description: Exact canonical artifact id that passed live production acceptance; release mode only
         required: false
@@ -66,6 +74,10 @@ on:
         required: false
         type: string
         default: ""
+      artifact_transport:
+        required: false
+        type: string
+        default: actions
       accepted_artifact_id:
         required: false
         type: string
@@ -92,12 +104,16 @@ env:
   DEVELOPER_SOURCE_SHA: ${{ inputs.source_sha }}
   VERIFY_SCOPE: ${{ inputs.verify_scope }}
   RUNNER_TEST_FILTER: ${{ inputs.runner_test_filter }}
+  ARTIFACT_TRANSPORT: ${{ inputs.artifact_transport || 'actions' }}
 
 jobs:
   candidate:
     name: ${{ inputs.mode == 'verify' && format('verify-{0}', inputs.verify_scope) || inputs.mode }}
     if: ${{ inputs.mode != 'release' }}
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -115,6 +131,7 @@ jobs:
             verify|build) ;;
             *) echo "Unsupported candidate mode: $MODE" >&2; exit 2 ;;
           esac
+          case "$ARTIFACT_TRANSPORT" in actions|release-asset) ;; *) exit 2 ;; esac
           if [ "$MODE" = verify ]; then
             case "$VERIFY_SCOPE" in
               full|generated|linux-updater|runner|ingress-ui) ;;
@@ -139,6 +156,7 @@ jobs:
           import os, pathlib, re
           text = pathlib.Path("release.toml").read_text(encoding="utf-8")
           values = {
+              "RELEASE_VERSION": re.search(r'(?ms)^\[release\].*?^version = "([^"]+)"', text)[1],
               "RUST_PIN": re.search(r'(?ms)^\[toolchain\].*?^rust = "([^"]+)"', text)[1],
               "NODE_PIN": re.search(r'(?ms)^\[toolchain\].*?^node_build = "([^"]+)"', text)[1],
               "PNPM_PIN": re.search(r'(?ms)^\[toolchain\].*?^pnpm_build = "([^"]+)"', text)[1],
@@ -251,11 +269,14 @@ jobs:
               Path("desktop/packaging/linux/root_access.py"),
               Path("desktop/packaging/linux/deploy-online-surface.py"),
               Path("desktop/packaging/linux/test_update_release.py"),
+              Path("desktop/packaging/linux/release_asset.py"),
+              Path("desktop/packaging/linux/test_release_asset.py"),
               Path("desktop/packaging/linux/test_deploy_online_surface.py"),
           ]:
               ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
           PY
           python3 desktop/packaging/linux/test_update_release.py
+          python3 desktop/packaging/linux/test_release_asset.py
           python3 desktop/packaging/linux/test_deploy_online_surface.py
 
       - name: Install Browser display prerequisites
@@ -336,7 +357,7 @@ jobs:
           python3 desktop/packaging/linux/build-release.py
 
       - name: Upload exact canonical Linux artifact
-        if: ${{ inputs.mode == 'build' }}
+        if: ${{ inputs.mode == 'build' && inputs.artifact_transport != 'release-asset' }}
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -344,15 +365,23 @@ jobs:
           path: linux-release-artifact/
           if-no-files-found: error
 
+      - name: Publish canonical package to a draft release
+        if: ${{ inputs.mode == 'build' && inputs.artifact_transport == 'release-asset' }}
+        id: release_asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 desktop/packaging/linux/release_asset.py publish
+
       - name: Record build identity
         if: ${{ inputs.mode == 'build' }}
         run: |
           {
             echo "source_sha=$DEVELOPER_SOURCE_SHA"
+            echo "artifact_transport=$ARTIFACT_TRANSPORT"
             echo "verified_run_id=$DEVELOPER_VERIFIED_RUN_ID"
             echo "build_run_id=$GITHUB_RUN_ID"
-            echo "artifact_id=${{ steps.upload.outputs.artifact-id }}"
-            echo "artifact_digest=${{ steps.upload.outputs.artifact-digest }}"
+            echo "artifact_id=${{ steps.upload.outputs.artifact-id || steps.release_asset.outputs.artifact_id }}"
+            echo "artifact_digest=${{ steps.upload.outputs.artifact-digest || steps.release_asset.outputs.artifact_digest }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
   release:
@@ -393,6 +422,7 @@ jobs:
           PY
 
       - name: Locate canonical exact-source artifact
+        if: ${{ inputs.artifact_transport != 'release-asset' }}
         id: artifact
         run: |
           python3 - <<'PY'
@@ -441,6 +471,11 @@ jobs:
               out.write(f"build_run_id={accepted_run}\n")
           PY
 
+      - name: Verify accepted canonical release asset
+        if: ${{ inputs.artifact_transport == 'release-asset' }}
+        id: accepted_asset
+        run: python3 desktop/packaging/linux/release_asset.py verify
+
       - name: Advance main to the accepted exact candidate
         run: |
           current_main="$(git rev-parse refs/remotes/origin/main)"
@@ -450,11 +485,15 @@ jobs:
 
       - name: Publish or confirm exact GitHub release metadata
         env:
-          BUILD_RUN_ID: ${{ steps.artifact.outputs.build_run_id }}
-          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
-          ARTIFACT_DIGEST: ${{ steps.artifact.outputs.artifact_digest }}
+          BUILD_RUN_ID: ${{ steps.artifact.outputs.build_run_id || steps.accepted_asset.outputs.build_run_id }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id || steps.accepted_asset.outputs.artifact_id }}
+          ARTIFACT_DIGEST: ${{ steps.artifact.outputs.artifact_digest || steps.accepted_asset.outputs.artifact_digest }}
         run: |
           tag="v$RELEASE_VERSION"
+          if [ "$ARTIFACT_TRANSPORT" = release-asset ]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            exit 0
+          fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             target="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.target_commitish')"
             test "$target" = "$DEVELOPER_SOURCE_SHA"
@@ -469,8 +508,9 @@ jobs:
           fi
 
       - name: Retain current and previous accepted canonical artifacts
+        if: ${{ inputs.artifact_transport != 'release-asset' }}
         env:
-          CURRENT_ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+          CURRENT_ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id || steps.accepted_asset.outputs.artifact_id }}
         run: |
           python3 - <<'PY'
           import json, os, re, subprocess
@@ -533,8 +573,9 @@ jobs:
         run: |
           {
             echo "source_sha=$DEVELOPER_SOURCE_SHA"
-            echo "build_run_id=${{ steps.artifact.outputs.build_run_id }}"
-            echo "artifact_id=${{ steps.artifact.outputs.artifact_id }}"
-            echo "artifact_digest=${{ steps.artifact.outputs.artifact_digest }}"
+            echo "artifact_transport=$ARTIFACT_TRANSPORT"
+            echo "build_run_id=${{ steps.artifact.outputs.build_run_id || steps.accepted_asset.outputs.build_run_id }}"
+            echo "artifact_id=${{ steps.artifact.outputs.artifact_id || steps.accepted_asset.outputs.artifact_id }}"
+            echo "artifact_digest=${{ steps.artifact.outputs.artifact_digest || steps.accepted_asset.outputs.artifact_digest }}"
             echo "release_tag=v$RELEASE_VERSION"
           } >> "$GITHUB_STEP_SUMMARY"

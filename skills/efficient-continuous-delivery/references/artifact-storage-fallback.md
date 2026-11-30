@@ -34,3 +34,9 @@ Developer's current workflow/release gate expects an Actions artifact identity. 
 Resume only after the owner permits a new hosted build or a retained canonical package becomes available. If normal Actions storage is restored, prefer the existing path. If a release-asset fallback is implemented, keep one updater and one artifact authority, verify only the invalidated delivery gates, and follow the final exact-SHA delivery requirements. Do not silently build this older product SHA while claiming later skill/documentation changes are included.
 
 The system delivery skill is release-owned and mandatory. This source update reaches all Developer models when packaged in a future release; it does not modify the installed runtime or existing leases. Machine-wide Codex policy can provide the same rule immediately without changing Developer binaries.
+
+## Supported Developer implementation
+
+The canonical dispatcher accepts `artifact_transport=actions|release-asset` for build and release. The default is unchanged. With `release-asset`, the hosted build wraps the same canonical package in one ZIP, uploads it to the draft version release and records the actual release asset ID/digest. Deployment uses the canonical updater with `--artifact-transport release-asset` and the exact authenticated GitHub asset API URL. The release gate checks the accepted asset against the successful exact-SHA build and draft provenance before publishing that same asset. No package is rebuilt at release.
+
+The owner subsequently authorized finishing delivery, including the necessary hosted build. The checkpoint above records the earlier blocked attempt, not a permanent restriction on this later authorization.

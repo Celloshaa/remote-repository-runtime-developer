@@ -159,11 +159,16 @@ class SafeRedirect(HTTPRedirectHandler):
         return redirected
 
 
-def artifact_identity(url: str, artifact_id: str, repository: str) -> str:
+def artifact_identity(url: str, artifact_id: str, repository: str, transport: str = "actions") -> str:
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
         fail("artifact URL must be an exact HTTPS URL without embedded credentials")
-    if parsed.hostname == "api.github.com":
+    if transport == "release-asset":
+        if parsed.netloc != "api.github.com" or parsed.path != f"/repos/{repository}/releases/assets/{artifact_id}" or parsed.query:
+            fail("Release asset API URL does not match repository/asset identity")
+    elif transport != "actions":
+        fail("Unsupported artifact transport")
+    elif parsed.hostname == "api.github.com":
         match = re.fullmatch(
             r"/repos/([^/]+)/([^/]+)/actions/artifacts/([0-9]+)/zip",
             parsed.path,
@@ -188,7 +193,7 @@ def download_artifact(url: str, target: Path) -> None:
                 "a short-lived signed HTTPS artifact URL may be supplied without server credentials"
             )
         headers.update({
-            "Accept": "application/vnd.github+json",
+            "Accept": "application/octet-stream" if "/releases/assets/" in parsed.path else "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
             "X-GitHub-Api-Version": "2022-11-28",
         })
@@ -658,6 +663,7 @@ def parse_arguments() -> argparse.Namespace:
         description="Activate one exact verified Developer GitHub Actions artifact."
     )
     parser.add_argument("--artifact-id")
+    parser.add_argument("--artifact-transport", choices=("actions", "release-asset"), default="actions")
     parser.add_argument("--artifact-url")
     parser.add_argument("--artifact-digest")
     parser.add_argument("--source-sha")
@@ -716,7 +722,7 @@ def main() -> None:
         if not artifact_digest.startswith("sha256:") or not HEX64.fullmatch(artifact_digest[7:]):
             fail("artifact digest must be sha256:<64 lowercase-or-uppercase hex characters>")
         repository = artifact_identity(
-            arguments.artifact_url, arguments.artifact_id, arguments.repository
+            arguments.artifact_url, arguments.artifact_id, arguments.repository, arguments.artifact_transport
         )
 
         orphan_stages_removed = cleanup_orphan_stages()
@@ -761,6 +767,7 @@ def main() -> None:
                 "source_sha": source_sha,
                 "previous_sha": source_sha,
                 "artifact_id": arguments.artifact_id,
+                "artifact_transport": arguments.artifact_transport,
                 "artifact_digest": artifact_digest,
                 "repository": repository,
                 "orphan_stages_removed": orphan_stages_removed,
@@ -782,7 +789,7 @@ def main() -> None:
             archive_zip = work / "canonical-artifact.zip"
             download_artifact(arguments.artifact_url, archive_zip)
             if digest(archive_zip) != artifact_digest[7:]:
-                fail("downloaded GitHub Actions artifact digest does not match the supplied identity")
+                fail("downloaded canonical artifact digest does not match the supplied identity")
 
             extracted = work / "artifact"
             extracted.mkdir()
@@ -875,6 +882,7 @@ def main() -> None:
             "source_sha": source_sha,
             "previous_sha": previous.name,
             "artifact_id": arguments.artifact_id,
+            "artifact_transport": arguments.artifact_transport,
             "artifact_digest": artifact_digest,
             "repository": repository,
             "artifact_build_run_id": outer_provenance.get("github_workflow_run_id"),

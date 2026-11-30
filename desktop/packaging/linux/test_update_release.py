@@ -24,6 +24,15 @@ SPEC.loader.exec_module(UPDATER)
 
 
 class BrowserDisplayTests(unittest.TestCase):
+    def test_release_asset_transport_has_explicit_repository_and_asset_identity(self):
+        url = "https://api.github.com/repos/owner/repo/releases/assets/7"
+        self.assertEqual(UPDATER.artifact_identity(url, "7", "owner/repo", "release-asset"), "owner/repo")
+        for candidate in [url.replace("/7", "/8"), url.replace("owner/repo", "other/repo"), url.replace("api.github.com", "elsewhere.test"), url + "?download=1"]:
+            with self.assertRaises(RuntimeError):
+                UPDATER.artifact_identity(candidate, "7", "owner/repo", "release-asset")
+        with self.assertRaises(RuntimeError):
+            UPDATER.artifact_identity(url, "7", "owner/repo")
+
     def test_existing_display_stack_requires_no_install(self) -> None:
         with mock.patch.object(UPDATER.shutil, "which", return_value="/usr/bin/tool"), mock.patch.object(UPDATER.Path, "is_file", return_value=True), mock.patch.object(UPDATER, "run") as run:
             UPDATER.ensure_browser_display_dependency()
