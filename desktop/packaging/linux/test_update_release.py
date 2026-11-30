@@ -25,7 +25,7 @@ SPEC.loader.exec_module(UPDATER)
 
 class BrowserDisplayTests(unittest.TestCase):
     def test_existing_display_stack_requires_no_install(self) -> None:
-        with mock.patch.object(UPDATER.shutil, "which", return_value="/usr/bin/tool"), mock.patch.object(UPDATER, "run") as run:
+        with mock.patch.object(UPDATER.shutil, "which", return_value="/usr/bin/tool"), mock.patch.object(UPDATER.Path, "is_file", return_value=True), mock.patch.object(UPDATER, "run") as run:
             UPDATER.ensure_browser_display_dependency()
             run.assert_not_called()
 
