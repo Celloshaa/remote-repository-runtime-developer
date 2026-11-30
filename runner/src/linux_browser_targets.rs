@@ -286,11 +286,6 @@ impl Guard {
                                         configured.insert(target.to_owned());
                                         page_sessions.insert(session.to_owned(), target.to_owned());
                                         waiting.remove(target);
-                                        if let Some(parent) = parent_session.as_deref() {
-                                            if waiting_tabs.remove(parent) {
-                                                cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(parent)).await?;
-                                            }
-                                        }
                                     }
                                     Some("iframe") => {
                                         cdp.call(AUTO_ATTACH, auto_attach(), Some(session)).await?;
@@ -300,6 +295,11 @@ impl Guard {
                                         cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
                                     }
                                 }
+                                // Chrome also puts browser UI/background targets under
+                                // Tabs. Their parent pause must be released too, after
+                                // the child has been handled. Page children still pass
+                                // full configuration/preflight before reaching here.
+                                resume_parent_tab(&cdp, &mut waiting_tabs, parent_session.as_deref()).await?;
                                 Ok(())
                             }.await;
                             if let Err(error) = configured_target {
@@ -372,6 +372,15 @@ fn browser_auto_attach() -> Value {
 
 fn auto_attach() -> Value {
     json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true})
+}
+
+async fn resume_parent_tab(cdp: &Cdp, waiting_tabs: &mut HashSet<String>, parent: Option<&str>) -> Result<()> {
+    if let Some(parent) = parent {
+        if waiting_tabs.remove(parent) {
+            cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(parent)).await?;
+        }
+    }
+    Ok(())
 }
 
 struct NavigationPage {
@@ -615,6 +624,26 @@ pub(super) fn validate(metrics: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn handled_non_page_child_releases_its_parent_tab_once() {
+        let (requests, mut commands) = mpsc::unbounded_channel::<Request>();
+        let cdp = Cdp { requests, methods: Arc::new(HashSet::new()), deadline: Duration::from_secs(
+            crate::core::runtime_config::RuntimeConfig::default().task_policy.child_call_timeout_secs) };
+        let owner = tokio::spawn(async move {
+            let mut waiting = HashSet::from(["tab-session".to_owned()]);
+            resume_parent_tab(&cdp, &mut waiting, Some("tab-session")).await.unwrap();
+            assert!(waiting.is_empty());
+            resume_parent_tab(&cdp, &mut waiting, Some("tab-session")).await.unwrap();
+            resume_parent_tab(&cdp, &mut waiting, None).await.unwrap();
+        });
+        let command = commands.recv().await.unwrap();
+        assert_eq!(command.method, "Runtime.runIfWaitingForDebugger");
+        assert_eq!(command.session.as_deref(), Some("tab-session"));
+        command.reply.send(Ok(json!({}))).unwrap();
+        owner.await.unwrap();
+        assert!(commands.recv().await.is_none());
+    }
 
     async fn callback_response_window_fixture(valid_bounds: bool, activation_failure: bool) {
         let (requests, mut commands) = mpsc::unbounded_channel::<Request>();
