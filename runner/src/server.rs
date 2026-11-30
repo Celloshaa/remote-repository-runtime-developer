@@ -4080,6 +4080,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("guidance-correlation-{}", uuid::Uuid::new_v4()));
         let repository = root.join("repository");
         std::fs::create_dir_all(&repository).unwrap();
+        std::fs::write(root.join("runtime.json"), serde_json::to_vec(&json!({"projects":{"Fixture":{"repository":repository}}})).unwrap()).unwrap();
         let history = crate::repository_history::RepositoryHistory::open(&root, &repository).unwrap();
         history.ensure_conversation("chat", 1, "fixture").unwrap();
         let (turn,_) = history.ensure_turn("chat",Some("first"),Some(b"work"),2,None).unwrap();
