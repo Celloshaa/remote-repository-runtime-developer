@@ -432,7 +432,9 @@ async fn navigation_loop(cdp: &Cdp, env: &Environment, mut events: mpsc::Unbound
                 // the first document script, so present/verify the new widget.
                 if page.needs_preflight {
                     configure_window(cdp, &page.target, session).await?;
-                    preflight(cdp, env, &page.target, session).await?;
+                    let call_frame = params["callFrames"][0]["callFrameId"].as_str()
+                        .context("BROWSER_PREFLIGHT_FAILED: document script pause lacks call frame")?;
+                    preflight(cdp, env, &page.target, session, Some(call_frame)).await?;
                     page.needs_preflight = false;
                 }
                 cdp.call("Debugger.resume", json!({}), Some(session)).await?;
@@ -527,23 +529,34 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
     // installed before the Page startup wait is released. Runtime diagnostics
     // can then run without waiting on a context still held at startup.
     cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
-    preflight(cdp, env, target, session).await?;
+    preflight(cdp, env, target, session, None).await?;
     Ok(())
 }
 
-async fn preflight(cdp: &Cdp, env: &Environment, target: &str, session: &str) -> Result<()> {
-    let result = cdp.call("Runtime.evaluate", json!({"expression":PREFLIGHT,"returnByValue":true,"disableBreaks":true}), Some(session)).await?;
+async fn preflight(cdp: &Cdp, env: &Environment, target: &str, session: &str, call_frame: Option<&str>) -> Result<()> {
+    let result = diagnostic(cdp, session, PREFLIGHT, call_frame).await?;
     if result.get("exceptionDetails").is_some() { bail!("BROWSER_PREFLIGHT_FAILED: diagnostic evaluation failed"); }
     let metrics = &result["result"]["value"];
     validate(metrics)?;
     // Timezone aliases (e.g. Etc/UTC) are canonicalized by Intl itself.
-    let expected = cdp.call("Runtime.evaluate", json!({"expression":format!(
+    let expected = diagnostic(cdp, session, &format!(
         "new Intl.DateTimeFormat({}, {{timeZone:{}}}).resolvedOptions()",
-        serde_json::to_string(&env.locale)?, serde_json::to_string(&env.timezone)?),"returnByValue":true,"disableBreaks":true}), Some(session)).await?;
+        serde_json::to_string(&env.locale)?, serde_json::to_string(&env.timezone)?), call_frame).await?;
     verify_environment(metrics, &expected["result"]["value"], &env.locale)?;
     // Full diagnostics stay in Runner logs, not tool schemas or page-visible JS.
     eprintln!("Browser preflight target={target} metrics={metrics}");
     Ok(())
+}
+
+async fn diagnostic(cdp: &Cdp, session: &str, expression: &str, call_frame: Option<&str>) -> Result<Value> {
+    match call_frame {
+        Some(id) => cdp.call("Debugger.evaluateOnCallFrame", json!({
+            "callFrameId":id,"expression":expression,"returnByValue":true,"silent":true
+        }), Some(session)).await,
+        None => cdp.call("Runtime.evaluate", json!({
+            "expression":expression,"returnByValue":true,"disableBreaks":true
+        }), Some(session)).await,
+    }
 }
 
 fn verify_environment(metrics: &Value, expected: &Value, locale: &str) -> Result<()> {
@@ -598,7 +611,7 @@ mod tests {
         events.send(json!({"method":"Target.attachedToTarget","params":{
             "sessionId":"page-session","targetInfo":{"type":"page","targetId":"main"}}})).unwrap();
         events.send(json!({"method":"Debugger.paused","sessionId":"page-session","params":{
-            "reason":"instrumentation"}})).unwrap();
+            "reason":"instrumentation","callFrames":[{"callFrameId":"first-script"}]}})).unwrap();
         let metrics = json!({"screenWidth":1440,"screenHeight":900,"availWidth":1440,"availHeight":900,
             "innerWidth":1365,"innerHeight":820,"outerWidth":outer,"outerHeight":if outer == 0 {0} else {855},
             "devicePixelRatio":1,"colorDepth":24,"language":"en-US","languages":["en-US"],
@@ -607,18 +620,18 @@ mod tests {
             ("Browser.getWindowForTarget", json!({"windowId":7})),
             ("Browser.setWindowBounds", json!({})),
             ("Browser.getWindowBounds", json!({"bounds":{"width":1365,"height":855,"windowState":"normal"}})),
-            ("Runtime.evaluate", json!({"result":{"value":metrics}})),
+            ("Debugger.evaluateOnCallFrame", json!({"result":{"value":metrics}})),
         ];
         if outer != 0 {
             expected.extend([
-                ("Runtime.evaluate", json!({"result":{"value":{"locale":"en-US","timeZone":"UTC"}}})),
+                ("Debugger.evaluateOnCallFrame", json!({"result":{"value":{"locale":"en-US","timeZone":"UTC"}}})),
                 ("Debugger.resume", json!({})),
             ]);
         }
         for (method, response) in expected {
             let command = commands.recv().await.unwrap();
             assert_eq!(command.method, method);
-            if method == "Runtime.evaluate" { assert_eq!(command.params["disableBreaks"], true); }
+            if method == "Debugger.evaluateOnCallFrame" { assert_eq!(command.params["callFrameId"], "first-script"); }
             command.reply.send(Ok(response)).unwrap();
         }
         drop(events);
