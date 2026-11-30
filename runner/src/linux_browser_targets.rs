@@ -9,12 +9,7 @@ use tokio::{sync::{mpsc, oneshot}, task::JoinHandle};
 use tokio_tungstenite::tungstenite::Message;
 
 const AUTO_ATTACH: &str = "Target.setAutoAttach";
-const PREFLIGHT: &str = r#"(() => {
- const canvas = document.createElement('canvas');
- const gl = canvas.getContext('webgl');
- const gl2 = document.createElement('canvas').getContext('webgl2');
- const debug = gl && gl.getExtension('WEBGL_debug_renderer_info');
- return {
+const DESKTOP_METRICS: &str = r#"({
   screenWidth: screen.width, screenHeight: screen.height,
   availWidth: screen.availWidth, availHeight: screen.availHeight,
   colorDepth: screen.colorDepth,
@@ -25,10 +20,16 @@ const PREFLIGHT: &str = r#"(() => {
   languages: Array.from(navigator.languages),
   locale: Intl.DateTimeFormat().resolvedOptions().locale,
   timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-  webdriver: navigator.webdriver,
-  webgl: !!gl, webgl2: !!gl2,
-  renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : null
- };
+  webdriver: navigator.webdriver
+})"#;
+const PREFLIGHT: &str = r#"(() => {
+ const metrics = DESKTOP_METRICS;
+ const canvas = document.createElement('canvas');
+ const gl = canvas.getContext('webgl');
+ const gl2 = document.createElement('canvas').getContext('webgl2');
+ const debug = gl && gl.getExtension('WEBGL_debug_renderer_info');
+ return {...metrics, webgl: !!gl, webgl2: !!gl2,
+  renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : null};
 })()"#;
 
 #[derive(Clone)]
@@ -534,7 +535,11 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
 }
 
 async fn preflight(cdp: &Cdp, env: &Environment, target: &str, session: &str, call_frame: Option<&str>) -> Result<()> {
-    let result = diagnostic(cdp, session, PREFLIGHT, call_frame).await?;
+    // Graphics context creation is a startup diagnostic, not safe work inside
+    // an instrumentation pause. Verify the committed window without it.
+    let expression = if call_frame.is_some() { DESKTOP_METRICS.to_owned() }
+        else { PREFLIGHT.replace("DESKTOP_METRICS", DESKTOP_METRICS) };
+    let result = diagnostic(cdp, session, &expression, call_frame).await?;
     if result.get("exceptionDetails").is_some() { bail!("BROWSER_PREFLIGHT_FAILED: diagnostic evaluation failed"); }
     let metrics = &result["result"]["value"];
     validate(metrics)?;
