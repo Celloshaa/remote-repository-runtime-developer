@@ -199,6 +199,12 @@ impl Guard {
                                             let _ = reply.send(result);
                                         }
                                     } else {
+                                        #[cfg(test)]
+                                        if matches!(value["method"].as_str(), Some("Debugger.paused" | "Debugger.resumed" | "Page.frameNavigated" | "Fetch.requestPaused")) {
+                                            eprintln!("BROWSER_GUARD_EVENT method={} session={} reason={} data={} frame={} url={} resource={}",
+                                                value["method"], value["sessionId"], value["params"]["reason"], value["params"]["data"],
+                                                value["params"]["frameId"], value["params"]["request"]["url"], value["params"]["resourceType"]);
+                                        }
                                         match value["method"].as_str() {
                                             Some("Fetch.requestPaused" | "Page.frameNavigated" | "Debugger.paused") => {
                                                 navigation_tx.send(value).map_err(|_| anyhow::anyhow!("Browser navigation owner disconnected"))?;
@@ -269,6 +275,8 @@ impl Guard {
                             #[cfg(test)]
                             eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} parent_session={} type={} waiting={}",
                                 event["sessionId"], params["targetInfo"]["type"], params["waitingForDebugger"]);
+                            #[cfg(test)]
+                            eprintln!("BROWSER_GUARD_TARGET target={target} info={}", params["targetInfo"]);
                             let configured_target: Result<()> = async {
                                 match params["targetInfo"]["type"].as_str() {
                                     Some("page") => {
