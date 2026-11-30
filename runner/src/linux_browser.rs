@@ -424,8 +424,10 @@ mod tests {
         super::super::linux_browser_targets::validate(page).unwrap_or_else(|error| {
             panic!("top-level fixture geometry failed: {error}; record={page}");
         });
+        // Browser toolbars differ between tabs and popup windows. validate()
+        // above requires sane actual bounds for each; decoration need not match.
         for key in ["screenWidth", "screenHeight", "availWidth", "availHeight", "innerWidth", "innerHeight",
-            "outerWidth", "outerHeight", "devicePixelRatio", "userAgent", "userAgentData", "platform",
+            "devicePixelRatio", "userAgent", "userAgentData", "platform",
             "language", "languages", "locale", "timezone", "webdriver"] {
             assert_eq!(parent[key], page[key], "target environment differs: {key}");
         }
