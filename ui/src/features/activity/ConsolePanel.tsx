@@ -422,7 +422,10 @@ export function ConsolePanel(props: Props) {
             <section class="turns" aria-label="Repository Conversation turns">
               <For each={pageTurnIds()}>
                 {(turnId, localIndex) => {
-                  const turn = createMemo(previous => pageTurns().find(item => item.turn_id === turnId) ?? previous, pageTurns()[localIndex()]);
+                  const turn = createMemo<OpenRepositoryOutputHistoryTurnsItem>(
+                    previous => pageTurns().find(item => item.turn_id === turnId) ?? previous,
+                    pageTurns()[localIndex()],
+                  );
                   const active = () => turnId === opened().turn_id && turn().status === 'active';
                   const open = () => Boolean(openTurns()[turnId]);
                   const logs = () => [...(turn().log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
