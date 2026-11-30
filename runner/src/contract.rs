@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 47635103d6d3035b9b773633bac0a9dae3d29490c9175c210a246cbf5cc3e8ad
+// sha256: 862e7d941d034df4ad829415a85bddd817d49e04044b8ebcb4ed2b127bb667e9
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "47635103d6d3035b9b773633bac0a9dae3d29490c9175c210a246cbf5cc3e8ad";
-pub const RELEASE_VERSION: &str = "2.4.19";
+    "862e7d941d034df4ad829415a85bddd817d49e04044b8ebcb4ed2b127bb667e9";
+pub const RELEASE_VERSION: &str = "2.4.20";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -154,7 +154,7 @@ pub const CAPABILITY_TAXONOMY_JSON: &str = r#"[
   },
   {
     "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection. On Linux, omit proxy for the normal persistent authenticated profile and direct connection; proxy=false requests an isolated session. On non-Linux Runners, omit proxy or set true for the Runner-configured canonical proxy, and set false only when the owner explicitly requests a direct page. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
-    "description": "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection. On Linux the persistent authenticated profile connects directly by default; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Sign-in survives managed Browser restarts. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
+    "description": "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Supports normal browsing, screenshots, DOM, network and performance inspection. On Linux this profile connects directly by default; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
   },
@@ -223,7 +223,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.4.19"
+      "version": "2.4.20"
     }
   },
   "cacheScope": "private",
@@ -231,9 +231,9 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "47635103d6d3035b9b773633bac0a9dae3d29490c9175c210a246cbf5cc3e8ad",
+        "contract_sha256": "862e7d941d034df4ad829415a85bddd817d49e04044b8ebcb4ed2b127bb667e9",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.4.19"
+        "release_version": "2.4.20"
       }
     },
     "tools": {}
@@ -13783,8 +13783,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.4.19")]
-    V2419,
+    #[serde(rename = "2.4.20")]
+    V2420,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
