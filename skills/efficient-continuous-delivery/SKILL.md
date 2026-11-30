@@ -84,6 +84,10 @@ Before mutation, determine:
 
 If a task-state authority exists, keep it authoritative. Do not duplicate plan state in a second system.
 
+## Secondary artifact transport
+
+If hosted artifact storage blocks publication, first look for the already-built package. Reuse those exact bytes through a repository-supported GitHub Release asset transport and the same canonical updater; record the exact source SHA, successful verification/build evidence, asset ID and digest. A draft release holds the candidate until live acceptance; publish the same asset afterward. Never fabricate an Actions artifact ID, bypass provenance checks, switch to server builds, or add a parallel deployment system. If this transport is not supported, or the package was not retained and the owner prohibits another build, document the blocker and required delivery-only changes instead of dispatching work. Read [the fallback reference](references/artifact-storage-fallback.md) before using this approach.
+
 ## Failure handling
 
 When a gate fails:
