@@ -29,7 +29,7 @@ class BrowserDisplayTests(unittest.TestCase):
             UPDATER.ensure_browser_display_dependency()
             run.assert_not_called()
 
-    def test_missing_stack_installs_only_xvfb_and_xauth(self) -> None:
+    def test_missing_stack_installs_minimal_display_and_mesa(self) -> None:
         installed = False
 
         def which(tool):
@@ -42,7 +42,7 @@ class BrowserDisplayTests(unittest.TestCase):
 
         with mock.patch.object(UPDATER.shutil, "which", side_effect=which), mock.patch.object(UPDATER, "run", side_effect=install) as run:
             UPDATER.ensure_browser_display_dependency()
-            run.assert_any_call("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth")
+            run.assert_any_call("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth", "libgl1-mesa-dri", "libegl-mesa0", "libglx-mesa0")
 
     def test_missing_package_manager_fails_before_activation(self) -> None:
         with mock.patch.object(UPDATER.shutil, "which", return_value=None):

@@ -82,11 +82,11 @@ def install_file(path, content, mode):
         staged.rename(path)
 
 def ensure_browser_dependency():
-    if not shutil.which("Xvfb") or not shutil.which("xvfb-run") or not shutil.which("xauth"):
+    if not shutil.which("Xvfb") or not shutil.which("xvfb-run") or not shutil.which("xauth") or not Path("/usr/lib/x86_64-linux-gnu/dri/swrast_dri.so").is_file():
         if not shutil.which("apt-get"):
             fail("Install Xvfb, xvfb-run and xauth before installing Developer")
         run("apt-get", "update")
-        run("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth")
+        run("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth", "libgl1-mesa-dri", "libegl-mesa0", "libglx-mesa0")
     chrome = Path("/usr/bin/google-chrome-stable")
     if chrome.is_file() and os.access(chrome, os.X_OK):
         return

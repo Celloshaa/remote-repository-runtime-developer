@@ -42,12 +42,12 @@ def fail(message: str) -> None:
 
 def ensure_browser_display_dependency() -> None:
     """Provision only the minimal headful Chrome display stack before activation."""
-    if all(shutil.which(tool) for tool in ("Xvfb", "xvfb-run", "xauth")):
+    if all(shutil.which(tool) for tool in ("Xvfb", "xvfb-run", "xauth")) and Path("/usr/lib/x86_64-linux-gnu/dri/swrast_dri.so").is_file():
         return
     if not shutil.which("apt-get"):
         fail("Install Xvfb, xvfb-run and xauth before activating Developer Browser")
     run("apt-get", "update")
-    run("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth")
+    run("apt-get", "install", "-y", "--no-install-recommends", "xvfb", "xauth", "libgl1-mesa-dri", "libegl-mesa0", "libglx-mesa0")
     if not all(shutil.which(tool) for tool in ("Xvfb", "xvfb-run", "xauth")):
         fail("Developer Browser display dependencies are unavailable after provisioning")
 

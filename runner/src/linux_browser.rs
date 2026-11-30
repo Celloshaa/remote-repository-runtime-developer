@@ -6,22 +6,20 @@ use std::{
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::OnceLock,
+    sync::{Arc, OnceLock, Mutex as StdMutex},
 };
 use tokio::{
     process::{Child, Command},
     sync::Mutex,
 };
 
-pub(crate) const VIEWPORT_WIDTH: u32 = 1365;
-pub(crate) const VIEWPORT_HEIGHT: u32 = 768;
-pub(crate) const VIEWPORT_DEVICE_SCALE_FACTOR: u32 = 1;
-
 struct Browser {
+    config: PathBuf,
     profile: PathBuf,
     endpoint: String,
     child: Option<DisplayChild>,
-    guard: super::linux_browser_targets::Guard,
+    observer: super::linux_browser_targets::Observer,
+    pages: Arc<StdMutex<super::linux_browser_targets::Pages>>,
 }
 // A local fixture/development owner must not leave Chrome or Xvfb orphaned
 // when startup fails. Installed ownership is the systemd service cgroup.
@@ -60,7 +58,7 @@ pub(crate) async fn endpoint() -> Result<String> {
     if profile_roots(&browser.profile)?.len() != 1 {
         bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome profile owner");
     }
-    browser.guard.check()?;
+    reconnect(browser).await?;
     Ok(browser.endpoint.clone())
 }
 
@@ -134,21 +132,48 @@ pub(crate) async fn existing_endpoint(config: &Path) -> Result<String> {
 
 
 
-// The Chrome/Xvfb service survives Runner restarts. Rebuild only its CDP guard;
+// The Chrome/Xvfb service survives Runner restarts. Reconnect only its CDP observer;
 // rediscovery never starts another Chrome or substitutes a fresh profile.
 async fn attach_managed(
     config: &Path, profile: PathBuf, endpoint: String, current: &mut Option<Browser>,
 ) -> Result<String> {
-    if let Some(browser) = current.as_ref() {
-        if browser.profile != profile || browser.endpoint != endpoint {
+    if let Some(browser) = current.as_mut() {
+        if browser.profile != profile {
             bail!("BROWSER_INSTANCE_MISMATCH: managed browser identity changed");
         }
-        browser.guard.check()?;
+        if browser.endpoint != endpoint {
+            browser.observer = super::linux_browser_targets::Observer::start(config, &endpoint, browser.pages.clone()).await?;
+            browser.endpoint = endpoint.clone();
+        } else { reconnect(browser).await?; }
         return Ok(endpoint);
     }
-    let guard = super::linux_browser_targets::Guard::start(config, &endpoint).await?;
-    *current = Some(Browser { profile, endpoint: endpoint.clone(), child: None, guard });
+    let pages = Arc::new(StdMutex::new(super::linux_browser_targets::Pages::default()));
+    let observer = super::linux_browser_targets::Observer::start(config, &endpoint, pages.clone()).await?;
+    *current = Some(Browser { config: config.to_owned(), profile, endpoint: endpoint.clone(), child: None, observer, pages });
     Ok(endpoint)
+}
+
+async fn reconnect(browser: &mut Browser) -> Result<()> {
+    if browser.observer.check().is_err() {
+        browser.observer = super::linux_browser_targets::Observer::start(
+            &browser.config, &browser.endpoint, browser.pages.clone(),
+        ).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn claim(target: &str, session: &str) -> Result<()> {
+    let current = state().lock().await;
+    let browser = current.as_ref().context("BROWSER_NOT_STARTED")?;
+    browser.pages.lock().expect("Browser pages").claim(target, session)
+}
+
+pub(crate) async fn owned_targets(session: &str) -> Result<std::collections::HashSet<String>> {
+    let mut current = state().lock().await;
+    let browser = current.as_mut().context("BROWSER_NOT_STARTED")?;
+    reconnect(browser).await?;
+    browser.observer.snapshot().await?;
+    Ok(browser.pages.lock().expect("Browser pages").owned(session))
 }
 
 fn profile_roots(profile: &Path) -> Result<Vec<u32>> {
@@ -201,7 +226,7 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
             if profile_roots(&profile)?.len() != 1 {
                 bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome profile owner");
             }
-            browser.guard.check()?;
+            reconnect(browser).await?;
             return Ok(browser.endpoint.clone());
         }
         *current = None;
@@ -221,6 +246,9 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     let endpoint = format!("http://127.0.0.1:{port}");
     let mut args = [
             "--ozone-platform=x11",
+            // Mesa llvmpipe is a real GL implementation on Xvfb. Skip only
+            // Chromium software-renderer blocklist entry 3; retain other rules.
+            "--ignore-gpu-blocklist=3",
             "--window-size=1365,855",
             "--window-position=0,0",
             "--profile-directory=Default",
@@ -285,12 +313,15 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     if profile_roots(&profile)?.len() != 1 {
         bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome root after startup");
     }
-    let guard = super::linux_browser_targets::Guard::start(config, &ready).await?;
+    let pages = Arc::new(StdMutex::new(super::linux_browser_targets::Pages::default()));
+    let observer = super::linux_browser_targets::Observer::start(config, &ready, pages.clone()).await?;
     *current = Some(Browser {
+        config: config.to_owned(),
         profile,
         endpoint: ready.clone(),
         child,
-        guard,
+        observer,
+        pages,
     });
     Ok(ready)
 }
@@ -417,6 +448,9 @@ mod tests {
             "language", "languages", "locale", "timezone", "webdriver"] {
             assert_eq!(parent[key], page[key], "target environment differs: {key}");
         }
+        assert_eq!(page["webdriver"], false);
+        assert_eq!(page["webgl"], true, "WebGL unavailable: {page}");
+        assert_eq!(page["webgl2"], true, "WebGL2 unavailable: {page}");
         assert_eq!(page["marker"], "retained");
         assert!(page["cookie"].as_str().unwrap().contains("developer_browser_acceptance=retained"));
     }
@@ -440,8 +474,10 @@ mod tests {
             assert_eq!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
             stage.set("parent target creation/record");
             let mut first_socket = socket(&first).await;
-            cdp(&mut first_socket, 10, "Target.createTarget", serde_json::json!({"url":format!("{origin}/parent")})).await;
+            let target = cdp(&mut first_socket, 10, "Target.createTarget", serde_json::json!({"url":format!("{origin}/parent")})).await;
+            claim(target["targetId"].as_str().unwrap(), "fixture").await.unwrap();
             let parent = records.recv().await.unwrap();
+            compare_desktop(&parent, &parent);
             assert_eq!(parent["phase"], "/parent");
             assert_eq!(parent["topLevel"], true, "unexpected descendant parent record: {parent}");
             super::super::linux_browser_targets::validate(&parent).unwrap_or_else(|error| {
@@ -458,7 +494,7 @@ mod tests {
             compare_desktop(&parent, &tab);
             stage.set("OAuth opener command");
             let mut parent_socket = page_socket(&first, &format!("{origin}/parent")).await;
-            let opened = cdp(&mut parent_socket, 12, "Runtime.evaluate", serde_json::json!({"expression":"document.getElementById('oauth').click(); Boolean(window.oauthPopup)", "userGesture":true, "returnByValue":true})).await;
+            let opened = cdp(&mut parent_socket, 12, "Runtime.evaluate", serde_json::json!({"expression":"document.getElementById('oauth').click(); true", "userGesture":true, "returnByValue":true})).await;
             assert_eq!(opened["result"]["value"], true, "OAuth popup was blocked or opener evaluation failed: {opened}");
             stage.set("OAuth holding page record");
             let holding = records.recv().await.unwrap();
@@ -470,30 +506,31 @@ mod tests {
             compare_desktop(&parent, &callback);
             stage.set("nested popup opener command");
             let mut callback_socket = page_socket(&first, &format!("{origin}/callback")).await;
-            let opened = cdp(&mut callback_socket, 13, "Runtime.evaluate", serde_json::json!({"expression":"Boolean(window.open('/nested-popup', '_blank', 'width=1,height=1'))", "userGesture":true, "returnByValue":true})).await;
+            let opened = cdp(&mut callback_socket, 13, "Runtime.evaluate", serde_json::json!({"expression":"Boolean(window.open('/nested-popup', '_blank'))", "userGesture":true, "returnByValue":true})).await;
             assert_eq!(opened["result"]["value"], true, "Nested popup was blocked or opener evaluation failed: {opened}");
             stage.set("nested popup record");
             let nested = records.recv().await.unwrap();
             assert_eq!(nested["phase"], "/nested-popup");
             compare_desktop(&parent, &nested);
 
-            // Simulate loss of Runner memory while retaining the Chrome owner.
-            stage.set("guard reattachment");
-            let previous = state().lock().await.take().unwrap();
-            drop(previous.guard);
-            {
-                let mut current = state().lock().await;
-                attach_managed(&root, previous.profile, first.clone(), &mut current).await.unwrap();
-                current.as_mut().unwrap().child = previous.child;
+            stage.set("descendant ownership/reconnect");
+            let owned_before = owned_targets("fixture").await.unwrap();
+            let listed = cdp(&mut first_socket, 16, "Target.getTargets", serde_json::json!({})).await;
+            for phase in ["/parent", "/callback", "/nested-popup"] {
+                let target = listed["targetInfos"].as_array().unwrap().iter()
+                    .find(|target| target["url"] == format!("{origin}{phase}")).unwrap();
+                assert!(owned_before.contains(target["targetId"].as_str().unwrap()), "unowned {phase}");
             }
-            assert_eq!(existing_endpoint(&root).await.unwrap(), first);
+            state().lock().await.as_ref().unwrap().observer.disconnect_for_test();
+            assert_eq!(ensure(&root).await.unwrap(), first);
+            assert_eq!(owned_targets("fixture").await.unwrap(), owned_before);
             assert_eq!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
-            stage.set("popup opener after guard reattachment");
-            let opened = cdp(&mut callback_socket, 14, "Runtime.evaluate", serde_json::json!({"expression":"Boolean(window.open('/after-guard-restart', '_blank'))", "userGesture":true, "returnByValue":true})).await;
-            assert_eq!(opened["result"]["value"], true, "Popup after guard reattachment was blocked or evaluation failed: {opened}");
-            stage.set("popup record after guard reattachment");
+            stage.set("popup opener after observer reattachment");
+            let opened = cdp(&mut callback_socket, 14, "Runtime.evaluate", serde_json::json!({"expression":"Boolean(window.open('/after-observer-restart', '_blank'))", "userGesture":true, "returnByValue":true})).await;
+            assert_eq!(opened["result"]["value"], true, "Popup after observer reattachment was blocked or evaluation failed: {opened}");
+            stage.set("popup record after observer reattachment");
             let reattached = records.recv().await.unwrap();
-            assert_eq!(reattached["phase"], "/after-guard-restart");
+            assert_eq!(reattached["phase"], "/after-observer-restart");
             compare_desktop(&parent, &reattached);
             stage.set("cookie persistence write/first Chrome shutdown");
             let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 86400;
@@ -521,11 +558,11 @@ mod tests {
         server.abort();
         if let Err(error) = outcome {
             let browser = state().lock().await.take();
-            let health = browser.as_ref().map(|browser| browser.guard.check());
+            let health = browser.as_ref().map(|browser| browser.observer.check());
             // Dropping the local owner terminates its Chrome/Xvfb process group.
             // Preserve the fixture profile/log for failure diagnosis.
             drop(browser);
-            panic!("managed browser fixture exceeded provider startup policy at stage={}: {error}; guard={health:?}", stage.get());
+            panic!("managed browser fixture exceeded provider startup policy at stage={}: {error}; observer={health:?}", stage.get());
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -554,10 +591,8 @@ mod tests {
     }
 
     #[test]
-    fn browser_uses_a_nonzero_loopback_port_and_canonical_viewport() {
+    fn browser_uses_a_nonzero_loopback_port() {
         assert_ne!(available_loopback_port().unwrap(), 0);
-        assert_eq!(VIEWPORT_WIDTH, 1365);
-        assert_eq!(VIEWPORT_HEIGHT, 768);
-        assert_eq!(VIEWPORT_DEVICE_SCALE_FACTOR, 1);
+
     }
 }

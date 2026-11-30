@@ -254,6 +254,7 @@ struct CapabilityIndex {
 }
 
 struct BrowserProxyContext {
+    target_id: String,
     browser_context_id: Option<String>,
     auth_cancel: Option<CancellationToken>,
 }
@@ -439,6 +440,15 @@ fn filter_browser_page_value(value: &mut Value, owned: &BTreeSet<u32>) {
             }
         }
         Value::Object(values) => {
+            for key in ["pages", "openedPages", "extensionPages"] {
+                if let Some(Value::Array(pages)) = values.get_mut(key) {
+                    pages.retain(|page| page["id"].as_u64()
+                        .and_then(|id| u32::try_from(id).ok()).is_some_and(|id| owned.contains(&id)));
+                    for page in pages {
+                        if let Some(page) = page.as_object_mut() { page.remove("targetId"); }
+                    }
+                }
+            }
             for value in values.values_mut() {
                 filter_browser_page_value(value, owned);
             }
@@ -454,6 +464,20 @@ fn filter_browser_page_result(
     let mut encoded = serde_json::to_value(result).context("cannot encode Browser tool result")?;
     filter_browser_page_value(&mut encoded, owned);
     serde_json::from_value(encoded).context("cannot decode filtered Browser tool result")
+}
+
+#[cfg(target_os = "linux")]
+fn linux_browser_page_identities(value: &Value, owned: &std::collections::HashSet<String>) -> Result<Vec<(u32, String)>> {
+    let mut identities = Vec::new();
+    if let Some(pages) = value["structuredContent"]["pages"].as_array() {
+        for page in pages {
+            let target = page["targetId"].as_str().context("BROWSER_PAGE_IDENTITY_UNAVAILABLE: page target absent")?;
+            let id = page["id"].as_u64().and_then(|id| u32::try_from(id).ok())
+                .context("BROWSER_PAGE_IDENTITY_UNAVAILABLE: page ID absent")?;
+            if owned.contains(target) { identities.push((id, target.to_owned())); }
+        }
+    }
+    Ok(identities)
 }
 
 fn browser_tool_result_may_list_pages(actual: &str) -> bool {
@@ -907,6 +931,9 @@ async fn create_browser_proxy_context(
         .context("Developer Browser proxy context did not create a target")?
         .to_owned();
 
+    #[cfg(target_os = "linux")]
+    crate::linux_browser::claim(&target_id, &active_work_session_id()).await?;
+
     let auth_cancel = if let (Some(username), Some(password)) = (policy.username, policy.password) {
         let attached = browser_cdp_call(
             &mut socket,
@@ -944,6 +971,7 @@ async fn create_browser_proxy_context(
 
     Ok((
         BrowserProxyContext {
+            target_id,
             browser_context_id,
             auth_cancel,
         },
@@ -1346,7 +1374,7 @@ impl Runtime {
                         if browser_failure_code(&result) == Some("BrowserCdpUnavailable") =>
                     {
                         Err(ExecutionFailure::Internal(anyhow::anyhow!(
-                            "Managed Chrome/CDP child is unavailable"
+                            "Managed Chrome/CDP child is unavailable: {}", serde_json::to_string(&result).unwrap_or_default()
                         )))
                     }
                     result => result,
@@ -1361,7 +1389,12 @@ impl Runtime {
                         self.invalidate_provider_if_current(server_name, &provider)
                             .await;
                         provider.child.close().await;
-                        let repaired = self.ensure_provider(server_name, cancellation).await?;
+                        let repaired = match self.ensure_provider(server_name, cancellation).await {
+                            Ok(provider) => provider,
+                            Err(error) => return Ok(CallToolResult::structured_error(json!({
+                                "message":format!("BROWSER_CDP_UNAVAILABLE: {first_error:#}; reconnect failed: {error:?}")
+                            }))),
+                        };
                         if !matches!(actual, "new_page" | "list_pages") {
                             return Ok(CallToolResult::structured_error(json!({
                                 "message":"PAGE_HANDLE_STALE: Developer Browser recovered after a CDP failure; previous raw page IDs/selections are invalid. Call new_page or list_pages and continue with a current page."
@@ -1555,9 +1588,13 @@ impl Runtime {
         state.owned.insert(page_id);
         state.selected = Some(page_id);
         state.proxy_contexts.insert(page_id, context);
+        #[cfg(not(target_os = "linux"))]
         let owned = state.owned.clone();
         drop(pages);
-        filter_browser_page_result(listed, &owned).map_err(ExecutionFailure::Internal)
+        #[cfg(target_os = "linux")]
+        { self.browser_postflight("list_pages", &JsonObject::new(), listed).await.map_err(ExecutionFailure::Internal) }
+        #[cfg(not(target_os = "linux"))]
+        { filter_browser_page_result(listed, &owned).map_err(ExecutionFailure::Internal) }
     }
 
     async fn browser_postflight(
@@ -1574,8 +1611,27 @@ impl Runtime {
             .ok()
             .as_ref()
             .and_then(browser_selected_page);
+        #[cfg(target_os = "linux")]
+        let discovered = if browser_tool_result_may_list_pages(actual) {
+            let value = serde_json::to_value(&result)?;
+            let targets = crate::linux_browser::owned_targets(&session).await?;
+            Some(linux_browser_page_identities(&value, &targets)?)
+        } else { None };
         let mut pages = self.browser_pages.lock().await;
         let state = pages.entry(session).or_default();
+        #[cfg(target_os = "linux")]
+        if let Some(identities) = discovered {
+            state.owned = identities.iter().map(|(id, _)| *id).collect();
+            // Numeric MCP IDs may change after a provider reconnect. Context
+            // cleanup follows stable targets rather than stale numeric IDs.
+            let previous = std::mem::take(&mut state.proxy_contexts);
+            for (_, context) in previous {
+                if let Some((id, _)) = identities.iter().find(|(_, target)| target == &context.target_id) {
+                    state.proxy_contexts.insert(*id, context);
+                } else { context.cancel_auth(); }
+            }
+            if state.selected.is_some_and(|id| !state.owned.contains(&id)) { state.selected = None; }
+        }
         let mut context_to_dispose = None;
         match actual {
             "new_page" => {
@@ -4813,6 +4869,32 @@ Start-Sleep -Seconds 600
 
         runtime.close().await;
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_browser_page_identity_join_keeps_duplicate_urls_private_after_reconnect() {
+        let owned = ["parent", "callback", "nested"].map(str::to_owned).into();
+        let input = json!({"structuredContent":{"pages":[
+            {"id":7,"targetId":"user","url":"https://same.example"},
+            {"id":9,"targetId":"parent","url":"https://same.example"},
+            {"id":12,"targetId":"callback","url":"https://same.example"},
+            {"id":13,"targetId":"nested","url":"https://same.example"}
+        ]},"content":[{"type":"text","text":"7: user\n9: parent\n12: callback\n13: nested"}]});
+        let identities = linux_browser_page_identities(&input, &owned).unwrap();
+        let visible = identities.into_iter().map(|(id, _)| id).collect();
+        let mut filtered = input;
+        filter_browser_page_value(&mut filtered, &visible);
+        let pages = filtered["structuredContent"]["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 3);
+        assert!(pages.iter().all(|page| page.get("targetId").is_none()));
+        assert!(!filtered["content"][0]["text"].as_str().unwrap().contains("7: user"));
+        let remapped = json!({"structuredContent":{"pages":[
+            {"id":1,"targetId":"nested","url":"https://same.example"},
+            {"id":9,"targetId":"user","url":"https://same.example"}
+        ]}});
+        assert_eq!(linux_browser_page_identities(&remapped, &owned).unwrap(), vec![(1, "nested".into())]);
+        assert!(linux_browser_page_identities(&json!({"structuredContent":{"pages":[{"id":1,"url":"https://same.example"}]}}), &owned).is_err());
     }
 
     #[test]

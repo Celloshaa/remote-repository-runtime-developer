@@ -30,6 +30,21 @@ def download(url, path, expected):
         raise RuntimeError('Upstream archive integrity mismatch: ' + path.name)
 
 
+def expose_browser_page_identity(package_root):
+    """Include stable CDP identity in private page metadata for Work Sessions.
+
+    No tool schema or browser behavior changes. Runner removes this field from
+    model-facing results after joining numeric page IDs to opener ancestry.
+    """
+    response = package_root / 'build/src/McpResponse.js'
+    source = response.read_text()
+    original = '        id: mcpPage.id,\n        url: mcpPage.url(),'
+    replacement = '        id: mcpPage.id,\n        targetId: mcpPage.targetId,\n        url: mcpPage.url(),'
+    if source.count(original) != 1:
+        raise RuntimeError('Pinned Chrome MCP page metadata shape changed')
+    response.write_text(source.replace(original, replacement))
+
+
 def main():
     if sys.platform != 'linux' or platform.machine() != 'x86_64' or os.environ.get('GITHUB_ACTIONS') != 'true':
         raise RuntimeError('Use the GitHub Linux x86_64 component workflow')
@@ -101,6 +116,7 @@ def main():
     for name in ['package.json', 'package-lock.json']:
         shutil.copy2(root / 'setup/tooling' / name, tooling / name)
     run('npm', 'ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', tooling, env=environment)
+    expose_browser_page_identity(tooling / 'node_modules/chrome-devtools-mcp')
     packages = {
         'browser': ('chrome-devtools-mcp', 'chrome-devtools-mcp'),
         'gitnexus': ('gitnexus', 'gitnexus'),
