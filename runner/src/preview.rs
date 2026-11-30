@@ -873,8 +873,6 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
                 "params":{
                     "format":"jpeg",
                     "quality":75,
-                    "maxWidth":crate::linux_browser::VIEWPORT_WIDTH,
-                    "maxHeight":crate::linux_browser::VIEWPORT_HEIGHT,
                     "everyNthFrame":1
                 }
             }).to_string().into())).await?;
