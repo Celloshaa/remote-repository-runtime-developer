@@ -486,7 +486,7 @@ async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout:
 
     if verify_layout {
         let native = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
-        validate_layout_viewport(&native)?;
+        validate_native_layout_viewport(&native)?;
     }
 
     cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
@@ -517,6 +517,17 @@ fn validate_layout_viewport(layout: &Value) -> Result<()> {
     if width != i64::from(super::linux_browser::VIEWPORT_WIDTH)
         || height != i64::from(super::linux_browser::VIEWPORT_HEIGHT) {
         bail!("BROWSER_PREFLIGHT_FAILED: effective layout viewport is {width}x{height}, expected 1365x768");
+    }
+    Ok(())
+}
+
+fn validate_native_layout_viewport(layout: &Value) -> Result<()> {
+    let (width, height) = layout_viewport_size(layout)?;
+    // A paused Tab can still expose its native renderer viewport before the
+    // device-metrics override takes effect. Browser chrome and popup decoration
+    // affect this size; only the controlled content viewport must be exact.
+    if !(1365..=1440).contains(&width) || !(768..=900).contains(&height) {
+        bail!("BROWSER_PREFLIGHT_FAILED: invalid native layout viewport {width}x{height}");
     }
     Ok(())
 }
@@ -762,6 +773,17 @@ mod tests {
             let mut mismatch = matching.clone();
             mismatch[field] = wrong;
             assert!(verify_environment(&mismatch, &expected, "en-US").is_err(), "accepted mismatched {field}");
+        }
+    }
+
+    #[test]
+    fn native_layout_allows_desktop_chrome_without_relaxing_emulated_viewport() {
+        let native = json!({"cssLayoutViewport":{"clientWidth":1365,"clientHeight":854}});
+        assert!(validate_native_layout_viewport(&native).is_ok());
+        assert!(validate_layout_viewport(&native).is_err());
+        for (width, height) in [(0, 0), (1, 1), (168, 1), (1365, 901), (1441, 768)] {
+            let invalid = json!({"cssLayoutViewport":{"clientWidth":width,"clientHeight":height}});
+            assert!(validate_native_layout_viewport(&invalid).is_err());
         }
     }
 
