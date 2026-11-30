@@ -136,6 +136,8 @@ export function ConsolePanel(props: Props) {
   const turns = () => props.store.repositoryTurns();
   const totalTurns = () => turns().length;
   const pageTurns = createMemo(() => turns().slice(page() * 10, page() * 10 + 10));
+  // History refresh replaces snapshots, but the focused composer belongs to the Turn ID.
+  const pageTurnIds = () => pageTurns().map(turn => turn.turn_id);
   const rangeStart = () => totalTurns() === 0 ? 0 : page() * 10 + 1;
   const rangeEnd = () => Math.min((page() + 1) * 10, totalTurns());
   const canNewer = () => page() > 0;
@@ -418,13 +420,14 @@ export function ConsolePanel(props: Props) {
             <Show when={state.historyError}>{message=><div class="console-history-error" role="alert">{message()}</div>}</Show>
 
             <section class="turns" aria-label="Repository Conversation turns">
-              <For each={pageTurns()}>
-                {(turn, localIndex) => {
-                  const active = () => turn.turn_id === opened().turn_id && turn.status === 'active';
-                  const open = () => Boolean(openTurns()[turn.turn_id]);
-                  const logs = () => [...(turn.log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
+              <For each={pageTurnIds()}>
+                {(turnId, localIndex) => {
+                  const turn = createMemo(previous => pageTurns().find(item => item.turn_id === turnId) ?? previous, pageTurns()[localIndex()]);
+                  const active = () => turnId === opened().turn_id && turn().status === 'active';
+                  const open = () => Boolean(openTurns()[turnId]);
+                  const logs = () => [...(turn().log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
                   const position = () => page() * 10 + localIndex() + 1;
-                  const elapsed = () => elapsedLabel(turn.started_at, clock());
+                  const elapsed = () => elapsedLabel(turn().started_at, clock());
                   const liveLabel = () => {
                     if (liveConnection() === 'connecting') return 'CONNECTING';
                     if (liveConnection() === 'reconnecting') return 'RECONNECTING';
@@ -436,11 +439,10 @@ export function ConsolePanel(props: Props) {
                       classList={{ active: active(), open: open() }}
                       data-repo={opened().project}
                     >
-                      <Show when={active()}><GuidanceConversation store={props.store} turn={turn} active={true} /></Show>
-                      <div class="turnhead" role="button" tabIndex={0} onClick={() => void toggleTurn(turn)} onKeyDown={event => {
+                      <div class="turnhead" role="button" tabIndex={0} onClick={() => void toggleTurn(turn())} onKeyDown={event => {
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
-                          void toggleTurn(turn);
+                          void toggleTurn(turn());
                         }
                       }}>
                         <span class="chev">▶</span>
@@ -449,7 +451,7 @@ export function ConsolePanel(props: Props) {
                             <strong>{active() ? 'CURRENT TURN' : `TURN ${position()}`}</strong>
                             <Show
                               when={active()}
-                              fallback={<span class="pill">{turn.status === 'completed' ? 'DONE' : turn.status}</span>}
+                              fallback={<span class="pill">{turn().status === 'completed' ? 'DONE' : turn().status}</span>}
                             >
                               <span
                                 class="pill livepill"
@@ -461,7 +463,7 @@ export function ConsolePanel(props: Props) {
                               </span>
                             </Show>
 
-                            <Show when={active() && continuationState(turn) === 'awaiting_model_continuation'}>
+                            <Show when={active() && continuationState(turn()) === 'awaiting_model_continuation'}>
                               <span class="pill">AWAITING MODEL</span>
                             </Show>
                           </div>
@@ -469,40 +471,40 @@ export function ConsolePanel(props: Props) {
                             <button
                               class="id-copy"
                               type="button"
-                              title={`Copy Conversation ID: ${turn.conversation_id}`}
-                              onClick={event => void copyIdentity(event, turn.conversation_id)}
+                              title={`Copy Conversation ID: ${turn().conversation_id}`}
+                              onClick={event => void copyIdentity(event, turn().conversation_id)}
                             >
-                              C {compactId(turn.conversation_id)}
+                              C {compactId(turn().conversation_id)}
                             </button>
                             <button
                               class="id-copy"
                               type="button"
-                              title={`Copy Turn ID: ${turn.turn_id}`}
-                              onClick={event => void copyIdentity(event, turn.turn_id)}
+                              title={`Copy Turn ID: ${turnId}`}
+                              onClick={event => void copyIdentity(event, turnId)}
                             >
-                              T {compactId(turn.turn_id)}
+                              T {compactId(turnId)}
                             </button>
                           </div>
-                          <div class="excerpt">{promptPreview(turn)}</div>
+                          <div class="excerpt">{promptPreview(turn())}</div>
                         </div>
                         <div class="turnhead-actions">
                           <div onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-                            <Show when={confirmDeleteTurnId() === turn.turn_id} fallback={
-                              <button class="danger-link" type="button" aria-label={`Delete Turn ${turn.turn_id}`}
+                            <Show when={confirmDeleteTurnId() === turnId} fallback={
+                              <button class="danger-link" type="button" aria-label={`Delete Turn ${turnId}`}
                                 disabled={active() || state.historyLoading || Boolean(deletingTurnId()) || clearingTurns()}
                                 title={active() ? 'Close this active Turn before deleting it.' : 'Delete this Turn, its logs and Guidance. Retained outputs remain in Preview.'}
-                                onClick={() => setConfirmDeleteTurnId(turn.turn_id)}>Delete</button>
+                                onClick={() => setConfirmDeleteTurnId(turnId)}>Delete</button>
                             }>
                               <span>Delete this Turn, its logs and Guidance? Retained outputs remain in Preview.</span>
                               <button class="danger-link" type="button" disabled={state.historyLoading || Boolean(deletingTurnId())}
-                                onClick={() => void deleteTurn(turn.turn_id)}>{deletingTurnId() === turn.turn_id ? 'Deleting…' : 'Confirm delete'}</button>
+                                onClick={() => void deleteTurn(turnId)}>{deletingTurnId() === turnId ? 'Deleting…' : 'Confirm delete'}</button>
                               <button type="button" disabled={Boolean(deletingTurnId())} onClick={() => setConfirmDeleteTurnId(null)}>Cancel</button>
                             </Show>
                           </div>
                           <div class="turntime">
-                            {exactDateTime(turn.started_at)}
-                            <small>{turnLogCount(turn)} log items · {turnArtifactCount(turn)} artifacts</small>
-                            <small>{open() ? 'Hide details' : turn.hydrated ? 'Show details' : 'Show more · lazy'}</small>
+                            {exactDateTime(turn().started_at)}
+                            <small>{turnLogCount(turn())} log items · {turnArtifactCount(turn())} artifacts</small>
+                            <small>{open() ? 'Hide details' : turn().hydrated ? 'Show details' : 'Show more · lazy'}</small>
                           </div>
                           <Show when={active()}>
                             <button
@@ -513,52 +515,54 @@ export function ConsolePanel(props: Props) {
                               onKeyDown={event => event.stopPropagation()}
                               onClick={event => {
                                 event.stopPropagation();
-                                void closeTurn(turn.turn_id);
+                                void closeTurn(turnId);
                               }}
                             >
-                              {closingTurnId() === turn.turn_id ? 'Closing…' : 'Close turn'}
+                              {closingTurnId() === turnId ? 'Closing…' : 'Close turn'}
                             </button>
                           </Show>
                         </div>
                       </div>
 
+                      <Show when={active()}><GuidanceConversation store={props.store} turn={turn()} active={active()} compose /></Show>
+
                       <div class="bodyhost">
-                        <Show when={open() && loadingTurns()[turn.turn_id]}><p role="status">Loading from Runner…</p></Show>
-                        <Show when={open() && turn.hydrated}>
+                        <Show when={open() && loadingTurns()[turnId]}><p role="status">Loading from Runner…</p></Show>
+                        <Show when={open() && turn().hydrated}>
                           <div class="body">
                             <section class="prompt">
                               <div class="label">User prompt</div>
-                              <div class="prompttext" classList={{ rtl: isRtl(promptPreview(turn)) }}>
-                                {expandedPrompts()[turn.turn_id] ? turn.user_prompt : promptPreview(turn)}
+                              <div class="prompttext" classList={{ rtl: isRtl(promptPreview(turn())) }}>
+                                {expandedPrompts()[turnId] ? turn().user_prompt : promptPreview(turn())}
                               </div>
-                              <button type="button" disabled={loadingPrompts()[turn.turn_id]} onClick={() => void togglePrompt(turn)}>
-                                {loadingPrompts()[turn.turn_id] ? 'Loading prompt…' : expandedPrompts()[turn.turn_id] ? 'Show less' : 'Show more'}
+                              <button type="button" disabled={loadingPrompts()[turnId]} onClick={() => void togglePrompt(turn())}>
+                                {loadingPrompts()[turnId] ? 'Loading prompt…' : expandedPrompts()[turnId] ? 'Show less' : 'Show more'}
                               </button>
                               <div class="foot">
                                 <span>repository {opened().project}</span>
-                                <span>{turn.turn_id}</span>
-                                <span>{expandedPrompts()[turn.turn_id] ? 'exact host prompt bytes' : 'compact preview · full prompt loads on request'}</span>
+                                <span>{turnId}</span>
+                                <span>{expandedPrompts()[turnId] ? 'exact host prompt bytes' : 'compact preview · full prompt loads on request'}</span>
                               </div>
                             </section>
 
                             <section class="logsection">
                               <div class="loghead">
-                                <div><strong>Execution log</strong> <span>{logs().length} loaded of {turnLogCount(turn)}</span></div>
+                                <div><strong>Execution log</strong> <span>{logs().length} loaded of {turnLogCount(turn())}</span></div>
                                 <span>newest first · older below</span>
                               </div>
                               <div
                                 class="logwindow"
-                                ref={element => registerLogWindow(turn.turn_id, element)}
-                                onScroll={() => handleLogScroll(turn.turn_id)}
+                                ref={element => registerLogWindow(turnId, element)}
+                                onScroll={() => handleLogScroll(turnId)}
                               >
                                 <div class="latestbar">
                                   <button
                                     class="showlatest"
-                                    classList={{ 'showlatest--new': (newActivity()[turn.turn_id] ?? 0) > 0 }}
+                                    classList={{ 'showlatest--new': (newActivity()[turnId] ?? 0) > 0 }}
                                     type="button"
-                                    onClick={() => scrollToLatest(turn.turn_id)}
+                                    onClick={() => scrollToLatest(turnId)}
                                   >
-                                    ↑ Show latest{(newActivity()[turn.turn_id] ?? 0) > 0 ? ` · ${newActivity()[turn.turn_id]} new` : ''}
+                                    ↑ Show latest{(newActivity()[turnId] ?? 0) > 0 ? ` · ${newActivity()[turnId]} new` : ''}
                                   </button>
                                   <Show when={active()}>
                                     <div class="latest-live" aria-live="polite">
@@ -581,7 +585,7 @@ export function ConsolePanel(props: Props) {
                                         ['tool', item.tool ?? '—'],
                                         ['status', item.status ?? '—'],
                                         ['duration', detailDuration(detail())],
-                                        ['turn_id', turn.turn_id],
+                                        ['turn_id', turnId],
                                         ['item_id', item.item_id],
                                         ['detail', item.detail_available ? (detail() ? 'loaded · read_log_item()' : 'lazy · read_log_item()') : 'inline'],
                                       ];
@@ -622,10 +626,10 @@ export function ConsolePanel(props: Props) {
                                 </div>
                                 <div class="loadolder">
                                   <Show
-                                    when={turn.log_has_more}
+                                    when={turn().log_has_more}
                                     fallback={<span class="begin">beginning of Turn log</span>}
                                   >
-                                    <button type="button" disabled={state.historyLoading} onClick={() => void loadOlderLogs(turn.turn_id)}>
+                                    <button type="button" disabled={state.historyLoading} onClick={() => void loadOlderLogs(turnId)}>
                                       ↓ Load 20 older · lazy
                                     </button>
                                   </Show>
@@ -633,7 +637,7 @@ export function ConsolePanel(props: Props) {
                               </div>
                             </section>
 
-                            <p>{turnArtifactCount(turn)} outputs · <button type="button" onClick={() => props.store.historyLink('preview', null)}>View in Preview</button></p>
+                            <p>{turnArtifactCount(turn())} outputs · <button type="button" onClick={() => props.store.historyLink('preview', null)}>View in Preview</button></p>
                             <div class="turnfoot">
                               <span>Prompt → Log → Metadata (collapsed) → Artifacts</span>
                               <div class="turnfoot-actions">

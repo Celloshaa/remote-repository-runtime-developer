@@ -13,8 +13,10 @@ test('Live Guidance uses the same Turn data and one existing live observation as
   assert.match(manage, /state\.view === 'preview'}><PreviewPanel/);
   assert.equal((manage.match(/<PreviewPanel /g)||[]).length,1);
   assert.equal((manage.match(/<RepositoryObservation /g)||[]).length,1);
-  assert.match(console,/<GuidanceConversation/);
+  assert.match(console,/<For each=\{pageTurnIds\(\)\}>/);
+  assert.match(console,/<GuidanceConversation[^>]+ compose/);
   assert.match(guidance,/<GuidanceConversation/);
+  assert.doesNotMatch(guidance.slice(guidance.indexOf('export function GuidancePanel')),/<GuidanceConversation[^>]+ compose/);
   assert.match(observation,/observeRepositoryTurn/);
   assert.match(observation,/refreshRepositoryTurn/);
   assert.doesNotMatch(console,/observeRepositoryTurn/);
@@ -41,6 +43,7 @@ test('Guidance composer defaults to Continue, supports multiline and keyboard se
 test('Preview uses existing lifecycle and artifact inventory with non-destructive wording',()=>{
   const component=source('ui/src/features/activity/PreviewPanel.tsx');
   assert.match(component,/Preview &amp; outputs/);
+  assert.deepEqual([...component.matchAll(/<section class="output-section" aria-labelledby="preview-(\w+)-heading"/g)].map(match=>match[1]),['tabs','hosts','artifacts']);
   assert.match(component,/kind==='browser'/);
   assert.match(component,/kind==='local_app'/);
   assert.match(component,/scope:'repository',view:'artifacts'/);

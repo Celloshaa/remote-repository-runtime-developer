@@ -7,7 +7,6 @@ import './guidance-preview.css';
 interface Preview {id:string;kind:'browser'|'local_app';public_url:string;local_url:string;title:string;job:string;target_id?:string;state:'open'|'closed'}
 interface Output {artifact_id:string;turn_id:string;conversation_id:string;created_at:number;label:string;uri:string;stale:boolean;source_turn_deleted:boolean;source_turn_title?:string;local_path?:string;local_url?:string;online_url?:string;content_available?:boolean}
 interface OutputPage {items:Output[];has_more:boolean;next_cursor?:string}
-type Section = 'tabs'|'hosts'|'artifacts';
 export function outputKind(item: Pick<Output,'label'|'local_path'|'uri'>): 'images'|'documents'|'other' {
   const name = item.local_path || item.uri || item.label;
   if (/\.(png|jpe?g|webp|gif)(?:[?#].*)?$/i.test(name)) return 'images';
@@ -26,18 +25,18 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
   const [previews,setPreviews]=createSignal<Preview[]>([]);
   const [outputs,setOutputs]=createSignal<Output[]>([]);
   const [cursor,setCursor]=createSignal<string>();
-  const [section,setSection]=createSignal<Section>('tabs');
   const [filter,setFilter]=createSignal('all');
   const [search,setSearch]=createSignal('');
   const [error,setError]=createSignal<string|null>(null);
   const [changing,setChanging]=createSignal<string|null>(null);
+  const [copied,setCopied]=createSignal('');
   let generation=0;
   let identity='';
 
   const matches = (value:string) => value.toLocaleLowerCase().includes(search().trim().toLocaleLowerCase());
   const tabs=createMemo(()=>previews().filter(item=>item.kind==='browser'));
   const hosts=createMemo(()=>previews().filter(item=>item.kind==='local_app'));
-  const visiblePreviews=createMemo(()=>(section()==='tabs'?tabs():hosts()).filter(item=>matches(`${item.title} ${item.local_url}`)));
+  const visiblePreviews=(items:Preview[])=>items.filter(item=>matches(`${item.title} ${item.local_url} ${item.public_url}`));
   const visibleOutputs=createMemo(()=>outputs().filter(item=>matches(`${item.label} ${item.local_path ?? item.uri}`) && (filter()==='all'||outputKind(item)===filter())));
   async function readOutputs(machine:string,project:string,next?:string,signal?:AbortSignal):Promise<OutputPage> {
     const params=new URLSearchParams({project,scope:'repository',view:'artifacts'});
@@ -82,18 +81,20 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
     catch(cause){setError(cause instanceof Error?cause.message:'Older outputs unavailable.');}finally{setChanging(null);}
   }
   async function copy(value:string) {
-    try {await navigator.clipboard.writeText(value);}catch{setError('Could not copy. Use More to select the URL or path.');}
+    try {await navigator.clipboard.writeText(value);setCopied(value);setError(null);}
+    catch{setError('Could not copy. Select the URL or path and copy it manually.');}
   }
   async function setPreviewState(preview:Preview,open:boolean) {
     const machine=props.store.state.selectedRunner;if(!machine||changing())return;
-    const current=generation;setChanging(preview.id);setError(null);
+    const key=identity;setChanging(preview.id);setError(null);
     try {
       const response=await fetch(`${managedPath(machine)}/previews/${preview.id}/${open?'open':'close'}`,{method:'POST',credentials:'same-origin'});
-      if(response.status===404){if(current===generation)setPreviews(items=>items.filter(item=>item.id!==preview.id));throw new Error('Preview is no longer available.');}
+      if(response.status===404){if(key===identity)setPreviews(items=>items.filter(item=>item.id!==preview.id));throw new Error('Preview is no longer available.');}
       if(!response.ok)throw new Error(`Preview could not be ${open?'reopened':'closed'}.`);
       const value=await response.json() as {id:string;state:'open'|'closed'};
       if(value.id!==preview.id||!['open','closed'].includes(value.state))throw new Error('Invalid preview lifecycle response.');
-      if(current===generation)setPreviews(items=>items.map(item=>item.id===preview.id?{...item,state:value.state}:item));
+      if(key===identity)setPreviews(items=>items.map(item=>item.id===preview.id?{...item,state:value.state}:item));
+      if(key===identity)props.store.repositoryChanged();
     }catch(cause){setError(cause instanceof Error?cause.message:'Preview action failed.');}finally{setChanging(null);}
   }
   async function remove(item:Output) {
@@ -108,33 +109,94 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
   }
   const outputUrl=(item:Output)=>props.store.state.selectedRunner?artifactContentUrl(props.store.state.selectedRunner!,item.artifact_id):undefined;
   const previewName=(item:Preview)=>item.title?.trim()||safeLink(item.local_url)|| (item.kind==='browser'?'Browser preview':'Local app');
-  return <section class="outputs-panel"><h2>Preview &amp; outputs</h2><p>Everything currently open, served or produced by this repository.</p>
-    <input class="outputs-search" type="search" aria-label="Search previews and outputs" placeholder="Search previews and outputs…" value={search()} onInput={event=>setSearch(event.currentTarget.value)}/>
-    <nav class="outputs-sections" aria-label="Preview sections"><For each={(['tabs','hosts','artifacts'] as const)}>{id=><button type="button" aria-pressed={section()===id} onClick={()=>setSection(id)}>{id==='tabs'?'Tabs':id==='hosts'?'Hosts':'Artifacts'} {id==='tabs'?tabs().length:id==='hosts'?hosts().length:outputs().length}{id==='artifacts'&&cursor()?'+':''}</button>}</For></nav>
-    <Show when={error()}>{message=><p role="alert">{message()}</p>}</Show>
-    <Show when={section()!=='artifacts'}>
-      <Show when={visiblePreviews().length} fallback={<p>{search()?'No matching previews.':section()==='tabs'?'No browser previews are currently tracked.':'No local app previews are currently available.'}</p>}>
-        <div class="output-list"><For each={visiblePreviews()}>{item=><article class="output-card"><h3>{previewName(item)}</h3><p>{item.kind==='browser'?'Browser':'Local app'} · {item.state==='open'?'Open':'Closed'}</p><p class="output-url">{item.local_url}</p>
-          <div class="output-actions"><Show when={item.state==='open'}><a href={safeLink(item.public_url)} target="_blank" rel="noopener noreferrer">{item.kind==='browser'?'Open preview':'Open online'}</a><Show when={item.kind==='local_app'&&safeLink(item.local_url)}><a href={safeLink(item.local_url)} target="_blank" rel="noopener noreferrer">Open local</a></Show></Show>
-          <button type="button" onClick={()=>void copy(item.public_url)}>{item.kind==='browser'?'Copy URL':'Copy online URL'}</button><Show when={item.kind==='local_app'}><button type="button" onClick={()=>void copy(item.local_url)}>Copy local URL</button></Show></div>
-          <details><summary>More</summary><p class="output-url">{item.public_url}</p><dl><dt>Preview ID</dt><dd>{item.id}</dd><dt>{item.kind==='browser'?'Target ID':'Job ID'}</dt><dd>{item.target_id||item.job}</dd></dl></details>
-          <button class="output-remove" type="button" disabled={changing()!==null} onClick={()=>void setPreviewState(item,item.state!=='open')}>{item.state==='open'?'Close preview':'Reopen preview'}</button>
-        </article>}</For></div>
+  const copyLabel=(value:string,label:string)=>copied()===value?'Copied':label;
+  const previewRows=(items:Preview[],empty:string)=><Show when={items.length} fallback={<p class="output-empty">{search().trim()?'No matching previews.':empty}</p>}>
+    <div class="output-list"><For each={items}>{item=>{
+      const online=()=>item.state==='open'?safeLink(item.public_url):undefined;
+      const local=()=>item.kind==='local_app'&&item.state==='open'?safeLink(item.local_url):undefined;
+      return <article class="output-card">
+        <div class="output-info">
+          <div class="output-title">
+            <h4><Show when={online()} fallback={previewName(item)}>{url=>
+              <a href={url()} target="_blank" rel="noopener noreferrer">{previewName(item)}</a>
+            }</Show></h4>
+            <span class="output-state" data-available={item.state==='open'}>{item.state==='open'?'Open':'Closed'}</span>
+          </div>
+          <p class="output-url">{item.local_url}</p>
+          <Show when={item.kind==='local_app'}><p class="output-url">{item.public_url}</p></Show>
+        </div>
+        <div class="output-actions">
+          <Show when={online()}>{url=><a class="output-action output-primary" href={url()} target="_blank" rel="noopener noreferrer">{item.kind==='browser'?'Open preview':'Open online'}</a>}</Show>
+          <Show when={local()}>{url=><a class="output-action" href={url()} target="_blank" rel="noopener noreferrer">Open local</a>}</Show>
+          <button class="output-action" type="button" onClick={()=>void copy(item.public_url)}>{copyLabel(item.public_url,item.kind==='browser'?'Copy URL':'Copy online URL')}</button>
+          <Show when={item.kind==='local_app'&&item.local_url}>
+            <button class="output-action" type="button" onClick={()=>void copy(item.local_url)}>{copyLabel(item.local_url,'Copy local URL')}</button>
+          </Show>
+          <button class="output-action" classList={{'output-primary':item.state==='closed'}} type="button" disabled={changing()!==null} onClick={()=>void setPreviewState(item,item.state==='closed')}>
+            {item.state==='open'?'Close preview':'Reopen preview'}
+          </button>
+        </div>
+      </article>;
+    }}</For></div>
+  </Show>;
+
+  return <section class="outputs-panel">
+    <header class="outputs-header">
+      <h2>Preview &amp; outputs</h2>
+      <input class="outputs-search" type="search" aria-label="Search previews and outputs" placeholder="Search previews and outputs…" value={search()} onInput={event=>setSearch(event.currentTarget.value)}/>
+    </header>
+    <Show when={error()}>{message=><p role="alert" class="output-error">{message()}</p>}</Show>
+    <section class="output-section" aria-labelledby="preview-tabs-heading">
+      <h3 id="preview-tabs-heading">Browser tabs <span>{tabs().length}</span></h3>
+      {previewRows(visiblePreviews(tabs()),'No browser previews are currently tracked.')}
+    </section>
+    <section class="output-section" aria-labelledby="preview-hosts-heading">
+      <h3 id="preview-hosts-heading">Local hosts <span>{hosts().length}</span></h3>
+      {previewRows(visiblePreviews(hosts()),'No local app previews are currently available.')}
+    </section>
+    <section class="output-section" aria-labelledby="preview-artifacts-heading">
+      <div class="output-section-heading">
+        <h3 id="preview-artifacts-heading">Artifacts <span>{outputs().length}{cursor()?'+':''}</span></h3>
+        <Show when={outputs().length}>
+          <select aria-label="Artifact type" value={filter()} onChange={event=>setFilter(event.currentTarget.value)}>
+            <option value="all">All types</option><option value="images">Images</option>
+            <option value="documents">Documents</option><option value="other">Other</option>
+          </select>
+        </Show>
+      </div>
+      <Show when={visibleOutputs().length} fallback={<p class="output-empty">{search().trim()||filter()!=='all'?'No matching outputs.':'No repository outputs have been registered yet.'}</p>}>
+        <div class="output-list"><For each={visibleOutputs()}>{item=>{
+          const name=item.label?.trim()||item.local_path?.split('/').pop()||'Repository output';
+          const openUrl=()=>!item.stale&&item.content_available?outputUrl(item):undefined;
+          const onlineUrl=safeLink(item.online_url);
+          const path=item.local_path||item.uri;
+          const copyValue=onlineUrl||openUrl()||path;
+          const type=outputKind(item)==='images'?'Image':name.match(/\.([^.]+)$/)?.[1].toUpperCase()||'File';
+          return <article class="output-card">
+            <div class="output-info output-file">
+              <Show when={outputKind(item)==='images'&&openUrl()}>{url=>
+                <a href={url()} target="_blank" rel="noopener noreferrer"><img class="output-thumbnail" src={url()} loading="lazy" alt={name}/></a>
+              }</Show>
+              <div>
+                <div class="output-title">
+                  <h4><Show when={openUrl()||onlineUrl} fallback={name}>{url=><a href={url()} target="_blank" rel="noopener noreferrer">{name}</a>}</Show></h4>
+                  <span class="output-state" data-available={!item.stale}>{item.stale?'Stale':'Ready'}</span>
+                </div>
+                <p>{type} · {new Date(item.created_at*1000).toLocaleString()}</p>
+                <p>{item.source_turn_deleted?'Source turn deleted':item.source_turn_title||'Repository Turn'}</p>
+              </div>
+            </div>
+            <div class="output-actions">
+              <Show when={openUrl()}>{url=><a class="output-action output-primary" href={url()} target="_blank" rel="noopener noreferrer">Open</a>}</Show>
+              <Show when={onlineUrl}><a class="output-action" href={onlineUrl} target="_blank" rel="noopener noreferrer">Open online</a></Show>
+              <Show when={copyValue}><button class="output-action" type="button" onClick={()=>void copy(copyValue)}>{copyLabel(copyValue,onlineUrl||openUrl()?'Copy link':'Copy path')}</button></Show>
+              <Show when={!item.source_turn_deleted}><button class="output-action" type="button" onClick={()=>void props.store.openRepositorySourceTurn(item.turn_id,item.conversation_id)}>Source turn</button></Show>
+              <button class="output-action output-remove" type="button" disabled={changing()!==null} onClick={()=>void remove(item)}>Remove from Developer</button>
+            </div>
+          </article>;
+        }}</For></div>
       </Show>
-    </Show>
-    <Show when={section()==='artifacts'}>
-      <nav class="outputs-sections" aria-label="Output filters"><For each={['all','images','documents','other']}>{value=><button type="button" aria-pressed={filter()===value} onClick={()=>setFilter(value)}>{value[0].toUpperCase()+value.slice(1)}</button>}</For></nav>
-      <Show when={visibleOutputs().length} fallback={<p>{search()||filter()!=='all'?'No matching outputs.':'No repository outputs have been registered yet.'}</p>}>
-        <div class="output-list"><For each={visibleOutputs()}>{item=><article class="output-card"><h3>{item.label||item.local_path?.split('/').pop()||'Repository output'}</h3>
-          <p>{outputKind(item)==='images'?'Image':item.label.split('.').pop()?.toUpperCase()||'File'} · {item.stale?'Stale':'Ready'}</p><p>{new Date(item.created_at*1000).toLocaleString()}</p>
-          <Show when={outputKind(item)==='images'&&!item.stale&&item.content_available}><a href={outputUrl(item)} target="_blank" rel="noopener noreferrer"><img class="output-thumbnail" src={outputUrl(item)} loading="lazy" alt={item.label}/></a></Show>
-          <p>{item.source_turn_deleted?'Source turn deleted':`Source: ${item.source_turn_title || 'Repository Turn'}`} · {item.local_path?'Local':''}{item.local_path&&item.online_url?' + ':''}{item.online_url?'Online':''}</p>
-          <div class="output-actions"><Show when={!item.stale&&item.content_available}><a href={outputUrl(item)} target="_blank" rel="noopener noreferrer">Open</a></Show><button type="button" onClick={()=>void copy(safeLink(item.online_url)||outputUrl(item)||item.local_path||item.uri)}>Copy link</button><Show when={!item.source_turn_deleted}><button type="button" onClick={()=>void props.store.openRepositorySourceTurn(item.turn_id,item.conversation_id)}>Source turn</button></Show></div>
-          <details><summary>More</summary><dl><dt>Artifact ID</dt><dd>{item.artifact_id}</dd><dt>Path</dt><dd>{item.local_path||item.uri}</dd></dl><Show when={item.local_path}><button type="button" onClick={()=>void copy(item.local_path!)}>Copy path</button></Show><Show when={safeLink(item.online_url)}><a href={safeLink(item.online_url)} target="_blank" rel="noopener noreferrer">Open online</a></Show></details>
-          <button class="output-remove" type="button" disabled={changing()!==null} onClick={()=>void remove(item)}>Remove from Developer</button>
-        </article>}</For></div>
-      </Show>
-      <Show when={cursor()}><button type="button" disabled={changing()!==null} onClick={()=>void olderOutputs()}>Older outputs</button></Show>
-    </Show>
+      <Show when={cursor()}><button class="output-action output-older" type="button" disabled={changing()!==null} onClick={()=>void olderOutputs()}>Older outputs</button></Show>
+    </section>
   </section>;
 }
