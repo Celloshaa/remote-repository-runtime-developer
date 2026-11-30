@@ -224,6 +224,49 @@ Live acceptance should cover only:
 
 Do not turn acceptance into a large matrix.
 
+## Secondary task — make Developer's generic delivery flow unmistakable to every model
+
+After the Browser fix/release is stable, audit and improve Developer's **generic model-facing delivery guidance** so the same workflow is automatically understood for every repository and every technology stack, not only this Developer repository.
+
+The architecture already exists and should be preserved:
+- `skills/efficient-continuous-delivery/SKILL.md` is a system Skill;
+- `runner/src/skills.rs` keeps it mandatory/always enabled;
+- `runner/src/engineering.rs::bootstrap_instructions` injects it into repository/workspace instructions;
+- `runner/src/native.rs` includes that bootstrap in `open_repository`/workspace responses;
+- Developer server instructions already state that repository verify/build/package/release with a valid GitHub Actions path must use GitHub MCP/Actions rather than Runner execution.
+
+Do **not** create another delivery framework or repo-specific duplication. Improve the existing authority so models see one concise state machine:
+
+`inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate -> repeat only that gate on failure -> finalize version/release metadata -> freeze exact SHA -> one full hosted verify -> one canonical build -> deploy/promote the same artifact -> one live acceptance -> release the same accepted artifact`
+
+The policy must remain stack-agnostic. A repository may map the generic states to Rust, Node, Python, mobile, desktop, services, etc., but the evidence lifecycle stays the same.
+
+Clarify these invariants in the system Skill/model-facing guidance:
+- local/Runner work is source editing, inspection, Git state, non-compiling sanitation, runtime operations and canonical target activation only;
+- when a valid GitHub Actions path exists, executable repository tests/typechecks/builds/packages/releases run there;
+- iteration uses only the smallest invalidated hosted scope/test filter;
+- green evidence is reused until a relevant source change invalidates it;
+- full verify is not an iteration loop; it runs once on the frozen final candidate;
+- build runs once after successful full verify;
+- deployment/release consume that exact artifact instead of rebuilding;
+- live acceptance runs once for properties CI cannot prove;
+- deployment-only changes do not invalidate an unchanged build artifact;
+- graph tooling is conditional on graph-sensitive work, not every edit;
+- models use GitHub MCP first for GitHub operations and never need the user to remind them of this flow.
+
+Keep the bootstrap compact. Prefer one authoritative detailed Skill plus short server/bootstrap routing text rather than duplicating the full policy in multiple prompts.
+
+Add/adjust focused Developer tests proving at minimum:
+1. the mandatory delivery Skill remains system-owned and cannot be disabled;
+2. repository/workspace open instructions include the mandatory delivery policy;
+3. server/model-facing instructions clearly route hosted repository verification/build/package/release to GitHub MCP/Actions;
+4. the policy is generic and does not depend on the Developer repo's Rust/Node-specific scopes;
+5. no new eager tool catalog/context bloat is introduced.
+
+Treat generated contract outputs as generated artifacts: change their authoritative source/generator, not generated files by hand, then let the canonical hosted generated-source gate verify them.
+
+For this secondary task, follow the same optimized delivery cadence: targeted hosted gates while iterating, then one final full verify/build/deploy/acceptance/release only after the combined candidate is stable.
+
 ## Definition of Done
 
 Stop when:
@@ -234,6 +277,7 @@ Stop when:
 - no malformed 1x1 / 168x1 / zero geometry;
 - persistent profile survives restart;
 - targeted `runner/linux_browser` is green;
+- Developer's generic model-facing delivery state machine is clear, stack-agnostic, mandatory and covered by focused tests;
 - final exact-SHA `verify-full` is green;
 - exactly one canonical build exists for that SHA;
 - that exact artifact is deployed and passes one live acceptance;
