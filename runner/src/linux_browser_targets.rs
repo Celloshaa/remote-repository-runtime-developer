@@ -269,14 +269,6 @@ impl Guard {
                             eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} type={} waiting={}",
                                 params["targetInfo"]["type"], params["waitingForDebugger"]);
                             let configured_target: Result<()> = async {
-                                // Apply the canonical page viewport immediately on attachment,
-                                // before any recursive target/window work can race the first
-                                // document script. configure_window() reasserts it after the
-                                // native window is activated/presented.
-                                if params["targetInfo"]["type"] == "page" {
-                                    cdp.call("Emulation.setDeviceMetricsOverride",
-                                        super::linux_browser::viewport_metrics(), Some(session)).await?;
-                                }
                                 // Auto-attachment is session scoped. Pages and OOPIFs
                                 // must catch descendants; workers have no Target domain.
                                 if matches!(params["targetInfo"]["type"].as_str(), Some("page" | "iframe")) {
@@ -429,30 +421,51 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
 async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout: bool) -> Result<()> {
     let window_id = if cdp.supports("Browser.getWindowForTarget") && cdp.supports("Browser.setWindowBounds") {
         let window = cdp.call("Browser.getWindowForTarget", json!({"targetId":target}), None).await?;
-        let id = window["windowId"].as_i64().context("Browser window ID absent")?;
-        // Normalize and size the native window in one command so a newly
-        // created popup cannot execute between a state-only restore and the
-        // canonical desktop bounds.
+        Some(window["windowId"].as_i64().context("Browser window ID absent")?)
+    } else { None };
+
+    if verify_layout {
+        let id = window_id.context("BROWSER_PREFLIGHT_FAILED: native Browser window control unavailable")?;
+        // Start from a normal desktop window, then calibrate its outer bounds
+        // from the actual native content viewport. This is the same path for
+        // tabs and popups; no popup-specific dimensions are assumed.
         cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{
             "windowState":"normal","left":0,"top":0,"width":1365,"height":855
         }}), None).await?;
-        Some(id)
-    } else { None };
-    // Present the real popup/tab first. Chrome can resize/recreate the active
-    // view while activating it, so the canonical viewport override must be the
-    // final geometry operation before the target is allowed to execute.
+    }
+
     if cdp.supports("Target.activateTarget") {
         cdp.call("Target.activateTarget", json!({"targetId":target}), None).await?;
     }
     if cdp.supports("Page.bringToFront") {
         cdp.call("Page.bringToFront", json!({}), Some(session)).await?;
     }
+
+    if verify_layout {
+        let id = window_id.expect("initial Browser window ID checked above");
+        cdp.call("Emulation.clearDeviceMetricsOverride", json!({}), Some(session)).await?;
+        let native = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
+        let (native_width, native_height) = layout_viewport_size(&native)?;
+        let current = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
+        let bounds = &current["bounds"];
+        let outer_width = bounds["width"].as_i64().context("Browser window width absent")?;
+        let outer_height = bounds["height"].as_i64().context("Browser window height absent")?;
+        let width = outer_width + i64::from(super::linux_browser::VIEWPORT_WIDTH) - native_width;
+        let height = outer_height + i64::from(super::linux_browser::VIEWPORT_HEIGHT) - native_height;
+        if width <= 0 || height <= 0 {
+            bail!("BROWSER_PREFLIGHT_FAILED: invalid calibrated browser bounds {width}x{height}");
+        }
+        if width != outer_width || height != outer_height {
+            cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{
+                "windowState":"normal","left":0,"top":0,"width":width,"height":height
+            }}), None).await?;
+        }
+        let native = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
+        validate_layout_viewport(&native)?;
+    }
+
     cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
     if verify_layout {
-        // Initial auto-attached targets are still paused here. Materialize the
-        // effective layout and prove the canonical viewport before scripts run.
-        // Navigation response handlers must not issue layout queries while Fetch
-        // is holding the response because that waits on the blocked commit.
         let layout = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
         validate_layout_viewport(&layout)?;
     }
@@ -465,12 +478,19 @@ async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout:
     Ok(())
 }
 
-fn validate_layout_viewport(layout: &Value) -> Result<()> {
+
+fn layout_viewport_size(layout: &Value) -> Result<(i64, i64)> {
     let viewport = layout.get("cssLayoutViewport").or_else(|| layout.get("layoutViewport"))
         .context("Browser layout viewport absent")?;
-    let width = viewport["clientWidth"].as_f64().unwrap_or(0.0);
-    let height = viewport["clientHeight"].as_f64().unwrap_or(0.0);
-    if width != 1365.0 || height != 768.0 {
+    let width = viewport["clientWidth"].as_f64().context("Browser layout width absent")?;
+    let height = viewport["clientHeight"].as_f64().context("Browser layout height absent")?;
+    Ok((width.round() as i64, height.round() as i64))
+}
+
+fn validate_layout_viewport(layout: &Value) -> Result<()> {
+    let (width, height) = layout_viewport_size(layout)?;
+    if width != i64::from(super::linux_browser::VIEWPORT_WIDTH)
+        || height != i64::from(super::linux_browser::VIEWPORT_HEIGHT) {
         bail!("BROWSER_PREFLIGHT_FAILED: effective layout viewport is {width}x{height}, expected 1365x768");
     }
     Ok(())
@@ -576,7 +596,6 @@ mod tests {
         let bounds = if valid_bounds { json!({"width":1365,"height":855,"windowState":"normal"}) } else { json!({"width":0,"height":0,"windowState":"normal"}) };
         let mut expected = vec![
             ("Browser.getWindowForTarget", json!({"windowId":7})),
-            ("Browser.setWindowBounds", json!({})),
             ("Target.activateTarget", json!({})),
         ];
         if !activation_failure {
