@@ -426,26 +426,12 @@ async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout:
 
     if verify_layout {
         let id = window_id.context("BROWSER_PREFLIGHT_FAILED: native Browser window control unavailable")?;
-        // Start from a normal desktop window, then calibrate its outer bounds
-        // from the actual native content viewport. This is the same path for
-        // tabs and popups; no popup-specific dimensions are assumed.
-        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{
-            "windowState":"normal","left":0,"top":0,"width":1365,"height":855
-        }}), None).await?;
-    }
-
-    if cdp.supports("Target.activateTarget") {
-        cdp.call("Target.activateTarget", json!({"targetId":target}), None).await?;
-    }
-    if cdp.supports("Page.bringToFront") {
-        cdp.call("Page.bringToFront", json!({}), Some(session)).await?;
-    }
-
-    if verify_layout {
-        let id = window_id.expect("initial Browser window ID checked above");
         cdp.call("Emulation.clearDeviceMetricsOverride", json!({}), Some(session)).await?;
         let native = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
         let (native_width, native_height) = layout_viewport_size(&native)?;
+        if native_width <= 0 || native_height <= 0 {
+            bail!("BROWSER_PREFLIGHT_FAILED: invalid native layout viewport {native_width}x{native_height}");
+        }
         let current = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
         let bounds = &current["bounds"];
         let outer_width = bounds["width"].as_i64().context("Browser window width absent")?;
@@ -455,11 +441,21 @@ async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout:
         if width <= 0 || height <= 0 {
             bail!("BROWSER_PREFLIGHT_FAILED: invalid calibrated browser bounds {width}x{height}");
         }
-        if width != outer_width || height != outer_height {
-            cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{
-                "windowState":"normal","left":0,"top":0,"width":width,"height":height
-            }}), None).await?;
-        }
+        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{
+            "windowState":"normal","left":0,"top":0,"width":width,"height":height
+        }}), None).await?;
+    }
+
+    // Present only after the final native bounds are installed so Chrome
+    // materializes the calibrated renderer view before the paused page runs.
+    if cdp.supports("Target.activateTarget") {
+        cdp.call("Target.activateTarget", json!({"targetId":target}), None).await?;
+    }
+    if cdp.supports("Page.bringToFront") {
+        cdp.call("Page.bringToFront", json!({}), Some(session)).await?;
+    }
+
+    if verify_layout {
         let native = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
         validate_layout_viewport(&native)?;
     }
