@@ -1135,7 +1135,7 @@ mod tests {
     }
 
     #[test]
-    fn mandatory_system_skill_is_in_every_snapshot_and_not_manageable() {
+    fn delivery_guidance_system_skill_is_in_every_snapshot_and_not_manageable() {
         let root =
             std::env::temp_dir().join(format!("developer-system-skill-{}", uuid::Uuid::new_v4()));
         let config_dir = root.join("instance");

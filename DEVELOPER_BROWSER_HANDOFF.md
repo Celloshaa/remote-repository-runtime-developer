@@ -32,71 +32,23 @@ Repository:
 Branch:
 `codex/linux-server`
 
-Read the current repository HEAD with `git rev-parse HEAD`; documentation-only handoff commits may advance it. The current Browser source baseline is:
-`7b045bd87696aaebc9505613f294717b39458f61`
+Read the current repository HEAD with `git rev-parse HEAD`. The passing Browser implementation is `2b8c28e8dd551d74f37332c5f9d937313aa807ee`.
 
-Production remains Developer `2.4.19` until the repaired candidate completes the canonical delivery flow.
+Production remains Developer `2.4.19` until candidate `2.4.20` completes canonical delivery.
 
-When the Browser fix is stable, Codex should finish the release lifecycle itself through the canonical GitHub Actions/updater path: finalize version metadata, one exact-SHA full verify, one canonical build, deploy/promote that same artifact, one live acceptance, then release the accepted artifact.
+## Browser evidence and implementation
 
-## Current blocker
+GitHub Actions run `46382195039`, job `141723722608`, passed all 16 `linux_browser` tests. The popup/OAuth/profile/restart integration passed in 8.28 seconds.
 
-Latest targeted Browser verification:
+One Xvfb 1440x900x24 display owns real headful Google Chrome with the existing persistent profile and private nonzero loopback CDP endpoint. Native window bounds are normal desktop bounds; there is no device-metrics emulation or JS property patching. Natural toolbar/popup decoration differences are accepted; tiny/zero geometry still fails closed.
 
-- run: `46366063020`
-- job: `141671940844`
-- source SHA: `7b045bd87696aaebc9505613f294717b39458f61`
-- scope: `runner/linux_browser`
-- result: 13 focused tests passed, 1 integration test failed.
+The browser-level CDP owner recursively configures/resumes page targets and descendants at the appropriate scope. A redirect can replace the renderer before its window rectangle is initialized. Top-level response handling reasserts actual native bounds, and first-script validation prevents malformed documents from running. V8 instrumentation stops do not pump normal renderer messages: request an ordinary pause with `Debugger.pause`, then release instrumentation with `Debugger.resume` before inspecting geometry. This transition resolved the final blocked evaluation and the integration now passes. Do not reintroduce renderer queries while Fetch holds a response or evaluate inside the instrumentation stop.
 
-Failing test:
+Root classification excludes display wrappers/Chrome children. Runner restart reattaches to the existing managed Chrome rather than launching a second owner. Locale collisions are tolerated only for the exact documented error and only after effective locale verification.
 
-`linux_browser::tests::managed_browser_reuses_one_process_and_retains_profile_after_restart`
+## Remaining delivery
 
-Current failure:
-
-`BROWSER_PREFLIGHT_FAILED: effective layout viewport is 1365x854, expected 1365x768`
-
-The current lifecycle already reaches Browser -> Tab -> Page attachment, page configuration, window bounds, activation/bring-to-front, metrics, locale/timezone and preflight.
-
-Already-configured pages report a normal environment:
-- screen 1440x900;
-- inner 1365x768;
-- DPR 1;
-- real Linux UA/platform;
-- webdriver reported, not modified.
-
-The remaining issue is a newly created child Page under a paused Tab whose native renderer layout still reports 1365x854 at the strict pre-resume check.
-
-## Work already done
-
-Do not restart these investigations unless current evidence proves they are wrong.
-
-The branch already contains:
-- headful Chrome + Xvfb;
-- persistent profile preservation;
-- loopback CDP;
-- browser-level target supervision;
-- locale/timezone handling;
-- root-frame tracking;
-- popup/navigation response handling;
-- fixes for held-Fetch deadlocks caused by `Page.getFrameTree`;
-- fixes for held-Fetch deadlocks caused by `Page.getLayoutMetrics`;
-- Browser -> Tab -> Page supervision;
-- parent Tab owning top-level startup resume;
-- Page `configure()` no longer owning top-level `Runtime.runIfWaitingForDebugger`.
-
-Recent Browser commits:
-- `7b045bd` Let Browser tab own startup resume
-- `a0b2cea` Pause Browser tabs before page startup
-- `e30eb6b` Configure Browser page before recursive attach
-- `2f14363` Calibrate Browser bounds before activation
-- `2670175` Calibrate Browser native viewport before resume
-- `d0e8d21` Apply Browser popup bounds atomically
-- `35c798a` Learn Browser root frame from first document
-- `9451c37` Avoid Browser layout query during held navigation
-
-Do not mechanically revert them. Simplify current code if a cleaner single solution exists.
+Finish descriptions and the existing mandatory delivery Skill, generate versioned Contract output in GitHub Actions, then freeze the final source SHA. Reuse the green Browser evidence; run focused guidance verification, one final full exact-SHA verification, one canonical build, canonical updater activation, one concise live acceptance and release the same accepted artifact. Never build on the server.
 
 ## What “normal Browser” means
 

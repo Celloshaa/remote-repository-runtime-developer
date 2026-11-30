@@ -2741,10 +2741,10 @@ pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
     }
     for required in [
         "gitnexus_readiness",
-        "detect_changes",
-        "repository-owned orchestrator",
-        "one consolidated agent-initiated verification pass",
-        "build-once",
+        "smallest invalidated hosted gate",
+        "finalize version -> freeze exact SHA -> one full hosted verify -> one build",
+        "deploy/promote same artifact -> one live acceptance -> release same accepted artifact",
+        "GitHub MCP",
     ] {
         if !mandatory_skill.contains(required) {
             bail!("mandatory delivery Skill is missing required policy invariant: {required}");
@@ -2752,13 +2752,12 @@ pub fn verify_engineering_evidence(root: &Path) -> Result<()> {
     }
     let agent_policy = read(root, "AGENTS.md")?;
     for required in [
-        "Fast development is repository-local policy",
-        "language-native incremental/static feedback",
-        "cargo check",
-        "without a production bundle",
-        "Do not run full-product builds, full-workspace test suites, packaging, signing, or installation during ordinary iteration",
-        "one canonical release build/package/install",
-        "reuse that exact artifact",
+        "Fast development is GitHub-Actions-first",
+        "smallest invalidated hosted verification scope",
+        "runner_test_filter",
+        "finalize release/version metadata first",
+        "verify_scope=full",
+        "Deploy/stage/promote that exact artifact",
     ] {
         if !agent_policy.contains(required) {
             bail!(

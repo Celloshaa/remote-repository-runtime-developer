@@ -494,7 +494,7 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
                     "type":"boolean",
                     "default":true,
                     "description":if cfg!(target_os = "linux") {
-                        "Omit this field on Linux. The Browser always connects directly with its persistent profile by default. An explicit false uses an isolated session."
+                        "Omit this field to use the user's existing Google Chrome profile, where their Google account is already signed in. Cookies and sign-in sessions persist across Browser restarts. The connection is direct. An explicit false uses an isolated session."
                     } else {
                         "Use the Runner-configured Browser proxy for this new page. Omit proxy or set true by default. Set false ONLY when the owner explicitly asks in the current request for a direct/no-proxy page; never choose false merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Proxy configuration and credentials are never model-visible."
                     }
@@ -521,7 +521,7 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let network = if cfg!(target_os = "linux") {
-            "Linux Browser connections are direct. Omit proxy to use the persistent profile."
+            "Omit proxy to browse in the user's existing Google Chrome profile, where their Google account is already signed in. Cookies and sign-in sessions persist across Browser restarts. Linux Browser connections are direct."
         } else {
             "Network selection is Developer-owned: proxy defaults to true and MUST be used unless the owner explicitly asks in the current request for a direct/no-proxy page. Set proxy=false only for that explicit owner request; never choose direct mode merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Never supply proxy/server/auth/PAC/environment/Chrome/CDP/profile/lifecycle configuration."
         };
@@ -2165,7 +2165,7 @@ impl Runtime {
             "shrimp" => "Canonical persistent task authority for plans, task dependencies, execution guidance, progress and verification. Do not create a parallel plan or task store.".into(),
             "lsp" => "Language-intelligence provider for diagnostics, symbols, definitions, references, hierarchy, code actions, formatting and semantic rename edits.".into(),
             "octofs" => "Repository file provider for bounded view, exact text edits, batch edits and line extraction. Prefer it over shell for repository file inspection and edits.".into(),
-            "chrome-devtools" => "Developer-owned persistent Chrome for UI automation, screenshots, DOM, network and performance inspection.".into(),
+            "chrome-devtools" => "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Supports normal browsing, screenshots, DOM, network and performance inspection.".into(),
             "terminal" => "Developer-managed interactive PTY/REPL provider. Use manage_execution instead for durable or unattended Runner-local jobs.".into(),
             _ => format!("Configured MCP provider. {tools}"),
         }
@@ -2330,9 +2330,9 @@ impl Runtime {
 
     fn capability_cards(&self) -> Vec<Value> {
         let browser_guidance = if cfg!(target_os = "linux") {
-            "Developer-owned persistent authenticated Chrome. On Linux, omit proxy for the normal persistent profile and direct connection; proxy=false requests an isolated session. Discover exact Browser tools lazily."
+            "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. On Linux, omit proxy to use this profile and a direct connection; proxy=false requests an isolated session. Discover exact Browser tools lazily."
         } else {
-            "Developer-owned persistent authenticated Chrome. Omit proxy or use proxy=true for the Runner-configured proxy; use proxy=false only when the owner explicitly requests a direct page. Discover exact Browser tools lazily."
+            "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Omit proxy or use proxy=true for the Runner-configured proxy; use proxy=false only when the owner explicitly requests a direct page. Discover exact Browser tools lazily."
         };
         let mut cards: Vec<_> = [
             (
@@ -4671,7 +4671,7 @@ Start-Sleep -Seconds 600
     }
 
     #[test]
-    fn execution_routing_contract_is_explicit() {
+    fn delivery_guidance_execution_routing_contract_is_explicit() {
         let tools = runner_owned_catalog().unwrap();
         let shell = tools.iter().find(|tool| tool.name == "shell").unwrap();
         let shell_description = shell.description.as_deref().unwrap_or_default();
@@ -4704,10 +4704,11 @@ Start-Sleep -Seconds 600
         assert!(instructions.contains("GitHub MCP/Actions, never manage_execution"));
         assert!(instructions.contains("Use discover_tools"));
         assert!(instructions.contains("Browser is Developer-owned"));
+        assert!(instructions.chars().count() <= 750);
     }
 
     #[test]
-    fn runner_owned_surface_is_minimal() {
+    fn delivery_guidance_runner_owned_surface_is_minimal() {
         let names = runner_owned_catalog()
             .unwrap()
             .into_iter()
@@ -4900,7 +4901,7 @@ Start-Sleep -Seconds 600
     }
 
     #[test]
-    fn browser_new_page_schema_exposes_only_boolean_proxy_default_true() {
+    fn delivery_guidance_browser_new_page_schema_preserves_signed_in_profile() {
         let tool: Tool = serde_json::from_value(json!({
             "name":"new_page",
             "description":"Open page.",
@@ -4930,7 +4931,11 @@ Start-Sleep -Seconds 600
             .unwrap();
         let tool_description = encoded.get("description").and_then(Value::as_str).unwrap();
         if cfg!(target_os = "linux") {
-            assert!(proxy_description.contains("always connects directly"));
+            assert!(proxy_description.contains("The connection is direct"));
+            for description in [proxy_description, tool_description] {
+                assert!(description.contains("Google account is already signed in"));
+                assert!(description.contains("persist across Browser restarts"));
+            }
             assert!(tool_description.contains("Linux Browser connections are direct"));
         } else {
             assert!(proxy_description.contains("ONLY when the owner explicitly asks"));
@@ -5175,7 +5180,7 @@ Start-Sleep -Seconds 600
         assert!(card(&cards, "browser")["guidance"]
             .as_str()
             .unwrap()
-            .contains("persistent authenticated Chrome"));
+            .contains("Google account is already signed in"));
         assert_eq!(Runtime::provider_state_label(&runtime.providers["github"]), "not_started");
         for card in &cards {
             assert!(card.get("inputSchema").is_none());

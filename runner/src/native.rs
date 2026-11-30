@@ -4793,7 +4793,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn ephemeral_workspace_turn_supports_invoke_resume_and_close() {
+    async fn delivery_guidance_ephemeral_workspace_turn_supports_invoke_resume_and_close() {
         let root = std::env::temp_dir().join(format!("developer-ephemeral-turn-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("install.json"), serde_json::to_vec(&json!({
@@ -4839,6 +4839,9 @@ for line in sys.stdin:
             Some("fixture"), false, &CancellationToken::new()).await.unwrap());
         assert_ne!(opened["isError"], true, "{opened}");
         let opened = &opened["structuredContent"];
+        let instructions = opened["instructions"].as_str().unwrap();
+        assert_eq!(instructions.matches("inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate").count(), 1);
+        assert!(instructions.contains("release same accepted artifact"));
         let token = opened["lease"].as_str().unwrap();
         let turn = opened["turn_id"].as_str().unwrap();
         let session = opened["work_session"].as_str().unwrap();

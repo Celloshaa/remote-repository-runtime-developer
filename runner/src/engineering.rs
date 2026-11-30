@@ -224,13 +224,20 @@ mod tests {
         assert!(verify(&value).is_err());
     }
     #[test]
-    fn bootstrap_hydrates_mandatory_delivery_skill() {
-        let mandatory_skill = "# Efficient Continuous Delivery\n\nmandatory policy";
-        let bootstrap = bootstrap_instructions("project instructions", mandatory_skill);
-        assert!(bootstrap.contains("project instructions"));
-        assert!(bootstrap.contains("# Efficient Continuous Delivery"));
-        assert!(bootstrap.contains("mandatory policy"));
-        assert!(bootstrap.contains("Shrimp"));
+    fn delivery_guidance_bootstrap_hydrates_the_file_backed_stack_agnostic_sequence() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../skills/efficient-continuous-delivery/SKILL.md");
+        let skill = std::fs::read_to_string(path).unwrap();
+        let sequence = "inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate -> failure-localized rerun -> finalize version -> freeze exact SHA -> one full hosted verify -> one build -> deploy/promote same artifact -> one live acceptance -> release same accepted artifact";
+        for project in ["Rust service", "Python application", "JavaScript UI", "Repository with no declared stack"] {
+            let bootstrap = bootstrap_instructions(project, &skill);
+            assert!(bootstrap.ends_with(project));
+            assert_eq!(bootstrap.matches(sequence).count(), 1);
+            assert_eq!(bootstrap.matches(skill.trim()).count(), 1);
+            assert!(bootstrap.contains("GitHub MCP"));
+            assert!(bootstrap.contains("single canonical target updater"));
+            assert!(bootstrap.contains("Shrimp"));
+        }
     }
     #[test]
     fn declared_discovery_and_user_experience_require_complete_evidence() {

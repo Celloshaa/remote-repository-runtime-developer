@@ -1,11 +1,15 @@
 ---
 name: efficient-continuous-delivery
-description: Apply a professional, low-redundancy delivery workflow to nontrivial software changes, bug fixes, refactors, migrations, builds, packaging, deployments, and releases. Use it to require startup structural-readiness awareness, dependency/impact preflight when graph decisions matter, bounded implementation batches, cheap changed-file sanitation before broad verification, repository-owned orchestrators and pinned toolchains, one consolidated agent-initiated verification pass, failure-localized reruns, build-once/promote semantics, cache and incremental-build reuse, artifact provenance, and one live acceptance pass without weakening CI, security, compliance, signing, or migration gates.
+description: Mandatory stack-agnostic delivery workflow for software changes. Use the smallest invalidated hosted gate during iteration, finalize version metadata and freeze the exact SHA, then verify once, build once, deploy and release the same accepted artifact. Preserve required security, signing, migration and provenance gates.
 ---
 
 # Efficient Continuous Delivery
 
 Treat this workflow as binding for nontrivial software work unless the user or a stronger safety, correctness, compliance, or repository authority explicitly requires a different cadence.
+
+Follow this sequence in every repository, for every language, framework and model:
+
+`inspect/edit -> cheap local sanitation -> smallest invalidated hosted gate -> failure-localized rerun -> finalize version -> freeze exact SHA -> one full hosted verify -> one build -> deploy/promote same artifact -> one live acceptance -> release same accepted artifact`
 
 If a repository has a valid GitHub Actions path, every executable repository verification, build, packaging, and release operation runs there. Use the minimum sufficient evidence: every gate must prove a distinct necessary property at a distinct trust boundary; if an earlier result already proves the same property for the same exact source/artifact, reuse that evidence instead of rerunning or rechecking it. This rule is operation-class based and stack-agnostic: do not classify commands by language, framework, estimated duration, or "heavy" versus "light". Local/server work is limited to source editing, inspection/navigation, Git/source-state operations, and non-compiling sanitation. Routine source publication is a separate non-CI repository lifecycle operation. Target runtime activation is also distinct from repository delivery: exactly one canonical updater may consume an already-built artifact on the target, verify it at the consumption boundary, activate it, health-check it, and roll back if needed; it must never compile, test, build, or package repository source. Exceptions require that no valid hosted path exists or that the owner explicitly requests local execution.
 
@@ -26,12 +30,12 @@ Read the workflow inputs, push the intended ref, and verify the exact SHA. Run o
 7. Run only non-executable/local sanitation over changed scope: source/diff inspection, whitespace validation, generated-file text inspection, and repository-state checks that do not compile, test, typecheck, package, build, release, deploy, or execute project verification logic. Any executable correctness gate belongs in GitHub Actions.
 8. Prefer the repository-owned GitHub Actions orchestrator and pinned toolchain/environment. Do not manually reconstruct or run the verification/delivery pipeline on the local machine or server. A targeted rerun must use the same authoritative hosted environment.
 9. For multi-file, architectural, API, route, contract, schema, or lifecycle changes, run one post-edit structural diff-impact pass when available. Structural navigation/index tooling is not a substitute for hosted correctness verification.
-10. During iteration and failure repair, run only the narrow hosted verification scope whose evidence was invalidated. After the candidate stabilizes, run exactly one full exact-SHA verification; only that full result may authorize build.
+10. During iteration and failure repair, run only the smallest invalidated hosted gate. After the candidate stabilizes, finalize version/release metadata, publish and freeze the exact SHA, then run one full hosted verify for that SHA; only that full result may authorize build.
 11. If a concrete check fails, capture the evidence, patch only the demonstrated cause, and rerun only the failed hosted scope or directly dependent evidence. When one Runner test failed and the code change is failure-localized, rerun that Runner scope with the narrowest unique test filter before any later full candidate verification. Do not restart already-valid gates.
 12. After exact-SHA verification is green, build the canonical artifact once per true build target. Build consumes the prior verification evidence; it does not rerun the verification suite. Reuse existing caches/intermediates and never clean speculatively.
-13. Release consumes the exact successful build identity and artifact metadata, advances the release branch when safe, and does not rebuild or reverify unchanged bytes. Promote the same artifact through later stages.
-14. The single target updater performs byte-level artifact/provenance verification once when the artifact is actually consumed, then activates, health-checks, and rolls back if needed. Do not add a parallel deployment path or repeat the same artifact checks earlier without a distinct trust-boundary reason.
-15. Run one live acceptance pass on the deployed candidate, limited to behavior that static/hosted gates cannot prove. If only deployment/configuration changes, reuse the same artifact. Record only the identities/evidence needed to resume or audit the lifecycle.
+13. Deploy/promote that same artifact through the single canonical target updater. It verifies bytes/provenance at consumption, activates, health-checks, and rolls back if needed. Do not add a parallel deployment path or rebuild on the target.
+14. Run one live acceptance pass on the deployed candidate, limited to behavior that static/hosted gates cannot prove. If only deployment/configuration changes, reuse the same artifact.
+15. Release the same accepted artifact using its artifact ID, digest and successful build run. Advance the release branch when safe; do not rebuild or reverify unchanged bytes. Record these identities and the full-verification/live-acceptance evidence.
 
 ## Structural preflight
 
