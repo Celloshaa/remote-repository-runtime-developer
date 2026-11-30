@@ -10,7 +10,11 @@ For this repository:
 - Use current official MCP/OpenAI specifications when MCP behavior changes.
 - Verify deployed/live behavior before readiness claims when deployment is in scope.
 - Do not build, test, package, promote, install, or modify mobile/ARM unless the owner explicitly requests it.
-- Fast development is hosted and targeted: do not run repository compilation, typechecking, tests, builds, packaging, or release gates on the local/Developer Runner when the GitHub Actions path is valid. During iteration, dispatch only the smallest hosted verification scope invalidated by the change (`generated`, `linux-updater`, `runner`, or `ingress-ui`); for a single Runner regression, use the narrowest unique `runner_test_filter`. Reuse green targeted evidence while fixing adjacent issues, then run exactly one `verify_scope=full` for the final stable exact SHA. Only `verify-full` may authorize the canonical build. Build once, release/promote the same artifact, and run live acceptance once. Do not restart broad suites after every fix or cold-start caches merely because the product version changed.
+- Fast development is GitHub-Actions-first. When `.github/workflows/developer-delivery.yml` is valid, never run repository compilation, typechecking, tests, builds, packaging, or release gates on the local/Developer Runner. Use the configured GitHub MCP for workflow/run/job/log/artifact/release operations. Its wrapper is `/var/lib/developer/instance/codex-mcp-adapter/github-mcp-wrapper.sh` and its credential source is `/var/lib/developer/instance/credentials/github.owner`; never print or duplicate the token.
+- Canonical workflow inputs are `mode=verify|build|release`, exact `source_sha`, `verify_scope=full|generated|linux-updater|runner|ingress-ui`, optional `runner_test_filter`, and for release the accepted `artifact_id`, `artifact_digest`, and `build_run_id`.
+- During iteration, dispatch only the smallest invalidated hosted verification scope. For a focused Runner regression, use the narrowest unique `runner_test_filter`. Reuse green targeted evidence until a relevant source change invalidates it; do not run full verify or build after small edits.
+- Once implementation is stable, finalize release/version metadata first, publish the exact candidate SHA, run exactly one `verify_scope=full`, then run exactly one `mode=build` on that same SHA. Record the successful full-verify run, build run, artifact id, and artifact digest.
+- Deploy/stage/promote that exact artifact through the canonical target updater, run one live acceptance pass, then use `mode=release` with the accepted artifact identity/build run. Release must not rebuild or reverify unchanged bytes. A source change invalidates downstream evidence; a deployment-only change does not.
 - Do not add arbitrary local caps, timeouts, TTLs, retry budgets, polling intervals, concurrency ceilings, page/result limits, or compatibility paths without valid provenance.
 
 <!-- gitnexus:start -->
@@ -20,21 +24,21 @@ This project is indexed by GitNexus as **remote-repository-runtime-developer** (
 
 > Index stale? Run `node .gitnexus-claude/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus-claude/run.cjs` yet? Bootstrap with `npx`, `bunx`, or `pnpm dlx` — e.g. `bunx gitnexus@latest analyze` (npm 11 npx crash; #1939).
 
-## Always Do
+## Use GitNexus when the change is graph-sensitive
 
-- **MUST run impact analysis before editing.** Use `impact({target: "symbolName", direction: "upstream"})` (MCP) or `node .gitnexus-claude/run.cjs impact "symbolName" --direction upstream --repo .` (CLI fallback); report callers, processes, and risk. Never substitute grep for graph analysis.
-- **MUST analyze graph changes before committing.** Use `detect_changes({scope: "all"})` (MCP) or `node .gitnexus-claude/run.cjs detect-changes --scope all --repo .` (CLI fallback). For regression review: `detect_changes({scope: "compare", base_ref: "main"})` or `node .gitnexus-claude/run.cjs detect-changes --scope compare --base-ref "main" --repo .`.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `query({search_query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `context({name: "symbolName"})`.
-- For security review, `explain({target: "fileOrSymbol"})` lists taint findings (source→sink flows; needs `analyze --pdg`).
+- Treat cross-file refactors, public API/signature changes, shared lifecycle/state changes, schema/contract changes, unfamiliar architecture, and dependency-sensitive edits as graph-sensitive.
+- For a graph-sensitive implementation batch, run one focused upstream impact analysis before mutation. Reuse that evidence for the whole bounded batch unless scope materially changes.
+- After a graph-sensitive batch, run one `detect_changes`/diff-impact pass before commit. Do not rerun it after every file edit.
+- If impact is HIGH or CRITICAL, surface the risk before proceeding with the risky edit.
+- Use `query`/`context` when structural navigation is actually useful; use `explain` for security/taint questions when relevant.
+- Localized bug fixes, documentation edits, test expectation changes, and clearly isolated single-file changes do not require GitNexus merely because code is being edited.
 
-## Never Do
+## Avoid unnecessary graph work
 
-- NEVER edit a function, class, or method before MCP/CLI impact analysis.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `rename` which understands the call graph.
-- NEVER commit before MCP/CLI graph change analysis.
+- Do not run impact analysis before every function edit.
+- Do not run `detect_changes` before every commit when the task is not graph-sensitive.
+- Do not refresh/reindex a healthy graph unless graph-sensitive work actually needs fresher structure.
+- For semantic renames/refactors where references matter, prefer graph/LSP-aware rename over textual find-and-replace.
 
 ## Resources
 

@@ -32,15 +32,12 @@ Repository:
 Branch:
 `codex/linux-server`
 
-Current repository HEAD contains this handoff:
-`0600fa73b34efbdce01e3e7db9f0f289bde46f97`
-
-Current Browser source candidate below the handoff commit:
+Read the current repository HEAD with `git rev-parse HEAD`; documentation-only handoff commits may advance it. The current Browser source baseline is:
 `7b045bd87696aaebc9505613f294717b39458f61`
 
-Production remains Developer `2.4.19`.
+Production remains Developer `2.4.19` until the repaired candidate completes the canonical delivery flow.
 
-Do not create a new version/release/deployment in this task unless the user explicitly asks later.
+When the Browser fix is stable, Codex should finish the release lifecycle itself through the canonical GitHub Actions/updater path: finalize version metadata, one exact-SHA full verify, one canonical build, deploy/promote that same artifact, one live acceptance, then release the accepted artifact.
 
 ## Current blocker
 
@@ -152,33 +149,31 @@ Do not write another large plan.
 
 Start from the current source and latest failure.
 
-Use this loop:
+Use two phases.
 
+### Phase 1 — fast iteration
 1. Read this handoff.
-2. Inspect only:
-   - `git status`
-   - recent Browser commits
-   - `runner/src/linux_browser_targets.rs`
-   - latest failing Browser log.
-3. Decide whether the remaining failure is:
-   - a real Browser defect, or
-   - an over-strict test/preflight assumption compared with normal headful Chrome.
+2. Inspect only the current source/state and the latest failing Browser evidence.
+3. Decide whether the remaining failure is a real Browser defect or an over-strict assumption compared with ordinary headful Chrome.
 4. Make one bounded fix.
-5. Run `git diff --check`.
-6. Publish the source change only.
-7. Run **one targeted `runner/linux_browser` verification**.
-8. If it fails, inspect only that failed job/log and patch only the demonstrated cause.
-9. Do not rerun already-green evidence without a source change.
-10. Once targeted Browser verification is green, stop the CI loop.
+5. Run cheap local sanitation such as `git diff --check` only.
+6. Publish the source change.
+7. Run **one targeted `runner/linux_browser` verification** through `.github/workflows/developer-delivery.yml` with `mode=verify`, exact `source_sha`, `verify_scope=runner`, and the narrowest useful `runner_test_filter`.
+8. If it fails, inspect only that failed job/log, patch only the demonstrated cause, and rerun only the invalidated targeted scope.
+9. Reuse already-green evidence until a relevant source change invalidates it.
 
-Do not spend time on:
-- GitNexus unless genuinely necessary;
-- broad documentation;
-- unrelated refactors;
-- repeated source rereads;
-- full verification;
-- repeated full builds;
-- broad test matrices.
+### Phase 2 — one final delivery pass
+Once the Browser implementation and targeted evidence are stable:
+1. Finalize release/version metadata before freezing the candidate.
+2. Publish the exact final SHA.
+3. Run exactly one `mode=verify`, `verify_scope=full` for that SHA.
+4. If full verify is green, run exactly one `mode=build` on the same SHA. Do not rebuild.
+5. Record the successful full-verify run, build run, artifact id and artifact digest.
+6. Deploy/stage/promote that exact artifact through the canonical updater; do not compile or package on the server.
+7. Run one concise live acceptance on the deployed artifact.
+8. When accepted, run `mode=release` with that exact `accepted_artifact_id`, `accepted_artifact_digest`, and `accepted_build_run_id` so release/main/tag metadata points to the already accepted bytes.
+
+Do not spend time on broad documentation, unrelated refactors, repeated source rereads, repeated full verification, repeated builds, or broad test matrices. Use GitNexus only when the change is genuinely graph-sensitive.
 
 ## SSH/runtime freedom
 
@@ -198,24 +193,26 @@ Preserve:
 
 Do not design around keeping the current Developer connection alive.
 
-## Verification — minimum sufficient
+## GitHub access and verification discipline
 
-During implementation:
-- use cheap source inspection and `git diff --check`;
-- run only the narrow `runner/linux_browser` hosted test after a meaningful source change;
-- failure-localize from that job only.
+Use the configured GitHub MCP for Actions, runs, jobs, logs, artifacts and releases. Its wrapper is:
+`/var/lib/developer/instance/codex-mcp-adapter/github-mcp-wrapper.sh`
 
-Do **not** run:
-- verify-full;
-- unrelated test scopes;
-- canonical build;
-- packaging;
-- version bump;
-- release;
-- deployment.
+The credential source is:
+`/var/lib/developer/instance/credentials/github.owner`
 
-After `runner/linux_browser` becomes green, do one concise live acceptance on the server:
+Never print, paste, duplicate or log the token. The wrapper already exports it for the GitHub MCP. Use direct `gh` only as a fallback when MCP is unavailable, loading the credential into process-local `GH_TOKEN` without echoing it.
 
+During implementation, use cheap source inspection and `git diff --check`, then only the narrow hosted `runner/linux_browser` test after a meaningful source change. Failure-localize from that job only. Do not run full verify or build during ordinary fix iterations.
+
+After targeted Browser verification is stable, the final delivery pass is mandatory and runs once on the frozen versioned SHA:
+- one `verify_scope=full`;
+- one canonical `mode=build`;
+- deploy/promote the same artifact with the canonical updater;
+- one concise live acceptance;
+- one `mode=release` consuming the accepted artifact/build identity.
+
+Live acceptance should cover only:
 1. initial normal page;
 2. normal new tab;
 3. `window.open()` popup;
@@ -225,12 +222,11 @@ After `runner/linux_browser` becomes green, do one concise live acceptance on th
 7. persistent profile survives restart;
 8. one Chrome runtime/profile/CDP endpoint.
 
-Do not turn this into a large matrix.
+Do not turn acceptance into a large matrix.
 
 ## Definition of Done
 
 Stop when:
-
 - Browser behaves like normal headful desktop Chrome;
 - normal tab works;
 - popup works from first real document;
@@ -238,8 +234,10 @@ Stop when:
 - no malformed 1x1 / 168x1 / zero geometry;
 - persistent profile survives restart;
 - targeted `runner/linux_browser` is green;
-- one concise live Browser acceptance is green;
+- final exact-SHA `verify-full` is green;
+- exactly one canonical build exists for that SHA;
+- that exact artifact is deployed and passes one live acceptance;
+- release/main/tag metadata references the accepted artifact and build;
 - repository is clean;
-- exact final source SHA is reported;
-- no version/release/deployment was created.
+- exact final source SHA, version, verify run, build run, artifact id/digest and release tag are reported.
 
