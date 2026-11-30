@@ -3,11 +3,14 @@
 <title>Developer Browser desktop acceptance</title>
 <a id="oauth" href="/holding" target="_blank">Local OAuth</a>
 <script>
-// Measurements are taken in the first script, with ordinary Chrome execution and no page-start gating.
+// Observe the first rendered document through normal page lifecycle events.
+// Chrome may initialize a new renderer's native outer rectangle after its first
+// inline script; that provisional state is not a usable-page readiness signal.
 if (location.pathname === '/parent') {
   localStorage.setItem('developer_browser_acceptance', 'retained');
   document.cookie = 'developer_browser_acceptance=retained; Path=/; Max-Age=86400; SameSite=Lax';
 }
+window.addEventListener('load', () => requestAnimationFrame(() => {
 const gl = document.createElement('canvas').getContext('webgl');
 const gl2 = document.createElement('canvas').getContext('webgl2');
 const debug = gl && gl.getExtension('WEBGL_debug_renderer_info');
@@ -34,4 +37,5 @@ window.recorded = fetch('/record', {method: 'POST', body: JSON.stringify(metrics
 if (location.pathname === '/holding') {
   window.recorded.then(() => location.replace('/redirect'));
 }
+}), {once: true});
 </script>
