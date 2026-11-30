@@ -283,6 +283,11 @@ impl Guard {
                                     }
                                     Some("page") => {
                                         configure(&cdp, &env, target, session).await?;
+                                        // A Tab's browser-side navigation throttle and
+                                        // window.open's renderer-side startup wait are
+                                        // separate. Release the configured Page too,
+                                        // even when its attachment says waiting=false.
+                                        cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
                                         configured.insert(target.to_owned());
                                         page_sessions.insert(session.to_owned(), target.to_owned());
                                         waiting.remove(target);
@@ -576,9 +581,8 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
     // that a frameNavigated notification alone cannot provide before scripts.
     cdp.call("Page.enable", json!({}), Some(session)).await?;
     cdp.call("Fetch.enable", json!({"patterns":[{"resourceType":"Document","requestStage":"Response"}]}), Some(session)).await?;
-    // Under Browser -> Tab -> Page supervision, the parent Tab owns the
-    // startup pause. Keep it paused through page preflight; the attachment
-    // handler releases that Tab only after this configure() call succeeds.
+    // Keep both Page and parent Tab paused through preflight. The attachment
+    // handler releases their distinct startup waits after configure succeeds.
     let result = cdp.call("Runtime.evaluate", json!({"expression":PREFLIGHT,"returnByValue":true}), Some(session)).await?;
     if result.get("exceptionDetails").is_some() { bail!("BROWSER_PREFLIGHT_FAILED: diagnostic evaluation failed"); }
     let metrics = &result["result"]["value"];
