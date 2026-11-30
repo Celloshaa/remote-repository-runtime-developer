@@ -556,11 +556,9 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
     // that a frameNavigated notification alone cannot provide before scripts.
     cdp.call("Page.enable", json!({}), Some(session)).await?;
     cdp.call("Fetch.enable", json!({"patterns":[{"resourceType":"Document","requestStage":"Response"}]}), Some(session)).await?;
-    // A window.open popup may need its startup pause released before its
-    // document/execution context can initialize. Install bounds and environment
-    // while paused, then resume before evaluating JS to avoid a circular wait.
-    // The caller marks the page configured only after this preflight succeeds.
-    cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
+    // Under Browser -> Tab -> Page supervision, the parent Tab owns the
+    // startup pause. Keep it paused through page preflight; the attachment
+    // handler releases that Tab only after this configure() call succeeds.
     let result = cdp.call("Runtime.evaluate", json!({"expression":PREFLIGHT,"returnByValue":true}), Some(session)).await?;
     if result.get("exceptionDetails").is_some() { bail!("BROWSER_PREFLIGHT_FAILED: diagnostic evaluation failed"); }
     let metrics = &result["result"]["value"];
