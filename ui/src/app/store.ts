@@ -226,15 +226,16 @@ export function createAppStore() {
 
   const workspaceProject = () => state.projects?.find(project => project.working_dirs.includes(state.workspacePath ?? ''));
   const workspaceLease = () => state.repository?.repository === state.workspacePath ? state.repository : null;
-  const historyView = (view: string): boolean => ['overview', 'console', 'guidance', 'preview', 'handoff'].includes(view);
+  const historyView = (view: string): boolean => ['overview', 'console', 'preview', 'handoff'].includes(view);
   let restoredUrl = '';
 
   function navigate(view: string, repository = state.workspacePath, push = true, context: Record<string, string> = {}): void {
     if (view === 'settings') view = 'environment';
+    if (view === 'guidance') view = 'console';
     const previousView = state.view;
     const previousRepository = state.workspacePath;
-    const historySurface = ['overview', 'console', 'guidance', 'preview', 'handoff'].includes(view);
-    const scoped = [...['overview', 'console', 'guidance', 'preview', 'handoff'], 'plan', 'executions', 'repository-settings'].includes(view);
+    const historySurface = ['overview', 'console', 'preview', 'handoff'].includes(view);
+    const scoped = [...['overview', 'console', 'preview', 'handoff'], 'plan', 'executions', 'repository-settings'].includes(view);
     const path = repository;
 
     if (path !== state.workspacePath) {
@@ -311,7 +312,7 @@ export function createAppStore() {
     const oldProject = state.projects?.find(project => project.name === params.get('project'));
     const path = params.get('repository') ?? oldProject?.working_dirs[0] ?? null;
     const view = params.get('view') ?? (location.hash.startsWith('#plan') ? 'plan' : 'home');
-    const destination = ['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','guidance','preview','handoff','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home';
+    const destination = view === 'guidance' ? 'console' : ['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','preview','handoff','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home';
     restoredUrl = location.href;
     navigate(destination, path, false);
   }

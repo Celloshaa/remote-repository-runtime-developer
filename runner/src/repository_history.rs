@@ -1044,17 +1044,32 @@ impl RepositoryHistory {
         Ok(record)
     }
 
-    /// Claim new messages once, at the existing exact result boundary. No guessed Turn.
+    pub(crate) fn has_pending_guidance(&self, turn_id: &str, event: &str) -> Result<bool> {
+        has_pending_guidance(&self.connection()?, turn_id, event)
+    }
+
+    /// Claim new messages for the exact result. A replay of that result can still show its unanswered batch.
     pub(crate) fn deliver_guidance(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = transaction.execute("UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND answer_text IS NULL AND delivered_event_id IS NULL", params![turn_id, event])?;
-        if changed == 0 { return Ok(None); }
+        if changed == 0 && !has_pending_guidance(&transaction, turn_id, event)? {
+            return Ok(None);
+        }
         let records = guidance_with_connection(&transaction, turn_id)?;
-        let close = records.iter().any(|r| r.answer_text.is_none() && r.close_after_response);
-        let thread = records.into_iter().map(|r| serde_json::json!({"id":r.guidance_id,"owner":r.owner_text,"answer":r.answer_text,"close_after_response":r.close_after_response})).collect::<Vec<_>>();
+        let close = records.iter().any(|record| record.answer_text.is_none() && record.close_after_response);
+        let thread = records.into_iter().map(|record| serde_json::json!({
+            "id": record.guidance_id,
+            "owner": record.owner_text,
+            "answer": record.answer_text,
+            "close_after_response": record.close_after_response,
+        })).collect::<Vec<_>>();
         transaction.commit()?;
-        Ok(Some(serde_json::json!({"thread":thread,"close_after_response":close,"instruction":"Respond in assistant commentary, then persist the same answers in review.guidance_answers on the next Turn-scoped call. If close_after_response is true, use finalize_turn or close_repository with review.turn_finalization=close after answering. This conversation belongs only to this Turn."})))
+        Ok(Some(serde_json::json!({
+            "thread": thread,
+            "close_after_response": close,
+            "instruction": "Reply to each unanswered owner message in assistant commentary before doing more work. Include the same replies in review.guidance_answers on the next Turn-scoped call so they appear in the Turn chat. For a close request, use finalize_turn or close_repository with turn_finalization=close.",
+        })))
     }
 
     pub(crate) fn validate_guidance_answers(&self, turn_id: &str, event: &str, review: &Value) -> Result<()> {
@@ -2469,6 +2484,7 @@ mod tests {
         assert_eq!(batch["thread"][0]["id"], first.guidance_id);
         assert_eq!(batch["thread"][1]["id"], second.guidance_id);
         assert!(history.deliver_guidance(&turn.turn_id, "concurrent-result").unwrap().is_none());
+        assert_eq!(history.deliver_guidance(&turn.turn_id, "result-1").unwrap(), Some(batch));
         assert!(history.clear_guidance("chat", &turn.turn_id).is_err());
         let review = json!({"turn_finalization":"continue","guidance_answers":[{"guidance_id":first.guidance_id,"answer":"Understood"},{"guidance_id":second.guidance_id,"answer":"I will"}]});
         assert!(history.answer_guidance(&turn.turn_id, "wrong-result", &review, 5).is_err());
@@ -3682,6 +3698,14 @@ mod tests {
         drop(history);
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+fn has_pending_guidance(connection: &Connection, turn_id: &str, event: &str) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND delivered_event_id=?2 AND answer_text IS NULL)",
+        params![turn_id, event],
+        |row| row.get(0),
+    )?)
 }
 
 fn guidance_with_connection(connection: &Connection, turn_id: &str) -> Result<Vec<GuidanceRecord>> {

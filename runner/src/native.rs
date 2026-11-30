@@ -2680,6 +2680,20 @@ fn validate_review<T: Serialize, D: Serialize>(
         .latest_log_item_id_excluding(&turn_id, context.current_event_id)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
 
+    // If a client missed the previous batch, return it again with the original review correlation.
+    let reject_review = |message: &str| {
+        if let Some(event) = expected.as_deref() {
+            if history.has_pending_guidance(&turn_id, event).unwrap_or(false)
+                && let Ok(Some(log)) = history.log_item_detail(event)
+            {
+                publish_post_tool_correlation(
+                    runner, lease, session, event, log.item.tool.as_deref().unwrap_or("invoke"),
+                );
+            }
+        }
+        tool_error(ToolErrorContentCode::InvalidConfig, message)
+    };
+
     let review_value = match (expected.as_deref(), review_of, review) {
         (None, None, None) => return Ok(None),
         (None, _, _) => {
@@ -2696,21 +2710,19 @@ fn validate_review<T: Serialize, D: Serialize>(
             })?
         }
         (Some(_), None, _) | (Some(_), _, None) => {
-            return Err(tool_error(
-                ToolErrorContentCode::InvalidConfig,
+            return Err(reject_review(
                 "review and review_of are both required after the current Turn has a linked tool result",
             ));
         }
         (Some(_), Some(_), Some(_)) => {
-            return Err(tool_error(
-                ToolErrorContentCode::InvalidConfig,
+            return Err(reject_review(
                 "review_of does not match the latest linked_event_id for the current Turn",
             ));
         }
     };
 
     history.validate_guidance_answers(&turn_id, review_of.unwrap_or_default(), &review_value)
-        .map_err(|error| tool_error(ToolErrorContentCode::InvalidConfig, &error.to_string()))?;
+        .map_err(|error| reject_review(&error.to_string()))?;
 
     if review_value
         .get("turn_finalization")

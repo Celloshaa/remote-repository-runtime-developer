@@ -4,7 +4,7 @@ import type {AppStore} from '../../app/store';
 import type {OpenRepositoryOutputHistoryTurnsItem} from '../../types/contract';
 import './guidance-preview.css';
 
-export function GuidanceConversation(props: {store: AppStore; turn: OpenRepositoryOutputHistoryTurnsItem; active: boolean; compose?: boolean}) {
+export function GuidanceConversation(props: {store: AppStore; turn: OpenRepositoryOutputHistoryTurnsItem; active: boolean}) {
   const [thread, setThread] = createSignal<GuidanceMessage[]>([]);
   const [text, setText] = createSignal('');
   const [close, setClose] = createSignal(false);
@@ -24,6 +24,8 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
   createEffect(() => {
     const id = requestIdentity();
     props.store.state.liveRevision;
+    // Fetch the final reply even when closing the Turn ends its live observation.
+    props.active;
     const current = ++generation;
     if (!id) { setThread([]); return; }
     void repositoryGuidance(...id).then(value => {
@@ -55,9 +57,9 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Guidance could not be cleared.'); }
   }
   return <section class="guidance-conversation" aria-label="Live Guidance">
-    <Show when={props.compose && props.active}><h3>Live Guidance</h3></Show>
+    <h3>Live Guidance</h3>
     <div class="guidance-thread" role="log" aria-label="Guidance messages">
-      <Show when={!thread().length && !props.compose}><p class="guidance-empty">No messages for this Turn.</p></Show>
+      <Show when={!thread().length && !props.active}><p class="guidance-empty">No messages for this Turn.</p></Show>
       <For each={thread()}>{message => <>
         <div class="guidance-message guidance-owner"><strong>You</strong><p>{message.owner_text}</p><Show when={message.close_after_response}><small>Close this turn after responding</small></Show></div>
         <Show when={message.answer_text !== null} fallback={<small class="guidance-pending">Waiting for model</small>}>
@@ -66,7 +68,7 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
       </>}</For>
     </div>
     <Show when={error()}>{message => <p role="alert">{message()}</p>}</Show>
-    <Show when={props.compose && props.active}>
+    <Show when={props.active}>
       <form class="guidance-composer" onSubmit={event => {event.preventDefault(); void send();}}>
         <textarea aria-label="Write guidance to the model" placeholder="Write guidance to the model…" rows={3} value={text()} readOnly={sending()} onInput={event => setText(event.currentTarget.value)} onKeyDown={event => {
           if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {event.preventDefault(); void send();}
@@ -78,31 +80,6 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
         <button class="output-action output-primary" type="submit" disabled={sending() || !text().trim()}>{sending() ? 'Sending…' : 'Send'}</button>
       </form>
     </Show>
-    <Show when={!props.compose && thread().length > 0}><button class="output-action output-remove" type="button" disabled={sending() || (props.active && thread().some(item => item.answer_text === null))} onClick={() => void clear()}>Clear Guidance</button></Show>
-  </section>;
-}
-
-export function GuidancePanel(props: {store: AppStore}) {
-  const [selected, setSelected] = createSignal('');
-  const turns = () => props.store.state.historyRepository?.history.turns ?? [];
-  const selectedTurn = () => turns().find(turn => turn.turn_id === selected()) ?? turns()[0];
-
-  return <section class="guidance-panel">
-    <header class="guidance-history-header">
-      <h2>Guidance</h2>
-      <Show when={selectedTurn()}>
-        <select aria-label="Turn" onChange={event => setSelected(event.currentTarget.value)}>
-          <For each={turns()}>{turn =>
-            <option value={turn.turn_id} selected={selectedTurn()?.turn_id === turn.turn_id}>{turn.title || 'Repository Turn'} · {new Date(turn.started_at * 1000).toLocaleString()}</option>
-          }</For>
-        </select>
-      </Show>
-    </header>
-    <Show keyed when={selectedTurn()?.turn_id} fallback={<p class="guidance-empty">No Turn Guidance yet.</p>}>
-      {turnId => <GuidanceConversation store={props.store} turn={turns().find(turn => turn.turn_id === turnId)!} active={selectedTurn()?.status === 'active'} />}
-    </Show>
-    <Show when={props.store.state.historyRepository?.history.has_more}>
-      <button class="output-action" type="button" disabled={props.store.state.historyLoading} onClick={() => void props.store.loadOlderRepositoryHistory()}>Older Turns</button>
-    </Show>
+    <Show when={!props.active && thread().length > 0}><button class="output-action output-remove" type="button" disabled={sending()} onClick={() => void clear()}>Clear Guidance</button></Show>
   </section>;
 }

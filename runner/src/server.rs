@@ -4094,7 +4094,7 @@ mod tests {
         let guidance=crate::native::result_guidance(&runner,Some(&correlation)).unwrap().unwrap();
         assert_eq!(guidance["thread"][0]["owner"],"Use the existing path");
         assert_eq!(history.guidance(&turn.turn_id).unwrap()[0].delivered_event_id.as_deref(),Some("exact-result"));
-        assert!(crate::native::result_guidance(&runner,Some(&correlation)).unwrap().is_none());
+        assert_eq!(crate::native::result_guidance(&runner,Some(&correlation)).unwrap(), Some(guidance));
         drop(history);drop(runner);std::fs::remove_dir_all(root).unwrap();
     }
 

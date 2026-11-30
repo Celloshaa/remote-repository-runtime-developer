@@ -527,7 +527,7 @@ export function ConsolePanel(props: Props) {
                         </div>
                       </div>
 
-                      <Show when={active()}><GuidanceConversation store={props.store} turn={turn()} active={active()} compose /></Show>
+                      <Show when={active() || open()}><GuidanceConversation store={props.store} turn={turn()} active={active()} /></Show>
 
                       <div class="bodyhost">
                         <Show when={open() && loadingTurns()[turnId]}><p role="status">Loading from Runner…</p></Show>

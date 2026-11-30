@@ -1,20 +1,20 @@
-.guidance-panel, .guidance-conversation, .outputs-panel, .output-card {
+.guidance-conversation, .outputs-panel, .output-card {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.guidance-history-header, .outputs-header, .output-section-heading, .output-title {
+.outputs-header, .output-section-heading, .output-title {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: .65rem 1rem;
 }
 
-.guidance-history-header, .outputs-header, .output-section-heading {
+.outputs-header, .output-section-heading {
   justify-content: space-between;
 }
 
-.guidance-history-header h2, .outputs-header h2, .guidance-conversation h3,
+.outputs-header h2, .guidance-conversation h3,
 .output-section h3, .output-title h4 {
   margin: 0;
 }
@@ -30,10 +30,6 @@
 
 .console-oracle .guidance-conversation {
   margin: .75rem;
-}
-
-.guidance-panel .guidance-conversation {
-  margin-block: 1rem;
 }
 
 .guidance-thread {
@@ -69,7 +65,7 @@
   min-width: 0;
 }
 
-.guidance-composer textarea, .outputs-search, .output-section select, .guidance-history-header select {
+.guidance-composer textarea, .outputs-search, .output-section select {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;

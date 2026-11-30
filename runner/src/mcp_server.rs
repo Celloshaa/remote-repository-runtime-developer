@@ -221,6 +221,22 @@ impl DeveloperServer {
         error
     }
 
+    fn prepend_live_guidance(
+        result: &mut CallToolResult,
+        guidance: serde_json::Value,
+        correlation: Option<&serde_json::Value>,
+    ) {
+        let review_of = correlation.and_then(|value| value["linked_event_id"].as_str()).unwrap_or_default();
+        let text = format!(
+            "Live Guidance from the owner of this Turn\n{} Use review_of={review_of} and put each reply in review.guidance_answers as {{ guidance_id, answer }}.\n{}",
+            guidance["instruction"].as_str().unwrap_or_default(),
+            serde_json::json!({"guidance":guidance}),
+        );
+        let meta = result.meta.get_or_insert_with(|| MetaObject(Default::default()));
+        meta.0.insert("guidance".into(), guidance);
+        result.content.insert(0, ContentBlock::text(text));
+    }
+
     fn stamp_reviews(
         result: CallToolResult,
         runner_slug: &str,
@@ -391,10 +407,7 @@ impl ServerHandler for DeveloperServer {
             if let Some(guidance) = native::result_guidance(&self.runner, correlation_value.as_ref())
                 .map_err(|error| rmcp::ErrorData::internal_error(format!("Live Guidance delivery failed: {error}"), None))?
             {
-                // Metadata preserves the called tool's structured result/schema and error meaning.
-                let meta = result.meta.get_or_insert_with(|| MetaObject(Default::default()));
-                meta.0.insert("guidance".into(), guidance.clone());
-                result.content.push(ContentBlock::text(serde_json::json!({"guidance":guidance}).to_string()));
+                Self::prepend_live_guidance(&mut result, guidance, correlation_value.as_ref());
             }
             Ok(Self::stamp_reviews(
                 Self::stamp_complete_result_type(result),
@@ -440,6 +453,25 @@ mod tests {
                 .is_some()
         );
         assert!(data.get("developer/runnerMemoryReview").is_none());
+    }
+
+    #[test]
+    fn live_guidance_is_the_first_readable_result_with_the_exact_review_link() {
+        let correlation = serde_json::json!({"linked_event_id":"original-result","tool":"chrome-devtools__new_page"});
+        let guidance = serde_json::json!({
+            "instruction":"Reply before continuing.",
+            "thread":[{"id":"g1","owner":"Check the popup first","answer":null}]
+        });
+        let mut result = CallToolResult::structured(serde_json::json!({"ok":true}));
+        DeveloperServer::prepend_live_guidance(&mut result, guidance.clone(), Some(&correlation));
+        let result = DeveloperServer::stamp_reviews(result, "fixture", "invoke", Some(&correlation));
+        let encoded = serde_json::to_value(result).unwrap();
+        let first = encoded["content"][0]["text"].as_str().unwrap();
+        assert!(first.starts_with("Live Guidance from the owner"));
+        assert!(first.contains("Check the popup first"));
+        assert!(first.contains("review_of=original-result"));
+        assert_eq!(encoded["_meta"]["guidance"], guidance);
+        assert_eq!(encoded["structuredContent"], serde_json::json!({"ok":true}));
     }
 
     #[test]

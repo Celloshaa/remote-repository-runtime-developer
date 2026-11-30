@@ -9,14 +9,14 @@ test('Live Guidance uses the same Turn data and one existing live observation as
   const console=source('ui/src/features/activity/ConsolePanel.tsx');
   const observation=source('ui/src/features/activity/RepositoryObservation.tsx');
   const guidance=source('ui/src/features/activity/GuidancePanel.tsx');
-  for(const tab of ['guidance','preview'])assert.match(manage,new RegExp(`id: '${tab}'`));
+  assert.match(manage,/id: 'preview'/);
+  assert.doesNotMatch(manage,/id: 'guidance'/);
   assert.match(manage, /state\.view === 'preview'}><PreviewPanel/);
   assert.equal((manage.match(/<PreviewPanel /g)||[]).length,1);
   assert.equal((manage.match(/<RepositoryObservation /g)||[]).length,1);
   assert.match(console,/<For each=\{pageTurnIds\(\)\}>/);
-  assert.match(console,/<GuidanceConversation[^>]+ compose/);
-  assert.match(guidance,/<GuidanceConversation/);
-  assert.doesNotMatch(guidance.slice(guidance.indexOf('export function GuidancePanel')),/<GuidanceConversation[^>]+ compose/);
+  assert.match(console,/<Show when=\{active\(\) \|\| open\(\)\}><GuidanceConversation/);
+  assert.match(guidance,/<Show when=\{props.active\}>\s*<form class="guidance-composer"/);
   assert.match(observation,/observeRepositoryTurn/);
   assert.match(observation,/refreshRepositoryTurn/);
   assert.doesNotMatch(console,/observeRepositoryTurn/);
@@ -37,7 +37,8 @@ test('Guidance composer defaults to Continue, supports multiline and keyboard se
   const failure=component.slice(component.indexOf('    } catch (cause)'),component.indexOf('  async function clear'));
   assert.doesNotMatch(failure,/setText|setClose/);
   assert.match(component,/Waiting for model/);
-  assert.match(component,/props\.active && thread\(\)\.some/);
+  assert.match(component,/message.answer_text !== null/);
+  assert.match(component,/props.store.state.liveRevision;[\s\S]*props.active;/);
 });
 
 test('Preview uses existing lifecycle and artifact inventory with non-destructive wording',()=>{
