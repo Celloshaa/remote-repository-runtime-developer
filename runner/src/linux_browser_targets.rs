@@ -392,10 +392,11 @@ async fn resume_parent_tab(cdp: &Cdp, waiting_tabs: &mut HashSet<String>, parent
 struct NavigationPage {
     target: String,
     main_frame: Option<String>,
+    needs_preflight: bool,
 }
 impl NavigationPage {
     fn new(target: &str) -> Self {
-        Self { target: target.into(), main_frame: None }
+        Self { target: target.into(), main_frame: None, needs_preflight: true }
     }
 
     fn is_top_level_document_response(&mut self, params: &Value) -> bool {
@@ -443,25 +444,28 @@ async fn navigation_loop(cdp: &Cdp, env: &Environment, mut events: mpsc::Unbound
                 // before Page.frameNavigated exists; later responses must match it.
                 if page.is_top_level_document_response(params) {
                     configure_window(cdp, &page.target, session).await?;
-                    cdp.call("Debugger.setSkipAllPauses", json!({"skip":false}), Some(session)).await?;
+                    page.needs_preflight = true;
                 }
                 cdp.call("Fetch.continueRequest", json!({"requestId":request}), Some(session)).await?;
             }
             Some("Debugger.paused") if params["reason"] == "instrumentation" => {
                 let session = event["sessionId"].as_str().context("Browser script pause lacks session")?;
-                let page = pages.get(session).context("Browser script pause lacks page owner")?;
+                let page = pages.get_mut(session).context("Browser script pause lacks page owner")?;
                 // Fetch runs before commit, when native window commands still
                 // address the old widget. This pause runs after commit but before
                 // the first document script, so present/verify the new widget.
-                configure_window(cdp, &page.target, session).await?;
-                preflight(cdp, env, &page.target, session).await?;
-                cdp.call("Debugger.setSkipAllPauses", json!({"skip":true}), Some(session)).await?;
+                if page.needs_preflight {
+                    configure_window(cdp, &page.target, session).await?;
+                    preflight(cdp, env, &page.target, session).await?;
+                    page.needs_preflight = false;
+                }
                 cdp.call("Debugger.resume", json!({}), Some(session)).await?;
             }
             Some("Page.frameNavigated") => {
                 if let Some(session) = event["sessionId"].as_str() {
                     if let Some(page) = pages.get_mut(session) {
                         if page.frame_navigated(&params["frame"])? {
+                            page.needs_preflight = true;
                             // Refresh identity before reasserting native bounds.
                             configure_window(cdp, &page.target, session).await?;
                         }
@@ -545,7 +549,6 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
         bail!("BROWSER_PREFLIGHT_FAILED: pre-script document supervision unavailable");
     }
     cdp.call("Debugger.enable", json!({}), Some(session)).await?;
-    cdp.call("Debugger.setSkipAllPauses", json!({"skip":true}), Some(session)).await?;
     cdp.call("Debugger.setInstrumentationBreakpoint", json!({"instrumentation":"beforeScriptExecution"}), Some(session)).await?;
     Ok(())
 }
@@ -631,7 +634,6 @@ mod tests {
         if outer != 0 {
             expected.extend([
                 ("Runtime.evaluate", json!({"result":{"value":{"locale":"en-US","timeZone":"UTC"}}})),
-                ("Debugger.setSkipAllPauses", json!({})),
                 ("Debugger.resume", json!({})),
             ]);
         }
@@ -702,7 +704,6 @@ mod tests {
             expected.push(("Page.bringToFront", json!({})));
             expected.push(("Browser.getWindowBounds", json!({"bounds":bounds})));
             if valid_bounds {
-                expected.push(("Debugger.setSkipAllPauses", json!({})));
                 expected.push(("Fetch.continueRequest", json!({})));
             }
         }
