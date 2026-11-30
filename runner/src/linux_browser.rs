@@ -183,20 +183,6 @@ fn available_loopback_port() -> Result<u16> {
     Ok(port)
 }
 
-pub(crate) fn viewport_metrics() -> serde_json::Value {
-    serde_json::json!({
-        "width": VIEWPORT_WIDTH,
-        "height": VIEWPORT_HEIGHT,
-        "deviceScaleFactor": VIEWPORT_DEVICE_SCALE_FACTOR,
-        "mobile": false,
-        "screenWidth": 1440,
-        "screenHeight": 900,
-        "positionX": 0,
-        "positionY": 0,
-        "dontSetVisibleSize": false
-    })
-}
-
 pub(crate) async fn ensure(config: &Path) -> Result<String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let profile = crate::resource_resolver::Resolver::new(config)
@@ -426,7 +412,7 @@ mod tests {
         });
         // Browser toolbars differ between tabs and popup windows. validate()
         // above requires sane actual bounds for each; decoration need not match.
-        for key in ["screenWidth", "screenHeight", "availWidth", "availHeight", "innerWidth", "innerHeight",
+        for key in ["screenWidth", "screenHeight", "availWidth", "availHeight",
             "devicePixelRatio", "userAgent", "userAgentData", "platform",
             "language", "languages", "locale", "timezone", "webdriver"] {
             assert_eq!(parent[key], page[key], "target environment differs: {key}");

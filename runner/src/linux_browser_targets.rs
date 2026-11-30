@@ -441,7 +441,7 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
                 // The first response-stage Document establishes the root frame
                 // before Page.frameNavigated exists; later responses must match it.
                 if page.is_top_level_document_response(params) {
-                    configure_window(cdp, &page.target, session, false).await?;
+                    configure_window(cdp, &page.target, session).await?;
                 }
                 cdp.call("Fetch.continueRequest", json!({"requestId":request}), Some(session)).await?;
             }
@@ -450,7 +450,7 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
                     if let Some(page) = pages.get_mut(session) {
                         if page.frame_navigated(&params["frame"])? {
                             // Refresh identity before reasserting native bounds.
-                            configure_window(cdp, &page.target, session, false).await?;
+                            configure_window(cdp, &page.target, session).await?;
                         }
                     }
                 }
@@ -461,88 +461,27 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
     bail!("Browser navigation event stream closed")
 }
 
-async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout: bool) -> Result<()> {
-    let window_id = if cdp.supports("Browser.getWindowForTarget") && cdp.supports("Browser.setWindowBounds") {
-        let window = cdp.call("Browser.getWindowForTarget", json!({"targetId":target}), None).await?;
-        Some(window["windowId"].as_i64().context("Browser window ID absent")?)
-    } else { None };
-
-    if verify_layout {
-        let id = window_id.context("BROWSER_PREFLIGHT_FAILED: native Browser window control unavailable")?;
-        cdp.call("Emulation.clearDeviceMetricsOverride", json!({}), Some(session)).await?;
-        let native = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
-        let (native_width, native_height) = layout_viewport_size(&native)?;
-        if native_width <= 0 || native_height <= 0 {
-            bail!("BROWSER_PREFLIGHT_FAILED: invalid native layout viewport {native_width}x{native_height}");
-        }
-        let current = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
-        let bounds = &current["bounds"];
-        let outer_width = bounds["width"].as_i64().context("Browser window width absent")?;
-        let outer_height = bounds["height"].as_i64().context("Browser window height absent")?;
-        let width = outer_width + i64::from(super::linux_browser::VIEWPORT_WIDTH) - native_width;
-        let height = outer_height + i64::from(super::linux_browser::VIEWPORT_HEIGHT) - native_height;
-        if width <= 0 || height <= 0 {
-            bail!("BROWSER_PREFLIGHT_FAILED: invalid calibrated browser bounds {width}x{height}");
-        }
-        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{
-            "windowState":"normal","left":0,"top":0,"width":width,"height":height
-        }}), None).await?;
+async fn configure_window(cdp: &Cdp, target: &str, session: &str) -> Result<()> {
+    if !cdp.supports("Browser.getWindowForTarget") || !cdp.supports("Browser.setWindowBounds")
+        || !cdp.supports("Browser.getWindowBounds") {
+        bail!("BROWSER_PREFLIGHT_FAILED: native Browser window control unavailable");
     }
-
-    // Present only after the final native bounds are installed so Chrome
-    // materializes the calibrated renderer view before the paused page runs.
+    let window = cdp.call("Browser.getWindowForTarget", json!({"targetId":target}), None).await?;
+    let id = window["windowId"].as_i64().context("Browser window ID absent")?;
+    // Xvfb provides the real desktop screen. Resize the actual window rather
+    // than enabling a second, emulated renderer geometry whose original window
+    // rectangle can be empty during a redirect's renderer replacement.
+    cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{
+        "windowState":"normal","left":0,"top":0,"width":1365,"height":855
+    }}), None).await?;
     if cdp.supports("Target.activateTarget") {
         cdp.call("Target.activateTarget", json!({"targetId":target}), None).await?;
     }
     if cdp.supports("Page.bringToFront") {
         cdp.call("Page.bringToFront", json!({}), Some(session)).await?;
     }
-
-    if verify_layout {
-        let native = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
-        validate_native_layout_viewport(&native)?;
-    }
-
-    cdp.call("Emulation.setDeviceMetricsOverride", super::linux_browser::viewport_metrics(), Some(session)).await?;
-    if verify_layout {
-        let layout = cdp.call("Page.getLayoutMetrics", json!({}), Some(session)).await?;
-        validate_layout_viewport(&layout)?;
-    }
-    if let Some(id) = window_id {
-        if cdp.supports("Browser.getWindowBounds") {
-            let bounds = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
-            validate_window_bounds(&bounds["bounds"])?;
-        }
-    }
-    Ok(())
-}
-
-
-fn layout_viewport_size(layout: &Value) -> Result<(i64, i64)> {
-    let viewport = layout.get("cssLayoutViewport").or_else(|| layout.get("layoutViewport"))
-        .context("Browser layout viewport absent")?;
-    let width = viewport["clientWidth"].as_f64().context("Browser layout width absent")?;
-    let height = viewport["clientHeight"].as_f64().context("Browser layout height absent")?;
-    Ok((width.round() as i64, height.round() as i64))
-}
-
-fn validate_layout_viewport(layout: &Value) -> Result<()> {
-    let (width, height) = layout_viewport_size(layout)?;
-    if width != i64::from(super::linux_browser::VIEWPORT_WIDTH)
-        || height != i64::from(super::linux_browser::VIEWPORT_HEIGHT) {
-        bail!("BROWSER_PREFLIGHT_FAILED: effective layout viewport is {width}x{height}, expected 1365x768");
-    }
-    Ok(())
-}
-
-fn validate_native_layout_viewport(layout: &Value) -> Result<()> {
-    let (width, height) = layout_viewport_size(layout)?;
-    // A paused Tab can still expose its native renderer viewport before the
-    // device-metrics override takes effect. Browser chrome and popup decoration
-    // affect this size; only the controlled content viewport must be exact.
-    if !(1365..=1440).contains(&width) || !(768..=900).contains(&height) {
-        bail!("BROWSER_PREFLIGHT_FAILED: invalid native layout viewport {width}x{height}");
-    }
+    let bounds = cdp.call("Browser.getWindowBounds", json!({"windowId":id}), None).await?;
+    validate_window_bounds(&bounds["bounds"])?;
     Ok(())
 }
 
@@ -558,7 +497,12 @@ fn validate_window_bounds(bounds: &Value) -> Result<()> {
 }
 
 async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) -> Result<()> {
-    configure_window(cdp, target, session, true).await?;
+    // A fresh guard may attach to a runtime previously controlled through CDP.
+    // Retain Chrome's native X11 geometry consistently across all page targets.
+    if cdp.supports("Emulation.clearDeviceMetricsOverride") {
+        cdp.call("Emulation.clearDeviceMetricsOverride", json!({}), Some(session)).await?;
+    }
+    configure_window(cdp, target, session).await?;
     if cdp.supports("Emulation.setTimezoneOverride") {
         cdp.call("Emulation.setTimezoneOverride", json!({"timezoneId":env.timezone}), Some(session)).await?;
     }
@@ -611,13 +555,17 @@ pub(super) fn validate(metrics: &Value) -> Result<()> {
     for (key, lower, upper) in [
         ("screenWidth",1440,1440), ("screenHeight",900,900),
         ("availWidth",1365,1440), ("availHeight",768,900),
-        ("innerWidth",1365,1365), ("innerHeight",768,768),
+        ("innerWidth",1365,1440), ("innerHeight",768,900),
         ("outerWidth",1365,1440), ("outerHeight",768,900),
     ] {
         let value = metrics[key].as_u64().unwrap_or(0);
         if value <= 1 || value < lower || value > upper {
             bail!("BROWSER_PREFLIGHT_FAILED: {key}={value} outside canonical desktop range");
         }
+    }
+    if metrics["innerWidth"].as_u64() > metrics["outerWidth"].as_u64()
+        || metrics["innerHeight"].as_u64() > metrics["outerHeight"].as_u64() {
+        bail!("BROWSER_PREFLIGHT_FAILED: content viewport exceeds actual window bounds");
     }
     if metrics["devicePixelRatio"].as_f64() != Some(1.0) || metrics["colorDepth"].as_u64() != Some(24) {
         bail!("BROWSER_PREFLIGHT_FAILED: unexpected desktop DPR/color depth");
@@ -667,11 +615,11 @@ mod tests {
         let bounds = if valid_bounds { json!({"width":1365,"height":855,"windowState":"normal"}) } else { json!({"width":0,"height":0,"windowState":"normal"}) };
         let mut expected = vec![
             ("Browser.getWindowForTarget", json!({"windowId":7})),
+            ("Browser.setWindowBounds", json!({})),
             ("Target.activateTarget", json!({})),
         ];
         if !activation_failure {
             expected.push(("Page.bringToFront", json!({})));
-            expected.push(("Emulation.setDeviceMetricsOverride", json!({})));
             expected.push(("Browser.getWindowBounds", json!({"bounds":bounds})));
             if valid_bounds { expected.push(("Fetch.continueRequest", json!({}))); }
         }
@@ -810,22 +758,16 @@ mod tests {
     }
 
     #[test]
-    fn native_layout_allows_desktop_chrome_without_relaxing_emulated_viewport() {
-        let native = json!({"cssLayoutViewport":{"clientWidth":1365,"clientHeight":854}});
-        assert!(validate_native_layout_viewport(&native).is_ok());
-        assert!(validate_layout_viewport(&native).is_err());
-        for (width, height) in [(0, 0), (1, 1), (168, 1), (1365, 901), (1441, 768)] {
-            let invalid = json!({"cssLayoutViewport":{"clientWidth":width,"clientHeight":height}});
-            assert!(validate_native_layout_viewport(&invalid).is_err());
-        }
-    }
-
-    #[test]
     fn preflight_rejects_tiny_or_out_of_range_geometry() {
         let good = json!({"screenWidth":1440,"screenHeight":900,"availWidth":1440,"availHeight":900,
             "innerWidth":1365,"innerHeight":768,"outerWidth":1365,"outerHeight":855,
             "devicePixelRatio":1,"colorDepth":24});
         assert!(validate(&good).is_ok());
+        let mut popup = good.clone();
+        popup["innerHeight"] = json!(820);
+        assert!(validate(&popup).is_ok());
+        popup["innerHeight"] = json!(856);
+        assert!(validate(&popup).is_err());
         for key in ["screenWidth", "screenHeight", "availWidth", "availHeight", "innerWidth", "innerHeight", "outerWidth", "outerHeight"] {
             for bad in [0, 1, 168, 99999] {
                 let mut metrics = good.clone();
