@@ -47,3 +47,16 @@ The completed 2.4.20 delivery evidence remains outside the repository at
 `/var/lib/developer/instance/browser-release-2.4.20.md`; it does not prove the
 new 2.4.21 candidate. GitNexus/Shrimp availability is nonblocking; do not repair
 or reconfigure those tools for this Browser task. Preserve unrelated work.
+
+## Local acceptance correction
+
+The 1b61b582751abe08da2d0b256b2ef3ccd765b41d candidate passed focused/full
+hosted checks and was deployed but not released. Its localhost acceptance
+identified text-only MCP results: the private target-ID metadata was correctly
+packaged, but MCP structured results were not enabled. Runner now explicitly
+passes the pinned MCP's `--experimental-structured-content` option and rejects
+missing metadata rather than silently replacing ownership with an empty list.
+The focused regression covers that launch option and missing-result error.
+Keep 2.4.21 metadata; it has not been published as a release. Verify/build the
+corrected exact SHA once, deploy that artifact, then resume bounded localhost
+acceptance. Do not accept the previous artifact as final.

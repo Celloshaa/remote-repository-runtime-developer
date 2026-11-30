@@ -469,6 +469,9 @@ fn filter_browser_page_result(
 #[cfg(target_os = "linux")]
 fn linux_browser_page_identities(value: &Value, owned: &std::collections::HashSet<String>) -> Result<Vec<(u32, String)>> {
     let mut identities = Vec::new();
+    if value.get("structuredContent").is_none() {
+        bail!("BROWSER_PAGE_IDENTITY_UNAVAILABLE: Chrome MCP must emit structured page results");
+    }
     if let Some(pages) = value["structuredContent"]["pages"].as_array() {
         for page in pages {
             let target = page["targetId"].as_str().context("BROWSER_PAGE_IDENTITY_UNAVAILABLE: page target absent")?;
@@ -478,6 +481,18 @@ fn linux_browser_page_identities(value: &Value, owned: &std::collections::HashSe
         }
     }
     Ok(identities)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_browser_client_arguments(endpoint: &str, repository: &Path) -> Vec<String> {
+    vec![
+        format!("--browser-url={endpoint}"),
+        format!("--workspace={}", repository.display()),
+        "--no-usage-statistics".into(),
+        // Required for the private target identity -> Work Session join. The
+        // pinned MCP defaults to text-only responses without this option.
+        "--experimental-structured-content".into(),
+    ]
 }
 
 fn browser_tool_result_may_list_pages(actual: &str) -> bool {
@@ -3241,9 +3256,7 @@ async fn start_child(
             #[cfg(target_os = "linux")]
             if server_name == "chrome-devtools" {
                 let endpoint = crate::linux_browser::ensure(config_dir).await?;
-                args.push(format!("--browser-url={endpoint}"));
-                args.push(format!("--workspace={}", repository.display()));
-                args.push("--no-usage-statistics".into());
+                args.extend(linux_browser_client_arguments(&endpoint, repository));
             }
             execution.local_stdio_command(command_name, &args, repository, &environment)?
         };
@@ -4874,7 +4887,11 @@ Start-Sleep -Seconds 600
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_browser_page_identity_join_keeps_duplicate_urls_private_after_reconnect() {
+        let arguments = linux_browser_client_arguments("http://127.0.0.1:9222", Path::new("/workspace"));
+        assert!(arguments.iter().any(|arg| arg == "--experimental-structured-content"));
         let owned = ["parent", "callback", "nested"].map(str::to_owned).into();
+        assert!(linux_browser_page_identities(&json!({"content":[{"type":"text","text":"1: https://same.example"}]}), &owned).is_err());
+        assert_eq!(linux_browser_page_identities(&json!({"structuredContent":{}}), &owned).unwrap(), vec![]);
         let input = json!({"structuredContent":{"pages":[
             {"id":7,"targetId":"user","url":"https://same.example"},
             {"id":9,"targetId":"parent","url":"https://same.example"},
