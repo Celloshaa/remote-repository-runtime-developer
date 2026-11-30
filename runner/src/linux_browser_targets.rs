@@ -249,7 +249,6 @@ impl Guard {
                 }
                 let mut configured = HashSet::new();
                 let mut page_sessions = HashMap::new();
-                let mut waiting_tabs = HashSet::<String>::new();
                 if cdp.supports("SystemInfo.getProcessInfo") {
                     let processes = cdp.call("SystemInfo.getProcessInfo", json!({}), None).await?;
                     let gpu = processes["processInfo"].as_array().is_some_and(|items|
@@ -267,28 +266,13 @@ impl Guard {
                             let params = &event["params"];
                             let session = params["sessionId"].as_str().context("Browser attachment lacks session")?;
                             let target = params["targetInfo"]["targetId"].as_str().context("Browser attachment lacks target")?;
-                            let parent_session = event["sessionId"].as_str().map(str::to_owned);
                             #[cfg(test)]
-                            eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} parent_session={parent_session:?} type={} waiting={}",
-                                params["targetInfo"]["type"], params["waitingForDebugger"]);
+                            eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} parent_session={} type={} waiting={}",
+                                event["sessionId"], params["targetInfo"]["type"], params["waitingForDebugger"]);
                             let configured_target: Result<()> = async {
                                 match params["targetInfo"]["type"].as_str() {
-                                    Some("tab") => {
-                                        // At browser level Chrome honors waitForDebuggerOnStart
-                                        // for Tab targets. Keep the tab paused while attaching
-                                        // and configuring its child Page target.
-                                        if params["waitingForDebugger"].as_bool() == Some(true) {
-                                            waiting_tabs.insert(session.to_owned());
-                                        }
-                                        cdp.call(AUTO_ATTACH, auto_attach(), Some(session)).await?;
-                                    }
                                     Some("page") => {
                                         configure(&cdp, &env, target, session).await?;
-                                        // A Tab's browser-side navigation throttle and
-                                        // window.open's renderer-side startup wait are
-                                        // separate. Release the configured Page too,
-                                        // even when its attachment says waiting=false.
-                                        cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
                                         configured.insert(target.to_owned());
                                         page_sessions.insert(session.to_owned(), target.to_owned());
                                         waiting.remove(target);
@@ -301,11 +285,6 @@ impl Guard {
                                         cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
                                     }
                                 }
-                                // Chrome also puts browser UI/background targets under
-                                // Tabs. Their parent pause must be released too, after
-                                // the child has been handled. Page children still pass
-                                // full configuration/preflight before reaching here.
-                                resume_parent_tab(&cdp, &mut waiting_tabs, parent_session.as_deref()).await?;
                                 Ok(())
                             }.await;
                             if let Err(error) = configured_target {
@@ -323,7 +302,6 @@ impl Guard {
                         }
                         Some("Target.detachedFromTarget") => {
                             if let Some(session) = event["params"]["sessionId"].as_str() {
-                                waiting_tabs.remove(session);
                                 if let Some(target) = page_sessions.remove(session) {
                                     let targets = cdp.call("Target.getTargets", json!({}), None).await?;
                                     if targets["targetInfos"].as_array().is_some_and(|items|
@@ -365,28 +343,18 @@ impl Guard {
 }
 
 fn browser_auto_attach() -> Value {
-    // Browser-level auto-attach must select Tab rather than Page: current
-    // Chromium honors waitForDebuggerOnStart on the Tab target and then
-    // exposes the Page through recursive tab-session auto-attach.
+    // Select Page targets directly. Chrome rejects selecting both Tab and Page;
+    // Page-only attachment preserves the renderer startup pause for window.open.
     json!({
         "autoAttach":true,
         "waitForDebuggerOnStart":true,
         "flatten":true,
-        "filter":[{"type":"page","exclude":true},{}]
+        "filter":[{"type":"browser","exclude":true},{"type":"tab","exclude":true},{}]
     })
 }
 
 fn auto_attach() -> Value {
     json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true})
-}
-
-async fn resume_parent_tab(cdp: &Cdp, waiting_tabs: &mut HashSet<String>, parent: Option<&str>) -> Result<()> {
-    if let Some(parent) = parent {
-        if waiting_tabs.remove(parent) {
-            cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(parent)).await?;
-        }
-    }
-    Ok(())
 }
 
 struct NavigationPage {
@@ -542,14 +510,16 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
     // that a frameNavigated notification alone cannot provide before scripts.
     cdp.call("Page.enable", json!({}), Some(session)).await?;
     cdp.call("Fetch.enable", json!({"patterns":[{"resourceType":"Document","requestStage":"Response"}]}), Some(session)).await?;
-    // Keep both Page and parent Tab paused through preflight. The attachment
-    // handler releases their distinct startup waits after configure succeeds.
-    preflight(cdp, env, target, session).await?;
     if !cdp.supports("Debugger.setInstrumentationBreakpoint") {
         bail!("BROWSER_PREFLIGHT_FAILED: pre-script document supervision unavailable");
     }
     cdp.call("Debugger.enable", json!({}), Some(session)).await?;
     cdp.call("Debugger.setInstrumentationBreakpoint", json!({"instrumentation":"beforeScriptExecution"}), Some(session)).await?;
+    // Browser/renderer configuration and the committed-document barrier are
+    // installed before the Page startup wait is released. Runtime diagnostics
+    // can then run without waiting on a context still held at startup.
+    cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
+    preflight(cdp, env, target, session).await?;
     Ok(())
 }
 
@@ -659,26 +629,6 @@ mod tests {
         committed_document_fixture(0).await;
     }
 
-    #[tokio::test]
-    async fn handled_non_page_child_releases_its_parent_tab_once() {
-        let (requests, mut commands) = mpsc::unbounded_channel::<Request>();
-        let cdp = Cdp { requests, methods: Arc::new(HashSet::new()), deadline: Duration::from_secs(
-            crate::core::runtime_config::RuntimeConfig::default().task_policy.child_call_timeout_secs) };
-        let owner = tokio::spawn(async move {
-            let mut waiting = HashSet::from(["tab-session".to_owned()]);
-            resume_parent_tab(&cdp, &mut waiting, Some("tab-session")).await.unwrap();
-            assert!(waiting.is_empty());
-            resume_parent_tab(&cdp, &mut waiting, Some("tab-session")).await.unwrap();
-            resume_parent_tab(&cdp, &mut waiting, None).await.unwrap();
-        });
-        let command = commands.recv().await.unwrap();
-        assert_eq!(command.method, "Runtime.runIfWaitingForDebugger");
-        assert_eq!(command.session.as_deref(), Some("tab-session"));
-        command.reply.send(Ok(json!({}))).unwrap();
-        owner.await.unwrap();
-        assert!(commands.recv().await.is_none());
-    }
-
     async fn callback_response_window_fixture(valid_bounds: bool, activation_failure: bool) {
         let (requests, mut commands) = mpsc::unbounded_channel::<Request>();
         let cdp = Cdp {
@@ -743,12 +693,13 @@ mod tests {
     }
 
     #[test]
-    fn browser_auto_attach_selects_tab_hierarchy_not_page() {
+    fn browser_auto_attach_selects_paused_pages_without_competing_tab_sessions() {
         let params = browser_auto_attach();
         assert_eq!(params["waitForDebuggerOnStart"], true);
         assert_eq!(params["flatten"], true);
-        assert_eq!(params["filter"][0], json!({"type":"page","exclude":true}));
-        assert_eq!(params["filter"][1], json!({}));
+        assert_eq!(params["filter"][0], json!({"type":"browser","exclude":true}));
+        assert_eq!(params["filter"][1], json!({"type":"tab","exclude":true}));
+        assert_eq!(params["filter"][2], json!({}));
     }
 
     #[tokio::test]
