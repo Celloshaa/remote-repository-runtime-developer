@@ -236,7 +236,7 @@ impl Guard {
             let mut ready = Some(ready_tx);
             let result: Result<()> = async {
                 cdp.call("Target.setDiscoverTargets", json!({"discover":true}), None).await?;
-                cdp.call(AUTO_ATTACH, auto_attach(), None).await?;
+                cdp.call(AUTO_ATTACH, browser_auto_attach(), None).await?;
                 let targets = cdp.call("Target.getTargets", json!({}), None).await?;
                 let mut waiting: HashSet<String> = targets["targetInfos"].as_array()
                     .context("Browser targets absent")?.iter()
@@ -248,6 +248,7 @@ impl Guard {
                 }
                 let mut configured = HashSet::new();
                 let mut page_sessions = HashMap::new();
+                let mut waiting_tabs = HashSet::<String>::new();
                 if cdp.supports("SystemInfo.getProcessInfo") {
                     let processes = cdp.call("SystemInfo.getProcessInfo", json!({}), None).await?;
                     let gpu = processes["processInfo"].as_array().is_some_and(|items|
@@ -265,23 +266,39 @@ impl Guard {
                             let params = &event["params"];
                             let session = params["sessionId"].as_str().context("Browser attachment lacks session")?;
                             let target = params["targetInfo"]["targetId"].as_str().context("Browser attachment lacks target")?;
+                            let parent_session = event["sessionId"].as_str().map(str::to_owned);
                             #[cfg(test)]
-                            eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} type={} waiting={}",
+                            eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} parent_session={parent_session:?} type={} waiting={}",
                                 params["targetInfo"]["type"], params["waitingForDebugger"]);
                             let configured_target: Result<()> = async {
-                                if params["targetInfo"]["type"] == "page" {
-                                    configure(&cdp, &env, target, session).await?;
-                                    configured.insert(target.to_owned());
-                                    page_sessions.insert(session.to_owned(), target.to_owned());
-                                    waiting.remove(target);
-                                } else {
-                                    // OOPIFs must recursively catch descendants; workers have
-                                    // no Target domain. Page recursion is installed by configure()
-                                    // only after that page's window/environment is ready.
-                                    if params["targetInfo"]["type"] == "iframe" {
+                                match params["targetInfo"]["type"].as_str() {
+                                    Some("tab") => {
+                                        // At browser level Chrome honors waitForDebuggerOnStart
+                                        // for Tab targets. Keep the tab paused while attaching
+                                        // and configuring its child Page target.
+                                        if params["waitingForDebugger"].as_bool() == Some(true) {
+                                            waiting_tabs.insert(session.to_owned());
+                                        }
                                         cdp.call(AUTO_ATTACH, auto_attach(), Some(session)).await?;
                                     }
-                                    cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
+                                    Some("page") => {
+                                        configure(&cdp, &env, target, session).await?;
+                                        configured.insert(target.to_owned());
+                                        page_sessions.insert(session.to_owned(), target.to_owned());
+                                        waiting.remove(target);
+                                        if let Some(parent) = parent_session.as_deref() {
+                                            if waiting_tabs.remove(parent) {
+                                                cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(parent)).await?;
+                                            }
+                                        }
+                                    }
+                                    Some("iframe") => {
+                                        cdp.call(AUTO_ATTACH, auto_attach(), Some(session)).await?;
+                                        cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
+                                    }
+                                    _ => {
+                                        cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
+                                    }
                                 }
                                 Ok(())
                             }.await;
@@ -300,6 +317,7 @@ impl Guard {
                         }
                         Some("Target.detachedFromTarget") => {
                             if let Some(session) = event["params"]["sessionId"].as_str() {
+                                waiting_tabs.remove(session);
                                 if let Some(target) = page_sessions.remove(session) {
                                     let targets = cdp.call("Target.getTargets", json!({}), None).await?;
                                     if targets["targetInfos"].as_array().is_some_and(|items|
@@ -340,9 +358,19 @@ impl Guard {
     }
 }
 
+fn browser_auto_attach() -> Value {
+    // Browser-level auto-attach must select Tab rather than Page: current
+    // Chromium honors waitForDebuggerOnStart on the Tab target and then
+    // exposes the Page through recursive tab-session auto-attach.
+    json!({
+        "autoAttach":true,
+        "waitForDebuggerOnStart":true,
+        "flatten":true,
+        "filter":[{"type":"page","exclude":true},{}]
+    })
+}
+
 fn auto_attach() -> Value {
-    // Include all related target types; workers/frames are resumed but do not
-    // receive desktop window commands. Chrome's default excludes browser/tab.
     json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true})
 }
 
@@ -638,6 +666,15 @@ mod tests {
             // A callback with invalid actual bounds must remain intercepted.
             assert!(commands.recv().await.is_none());
         }
+    }
+
+    #[test]
+    fn browser_auto_attach_selects_tab_hierarchy_not_page() {
+        let params = browser_auto_attach();
+        assert_eq!(params["waitForDebuggerOnStart"], true);
+        assert_eq!(params["flatten"], true);
+        assert_eq!(params["filter"][0], json!({"type":"page","exclude":true}));
+        assert_eq!(params["filter"][1], json!({}));
     }
 
     #[tokio::test]
