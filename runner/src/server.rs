@@ -2313,7 +2313,8 @@ async fn owner_guidance_send_route(runner: &Runner, request: Request<Incoming>) 
         let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
         let turn = values.get("turn_id").context("Guidance requires turn_id")?;
         let (lease, session) = resolve_owner_live_turn(runner, project, conversation, turn)?;
-        let bytes = Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT).collect().await?.to_bytes();
+        let bytes = Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT).collect().await
+            .map_err(|error| anyhow::anyhow!("Guidance request body could not be read: {error}"))?.to_bytes();
         let input: OwnerGuidanceInput = serde_json::from_slice(&bytes)?;
         let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &lease.canonical_repository)?;
         let record = history.append_guidance(conversation, turn, &input.owner_text, input.close_after_response, crate::activity::now())?;
