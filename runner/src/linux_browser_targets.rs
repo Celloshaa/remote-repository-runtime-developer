@@ -430,10 +430,12 @@ async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout:
     let window_id = if cdp.supports("Browser.getWindowForTarget") && cdp.supports("Browser.setWindowBounds") {
         let window = cdp.call("Browser.getWindowForTarget", json!({"targetId":target}), None).await?;
         let id = window["windowId"].as_i64().context("Browser window ID absent")?;
-        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"windowState":"normal"}}), None).await?;
-        // Keep a normal desktop-sized native window. The canonical content
-        // viewport is established and verified separately through CDP metrics.
-        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{"left":0,"top":0,"width":1365,"height":855}}), None).await?;
+        // Normalize and size the native window in one command so a newly
+        // created popup cannot execute between a state-only restore and the
+        // canonical desktop bounds.
+        cdp.call("Browser.setWindowBounds", json!({"windowId":id,"bounds":{
+            "windowState":"normal","left":0,"top":0,"width":1365,"height":855
+        }}), None).await?;
         Some(id)
     } else { None };
     // Present the real popup/tab first. Chrome can resize/recreate the active
@@ -574,7 +576,6 @@ mod tests {
         let bounds = if valid_bounds { json!({"width":1365,"height":855,"windowState":"normal"}) } else { json!({"width":0,"height":0,"windowState":"normal"}) };
         let mut expected = vec![
             ("Browser.getWindowForTarget", json!({"windowId":7})),
-            ("Browser.setWindowBounds", json!({})),
             ("Browser.setWindowBounds", json!({})),
             ("Target.activateTarget", json!({})),
         ];
