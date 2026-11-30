@@ -62,9 +62,9 @@ test('Preview uses existing lifecycle and artifact inventory with non-destructiv
   assert.doesNotMatch(component,/Close browser tab|Delete file/);
   const css=source('ui/src/features/activity/guidance-preview.css');
   assert.match(css,/grid-template-columns:minmax\(0,1fr\)/);
-  assert.match(css,/overflow-wrap:anywhere/);
-  assert.match(css,/min-height:44px/);
-  assert.match(css,/width:100%/);
+  assert.match(css,/overflow-wrap:\s*anywhere/);
+  assert.match(css,/min-height:\s*44px/);
+  assert.match(css,/width:\s*100%/);
 });
 
 test('Review contract adds only optional nested Guidance answers to the three existing review calls',()=>{
