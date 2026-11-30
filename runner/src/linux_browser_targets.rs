@@ -355,19 +355,27 @@ fn auto_attach() -> Value {
 
 struct NavigationPage {
     target: String,
-    main_frame: String,
+    main_frame: Option<String>,
 }
 impl NavigationPage {
     fn new(target: &str) -> Self {
-        // In Chrome a page target identifies its root frame. This supplies the
-        // initial identity before the first intercepted document has committed;
-        // subsequent parentless Page.frameNavigated events refresh that identity.
-        Self { target: target.into(), main_frame: target.into() }
+        Self { target: target.into(), main_frame: None }
+    }
+
+    fn is_top_level_document_response(&mut self, params: &Value) -> bool {
+        if params["resourceType"] != "Document" || params["responseStatusCode"].as_u64().is_none() {
+            return false;
+        }
+        let Some(frame) = params["frameId"].as_str() else { return false; };
+        match self.main_frame.as_deref() {
+            Some(main) => frame == main,
+            None => { self.main_frame = Some(frame.into()); true }
+        }
     }
 
     fn frame_navigated(&mut self, frame: &Value) -> Result<bool> {
         if frame.get("parentId").is_some() { return Ok(false); }
-        self.main_frame = frame["id"].as_str().context("Browser main frame ID absent")?.into();
+        self.main_frame = Some(frame["id"].as_str().context("Browser main frame ID absent")?.into());
         Ok(true)
     }
 }
@@ -393,13 +401,11 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
             }
             Some("Fetch.requestPaused") => {
                 let session = event["sessionId"].as_str().context("Browser response pause lacks session")?;
-                let page = pages.get(session).context("Browser response pause lacks page owner")?;
+                let page = pages.get_mut(session).context("Browser response pause lacks page owner")?;
                 let request = params["requestId"].as_str().context("Browser response pause lacks request")?;
-                // Never query the renderer's frame tree while holding its
-                // navigation response: the query can wait on this very commit.
-                if is_top_level_document_response(params, &page.main_frame) {
-                    // Redirect/callback documents usually reuse the page target.
-                    // Re-establish actual window bounds before allowing commit.
+                // The first response-stage Document establishes the root frame
+                // before Page.frameNavigated exists; later responses must match it.
+                if page.is_top_level_document_response(params) {
                     configure_window(cdp, &page.target, session, false).await?;
                 }
                 cdp.call("Fetch.continueRequest", json!({"requestId":request}), Some(session)).await?;
@@ -418,12 +424,6 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
         }
     }
     bail!("Browser navigation event stream closed")
-}
-
-fn is_top_level_document_response(params: &Value, main_frame: &str) -> bool {
-    params["resourceType"] == "Document"
-        && params["frameId"].as_str() == Some(main_frame)
-        && params["responseStatusCode"].as_u64().is_some()
 }
 
 async fn configure_window(cdp: &Cdp, target: &str, session: &str, verify_layout: bool) -> Result<()> {
@@ -647,31 +647,33 @@ mod tests {
 
     #[test]
     fn navigation_frame_identity_is_available_before_commit_and_tracks_only_root_commits() {
-        let mut page = NavigationPage::new("initial-root");
-        let initial = json!({"resourceType":"Document","frameId":"initial-root","responseStatusCode":200});
-        assert!(is_top_level_document_response(&initial, &page.main_frame));
-        assert!(!page.frame_navigated(&json!({"id":"child","parentId":"initial-root"})).unwrap());
-        assert_eq!(page.main_frame, "initial-root");
+        let mut page = NavigationPage::new("target");
+        let initial = json!({"resourceType":"Document","frameId":"actual-root","responseStatusCode":200});
+        assert!(page.is_top_level_document_response(&initial));
+        assert_eq!(page.main_frame.as_deref(), Some("actual-root"));
+        assert!(!page.frame_navigated(&json!({"id":"child","parentId":"actual-root"})).unwrap());
+        assert_eq!(page.main_frame.as_deref(), Some("actual-root"));
         assert!(page.frame_navigated(&json!({"id":"replacement-root"})).unwrap());
-        assert_eq!(page.target, "initial-root");
+        assert_eq!(page.target, "target");
         let callback = json!({"resourceType":"Document","frameId":"replacement-root","responseStatusCode":200});
-        assert!(is_top_level_document_response(&callback, &page.main_frame));
-        assert!(!is_top_level_document_response(&initial, &page.main_frame));
+        assert!(page.is_top_level_document_response(&callback));
+        assert!(!page.is_top_level_document_response(&initial));
         assert!(page.frame_navigated(&json!({})).is_err());
     }
 
     #[test]
     fn navigation_window_repair_is_scoped_to_top_level_document_responses() {
+        let mut page = NavigationPage::new("target");
         let callback = json!({"resourceType":"Document","frameId":"main","responseStatusCode":200});
-        assert!(is_top_level_document_response(&callback, "main"));
+        assert!(page.is_top_level_document_response(&callback));
         let redirect = json!({"resourceType":"Document","frameId":"main","responseStatusCode":302});
-        assert!(is_top_level_document_response(&redirect, "main"));
+        assert!(page.is_top_level_document_response(&redirect));
         let iframe = json!({"resourceType":"Document","frameId":"child","responseStatusCode":200});
-        assert!(!is_top_level_document_response(&iframe, "main"));
+        assert!(!page.is_top_level_document_response(&iframe));
         let script = json!({"resourceType":"Script","frameId":"main","responseStatusCode":200});
-        assert!(!is_top_level_document_response(&script, "main"));
+        assert!(!page.is_top_level_document_response(&script));
         let network_failure = json!({"resourceType":"Document","frameId":"main","responseErrorReason":"Aborted"});
-        assert!(!is_top_level_document_response(&network_failure, "main"));
+        assert!(!page.is_top_level_document_response(&network_failure));
     }
 
     #[test]
