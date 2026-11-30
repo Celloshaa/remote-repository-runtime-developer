@@ -18,6 +18,10 @@ function safeLink(value: string | undefined): string | undefined {
   try { const url = new URL(value); return ['http:','https:'].includes(url.protocol) ? url.href : undefined; } catch { return undefined; }
 }
 
+function validPublicPreview(item:Preview):boolean {
+  try {const url=new URL(item.public_url);return url.protocol==='https:'&&url.hostname===`p-${item.id}.${window.location.hostname}`&&!url.port&&!url.username&&!url.password;}catch{return false;}
+}
+
 export function PreviewPanel(props:{store:AppStore;project:string}) {
   const [previews,setPreviews]=createSignal<Preview[]>([]);
   const [outputs,setOutputs]=createSignal<Output[]>([]);
@@ -60,7 +64,7 @@ export function PreviewPanel(props:{store:AppStore;project:string}) {
         if(!response.ok && response.status!==409 && response.status!==404)throw new Error('Previews could not be loaded.');
         const value=response.ok?await response.json() as {previews?:Preview[]}:{previews:[]};
         if(current!==generation)return;
-        const items=(value.previews??[]).filter(item=>/^[a-f0-9]{32}$/.test(item.id)&&['browser','local_app'].includes(item.kind)&&safeLink(item.public_url));
+        const items=(value.previews??[]).filter(item=>/^[a-f0-9]{32}$/.test(item.id)&&['browser','local_app'].includes(item.kind)&&validPublicPreview(item));
         setPreviews(items);
         // Refresh loaded output pages too, so a removal/stale update cannot leave old cards behind.
         const all=[...page.items];let next=page.next_cursor;

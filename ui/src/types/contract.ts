@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 8fb0de8ad7523fe306d3be3baa01121ed49bbecb6a29f49e8a3cf142ecbc4444
+// sha256: 21db30a49a68d0cd673ee089d5bd9b0393d1a6e6e282669165d75a1ed69622d4
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,14 +8,14 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "8fb0de8ad7523fe306d3be3baa01121ed49bbecb6a29f49e8a3cf142ecbc4444";
-export const RELEASE_VERSION = "2.4.21";
+export const CONTRACT_SHA256 = "21db30a49a68d0cd673ee089d5bd9b0393d1a6e6e282669165d75a1ed69622d4";
+export const RELEASE_VERSION = "2.5.0";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.4.21"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.0"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -138,7 +138,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.4.21"
+      "version": "2.5.0"
     }
   },
   "cacheScope": "private",
@@ -146,9 +146,9 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "8fb0de8ad7523fe306d3be3baa01121ed49bbecb6a29f49e8a3cf142ecbc4444",
+        "contract_sha256": "21db30a49a68d0cd673ee089d5bd9b0393d1a6e6e282669165d75a1ed69622d4",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.4.21"
+        "release_version": "2.5.0"
       }
     },
     "tools": {}
@@ -5623,6 +5623,28 @@ export const PUBLIC_TOOLS = [
               "maxLength": 480,
               "type": "string"
             },
+            "guidance_answers": {
+              "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "answer": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "guidance_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "guidance_id",
+                  "answer"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "handoff_update": {
               "enum": [
                 "changed",
@@ -5830,6 +5852,28 @@ export const PUBLIC_TOOLS = [
             "finding": {
               "maxLength": 480,
               "type": "string"
+            },
+            "guidance_answers": {
+              "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "answer": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "guidance_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "guidance_id",
+                  "answer"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "handoff_update": {
               "enum": [
@@ -6097,6 +6141,28 @@ export const PUBLIC_TOOLS = [
             "finding": {
               "maxLength": 480,
               "type": "string"
+            },
+            "guidance_answers": {
+              "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "answer": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "guidance_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "guidance_id",
+                  "answer"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "handoff_update": {
               "enum": [
@@ -6652,6 +6718,11 @@ export interface CloseRepositoryInputHandoffDelta {
 
 export type CloseRepositoryInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
 
+export interface CloseRepositoryInputReviewGuidanceAnswersItem {
+  "answer": string;
+  "guidance_id": string;
+}
+
 export type CloseRepositoryInputReviewHandoffUpdate = "changed" | "unchanged";
 
 export type CloseRepositoryInputReviewRunnerMemory = "none" | "handled";
@@ -6663,6 +6734,7 @@ export interface CloseRepositoryInputReview {
   "continuation": string;
   "decision": string;
   "finding": string;
+  "guidance_answers"?: Array<CloseRepositoryInputReviewGuidanceAnswersItem>;
   "handoff_update": CloseRepositoryInputReviewHandoffUpdate;
   "milestone": string;
   "runner_memory": CloseRepositoryInputReviewRunnerMemory;
@@ -6701,6 +6773,11 @@ export interface FinalizeTurnInputHandoffDelta {
 
 export type FinalizeTurnInputOutcome = "completed" | "completed_open" | "cancelled" | "interrupted" | "failed";
 
+export interface FinalizeTurnInputReviewGuidanceAnswersItem {
+  "answer": string;
+  "guidance_id": string;
+}
+
 export type FinalizeTurnInputReviewHandoffUpdate = "changed" | "unchanged";
 
 export type FinalizeTurnInputReviewRunnerMemory = "none" | "handled";
@@ -6712,6 +6789,7 @@ export interface FinalizeTurnInputReview {
   "continuation": string;
   "decision": string;
   "finding": string;
+  "guidance_answers"?: Array<FinalizeTurnInputReviewGuidanceAnswersItem>;
   "handoff_update": FinalizeTurnInputReviewHandoffUpdate;
   "milestone": string;
   "runner_memory": FinalizeTurnInputReviewRunnerMemory;
@@ -6760,6 +6838,11 @@ export interface InvokeInputHandoffDelta {
   "verification"?: Array<string>;
 }
 
+export interface InvokeInputReviewGuidanceAnswersItem {
+  "answer": string;
+  "guidance_id": string;
+}
+
 export type InvokeInputReviewHandoffUpdate = "changed" | "unchanged";
 
 export type InvokeInputReviewRunnerMemory = "none" | "handled";
@@ -6771,6 +6854,7 @@ export interface InvokeInputReview {
   "continuation": string;
   "decision": string;
   "finding": string;
+  "guidance_answers"?: Array<InvokeInputReviewGuidanceAnswersItem>;
   "handoff_update": InvokeInputReviewHandoffUpdate;
   "milestone": string;
   "runner_memory": InvokeInputReviewRunnerMemory;
@@ -8682,7 +8766,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.4.21";
+export type VersionResponseReleaseVersion = "2.5.0";
 
 export interface VersionResponse {
   "contract_sha256": string;

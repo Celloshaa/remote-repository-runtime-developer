@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 8fb0de8ad7523fe306d3be3baa01121ed49bbecb6a29f49e8a3cf142ecbc4444
+// sha256: 21db30a49a68d0cd673ee089d5bd9b0393d1a6e6e282669165d75a1ed69622d4
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,8 +52,8 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "8fb0de8ad7523fe306d3be3baa01121ed49bbecb6a29f49e8a3cf142ecbc4444";
-pub const RELEASE_VERSION: &str = "2.4.21";
+    "21db30a49a68d0cd673ee089d5bd9b0393d1a6e6e282669165d75a1ed69622d4";
+pub const RELEASE_VERSION: &str = "2.5.0";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
 pub const GITNEXUS_ACCEPTANCE_RELEASE: &str = "1.6.12";
@@ -223,7 +223,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.4.21"
+      "version": "2.5.0"
     }
   },
   "cacheScope": "private",
@@ -231,9 +231,9 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "8fb0de8ad7523fe306d3be3baa01121ed49bbecb6a29f49e8a3cf142ecbc4444",
+        "contract_sha256": "21db30a49a68d0cd673ee089d5bd9b0393d1a6e6e282669165d75a1ed69622d4",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.4.21"
+        "release_version": "2.5.0"
       }
     },
     "tools": {}
@@ -5708,6 +5708,28 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "maxLength": 480,
               "type": "string"
             },
+            "guidance_answers": {
+              "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "answer": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "guidance_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "guidance_id",
+                  "answer"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "handoff_update": {
               "enum": [
                 "changed",
@@ -5915,6 +5937,28 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "finding": {
               "maxLength": 480,
               "type": "string"
+            },
+            "guidance_answers": {
+              "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "answer": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "guidance_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "guidance_id",
+                  "answer"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "handoff_update": {
               "enum": [
@@ -6182,6 +6226,28 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "finding": {
               "maxLength": 480,
               "type": "string"
+            },
+            "guidance_answers": {
+              "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "answer": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "guidance_id": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "guidance_id",
+                  "answer"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "handoff_update": {
               "enum": [
@@ -6736,6 +6802,28 @@ pub enum CloseRepositoryInputOutcome {
     Failed,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseRepositoryInputReviewGuidanceAnswersItem {
+    pub answer: String,
+    pub guidance_id: String,
+}
+
+impl CloseRepositoryInputReviewGuidanceAnswersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.answer.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "answer"));
+        }
+        if self.guidance_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "guidance_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CloseRepositoryInputReviewHandoffUpdate {
     #[default]
@@ -6770,11 +6858,24 @@ pub struct CloseRepositoryInputReview {
     pub continuation: String,
     pub decision: String,
     pub finding: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance_answers: Option<Vec<CloseRepositoryInputReviewGuidanceAnswersItem>>,
     pub handoff_update: CloseRepositoryInputReviewHandoffUpdate,
     pub milestone: String,
     pub runner_memory: CloseRepositoryInputReviewRunnerMemory,
     pub turn_finalization: CloseRepositoryInputReviewTurnFinalization,
     pub verification: String,
+}
+
+impl CloseRepositoryInputReview {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.guidance_answers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6817,6 +6918,9 @@ impl CloseRepositoryInput {
                 "{} must have at least 1 character(s)",
                 "next_action"
             ));
+        }
+        if let Some(value0) = self.review.as_ref() {
+            value0.validate()?;
         }
         if let Some(value0) = self.review_of.as_ref()
             && value0.chars().count() < 1
@@ -6971,6 +7075,28 @@ pub enum FinalizeTurnInputOutcome {
     Failed,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizeTurnInputReviewGuidanceAnswersItem {
+    pub answer: String,
+    pub guidance_id: String,
+}
+
+impl FinalizeTurnInputReviewGuidanceAnswersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.answer.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "answer"));
+        }
+        if self.guidance_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "guidance_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FinalizeTurnInputReviewHandoffUpdate {
     #[default]
@@ -7005,11 +7131,24 @@ pub struct FinalizeTurnInputReview {
     pub continuation: String,
     pub decision: String,
     pub finding: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance_answers: Option<Vec<FinalizeTurnInputReviewGuidanceAnswersItem>>,
     pub handoff_update: FinalizeTurnInputReviewHandoffUpdate,
     pub milestone: String,
     pub runner_memory: FinalizeTurnInputReviewRunnerMemory,
     pub turn_finalization: FinalizeTurnInputReviewTurnFinalization,
     pub verification: String,
+}
+
+impl FinalizeTurnInputReview {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.guidance_answers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7047,6 +7186,9 @@ impl FinalizeTurnInput {
                 "{} must have at least 1 character(s)",
                 "next_action"
             ));
+        }
+        if let Some(value0) = self.review.as_ref() {
+            value0.validate()?;
         }
         if let Some(value0) = self.review_of.as_ref()
             && value0.chars().count() < 1
@@ -7214,6 +7356,28 @@ impl InvokeInputHandoffDelta {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeInputReviewGuidanceAnswersItem {
+    pub answer: String,
+    pub guidance_id: String,
+}
+
+impl InvokeInputReviewGuidanceAnswersItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.answer.chars().count() < 1 {
+            return Err(format!("{} must have at least 1 character(s)", "answer"));
+        }
+        if self.guidance_id.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "guidance_id"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum InvokeInputReviewHandoffUpdate {
     #[default]
@@ -7248,11 +7412,24 @@ pub struct InvokeInputReview {
     pub continuation: String,
     pub decision: String,
     pub finding: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance_answers: Option<Vec<InvokeInputReviewGuidanceAnswersItem>>,
     pub handoff_update: InvokeInputReviewHandoffUpdate,
     pub milestone: String,
     pub runner_memory: InvokeInputReviewRunnerMemory,
     pub turn_finalization: InvokeInputReviewTurnFinalization,
     pub verification: String,
+}
+
+impl InvokeInputReview {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(value0) = self.guidance_answers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7292,6 +7469,9 @@ impl InvokeInput {
                 "{} must have at least 1 character(s)",
                 "next_action"
             ));
+        }
+        if let Some(value0) = self.review.as_ref() {
+            value0.validate()?;
         }
         if let Some(value0) = self.review_of.as_ref()
             && value0.chars().count() < 1
@@ -13783,8 +13963,8 @@ pub enum VersionResponseMcpRevision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VersionResponseReleaseVersion {
     #[default]
-    #[serde(rename = "2.4.21")]
-    V2421,
+    #[serde(rename = "2.5.0")]
+    V250,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
