@@ -9,7 +9,7 @@
 export type JsonObject = Record<string, unknown>;
 
 export const CONTRACT_SHA256 = "33f47b032542501f7cead62126439dfad0ff96682fb0d5f1e918c783c02aff7f";
-export const RELEASE_VERSION = "2.5.2";
+export const RELEASE_VERSION = "2.5.3";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
 export const CONTRACT_HEADER = 'X-Developer-Contract-Sha256';
@@ -17,7 +17,7 @@ export const GITNEXUS_ACCEPTANCE_RELEASE = "1.6.12";
 export const NODE_BUILD_VERSION = "24.18.1";
 export const SERVER_NAME = "repository-runtime";
 export const SERVER_INFO_META_KEY = "io.modelcontextprotocol/serverInfo";
-export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.2"} as const;
+export const SERVER_INFO = {"name":"repository-runtime","version":"2.5.3"} as const;
 export const REQUEST_META_KEYS = ["io.modelcontextprotocol/protocolVersion","io.modelcontextprotocol/clientCapabilities"] as const;
 export const SLUG_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$";
 export const RESULT_TYPE_COMPLETE = "complete";
@@ -140,7 +140,7 @@ export const SERVER_DISCOVER_RESULT = {
   "_meta": {
     "io.modelcontextprotocol/serverInfo": {
       "name": "repository-runtime",
-      "version": "2.5.2"
+      "version": "2.5.3"
     }
   },
   "cacheScope": "private",
@@ -150,7 +150,7 @@ export const SERVER_DISCOVER_RESULT = {
       "ir.7x0.developer/contractGeneration": {
         "contract_sha256": "33f47b032542501f7cead62126439dfad0ff96682fb0d5f1e918c783c02aff7f",
         "mcp_revision": "2026-07-28",
-        "release_version": "2.5.2"
+        "release_version": "2.5.3"
       }
     },
     "tools": {}
@@ -2960,7 +2960,7 @@ export interface OwnerCapabilityMutationResponse {
 
 export type VersionResponseMcpRevision = "2026-07-28";
 
-export type VersionResponseReleaseVersion = "2.5.2";
+export type VersionResponseReleaseVersion = "2.5.3";
 
 export interface VersionResponse {
   "contract_sha256": string;
