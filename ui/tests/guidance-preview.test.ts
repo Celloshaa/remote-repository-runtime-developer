@@ -16,6 +16,7 @@ test('Live Guidance uses the same Turn data and one existing live observation as
   assert.equal((manage.match(/<RepositoryObservation /g)||[]).length,1);
   assert.match(console,/<For each=\{pageTurnIds\(\)\}>/);
   assert.match(console,/<Show when=\{active\(\) \|\| open\(\)\}><GuidanceConversation/);
+  assert.doesNotMatch(console,/if \(!turn \|\| turn\.status === 'active'\) return;\s*clearNewActivity\(turnId\);\s*setOpenTurns/);
   assert.match(guidance,/<Show when=\{props.active\}>\s*<form class="guidance-composer"/);
   assert.match(observation,/observeRepositoryTurn/);
   assert.match(observation,/refreshRepositoryTurn/);

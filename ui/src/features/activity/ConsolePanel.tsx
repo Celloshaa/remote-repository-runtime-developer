@@ -186,16 +186,6 @@ export function ConsolePanel(props: Props) {
   }
 
 
-  createEffect(() => {
-    const opened = repository();
-    const turnId = opened?.turn_id;
-    if (!opened || !turnId || !openTurns()[turnId]) return;
-    const turn = opened.history.turns.find(candidate => candidate.turn_id === turnId);
-    if (!turn || turn.status === 'active') return;
-    clearNewActivity(turnId);
-    setOpenTurns(current => ({ ...current, [turnId]: false }));
-  });
-
   const seenLogs = new Map<string, Set<string>>();
   createEffect(() => {
     for (const turn of turns()) {
