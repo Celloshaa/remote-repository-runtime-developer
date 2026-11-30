@@ -269,17 +269,18 @@ impl Guard {
                             eprintln!("BROWSER_GUARD_ATTACH target={target} session={session} type={} waiting={}",
                                 params["targetInfo"]["type"], params["waitingForDebugger"]);
                             let configured_target: Result<()> = async {
-                                // Auto-attachment is session scoped. Pages and OOPIFs
-                                // must catch descendants; workers have no Target domain.
-                                if matches!(params["targetInfo"]["type"].as_str(), Some("page" | "iframe")) {
-                                    cdp.call(AUTO_ATTACH, auto_attach(), Some(session)).await?;
-                                }
                                 if params["targetInfo"]["type"] == "page" {
                                     configure(&cdp, &env, target, session).await?;
                                     configured.insert(target.to_owned());
                                     page_sessions.insert(session.to_owned(), target.to_owned());
                                     waiting.remove(target);
                                 } else {
+                                    // OOPIFs must recursively catch descendants; workers have
+                                    // no Target domain. Page recursion is installed by configure()
+                                    // only after that page's window/environment is ready.
+                                    if params["targetInfo"]["type"] == "iframe" {
+                                        cdp.call(AUTO_ATTACH, auto_attach(), Some(session)).await?;
+                                    }
                                     cdp.call("Runtime.runIfWaitingForDebugger", json!({}), Some(session)).await?;
                                 }
                                 Ok(())
@@ -518,6 +519,10 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
             Err(error) => return Err(error),
         }
     }
+    // Install recursive supervision only after this page itself is configured.
+    // This keeps a newly attached popup paused until its desktop geometry and
+    // environment are ready, while still catching descendants before resume.
+    cdp.call(AUTO_ATTACH, auto_attach(), Some(session)).await?;
     // Intercept only document responses; headers, bodies, authentication and
     // non-document traffic are not changed. The pause is the ordering barrier
     // that a frameNavigated notification alone cannot provide before scripts.
