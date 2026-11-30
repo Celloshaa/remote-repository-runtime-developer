@@ -1145,6 +1145,32 @@ export function createAppStore() {
     }
   }
 
+  async function openRepositorySourceTurn(turnId: string, conversationId: string): Promise<void> {
+    const snapshot = state.historyRepository;
+    const runner = state.selectedRunner;
+    const repositoryPath = state.workspacePath;
+    if (!snapshot || !runner || !repositoryPath) return;
+    historyLink('console', turnId);
+    try {
+      const page = await readRepositoryHistory(runner, snapshot.project, {
+        conversationId, turnId, view: 'details', logLimit: 20, artifactLimit: 20,
+      });
+      if (!historyIdentityCurrent(snapshot, runner, repositoryPath)) return;
+      const turn = page.history.turns[0];
+      if (!turn || turn.turn_id !== turnId || turn.conversation_id !== conversationId) {
+        throw new Error('Source Turn returned inconsistent Conversation/Turn identity.');
+      }
+      const current = state.historyRepository!;
+      setState({ historyRepository: { ...current, history: { ...current.history,
+        turns: mergeRepositoryTurns([{ ...turn, hydrated: true }], current.history.turns),
+      } } });
+    } catch (cause) {
+      if (historyIdentityCurrent(snapshot, runner, repositoryPath)) {
+        setState({ historyError: cause instanceof Error ? cause.message : 'Source Turn could not be loaded.' });
+      }
+    }
+  }
+
   async function refreshRepositoryTurn(turnId: string): Promise<number> {
     const snapshot = state.historyRepository;
     const runner = state.selectedRunner;
@@ -1982,7 +2008,7 @@ export function createAppStore() {
     stopPlanObservation,
     refreshRepositoryHistory, refreshRepositoryTurn, deleteRepositoryHistoryTurn, clearRepositoryHistoryTurns, resetRepositoryHistoryHandoff, loadOlderRepositoryHistory, loadRepositoryTurn, loadOlderRepositoryTurnLogs, loadOlderRepositoryTurnArtifacts, loadRepositoryLogItem,
     repositoryTurns, currentRepositoryHandoff, latestRepositoryTurn, repositoryLogItemDetail,
-    historyLink, planLink,
+    historyLink, openRepositorySourceTurn, planLink,
     loadExecutions,
     loadExecutionOutput,
     getLogs,

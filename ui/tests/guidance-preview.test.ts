@@ -50,6 +50,10 @@ test('Preview uses existing lifecycle and artifact inventory with non-destructiv
   assert.match(component,/The underlying file will not be deleted/);
   assert.match(component,/action:'remove',id:item\.artifact_id/);
   assert.match(component,/Source turn deleted/);
+  assert.match(component,/openRepositorySourceTurn\(item\.turn_id,item\.conversation_id\)/);
+  const store=source('ui/src/app/store.ts');
+  assert.match(store,/async function openRepositorySourceTurn/);
+  assert.match(store,/conversationId, turnId, view: 'details'/);
   assert.match(component,/Close preview/);
   assert.match(component,/Reopen preview/);
   assert.doesNotMatch(component,/Close browser tab|Delete file/);
