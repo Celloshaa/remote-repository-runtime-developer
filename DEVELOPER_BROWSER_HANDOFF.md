@@ -1,8 +1,30 @@
-# Developer Browser Runtime Repair Handoff
+# Developer Browser Repair — Codex Handoff
 
-## Scope
+## Objective
 
-Continue the Developer Browser runtime repair only. Do not restart the investigation from scratch and do not redesign unrelated Developer components.
+Finish the Developer Browser repair quickly and keep the implementation simple.
+
+The final runtime should behave like an ordinary desktop Google Chrome on this Linux server:
+
+- real installed Google Chrome;
+- normal headful Chrome on lightweight Xvfb;
+- one persistent Chrome profile and existing Google session;
+- one Chrome runtime/profile;
+- one loopback-only CDP endpoint;
+- normal tabs, popups, OAuth windows, redirects and callbacks;
+- coherent desktop geometry;
+- stable locale/timezone;
+- real Linux UA/platform;
+- no stealth, anti-detect or fingerprint spoofing.
+
+The user has independent root SSH access to the server.
+
+**Do not spend engineering effort preserving the live Developer connection while working.**
+If diagnosis or testing is simpler with Developer Browser/Runner/services stopped or restarted, do that. SSH is the recovery path.
+
+The priority is: fix the Browser correctly, in the shortest reasonable path.
+
+## Repository
 
 Repository:
 `/var/lib/developer/repositories/remote-repository-runtime-developer`
@@ -10,76 +32,64 @@ Repository:
 Branch:
 `codex/linux-server`
 
-Current exact source SHA:
+Current repository HEAD contains this handoff:
+`0600fa73b34efbdce01e3e7db9f0f289bde46f97`
+
+Current Browser source candidate below the handoff commit:
 `7b045bd87696aaebc9505613f294717b39458f61`
 
-Current repository state:
-- local HEAD matches `origin/codex/linux-server`;
-- worktree was clean before this handoff file was added;
-- production remains the known-good Developer `2.4.19`;
-- do not version, build, package, release, deploy, or activate a new Developer version in this task.
+Production remains Developer `2.4.19`.
 
-## User intent
+Do not create a new version/release/deployment in this task unless the user explicitly asks later.
 
-The Browser must behave like an ordinary coherent headful Google Chrome runtime on a Linux server with no physical display.
+## Current blocker
 
-Keep:
-- real installed Google Chrome;
-- headful Chrome + lightweight Xvfb;
-- one persistent Chrome profile and Google session;
-- one Chrome process tree;
-- one virtual display;
-- one browser-level CDP endpoint bound only to loopback;
-- stable desktop geometry around 1440x900 screen and 1365x768 content viewport;
-- stable locale/timezone;
+Latest targeted Browser verification:
+
+- run: `46366063020`
+- job: `141671940844`
+- source SHA: `7b045bd87696aaebc9505613f294717b39458f61`
+- scope: `runner/linux_browser`
+- result: 13 focused tests passed, 1 integration test failed.
+
+Failing test:
+
+`linux_browser::tests::managed_browser_reuses_one_process_and_retains_profile_after_restart`
+
+Current failure:
+
+`BROWSER_PREFLIGHT_FAILED: effective layout viewport is 1365x854, expected 1365x768`
+
+The current lifecycle already reaches Browser -> Tab -> Page attachment, page configuration, window bounds, activation/bring-to-front, metrics, locale/timezone and preflight.
+
+Already-configured pages report a normal environment:
+- screen 1440x900;
+- inner 1365x768;
+- DPR 1;
 - real Linux UA/platform;
-- normal new tabs, popups, OAuth redirects/callbacks;
-- fail-closed geometry validation.
+- webdriver reported, not modified.
 
-Do not add:
-- anti-detect or stealth behavior;
-- `navigator.webdriver` patches;
-- JS overrides for `innerWidth`, `outerWidth`, screen geometry, UA, Canvas, WebGL, etc.;
-- randomized fingerprint properties;
-- parallel Browser implementations;
-- multiple persistent Chrome runtimes;
-- arbitrary sleeps/retry loops that hide lifecycle bugs.
+The remaining issue is a newly created child Page under a paused Tab whose native renderer layout still reports 1365x854 at the strict pre-resume check.
 
-## Original defect
+## Work already done
 
-Developer Browser previously allowed new tabs/popups/OAuth targets to start with malformed or inconsistent geometry.
+Do not restart these investigations unless current evidence proves they are wrong.
 
-Observed historical symptoms included:
-- virtual screen as small as 1x1;
-- Meta window value such as `wd=168x1`;
-- popup/OAuth targets not inheriting the corrected desktop environment;
-- page-local CDP corrections not applying coherently to newly created targets;
-- WebGL unavailable in some measurements;
-- browser timezone previously UTC when network location differed.
-
-The architectural requirement is browser-wide target lifecycle control, not page-local correction.
-
-## Important fixes already established
-
-The current branch already contains the accumulated Browser work. Do not redo these from scratch.
-
-Notable completed fixes include:
-- headful Google Chrome + Xvfb architecture;
+The branch already contains:
+- headful Chrome + Xvfb;
 - persistent profile preservation;
-- loopback-only CDP;
+- loopback CDP;
 - browser-level target supervision;
-- window bounds validation;
-- stable locale/timezone enforcement;
+- locale/timezone handling;
+- root-frame tracking;
 - popup/navigation response handling;
-- top-level root frame tracking;
-- removal of `Page.getFrameTree` from a held Fetch navigation response because it deadlocked on the blocked commit;
-- removal of `Page.getLayoutMetrics` from held Fetch navigation-response paths for the same reason;
-- navigation response handling that reasserts window/metrics without querying commit-dependent renderer state;
-- explicit Browser -> Tab -> Page supervision using browser-level Tab auto-attach;
-- parent Tab owns top-level startup resume;
-- top-level Page `configure()` no longer owns `Runtime.runIfWaitingForDebugger`.
+- fixes for held-Fetch deadlocks caused by `Page.getFrameTree`;
+- fixes for held-Fetch deadlocks caused by `Page.getLayoutMetrics`;
+- Browser -> Tab -> Page supervision;
+- parent Tab owning top-level startup resume;
+- Page `configure()` no longer owning top-level `Runtime.runIfWaitingForDebugger`.
 
-Recent commits, newest first:
+Recent Browser commits:
 - `7b045bd` Let Browser tab own startup resume
 - `a0b2cea` Pause Browser tabs before page startup
 - `e30eb6b` Configure Browser page before recursive attach
@@ -89,119 +99,147 @@ Recent commits, newest first:
 - `35c798a` Learn Browser root frame from first document
 - `9451c37` Avoid Browser layout query during held navigation
 
-Do not mechanically revert these commits. Inspect the current source and simplify only when exact evidence justifies it.
+Do not mechanically revert them. Simplify current code if a cleaner single solution exists.
 
-## Current exact verification state
+## What “normal Browser” means
 
-Latest targeted workflow:
-- workflow run: `46366063020`
-- job: `141671940844`
-- exact SHA: `7b045bd87696aaebc9505613f294717b39458f61`
-- scope: `runner/linux_browser`
-- result: FAILED
-- 13 focused tests passed, 1 integration test failed.
-- all setup/cache/browser prerequisites passed;
-- release job was skipped;
-- no verify-full, canonical build, release, or deployment followed.
+Do not overfit the implementation to one exact synthetic geometry number.
 
-Failing test:
-`linux_browser::tests::managed_browser_reuses_one_process_and_retains_profile_after_restart`
+The goal is an ordinary usable Chrome desktop environment.
 
-Current failure:
+Natural Chrome/X11 differences between:
+- outer window size;
+- browser chrome/toolbars;
+- content viewport;
+- popup decorations;
 
-The Browser guard successfully reaches:
-- Browser -> Tab -> Page attachment;
-- Page configuration;
-- native window lookup;
-- native bounds update;
-- activation / bring-to-front;
-- device metrics;
-- locale/timezone;
-- page/Fetch enable;
-- Browser preflight.
+are acceptable if they are coherent and usable.
 
-Preflight for already configured pages is correct:
-- screen: 1440x900;
-- inner: 1365x768;
-- outer: 1365x855;
-- DPR: 1;
-- Linux UA/platform;
-- en-US;
-- UTC in hosted fixture;
-- webdriver=false.
+Do not treat a healthy ordinary Chrome window as broken merely because `outerHeight` and `innerHeight` differ.
 
-But on a newly created child Page under a paused Tab, the strict native layout validation still fails before completion:
+What is not acceptable:
+- 1x1;
+- 168x1;
+- zero-sized windows;
+- unusable popup geometry;
+- popups escaping the normal desktop environment;
+- initial documents starting in malformed geometry.
 
-`BROWSER_PREFLIGHT_FAILED: effective layout viewport is 1365x854, expected 1365x768`
+If the existing strict `1365x768` native pre-resume assertion is stricter than what ordinary headful Chrome naturally guarantees, simplify the invariant to validate **sane/coherent desktop geometry**, while keeping the canonical content viewport where it is actually controlled by CDP.
 
-The latest log shows this sequence for the failing Page:
-1. Tab attaches with `waiting=true`.
-2. Tab recursively auto-attaches the child Page.
-3. Child Page attaches with `waiting=false`.
-4. Browser.getWindowForTarget succeeds.
-5. Emulation.clearDeviceMetricsOverride succeeds.
-6. Page.getLayoutMetrics succeeds.
-7. Browser.getWindowBounds succeeds.
-8. Browser.setWindowBounds succeeds.
-9. Target.activateTarget succeeds.
-10. Page.bringToFront succeeds.
-11. Page.getLayoutMetrics still reports native layout 1365x854.
-12. strict preflight fails before the parent Tab is released.
+Do not “fix” this with JS spoofing.
 
-This is the exact current blocker.
+## One implementation path only
 
-## Key conclusion from the latest evidence
+Keep one runtime:
 
-The current problem is no longer:
-- missing popup discovery;
-- missing Tab pause;
-- root frame identity;
-- held-Fetch deadlock;
-- locale/timezone;
-- callback reuse;
-- Page-level premature `Runtime.runIfWaitingForDebugger`.
+`Xvfb -> headful Chrome -> persistent profile -> browser-level CDP -> normal tabs/popups`
 
-The remaining issue is narrower:
+Do not add:
+- second browser runtimes;
+- popup-specific alternate architectures;
+- separate OAuth browsers;
+- JS patches to window/screen values;
+- UA/platform spoofing;
+- Canvas/WebGL noise;
+- random dimensions;
+- stealth plugins;
+- sleep/retry loops hiding lifecycle defects.
 
-**While the parent Tab is still paused, native Browser.setWindowBounds / activation does not cause the child Page renderer's native layout viewport to materialize as 1365x768 before the strict pre-resume layout check.**
+## Fast execution rules for Codex
 
-Do not continue by layering more speculative resize/calibration paths.
+Do not write another large plan.
 
-The next change should be based on current Chromium/CDP lifecycle semantics for Tab-owned startup and child Page renderer materialization.
+Start from the current source and latest failure.
 
-## Next exact task
+Use this loop:
 
-1. Open this repository with @Developer.
-2. Read this handoff completely.
-3. Inspect current:
+1. Read this handoff.
+2. Inspect only:
    - `git status`
-   - `git log -5 --oneline`
+   - recent Browser commits
    - `runner/src/linux_browser_targets.rs`
-   - the latest failed run `46366063020` / job `141671940844`.
-4. Do not restart earlier experiments.
-5. Identify the smallest supported lifecycle change that allows the child Page's real native layout to become coherent before the first real document is allowed to execute.
-6. Keep one Browser -> Tab -> Page path only.
-7. Do not spoof JS-visible geometry.
-8. Do not weaken `1365x768` validation merely to make the test pass.
-9. Do not add arbitrary retries/sleeps.
-10. Run `git diff --check`.
-11. Publish only the source change to `codex/linux-server`; do not change version metadata.
-12. Run only the targeted hosted `runner/linux_browser` verification.
-13. If it fails, read only that failed job log and patch only the demonstrated cause.
-14. If targeted Browser verification becomes green, perform live Developer Browser acceptance only if requested; do not create a release in this task.
+   - latest failing Browser log.
+3. Decide whether the remaining failure is:
+   - a real Browser defect, or
+   - an over-strict test/preflight assumption compared with normal headful Chrome.
+4. Make one bounded fix.
+5. Run `git diff --check`.
+6. Publish the source change only.
+7. Run **one targeted `runner/linux_browser` verification**.
+8. If it fails, inspect only that failed job/log and patch only the demonstrated cause.
+9. Do not rerun already-green evidence without a source change.
+10. Once targeted Browser verification is green, stop the CI loop.
 
-## Definition of Done for the next chat
+Do not spend time on:
+- GitNexus unless genuinely necessary;
+- broad documentation;
+- unrelated refactors;
+- repeated source rereads;
+- full verification;
+- repeated full builds;
+- broad test matrices.
 
-For the development task:
-- one coherent Browser -> Tab -> Page lifecycle;
-- `runner/linux_browser` green;
-- no malformed first-document geometry;
-- repository clean;
-- exact final source SHA recorded;
-- no version bump;
-- no build;
-- no package;
-- no release;
-- no deployment;
-- production `2.4.19` untouched.
+## SSH/runtime freedom
+
+Because the user has root SSH access, Codex may directly inspect and restart runtime components when useful.
+
+It is acceptable to:
+- stop/restart Developer Browser;
+- stop/restart Chrome/Xvfb;
+- stop/restart Developer Runner/services;
+- inspect systemd/processes/CDP directly;
+- temporarily lose the Developer MCP connection.
+
+Preserve:
+- repository data;
+- credentials;
+- persistent Chrome profile.
+
+Do not design around keeping the current Developer connection alive.
+
+## Verification — minimum sufficient
+
+During implementation:
+- use cheap source inspection and `git diff --check`;
+- run only the narrow `runner/linux_browser` hosted test after a meaningful source change;
+- failure-localize from that job only.
+
+Do **not** run:
+- verify-full;
+- unrelated test scopes;
+- canonical build;
+- packaging;
+- version bump;
+- release;
+- deployment.
+
+After `runner/linux_browser` becomes green, do one concise live acceptance on the server:
+
+1. initial normal page;
+2. normal new tab;
+3. `window.open()` popup;
+4. popup -> redirect -> callback / local mock OAuth;
+5. normal usable geometry from the first real document;
+6. stable locale/timezone/UA;
+7. persistent profile survives restart;
+8. one Chrome runtime/profile/CDP endpoint.
+
+Do not turn this into a large matrix.
+
+## Definition of Done
+
+Stop when:
+
+- Browser behaves like normal headful desktop Chrome;
+- normal tab works;
+- popup works from first real document;
+- redirect/callback works;
+- no malformed 1x1 / 168x1 / zero geometry;
+- persistent profile survives restart;
+- targeted `runner/linux_browser` is green;
+- one concise live Browser acceptance is green;
+- repository is clean;
+- exact final source SHA is reported;
+- no version/release/deployment was created.
 
