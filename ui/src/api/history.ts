@@ -258,3 +258,24 @@ export function observeRepositoryTurn(
     },
   };
 }
+
+export interface GuidanceMessage {
+  guidance_id: string;
+  ordinal: number;
+  owner_text: string;
+  close_after_response: boolean;
+  answer_text: string | null;
+  created_at: number;
+}
+
+export interface GuidanceThread { thread: GuidanceMessage[]; active: boolean }
+
+export async function repositoryGuidance(runner: string, project: string, conversationId: string, turnId: string, operation: 'read' | 'send' | 'clear' = 'read', message?: {owner_text: string; close_after_response: boolean}): Promise<GuidanceThread | {message: GuidanceMessage} | {deleted: number}> {
+  const params = new URLSearchParams({project, conversation_id: conversationId, turn_id: turnId, action: operation === 'clear' ? 'clear_guidance' : 'guidance'});
+  const response = await fetch(`${managedPath(runner)}/history?${params}`, {
+    method: operation === 'send' ? 'POST' : operation === 'clear' ? 'DELETE' : 'GET',
+    credentials: 'same-origin', cache: 'no-store',
+    ...(message ? {headers: {'Content-Type':'application/json'}, body: JSON.stringify(message)} : {}),
+  });
+  return responseJson(response, 'Live Guidance is unavailable.');
+}

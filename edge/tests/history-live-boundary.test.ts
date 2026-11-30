@@ -51,3 +51,23 @@ test('owner history observe preserves EventSource negotiation and resume headers
     globalThis.fetch = original;
   }
 });
+
+
+test('owner Guidance uses existing authenticated history proxy and preserves ordered message body', async () => {
+  const original = globalThis.fetch;
+  const message = {owner_text:'Keep this simple',close_after_response:false};
+  globalThis.fetch = async (input, options) => {
+    assert.equal(String(input), 'https://runner.example.test/r/runner/history?project=Alpha&action=guidance&conversation_id=chat&turn_id=turn');
+    assert.equal(options?.method, 'POST');
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('CF-Access-Client-Id'),'service-id');
+    assert.deepEqual(JSON.parse(await new Response(options?.body).text()),message);
+    return Response.json({message:{guidance_id:'g1',...message}});
+  };
+  try {
+    const response = await routeOwnerHistory(new Request('https://example.test/r/runner/history?project=Alpha&action=guidance&conversation_id=chat&turn_id=turn',{
+      method:'POST',headers:{Origin:'https://example.test','Content-Type':'application/json'},body:JSON.stringify(message),
+    }),env,'runner');
+    assert.equal(response.status,200);
+  } finally {globalThis.fetch=original;}
+});

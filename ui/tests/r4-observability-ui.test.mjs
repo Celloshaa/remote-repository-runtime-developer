@@ -21,7 +21,7 @@ test('8.5 Console preserves Oracle behavior without visible prose and adds live-
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
-  assert.match(consoleSource, /Artifacts ·/);
+  assert.match(consoleSource, /View in Preview/);
   assert.match(consoleSource, /repository Turn history · newest first · details load on demand/);
   assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /loadRepositoryLogItem/);
@@ -29,7 +29,7 @@ test('8.5 Console preserves Oracle behavior without visible prose and adds live-
   assert.match(consoleSource, /loadOlderRepositoryHistory/);
   assert.match(consoleSource, /bottomOffset/);
   assert.match(consoleSource, /Prompt → Log → Metadata \(collapsed\) → Artifacts/);
-  assert.match(consoleSource, /observeRepositoryTurn/);
+  assert.match(readFileSync('ui/src/features/activity/RepositoryObservation.tsx', 'utf8'), /observeRepositoryTurn/);
   assert.match(consoleSource, /elapsedLabel/);
   assert.match(consoleSource, /latest-live/);
   assert.match(consoleSource, /Show latest/);
@@ -83,7 +83,7 @@ test('8.5 live Turn history refreshes repository headers without collapsing Turn
   assert.match(consoleSource, /repositoryIdentity/);
   assert.doesNotMatch(consoleSource, /conversationIdentity/);
   assert.match(consoleSource, /currentTurn\?\.conversation_id/);
-  assert.match(consoleSource, /observeRepositoryTurn/);
+  assert.match(readFileSync('ui/src/features/activity/RepositoryObservation.tsx', 'utf8'), /observeRepositoryTurn/);
   assert.match(consoleSource, /if \(!turn\.hydrated\) await loadTurn\(turnId\)/);
   assert.match(consoleSource, /Loading from Runner/);
   assert.match(consoleSource, /\+ Show more/);

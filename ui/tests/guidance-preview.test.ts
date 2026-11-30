@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+
+const source=(path:string)=>readFileSync(path,'utf8');
+
+test('Live Guidance uses the same Turn data and one existing live observation as Console and Preview',()=>{
+  const manage=source('ui/src/pages/ManagePage.tsx');
+  const console=source('ui/src/features/activity/ConsolePanel.tsx');
+  const observation=source('ui/src/features/activity/RepositoryObservation.tsx');
+  const guidance=source('ui/src/features/activity/GuidancePanel.tsx');
+  for(const tab of ['guidance','preview'])assert.match(manage,new RegExp(`id: '${tab}'`));
+  assert.match(manage, /state\.view === 'preview'}><PreviewPanel/);
+  assert.equal((manage.match(/<PreviewPanel /g)||[]).length,1);
+  assert.equal((manage.match(/<RepositoryObservation /g)||[]).length,1);
+  assert.match(console,/<GuidanceConversation/);
+  assert.match(guidance,/<GuidanceConversation/);
+  assert.match(observation,/observeRepositoryTurn/);
+  assert.match(observation,/refreshRepositoryTurn/);
+  assert.doesNotMatch(console,/observeRepositoryTurn/);
+  for(const component of [guidance,source('ui/src/features/activity/PreviewPanel.tsx')]){
+    assert.match(component,/liveRevision/);
+    assert.doesNotMatch(component,/new (?:EventSource|WebSocket)|setInterval/);
+  }
+});
+
+test('Guidance composer defaults to Continue, supports multiline and keyboard send, and preserves failure input',()=>{
+  const component=source('ui/src/features/activity/GuidancePanel.tsx');
+  assert.match(component,/\[close, setClose\] = createSignal\(false\)/);
+  assert.match(component,/Respond and continue normally/);
+  assert.match(component,/Close this turn after responding/);
+  assert.match(component,/event\.key === 'Enter' && \(event\.ctrlKey \|\| event\.metaKey\)/);
+  assert.match(component,/sending\(\) \|\| !text\(\)\.trim\(\)/);
+  assert.match(component,/await repositoryGuidance[\s\S]*setText\(''\); setClose\(false\)/);
+  const failure=component.slice(component.indexOf('    } catch (cause)'),component.indexOf('  async function clear'));
+  assert.doesNotMatch(failure,/setText|setClose/);
+  assert.match(component,/Waiting for model/);
+  assert.match(component,/props\.active && thread\(\)\.some/);
+});
+
+test('Preview uses existing lifecycle and artifact inventory with non-destructive wording',()=>{
+  const component=source('ui/src/features/activity/PreviewPanel.tsx');
+  assert.match(component,/Preview &amp; outputs/);
+  assert.match(component,/kind==='browser'/);
+  assert.match(component,/kind==='local_app'/);
+  assert.match(component,/scope:'repository',view:'artifacts'/);
+  assert.match(component,/artifactContentUrl/);
+  assert.match(component,/<img class="output-thumbnail"/);
+  assert.match(component,/Remove this output from Developer\?/);
+  assert.match(component,/The underlying file will not be deleted/);
+  assert.match(component,/action:'remove',id:item\.artifact_id/);
+  assert.match(component,/Source turn deleted/);
+  assert.match(component,/Close preview/);
+  assert.match(component,/Reopen preview/);
+  assert.doesNotMatch(component,/Close browser tab|Delete file/);
+  const css=source('ui/src/features/activity/guidance-preview.css');
+  assert.match(css,/grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(css,/overflow-wrap:anywhere/);
+  assert.match(css,/min-height:44px/);
+  assert.match(css,/width:100%/);
+});
+
+test('Review contract adds only optional nested Guidance answers to the three existing review calls',()=>{
+  const contract=JSON.parse(source('CONTRACT.json'));
+  let count=0;
+  function walk(value:any){
+    if(!value||typeof value!=='object')return;
+    if(value.review?.properties?.guidance_answers){
+      count++;
+      assert.equal(value.review.required.includes('guidance_answers'),false);
+      assert.deepEqual(value.review.properties.guidance_answers.items.required,['guidance_id','answer']);
+    }
+    for(const child of Object.values(value))walk(child);
+  }
+  walk(contract);assert.equal(count,3);
+});

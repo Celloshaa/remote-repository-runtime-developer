@@ -15,6 +15,8 @@ import { DesktopHostPanel } from '../features/machine/DesktopHostPanel';
 import { RunnerPanel } from '../features/machine/RunnerPanel';
 import { ExecutionsPanel } from '../features/executions/ExecutionsPanel';
 import { ConsolePanel } from '../features/activity/ConsolePanel';
+import { GuidancePanel } from '../features/activity/GuidancePanel';
+import { RepositoryObservation } from '../features/activity/RepositoryObservation';
 import { PreviewPanel } from '../features/activity/PreviewPanel';
 import { HandoffPanel } from '../features/activity/HandoffPanel';
 import { PlanPanel } from '../features/plan/PlanPanel';
@@ -34,6 +36,8 @@ const REPOSITORY_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'plan', label: 'Plan' },
   { id: 'console', label: 'Console' },
+  { id: 'guidance', label: 'Guidance' },
+  { id: 'preview', label: 'Preview' },
   { id: 'handoff', label: 'Handoff' },
   { id: 'executions', label: 'Runs' },
   { id: 'repository-settings', label: 'Environment' },
@@ -69,7 +73,7 @@ function RepositoriesView(props: { store: AppStore }): JSX.Element {
     <div class="rr-page">
       <PageHeader
         title="Repositories"
-        description={<>Choose a repository to inspect Overview, Console, Handoff, Plan, Runs and Environment. Opening it does not start execution.</>}
+        description={<>Choose a repository to inspect Overview, Plan, Console, Guidance, Preview, Handoff, Runs and Environment. Opening it does not start execution.</>}
         actions={
           <Button variant="primary" data-add-workspace onClick={() => {
             setAdding(true);
@@ -396,7 +400,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
             />
 
             <Tabs tabs={REPOSITORY_TABS} active={state.view} onSelect={view => props.store.navigate(view)} />
-            <PreviewPanel store={props.store} project={currentProject().name} />
+            <RepositoryObservation store={props.store} />
 
             <div role="tabpanel" id={`rr-panel-${state.view}`} aria-labelledby={`rr-tab-${state.view}`} tabindex="0" class="rr-repository-content">
               <Switch>
@@ -422,7 +426,7 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                               ? (state.historyError ?? state.error ?? 'Repository open failed without replacing the selected repository state.')
                               : currentLease()
                                 ? 'This tab has an execution session for this repository.'
-                                : 'Overview, Console, Handoff, Plan, Runs, and Environment remain available without starting execution.'
+                                : 'Overview, Plan, Console, Guidance, Preview, Handoff, Runs, and Environment remain available without starting execution.'
                         }</p>
                       </div>
                       <div class="rr-repository-summary__actions">
@@ -481,6 +485,8 @@ function RepositoryView(props: { store: AppStore }): JSX.Element {
                 </Match>
                 <Match when={state.view === 'plan'}><PlanPanel store={props.store} /></Match>
                 <Match when={state.view === 'console'}><ConsolePanel store={props.store} /></Match>
+                <Match when={state.view === 'guidance'}><GuidancePanel store={props.store} /></Match>
+                <Match when={state.view === 'preview'}><PreviewPanel store={props.store} project={currentProject().name} /></Match>
                 <Match when={state.view === 'handoff'}><HandoffPanel store={props.store} /></Match>
                 <Match when={state.view === 'executions'}>
                   <ExecutionsPanel store={props.store} />

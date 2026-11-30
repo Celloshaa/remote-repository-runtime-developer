@@ -25,7 +25,7 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
-  assert.match(consoleSource, /Artifacts ·/);
+  assert.match(consoleSource, /View in Preview/);
   assert.match(consoleSource, /repository Turn history · newest first · details load on demand/);
   assert.match(consoleSource, /Load 20 older · lazy/);
   assert.match(consoleSource, /Prompt → Log → Metadata \(collapsed\) → Artifacts/);
@@ -289,14 +289,12 @@ test('Turn artifact UI shows exhaustive count, stable refs, Open actions and unc
   const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   const artifactApi = readFileSync('ui/src/api/artifacts.ts', 'utf8');
   const routing = readFileSync('edge/src/routing.ts', 'utf8');
-  assert.match(panel, /Artifacts · \{turnArtifactCount\(turn\)\}/);
-  assert.match(panel, /<strong>\{artifact\.label\}<\/strong>/);
-  assert.match(panel, /<code>\{artifact\.uri\}<\/code>/);
-  assert.match(panel, /artifact\.stale \? 'stale' : 'ready'/);
-  assert.match(panel, /window\.open\(artifactContentUrl\(runner, artifact\.artifact_id\)/);
-  assert.match(panel, />\s*Open\s*<\/button>/);
-  assert.match(panel, /No artifacts produced in this turn\./);
-  assert.doesNotMatch(panel, /artifact\.path/);
+  assert.match(panel, /turnArtifactCount\(turn\)/);
+  assert.match(panel, /View in Preview/);
+  const preview = readFileSync('ui/src/features/activity/PreviewPanel.tsx', 'utf8');
+  assert.match(preview, /item.label/);
+  assert.match(preview, /artifactContentUrl/);
+  assert.match(preview, /Remove from Developer/);
 
   assert.match(artifactApi, /managedPath\(runner\) \+ '\/artifacts\/content\?id='/);
   assert.match(artifactApi, /encodeURIComponent\(artifactId\)/);

@@ -1,6 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { observeRepositoryTurn, type RepositoryTurnObserver } from '../../api/history';
-import { artifactContentUrl } from '../../api/artifacts';
+import { GuidanceConversation } from './GuidancePanel';
 import type {
   JsonObject,
   OpenRepositoryOutputHistoryTurnsItem,
@@ -8,7 +7,6 @@ import type {
   ReadLogItemOutput,
 } from '../../types/contract';
 import type { AppStore } from '../../app/store';
-import { desktopAvailable, readDesktopCredentialStatus } from '../../app/desktop';
 
 type Props = {
   store: AppStore;
@@ -123,30 +121,16 @@ export function ConsolePanel(props: Props) {
   const [expandedItems, setExpandedItems] = createSignal<Record<string, boolean>>({});
   const logWindows = new Map<string, HTMLDivElement>();
   const initializedLogWindows = new Set<string>();
-  const [liveConnection, setLiveConnection] = createSignal<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
+  const liveConnection = () => state.repositoryLiveConnection;
   const [newActivity, setNewActivity] = createSignal<Record<string, number>>({});
   const [deletingTurnId, setDeletingTurnId] = createSignal<string | null>(null);
   const [confirmDeleteTurnId, setConfirmDeleteTurnId] = createSignal<string | null>(null);
   const [expandedPrompts, setExpandedPrompts] = createSignal<Record<string, boolean>>({});
   const [loadingPrompts, setLoadingPrompts] = createSignal<Record<string, boolean>>({});
   const [closingTurnId, setClosingTurnId] = createSignal<string | null>(null);
-  const [desktopLocalOrigin, setDesktopLocalOrigin] = createSignal<string | null>(null);
   const [clearingTurns, setClearingTurns] = createSignal(false);
   const [clock, setClock] = createSignal(Date.now());
-  let liveObserver: RepositoryTurnObserver | undefined;
-  let liveObserverKey = '';
-  let liveObserverGeneration = 0;
   let repositoryIdentity = '';
-
-  createEffect(() => {
-    if (!desktopAvailable()) return;
-    void readDesktopCredentialStatus()
-      .then(status => {
-        const listen = status.metadata.listen.trim();
-        setDesktopLocalOrigin(listen ? `http://${listen}` : '');
-      })
-      .catch(() => setDesktopLocalOrigin(''));
-  });
 
   const repository = () => state.historyRepository;
   const turns = () => props.store.repositoryTurns();
@@ -180,10 +164,6 @@ export function ConsolePanel(props: Props) {
 
   onCleanup(() => {
     if (clockTimer !== undefined) window.clearInterval(clockTimer);
-    liveObserverGeneration += 1;
-    liveObserverKey = '';
-    liveObserver?.close();
-    liveObserver = undefined;
   });
 
   function clearNewActivity(turnId: string): void {
@@ -203,92 +183,6 @@ export function ConsolePanel(props: Props) {
     if (element && nearTop(element)) clearNewActivity(turnId);
   }
 
-  createEffect(() => {
-    const opened = repository();
-    const runner = state.selectedRunner;
-    const currentTurn = opened?.history.turns.find(turn => turn.turn_id === opened.turn_id && turn.status === 'active');
-    const conversationId = currentTurn?.conversation_id ?? '';
-    const turnId = currentTurn?.turn_id ?? '';
-    const key = runner && opened && conversationId && turnId
-      ? `${runner}\u0000${opened.project}\u0000${conversationId}\u0000${turnId}`
-      : '';
-
-    if (key === liveObserverKey) return;
-
-    liveObserverKey = key;
-    const generation = ++liveObserverGeneration;
-    liveObserver?.close();
-    liveObserver = undefined;
-    setLiveConnection('idle');
-
-    if (!key || !runner || !opened || !conversationId || !turnId) return;
-
-    let refreshing = false;
-    let pending = false;
-    setLiveConnection('connecting');
-
-    const current = (): boolean => generation === liveObserverGeneration && liveObserverKey === key;
-
-    const refresh = async (): Promise<void> => {
-      if (!current()) return;
-      if (refreshing) {
-        pending = true;
-        return;
-      }
-      refreshing = true;
-      try {
-        do {
-          pending = false;
-          const expanded = Boolean(openTurns()[turnId]);
-          const turn = props.store.repositoryTurns().find(candidate => candidate.turn_id === turnId);
-          const element = logWindows.get(turnId);
-          const follow = !element || !element.isConnected || nearTop(element);
-          let count = 0;
-          if (expanded && turn?.log_items !== undefined) {
-            count = await props.store.refreshRepositoryTurn(turnId);
-          } else {
-            await props.store.refreshRepositoryHistory();
-          }
-          if (!current() || count <= 0) continue;
-          requestAnimationFrame(() => {
-            if (!current()) return;
-            if (follow) {
-              scrollToLatest(turnId);
-            } else {
-              setNewActivity(currentCounts => ({
-                ...currentCounts,
-                [turnId]: (currentCounts[turnId] ?? 0) + count,
-              }));
-            }
-          });
-        } while (pending && current());
-      } finally {
-        refreshing = false;
-      }
-    };
-
-    const observer = observeRepositoryTurn(
-      runner,
-      opened.project,
-      conversationId,
-      turnId,
-      {
-        onOpen: () => {
-          if (!current()) return;
-          setLiveConnection('live');
-          void refresh();
-        },
-        onChanged: () => void refresh(),
-        onReconnecting: () => {
-          if (current()) setLiveConnection('reconnecting');
-        },
-        onError: () => {
-          if (current()) setLiveConnection('reconnecting');
-        },
-      },
-    );
-    liveObserver = observer;
-  });
 
   createEffect(() => {
     const opened = repository();
@@ -298,6 +192,23 @@ export function ConsolePanel(props: Props) {
     if (!turn || turn.status === 'active') return;
     clearNewActivity(turnId);
     setOpenTurns(current => ({ ...current, [turnId]: false }));
+  });
+
+  const seenLogs = new Map<string, Set<string>>();
+  createEffect(() => {
+    for (const turn of turns()) {
+      const ids = new Set((turn.log_items ?? []).map(item => item.item_id));
+      const previous = seenLogs.get(turn.turn_id);
+      seenLogs.set(turn.turn_id, ids);
+      const count = previous ? [...ids].filter(id => !previous.has(id)).length : 0;
+      if (!count) continue;
+      const element = logWindows.get(turn.turn_id);
+      const follow = !element || nearTop(element);
+      requestAnimationFrame(() => {
+        if (follow) scrollToLatest(turn.turn_id);
+        else setNewActivity(current => ({...current, [turn.turn_id]:(current[turn.turn_id] ?? 0)+count}));
+      });
+    }
   });
 
   function registerLogWindow(turnId: string, element: HTMLDivElement): void {
@@ -409,16 +320,6 @@ export function ConsolePanel(props: Props) {
     await navigator.clipboard.writeText(value);
   }
 
-  function openArtifact(runner: string, artifactId: string): void {
-    const localOrigin = desktopAvailable() ? desktopLocalOrigin() : null;
-    if (desktopAvailable() && !localOrigin) return;
-    window.open(
-      artifactContentUrl(runner, artifactId, localOrigin || undefined),
-      '_blank',
-      'noopener,noreferrer',
-    );
-  }
-
   async function closeTurn(turnId: string): Promise<void> {
     if (closingTurnId() || deletingTurnId() || clearingTurns()) return;
     if (!window.confirm('Close this active Turn? It will be finalized as interrupted only if it is still active after a final refresh. The repository work session will remain available, and its prompt, logs, artifacts, and Conversation history will be preserved.')) return;
@@ -466,8 +367,8 @@ export function ConsolePanel(props: Props) {
     if (!opened || clearingTurns() || deletingTurnId()) return;
     const hasLiveTurn = Boolean(opened.turn_id);
     const message = hasLiveTurn
-      ? 'Delete every stored Turn for this repository except the current live Turn? All deleted logs and artifacts will be removed permanently.'
-      : 'Delete every stored Turn for this repository? All logs and artifacts will be removed permanently.';
+      ? 'Delete every stored Turn for this repository except the current live Turn? Deleted logs and Guidance will be removed. Retained outputs remain in Preview.'
+      : 'Delete every stored Turn for this repository? Logs and Guidance will be removed. Retained outputs remain in Preview.';
     if (!window.confirm(message)) return;
     setClearingTurns(true);
     try {
@@ -522,7 +423,6 @@ export function ConsolePanel(props: Props) {
                   const active = () => turn.turn_id === opened().turn_id && turn.status === 'active';
                   const open = () => Boolean(openTurns()[turn.turn_id]);
                   const logs = () => [...(turn.log_items ?? [])].sort((left, right) => right.ordinal - left.ordinal);
-                  const artifacts = () => [...(turn.artifacts ?? [])].sort((left, right) => left.ordinal - right.ordinal);
                   const position = () => page() * 10 + localIndex() + 1;
                   const elapsed = () => elapsedLabel(turn.started_at, clock());
                   const liveLabel = () => {
@@ -536,6 +436,7 @@ export function ConsolePanel(props: Props) {
                       classList={{ active: active(), open: open() }}
                       data-repo={opened().project}
                     >
+                      <Show when={active()}><GuidanceConversation store={props.store} turn={turn} active={true} /></Show>
                       <div class="turnhead" role="button" tabIndex={0} onClick={() => void toggleTurn(turn)} onKeyDown={event => {
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
@@ -589,10 +490,10 @@ export function ConsolePanel(props: Props) {
                             <Show when={confirmDeleteTurnId() === turn.turn_id} fallback={
                               <button class="danger-link" type="button" aria-label={`Delete Turn ${turn.turn_id}`}
                                 disabled={active() || state.historyLoading || Boolean(deletingTurnId()) || clearingTurns()}
-                                title={active() ? 'Close this active Turn before deleting it.' : 'Delete only this Turn, including its logs and artifacts.'}
+                                title={active() ? 'Close this active Turn before deleting it.' : 'Delete this Turn, its logs and Guidance. Retained outputs remain in Preview.'}
                                 onClick={() => setConfirmDeleteTurnId(turn.turn_id)}>Delete</button>
                             }>
-                              <span>Delete this Turn and its logs/artifacts permanently?</span>
+                              <span>Delete this Turn, its logs and Guidance? Retained outputs remain in Preview.</span>
                               <button class="danger-link" type="button" disabled={state.historyLoading || Boolean(deletingTurnId())}
                                 onClick={() => void deleteTurn(turn.turn_id)}>{deletingTurnId() === turn.turn_id ? 'Deleting…' : 'Confirm delete'}</button>
                               <button type="button" disabled={Boolean(deletingTurnId())} onClick={() => setConfirmDeleteTurnId(null)}>Cancel</button>
@@ -732,37 +633,7 @@ export function ConsolePanel(props: Props) {
                               </div>
                             </section>
 
-                            <section class="artifacts">
-                              <div class="label">Artifacts · {turnArtifactCount(turn)}</div>
-                              <div class="artifactlist">
-                                <Show when={artifacts().length > 0} fallback={<span class="sub">No artifacts produced in this turn.</span>}>
-                                  <For each={artifacts()}>
-                                    {artifact => (
-                                      <div class="artifact">
-                                        <div>
-                                          <strong>{artifact.label}</strong>
-                                          <code>{artifact.uri}</code>
-                                        </div>
-                                        <span class="state">{artifact.stale ? 'stale' : 'ready'}</span>
-                                        <button
-                                          type="button"
-                                          disabled={artifact.stale || !state.selectedRunner || (desktopAvailable() && !desktopLocalOrigin())}
-                                          onClick={() => {
-                                            const runner = state.selectedRunner;
-                                            if (!runner) return;
-                                            openArtifact(runner, artifact.artifact_id);
-                                          }}
-                                        >
-                                          Open
-                                        </button>
-                                      </div>
-                                    )}
-                                  </For>
-                                </Show>
-                              </div>
-                            </section>
-
-                            <Show when={turn.artifact_has_more}><button type="button" disabled={state.historyLoading} onClick={() => void props.store.loadOlderRepositoryTurnArtifacts(turn.turn_id)}>Load older artifacts</button></Show>
+                            <p>{turnArtifactCount(turn)} outputs · <button type="button" onClick={() => props.store.historyLink('preview', null)}>View in Preview</button></p>
                             <div class="turnfoot">
                               <span>Prompt → Log → Metadata (collapsed) → Artifacts</span>
                               <div class="turnfoot-actions">

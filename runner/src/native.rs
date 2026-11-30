@@ -45,6 +45,17 @@ tokio::task_local! {
     pub(crate) static POST_TOOL_CORRELATION: Arc<Mutex<Option<Value>>>;
 }
 
+pub(crate) fn result_guidance(runner: &Runner, correlation: Option<&Value>) -> Result<Option<Value>> {
+    let Some(correlation) = correlation else { return Ok(None); };
+    let (Some(repository), Some(conversation), Some(turn), Some(event)) = (
+        correlation["repository"].as_str(), correlation["session_id"].as_str(),
+        correlation["turn_id"].as_str(), correlation["linked_event_id"].as_str(),
+    ) else { return Ok(None); };
+    let history = repository_history_for_repository(runner, std::path::Path::new(repository))?;
+    if history.turn(conversation, turn)?.is_none_or(|t| t.status != "active") { return Ok(None); }
+    history.deliver_guidance(turn, event)
+}
+
 fn publish_post_tool_correlation(
     runner: &Runner,
     lease: &Lease,
@@ -314,6 +325,7 @@ async fn manage_artifacts(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                     object.insert("turn_linkage".into(), linkage);
                 }
             }
+            crate::server::notify_repository_outputs(runner);
             structured(value)
         }
         Err(error) => Ok(tool_error(
@@ -1166,6 +1178,7 @@ fn repository_artifact_value(
         "metadata": item.artifact.metadata,
         "source_turn_deleted": item.source_turn_deleted,
         "preferred_access": "local",
+        "content_available": content_available,
     });
 
     if let Some(artifact) = registered {
@@ -1203,7 +1216,10 @@ fn repository_artifact_page_value(
         .into_iter()
         .map(|item| {
             let inventory = registered.get(&item.artifact.artifact_id);
-            repository_artifact_value(runner, item, inventory)
+            let title: Option<String> = history.turn_title(&item.artifact.turn_id)?;
+            let mut value = repository_artifact_value(runner, item, inventory)?;
+            value["source_turn_title"] = json!(title);
+            Ok(value)
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(json!({
@@ -1498,6 +1514,15 @@ pub(crate) fn owner_repository_history(
         anyhow::bail!(
             "owner repository scope is header-only; hydrate a Turn with its conversation_id"
         );
+    }
+    if scope == "repository" && query.view.as_deref() == Some("artifacts") {
+        let limit = owner_history_limit(query.artifact_limit, 20, 20, "owner history artifact_limit")?;
+        let mut page = repository_artifact_page_value(runner, &history, query.cursor.as_deref(), limit)?;
+        let registered = crate::artifacts::registered_snapshots(&runner.config_dir)?;
+        if let Some(items) = page["items"].as_array_mut() {
+            items.retain(|item| item["artifact_id"].as_str().is_some_and(|id| registered.contains_key(id)));
+        }
+        return Ok(page);
     }
     if query.view.as_deref() == Some("conversations") {
         let limit = owner_history_limit(query.limit, 10, 10, "owner history limit")?;
@@ -2684,6 +2709,9 @@ fn validate_review<T: Serialize, D: Serialize>(
         }
     };
 
+    history.validate_guidance_answers(&turn_id, review_of.unwrap_or_default(), &review_value)
+        .map_err(|error| tool_error(ToolErrorContentCode::InvalidConfig, &error.to_string()))?;
+
     if review_value
         .get("turn_finalization")
         .and_then(Value::as_str)
@@ -2752,6 +2780,8 @@ fn persist_semantic_review(
         ));
     };
     let history = repository_history(runner, lease)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+    history.answer_guidance(&turn_id, review_of, review, crate::activity::now())
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     let item_id = format!("review:{review_of}");
     if history

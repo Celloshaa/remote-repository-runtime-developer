@@ -21,11 +21,25 @@ use uuid::Uuid;
 
 const HISTORY_ROOT: &str = "repository-history";
 const DATABASE_FILE: &str = "history.sqlite3";
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 #[derive(Clone, Debug)]
 pub(crate) struct RepositoryHistory {
     path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GuidanceRecord {
+    pub guidance_id: String,
+    pub turn_id: String,
+    pub ordinal: u64,
+    pub created_at: u64,
+    pub owner_text: String,
+    pub close_after_response: bool,
+    pub delivered_event_id: Option<String>,
+    pub answer_text: Option<String>,
+    pub answered_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1005,6 +1019,85 @@ impl RepositoryHistory {
         Ok(())
     }
 
+    pub(crate) fn turn_title(&self, turn_id: &str) -> Result<Option<String>> {
+        Ok(self.connection()?.query_row("SELECT title FROM turns WHERE turn_id=?1", [turn_id], |row| row.get(0)).optional()?.flatten())
+    }
+
+    pub(crate) fn guidance(&self, turn_id: &str) -> Result<Vec<GuidanceRecord>> {
+        let connection = self.connection()?;
+        guidance_with_connection(&connection, turn_id)
+    }
+
+    pub(crate) fn append_guidance(&self, conversation_id: &str, turn_id: &str, text: &str, close: bool, now: u64) -> Result<GuidanceRecord> {
+        if text.trim().is_empty() { bail!("Write guidance before sending"); }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE conversation_id=?1 AND turn_id=?2 AND status='active' AND deleted_at IS NULL)",
+            params![conversation_id, turn_id], |row| row.get(0))?;
+        if !active { bail!("Guidance requires an active Turn"); }
+        let ordinal: i64 = transaction.query_row("SELECT COALESCE(MAX(ordinal)+1,0) FROM turn_guidance WHERE turn_id=?1", [turn_id], |row| row.get(0))?;
+        let record = GuidanceRecord { guidance_id: Uuid::new_v4().to_string(), turn_id: turn_id.into(), ordinal: sql_u64(ordinal)?, created_at: now, owner_text: text.trim().into(), close_after_response: close, delivered_event_id: None, answer_text: None, answered_at: None };
+        transaction.execute("INSERT INTO turn_guidance(guidance_id,turn_id,ordinal,created_at,owner_text,close_after_response) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![record.guidance_id, turn_id, ordinal, sql_i64(now)?, record.owner_text, close])?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    /// Claim new messages once, at the existing exact result boundary. No guessed Turn.
+    pub(crate) fn deliver_guidance(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute("UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND answer_text IS NULL AND delivered_event_id IS NULL", params![turn_id, event])?;
+        if changed == 0 { return Ok(None); }
+        let records = guidance_with_connection(&transaction, turn_id)?;
+        let close = records.iter().any(|r| r.answer_text.is_none() && r.close_after_response);
+        let thread = records.into_iter().map(|r| serde_json::json!({"id":r.guidance_id,"owner":r.owner_text,"answer":r.answer_text,"close_after_response":r.close_after_response})).collect::<Vec<_>>();
+        transaction.commit()?;
+        Ok(Some(serde_json::json!({"thread":thread,"close_after_response":close,"instruction":"Respond in assistant commentary, then persist the same answers in review.guidance_answers on the next Turn-scoped call. If close_after_response is true, use finalize_turn or close_repository with review.turn_finalization=close after answering. This conversation belongs only to this Turn."})))
+    }
+
+    pub(crate) fn validate_guidance_answers(&self, turn_id: &str, event: &str, review: &Value) -> Result<()> {
+        let answers = review.get("guidance_answers").and_then(Value::as_array);
+        let records = self.guidance(turn_id)?;
+        let mut seen = std::collections::HashSet::new();
+        for answer in answers.into_iter().flatten() {
+            let id = answer["guidance_id"].as_str().context("Guidance answer requires guidance_id")?;
+            let text = answer["answer"].as_str().context("Guidance answer requires answer")?;
+            if text.trim().is_empty() || !seen.insert(id) { bail!("Guidance answers must be nonempty and unique"); }
+            let record = records.iter().find(|r| r.guidance_id == id).context("Guidance belongs to another Turn or was cleared")?;
+            if record.delivered_event_id.as_deref() != Some(event) { bail!("Guidance answer must review the exact result that delivered it"); }
+            if record.answer_text.as_deref().is_some_and(|old| old != text.trim()) { bail!("Guidance already has a different answer"); }
+        }
+        for record in records.iter().filter(|r| r.delivered_event_id.as_deref() == Some(event) && r.answer_text.is_none()) {
+            if !seen.contains(record.guidance_id.as_str()) { bail!("Answer all delivered Live Guidance in review.guidance_answers before continuing"); }
+            if record.close_after_response && review["turn_finalization"] != "close" { bail!("Live Guidance requests close after responding; use finalize_turn or close_repository with turn_finalization=close"); }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn answer_guidance(&self, turn_id: &str, event: &str, review: &Value, now: u64) -> Result<()> {
+        self.validate_guidance_answers(turn_id, event, review)?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for answer in review.get("guidance_answers").and_then(Value::as_array).into_iter().flatten() {
+            transaction.execute("UPDATE turn_guidance SET answer_text=?4,answered_at=COALESCE(answered_at,?5) WHERE turn_id=?1 AND guidance_id=?2 AND delivered_event_id=?3", params![turn_id, answer["guidance_id"].as_str(), event, answer["answer"].as_str().map(str::trim), sql_i64(now)?])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn clear_guidance(&self, conversation_id: &str, turn_id: &str) -> Result<u64> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status: String = transaction.query_row("SELECT status FROM turns WHERE conversation_id=?1 AND turn_id=?2 AND deleted_at IS NULL", params![conversation_id,turn_id], |row| row.get(0))?;
+        let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND answer_text IS NULL)", [turn_id], |row| row.get(0))?;
+        if status == "active" && pending { bail!("Wait for outstanding Guidance to be answered or for the Turn to end before clearing"); }
+        let count = transaction.execute("DELETE FROM turn_guidance WHERE turn_id=?1", [turn_id])?;
+        transaction.commit()?;
+        Ok(count as u64)
+    }
+
     pub(crate) fn delete_turn(
         &self,
         conversation_id: &str,
@@ -1613,6 +1706,7 @@ fn delete_or_tombstone_turn(
         )? as u64);
     }
 
+    transaction.execute("DELETE FROM turn_guidance WHERE turn_id = ?1", [turn_id])?;
     transaction.execute("DELETE FROM log_items WHERE turn_id = ?1", [turn_id])?;
     let changed = transaction.execute(
         "UPDATE turns
@@ -2036,6 +2130,20 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS idx_artifacts_repository_newest
            ON artifacts(created_at DESC, turn_id DESC, ordinal DESC, artifact_id DESC);
 
+         CREATE TABLE IF NOT EXISTS turn_guidance(
+            guidance_id TEXT PRIMARY KEY,
+            turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+            created_at INTEGER NOT NULL,
+            owner_text TEXT NOT NULL CHECK(length(trim(owner_text)) > 0),
+            close_after_response INTEGER NOT NULL CHECK(close_after_response IN (0,1)),
+            delivered_event_id TEXT,
+            answer_text TEXT,
+            answered_at INTEGER,
+            UNIQUE(turn_id, ordinal)
+         );
+         CREATE INDEX IF NOT EXISTS idx_guidance_turn ON turn_guidance(turn_id, ordinal);
+
          CREATE TABLE IF NOT EXISTS repository_handoff(
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
             snapshot_json BLOB NOT NULL,
@@ -2044,7 +2152,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );",
     )?;
     match existing_version {
-        0..=5 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
+        0..=6 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
         SCHEMA_VERSION => {}
         _ => bail!("unsupported repository history schema version {existing_version}"),
     }
@@ -2346,6 +2454,80 @@ mod tests {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let history = RepositoryHistory::open_key(&root, &"a".repeat(64)).unwrap();
         (root, history)
+    }
+
+    #[test]
+    fn live_guidance_order_delivery_answers_and_turn_isolation() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history.ensure_turn("chat", Some("first"), Some(b"work"), 2, None).unwrap();
+        assert!(history.deliver_guidance(&turn.turn_id, "before").unwrap().is_none());
+        let first = history.append_guidance("chat", &turn.turn_id, "Use fewer diffs", false, 3).unwrap();
+        let second = history.append_guidance("chat", &turn.turn_id, "Keep it simple", false, 4).unwrap();
+        assert!(history.append_guidance("chat", &turn.turn_id, "  ", false, 4).is_err());
+        let batch = history.deliver_guidance(&turn.turn_id, "result-1").unwrap().unwrap();
+        assert_eq!(batch["thread"][0]["id"], first.guidance_id);
+        assert_eq!(batch["thread"][1]["id"], second.guidance_id);
+        assert!(history.deliver_guidance(&turn.turn_id, "concurrent-result").unwrap().is_none());
+        assert!(history.clear_guidance("chat", &turn.turn_id).is_err());
+        let review = json!({"turn_finalization":"continue","guidance_answers":[{"guidance_id":first.guidance_id,"answer":"Understood"},{"guidance_id":second.guidance_id,"answer":"I will"}]});
+        assert!(history.answer_guidance(&turn.turn_id, "wrong-result", &review, 5).is_err());
+        history.answer_guidance(&turn.turn_id, "result-1", &review, 5).unwrap();
+        assert!(history.deliver_guidance(&turn.turn_id, "no-outstanding").unwrap().is_none());
+        let close = history.append_guidance("chat", &turn.turn_id, "Answer and close", true, 6).unwrap();
+        let batch = history.deliver_guidance(&turn.turn_id, "result-2").unwrap().unwrap();
+        assert_eq!(batch["thread"].as_array().unwrap().len(), 3);
+        assert_eq!(batch["thread"][0]["answer"], "Understood");
+        assert_eq!(batch["close_after_response"], true);
+        let mut review = json!({"turn_finalization":"continue","guidance_answers":[{"guidance_id":close.guidance_id,"answer":"Done"}]});
+        assert!(history.validate_guidance_answers(&turn.turn_id, "result-2", &review).is_err());
+        review["turn_finalization"] = json!("close");
+        history.answer_guidance(&turn.turn_id, "result-2", &review, 7).unwrap();
+        history.finalize_turn("chat", &turn.turn_id, 8, "completed").unwrap();
+        assert!(history.append_guidance("chat", &turn.turn_id, "too late", false, 9).is_err());
+        let (next, _) = history.ensure_turn("chat", Some("second"), Some(b"next"), 10, None).unwrap();
+        assert!(history.deliver_guidance(&next.turn_id, "next-result").unwrap().is_none());
+        assert!(history.guidance(&next.turn_id).unwrap().is_empty());
+        assert_eq!(history.guidance(&turn.turn_id).unwrap().len(), 3);
+        assert_eq!(history.clear_guidance("chat", &turn.turn_id).unwrap(), 3);
+        assert_eq!(history.turn("chat", &turn.turn_id).unwrap().unwrap().status, "completed");
+        drop(history); fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_guidance_delete_clears_tombstone_and_physical_turn_without_removing_outputs() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        for retained in [false, true] {
+            let interaction = if retained { "retained" } else { "empty" };
+            let (turn, _) = history.ensure_turn("chat", Some(interaction), Some(b"prompt"), 2, None).unwrap();
+            history.append_guidance("chat", &turn.turn_id, "Keep this simple", false, 3).unwrap();
+            history.append_log_item_auto(AutoLogItemWrite {item_id: interaction,turn_id:&turn.turn_id,occurred_at:3,kind:"tool",tool:None,summary:"evidence",status:None,request_preview:None,result_preview:None,detail:None}).unwrap();
+            if retained {
+                history.append_artifact(ArtifactWrite {artifact_id:"report",turn_id:&turn.turn_id,ordinal:0,created_at:3,label:"report.pdf",uri:"/report.pdf",metadata:None}).unwrap();
+            }
+            history.finalize_turn("chat", &turn.turn_id, 4, "completed").unwrap();
+            history.delete_turn("chat", &turn.turn_id, 5).unwrap();
+            assert!(history.guidance(&turn.turn_id).unwrap().is_empty());
+            assert!(history.log_items(&turn.turn_id).unwrap().is_empty());
+            assert_eq!(history.artifact_page(&turn.turn_id,None,20).unwrap().0.len(), usize::from(retained));
+        }
+        drop(history);fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_guidance_concurrent_results_have_one_delivery_claim() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat",1,"fixture").unwrap();
+        let (turn,_) = history.ensure_turn("chat",Some("first"),Some(b"work"),2,None).unwrap();
+        history.append_guidance("chat",&turn.turn_id,"One message",false,3).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads = (0..2).map(|index| {
+            let history=history.clone();let turn=turn.turn_id.clone();let barrier=barrier.clone();
+            std::thread::spawn(move || {barrier.wait(); history.deliver_guidance(&turn,&format!("result-{index}")).unwrap().is_some()})
+        }).collect::<Vec<_>>();
+        assert_eq!(threads.into_iter().filter_map(|handle| handle.join().unwrap().then_some(())).count(),1);
+        drop(history);fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3500,4 +3682,12 @@ mod tests {
         drop(history);
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+fn guidance_with_connection(connection: &Connection, turn_id: &str) -> Result<Vec<GuidanceRecord>> {
+    let mut statement = connection.prepare("SELECT guidance_id,turn_id,ordinal,created_at,owner_text,close_after_response,delivered_event_id,answer_text,answered_at FROM turn_guidance WHERE turn_id=?1 ORDER BY ordinal ASC")?;
+    let rows = statement.query_map([turn_id], |row| Ok(GuidanceRecord {
+        guidance_id: row.get(0)?, turn_id: row.get(1)?, ordinal: sql_u64(row.get(2)?)?, created_at: sql_u64(row.get(3)?)?, owner_text: row.get(4)?, close_after_response: row.get(5)?, delivered_event_id: row.get(6)?, answer_text: row.get(7)?, answered_at: row.get::<_,Option<i64>>(8)?.map(sql_u64).transpose()?,
+    }))?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
 }

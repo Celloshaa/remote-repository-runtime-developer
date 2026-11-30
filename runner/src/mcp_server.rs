@@ -377,7 +377,7 @@ impl ServerHandler for DeveloperServer {
                 rmcp::ErrorData::internal_error(format!("Developer tool failed: {error:#}"), None)
             })?;
             let (Outcome::Tool(result) | Outcome::Cancelled(result)) = result;
-            let result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
+            let mut result: CallToolResult = serde_json::from_value(serde_json::Value::Object(result))
                 .map_err(|error| {
                     rmcp::ErrorData::internal_error(
                         format!("Developer tool result is invalid MCP: {error}"),
@@ -388,6 +388,14 @@ impl ServerHandler for DeveloperServer {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
+            if let Some(guidance) = native::result_guidance(&self.runner, correlation_value.as_ref())
+                .map_err(|error| rmcp::ErrorData::internal_error(format!("Live Guidance delivery failed: {error}"), None))?
+            {
+                // Metadata preserves the called tool's structured result/schema and error meaning.
+                let meta = result.meta.get_or_insert_with(|| MetaObject(Default::default()));
+                meta.0.insert("guidance".into(), guidance.clone());
+                result.content.push(ContentBlock::text(serde_json::json!({"guidance":guidance}).to_string()));
+            }
             Ok(Self::stamp_reviews(
                 Self::stamp_complete_result_type(result),
                 &self.runner.slug,

@@ -92,6 +92,7 @@ export interface AppState {
   credentialsOpen: boolean;
   credentialsVersion: number;
   liveRevision: number;
+  repositoryLiveConnection: 'idle' | 'connecting' | 'live' | 'reconnecting';
   error: string | null;
   notice: string | null;
   projects: ManageProjectsOutputProjectListProjectsItem[] | null;
@@ -158,7 +159,7 @@ export function createAppStore() {
     busy: false,
     credentialsOpen: false,
     credentialsVersion: 0,
-    liveRevision: 0,
+    liveRevision: 0, repositoryLiveConnection: 'idle',
     error: null,
     notice: null,
     projects: null,
@@ -225,15 +226,15 @@ export function createAppStore() {
 
   const workspaceProject = () => state.projects?.find(project => project.working_dirs.includes(state.workspacePath ?? ''));
   const workspaceLease = () => state.repository?.repository === state.workspacePath ? state.repository : null;
-  const historyView = (view: string): boolean => ['overview', 'console', 'handoff'].includes(view);
+  const historyView = (view: string): boolean => ['overview', 'console', 'guidance', 'preview', 'handoff'].includes(view);
   let restoredUrl = '';
 
   function navigate(view: string, repository = state.workspacePath, push = true, context: Record<string, string> = {}): void {
     if (view === 'settings') view = 'environment';
     const previousView = state.view;
     const previousRepository = state.workspacePath;
-    const historySurface = ['overview', 'console', 'handoff'].includes(view);
-    const scoped = [...['overview', 'console', 'handoff'], 'plan', 'executions', 'repository-settings'].includes(view);
+    const historySurface = ['overview', 'console', 'guidance', 'preview', 'handoff'].includes(view);
+    const scoped = [...['overview', 'console', 'guidance', 'preview', 'handoff'], 'plan', 'executions', 'repository-settings'].includes(view);
     const path = repository;
 
     if (path !== state.workspacePath) {
@@ -310,7 +311,7 @@ export function createAppStore() {
     const oldProject = state.projects?.find(project => project.name === params.get('project'));
     const path = params.get('repository') ?? oldProject?.working_dirs[0] ?? null;
     const view = params.get('view') ?? (location.hash.startsWith('#plan') ? 'plan' : 'home');
-    const destination = ['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','handoff','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home';
+    const destination = ['home','repositories','connection','environment','access','preferences','settings','help','usage','deployment','overview','plan','console','guidance','preview','handoff','executions','repository-settings','memory','capabilities'].includes(view) ? view : 'home';
     restoredUrl = location.href;
     navigate(destination, path, false);
   }
@@ -650,7 +651,7 @@ export function createAppStore() {
         if (all || requested.has('projects') || requested.has('active_work')) {
           tasks.push(listProjects());
         }
-        if (state.view === 'console' && state.workspacePath) {
+        if (historyView(state.view) && state.workspacePath) {
           tasks.push(refreshRepositoryHistory());
         }
         if (all || requested.has('connection')) {
@@ -1953,6 +1954,8 @@ export function createAppStore() {
     loadRunners,
     credentialsChanged: () => setState('credentialsVersion', version => version + 1),
     refreshLiveState,
+    repositoryChanged: () => setState('liveRevision', value => value + 1),
+    setRepositoryLiveConnection: (value: AppState['repositoryLiveConnection']) => setState('repositoryLiveConnection', value),
     openCredentials: () => navigate('access', null),
     closeCredentials: () => undefined,
     selectRunner,

@@ -151,7 +151,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "2.4.21",
+    "serverVersion": "2.5.0",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -3300,6 +3300,28 @@
               "verification": {
                 "maxLength": 480,
                 "type": "string"
+              },
+              "guidance_answers": {
+                "type": "array",
+                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "guidance_id",
+                    "answer"
+                  ],
+                  "properties": {
+                    "guidance_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "answer": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
               }
             },
             "required": [
@@ -3519,6 +3541,28 @@
               "verification": {
                 "maxLength": 480,
                 "type": "string"
+              },
+              "guidance_answers": {
+                "type": "array",
+                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "guidance_id",
+                    "answer"
+                  ],
+                  "properties": {
+                    "guidance_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "answer": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
               }
             },
             "required": [
@@ -3798,6 +3842,28 @@
               "verification": {
                 "maxLength": 480,
                 "type": "string"
+              },
+              "guidance_answers": {
+                "type": "array",
+                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "guidance_id",
+                    "answer"
+                  ],
+                  "properties": {
+                    "guidance_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "answer": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
               }
             },
             "required": [
@@ -3847,7 +3913,7 @@
         ],
         "type": "object"
       },
-      "resultContract": "Preserve the called tool's structuredContent and isError semantics. Developer centrally appends post-tool review metadata under _meta developer/postToolReview without changing payload or success meaning. Work-producing calls append one compact logical TurnBundle log item with lazy redacted detail; exact repository/session/turn/linked-event identities remain null rather than guessed when unavailable. Asynchronous work returns a normal tools/call result containing an operation_ref managed by manage_execution."
+      "resultContract": "Preserve the called tool's structuredContent and isError semantics. Developer centrally appends post-tool review metadata under _meta developer/postToolReview without changing payload or success meaning. Newly submitted Live Guidance is delivered only on an exactly Turn-correlated result as _meta.guidance plus a guidance text block containing that Turn's complete thread; answer in assistant commentary and persist the same answers in review.guidance_answers on the next correlated review. Close-after-response uses normal Turn finalization. Work-producing calls append one compact logical TurnBundle log item with lazy redacted detail; exact repository/session/turn/linked-event identities remain null rather than guessed when unavailable. Asynchronous work returns a normal tools/call result containing an operation_ref managed by manage_execution."
     },
     "manage_artifacts": {
       "annotations": {
@@ -8618,7 +8684,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.4.21"
+          "version": "2.5.0"
         }
       },
       "cacheScope": "private",
@@ -8692,7 +8758,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.4.21"
+          "version": "2.5.0"
         }
       },
       "cacheScope": "private",
@@ -8710,7 +8776,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.4.21",
+  "version": "2.5.0",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -8727,7 +8793,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "2.4.21"
+          "const": "2.5.0"
         }
       },
       "required": [

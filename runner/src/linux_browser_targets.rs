@@ -7,6 +7,10 @@ use std::{collections::{HashMap, HashSet}, path::Path, sync::{Arc, Mutex}, time:
 use tokio::{sync::{mpsc, oneshot}, task::JoinHandle};
 use tokio_tungstenite::tungstenite::Message;
 
+// Feed page lifecycle changes into Developer's existing owner revision stream.
+static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+pub(crate) async fn changed() { CHANGED.notified().await; }
+
 /// Set once on Chrome's process tree. Changes require a clean Chrome restart.
 pub(crate) fn environment() -> Result<Vec<(String, String)>> {
     let timezone = std::env::var("DEVELOPER_BROWSER_TIMEZONE")
@@ -152,6 +156,7 @@ impl Observer {
                                         }
                                     } else {
                                         pages.lock().expect("Browser pages").event(&value);
+                                        if matches!(value["method"].as_str(), Some("Target.targetCreated" | "Target.targetInfoChanged" | "Target.targetDestroyed")) { CHANGED.notify_one(); }
                                     }
                                 }
                                 Message::Ping(bytes) => socket.send(Message::Pong(bytes)).await?,

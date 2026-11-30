@@ -647,7 +647,7 @@ async fn route(
             _ => return not_found(),
         };
         return match crate::preview::set_open(&runner.config_dir, id, open, cancellation).await {
-            Ok(value) => json_response(StatusCode::OK, &value),
+            Ok(value) => { notify_repository_outputs(&runner); json_response(StatusCode::OK, &value) },
             Err(error) => json_response(
                 StatusCode::NOT_FOUND,
                 &json!({"error":"PreviewUnavailable","message":error.to_string()}),
@@ -1144,9 +1144,10 @@ async fn route(
         }
         return match method {
             Method::GET => owner_history_route(&runner, &request, false),
+            Method::POST => owner_guidance_send_route(&runner, request).await,
             Method::PUT => owner_history_close_turn_route(&runner, &request),
             Method::DELETE => owner_history_delete_route(&runner, &request),
-            _ => not_allowed("GET, PUT, DELETE"),
+            _ => not_allowed("GET, POST, PUT, DELETE"),
         };
     }
 
@@ -2250,6 +2251,15 @@ fn owner_history_route(
             .get("project")
             .filter(|value| !value.trim().is_empty())
             .context("owner history project is required")?;
+        if values.get("action").map(String::as_str) == Some("guidance") {
+            let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
+            let turn_id = values.get("turn_id").context("Guidance requires turn_id")?;
+            let resolved = core::resolve_repository(&runner.config_dir, project).map_err(|_| anyhow::anyhow!("Repository unavailable"))?;
+            let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &resolved.canonical_repository)?;
+            let turn = history.turn(conversation, turn_id)?.context("Turn unavailable")?;
+            if turn.status == "deleted" { anyhow::bail!("Source Turn deleted"); }
+            return Ok(json!({"thread":history.guidance(turn_id)?,"active":turn.status=="active"}));
+        }
         if log_detail {
             let item_id = values
                 .get("item_id")
@@ -2288,6 +2298,34 @@ fn owner_history_route(
     response
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerGuidanceInput {
+    owner_text: String,
+    close_after_response: bool,
+}
+
+async fn owner_guidance_send_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
+    let result = async {
+        let values = owner_history_query(&request)?;
+        if values.get("action").map(String::as_str) != Some("guidance") { anyhow::bail!("Unsupported history action"); }
+        let project = values.get("project").context("Guidance requires project")?;
+        let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
+        let turn = values.get("turn_id").context("Guidance requires turn_id")?;
+        let (lease, session) = resolve_owner_live_turn(runner, project, conversation, turn)?;
+        let bytes = Limited::new(request.into_body(), OWNER_CAPABILITY_BODY_LIMIT).collect().await?.to_bytes();
+        let input: OwnerGuidanceInput = serde_json::from_slice(&bytes)?;
+        let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &lease.canonical_repository)?;
+        let record = history.append_guidance(conversation, turn, &input.owner_text, input.close_after_response, crate::activity::now())?;
+        session.changed.notify_waiters();
+        Ok::<_, anyhow::Error>(json!({"message":record}))
+    }.await;
+    match result {
+        Ok(value) => json_response(StatusCode::OK, &value),
+        Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":"GuidanceUnavailable","message":error.to_string()})),
+    }
+}
+
 fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> Response<HttpBody> {
     let result = (|| -> Result<Value> {
         let values = owner_history_query(request)?;
@@ -2305,6 +2343,13 @@ fn owner_history_delete_route(runner: &Runner, request: &Request<Incoming>) -> R
             &runner.config_dir,
             &resolved.canonical_repository,
         )?;
+        if action == "clear_guidance" {
+            let conversation = values.get("conversation_id").context("Guidance requires conversation_id")?;
+            let turn = values.get("turn_id").context("Guidance requires turn_id")?;
+            let deleted = history.clear_guidance(conversation, turn)?;
+            if let Ok((_, session)) = resolve_owner_live_turn(runner, project, conversation, turn) { session.changed.notify_waiters(); }
+            return Ok(json!({"deleted":deleted}));
+        }
         // Handoff belongs to the repository, including repositories with no Conversations.
         if action == "reset_handoff" {
             if values.get("confirm").map(String::as_str) != Some("RESET_HANDOFF") {
@@ -2968,7 +3013,7 @@ async fn artifacts_route(runner: Arc<Runner>, request: Request<Incoming>) -> Res
 
     let _transition = runner.project_transition.write().await;
     match crate::artifacts::manage(&runner.config_dir, &arguments) {
-        Ok(result) => json_response(StatusCode::OK, &result),
+        Ok(result) => { if result["changed"] == true { notify_repository_outputs(&runner); } json_response(StatusCode::OK, &result) },
         Err(error) => json_response(StatusCode::BAD_REQUEST, &json!({"error":error.to_string()})),
     }
 }
@@ -3440,8 +3485,21 @@ async fn wait_for_owner_change(
         result = any_owner_job_changed(&runner.config_dir, &runner.leases) => {
             result.map(|_| OwnerChangeKind::Job)
         },
+        _ = browser_preview_changed() => Ok(OwnerChangeKind::Job),
+        _ = any_owner_activity_changed(&runner.leases) => Ok(OwnerChangeKind::Job),
         _ = cancellation.cancelled() => anyhow::bail!("Owner observation cancelled"),
     }
+}
+
+pub(crate) fn notify_repository_outputs(runner: &Runner) {
+    publish_owner_change(runner, OwnerChangeKind::Job);
+}
+
+async fn browser_preview_changed() {
+    #[cfg(target_os = "linux")]
+    crate::linux_browser_targets::changed().await;
+    #[cfg(not(target_os = "linux"))]
+    std::future::pending::<()>().await;
 }
 
 fn publish_owner_change(runner: &Runner, kind: OwnerChangeKind) {
@@ -3643,7 +3701,7 @@ fn owner_history_stream_route(
                     _ = session.changed.notified() => true,
                     _ = cancellation.cancelled() => false,
                 };
-                if !changed || session.current_turn_id().as_deref() != Some(turn_id.as_str()) {
+                if !changed {
                     return None;
                 }
             }
@@ -4014,6 +4072,28 @@ mod tests {
         .unwrap();
         assert!(owner_repository_action_supported(&create));
         assert!(!owner_repository_action_read_only(&create));
+    }
+
+    #[test]
+    fn live_guidance_result_delivery_requires_exact_active_turn_correlation() {
+        let root = std::env::temp_dir().join(format!("guidance-correlation-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let history = crate::repository_history::RepositoryHistory::open(&root, &repository).unwrap();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn,_) = history.ensure_turn("chat",Some("first"),Some(b"work"),2,None).unwrap();
+        history.append_guidance("chat",&turn.turn_id,"Use the existing path",false,3).unwrap();
+        let runner = protocol_test_runner_at(root.clone());
+        assert!(crate::native::result_guidance(&runner,None).unwrap().is_none());
+        assert!(crate::native::result_guidance(&runner,Some(&json!({"repository":repository,"session_id":"chat","turn_id":turn.turn_id}))).unwrap().is_none());
+        let mut correlation = json!({"repository":repository,"session_id":"wrong-chat","turn_id":turn.turn_id,"linked_event_id":"exact-result"});
+        assert!(crate::native::result_guidance(&runner,Some(&correlation)).unwrap().is_none());
+        correlation["session_id"] = json!("chat");
+        let guidance=crate::native::result_guidance(&runner,Some(&correlation)).unwrap().unwrap();
+        assert_eq!(guidance["thread"][0]["owner"],"Use the existing path");
+        assert_eq!(history.guidance(&turn.turn_id).unwrap()[0].delivered_event_id.as_deref(),Some("exact-result"));
+        assert!(crate::native::result_guidance(&runner,Some(&correlation)).unwrap().is_none());
+        drop(history);drop(runner);std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
