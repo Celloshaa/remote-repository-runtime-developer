@@ -370,10 +370,11 @@ struct NavigationPage {
     target: String,
     main_frame: Option<String>,
     needs_preflight: bool,
+    waiting_for_script_pause: bool,
 }
 impl NavigationPage {
     fn new(target: &str) -> Self {
-        Self { target: target.into(), main_frame: None, needs_preflight: true }
+        Self { target: target.into(), main_frame: None, needs_preflight: true, waiting_for_script_pause: false }
     }
 
     fn is_top_level_document_response(&mut self, params: &Value) -> bool {
@@ -425,20 +426,29 @@ async fn navigation_loop(cdp: &Cdp, env: &Environment, mut events: mpsc::Unbound
                 }
                 cdp.call("Fetch.continueRequest", json!({"requestId":request}), Some(session)).await?;
             }
-            Some("Debugger.paused") if params["reason"] == "instrumentation" => {
+            Some("Debugger.paused") => {
                 let session = event["sessionId"].as_str().context("Browser script pause lacks session")?;
                 let page = pages.get_mut(session).context("Browser script pause lacks page owner")?;
-                // Fetch runs before commit, when native window commands still
-                // address the old widget. This pause runs after commit but before
-                // the first document script, so present/verify the new widget.
-                if page.needs_preflight {
+                if params["reason"] == "instrumentation" {
+                    // Instrumentation pauses do not pump the normal message
+                    // loop. V8 explicitly supports requesting an ordinary pause
+                    // immediately afterward, before the script's first statement.
+                    if page.needs_preflight {
+                        cdp.call("Debugger.pause", json!({}), Some(session)).await?;
+                        page.waiting_for_script_pause = true;
+                    }
+                    cdp.call("Debugger.resume", json!({}), Some(session)).await?;
+                } else if page.waiting_for_script_pause {
+                    // The committed widget can now receive its native screen
+                    // rectangle, and call-frame diagnostics can execute safely.
                     configure_window(cdp, &page.target, session).await?;
                     let call_frame = params["callFrames"][0]["callFrameId"].as_str()
                         .context("BROWSER_PREFLIGHT_FAILED: document script pause lacks call frame")?;
                     preflight(cdp, env, &page.target, session, Some(call_frame)).await?;
                     page.needs_preflight = false;
+                    page.waiting_for_script_pause = false;
+                    cdp.call("Debugger.resume", json!({}), Some(session)).await?;
                 }
-                cdp.call("Debugger.resume", json!({}), Some(session)).await?;
             }
             Some("Page.frameNavigated") => {
                 if let Some(session) = event["sessionId"].as_str() {
@@ -617,11 +627,15 @@ mod tests {
             "sessionId":"page-session","targetInfo":{"type":"page","targetId":"main"}}})).unwrap();
         events.send(json!({"method":"Debugger.paused","sessionId":"page-session","params":{
             "reason":"instrumentation","callFrames":[{"callFrameId":"first-script"}]}})).unwrap();
+        events.send(json!({"method":"Debugger.paused","sessionId":"page-session","params":{
+            "reason":"other","callFrames":[{"callFrameId":"first-script"}]}})).unwrap();
         let metrics = json!({"screenWidth":1440,"screenHeight":900,"availWidth":1440,"availHeight":900,
             "innerWidth":1365,"innerHeight":820,"outerWidth":outer,"outerHeight":if outer == 0 {0} else {855},
             "devicePixelRatio":1,"colorDepth":24,"language":"en-US","languages":["en-US"],
             "locale":"en-US","timezone":"UTC"});
         let mut expected = vec![
+            ("Debugger.pause", json!({})),
+            ("Debugger.resume", json!({})),
             ("Browser.getWindowForTarget", json!({"windowId":7})),
             ("Browser.setWindowBounds", json!({})),
             ("Browser.getWindowBounds", json!({"bounds":{"width":1365,"height":855,"windowState":"normal"}})),
