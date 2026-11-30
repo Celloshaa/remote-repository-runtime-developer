@@ -200,7 +200,7 @@ impl Guard {
                                         }
                                     } else {
                                         match value["method"].as_str() {
-                                            Some("Fetch.requestPaused" | "Page.frameNavigated") => {
+                                            Some("Fetch.requestPaused" | "Page.frameNavigated" | "Debugger.paused") => {
                                                 navigation_tx.send(value).map_err(|_| anyhow::anyhow!("Browser navigation owner disconnected"))?;
                                             }
                                             Some("Target.attachedToTarget" | "Target.detachedFromTarget" | "Target.targetDestroyed") => {
@@ -224,8 +224,9 @@ impl Guard {
         let cdp = Cdp { requests: tx, methods: Arc::new(methods), deadline };
         let navigation_cdp = cdp.clone();
         let navigation_failure = failure.clone();
+        let navigation_env = env.clone();
         let navigation = tokio::spawn(async move {
-            let error = navigation_loop(&navigation_cdp, navigation_events).await.unwrap_err();
+            let error = navigation_loop(&navigation_cdp, &navigation_env, navigation_events).await.unwrap_err();
             #[cfg(test)]
             eprintln!("BROWSER_NAVIGATION_FAILED {error:#}");
             *navigation_failure.lock().expect("Browser guard state") = Some(format!("{error:#}"));
@@ -418,7 +419,7 @@ impl NavigationPage {
 // This reader is independent of initial JS preflight. A navigation response
 // must be released even while the target supervisor is waiting for a renderer
 // command whose execution context depends on that response being committed.
-async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) -> Result<()> {
+async fn navigation_loop(cdp: &Cdp, env: &Environment, mut events: mpsc::UnboundedReceiver<Value>) -> Result<()> {
     let mut pages = HashMap::<String, NavigationPage>::new();
     while let Some(event) = events.recv().await {
         let params = &event["params"];
@@ -442,8 +443,20 @@ async fn navigation_loop(cdp: &Cdp, mut events: mpsc::UnboundedReceiver<Value>) 
                 // before Page.frameNavigated exists; later responses must match it.
                 if page.is_top_level_document_response(params) {
                     configure_window(cdp, &page.target, session).await?;
+                    cdp.call("Debugger.setSkipAllPauses", json!({"skip":false}), Some(session)).await?;
                 }
                 cdp.call("Fetch.continueRequest", json!({"requestId":request}), Some(session)).await?;
+            }
+            Some("Debugger.paused") if params["reason"] == "instrumentation" => {
+                let session = event["sessionId"].as_str().context("Browser script pause lacks session")?;
+                let page = pages.get(session).context("Browser script pause lacks page owner")?;
+                // Fetch runs before commit, when native window commands still
+                // address the old widget. This pause runs after commit but before
+                // the first document script, so present/verify the new widget.
+                configure_window(cdp, &page.target, session).await?;
+                preflight(cdp, env, &page.target, session).await?;
+                cdp.call("Debugger.setSkipAllPauses", json!({"skip":true}), Some(session)).await?;
+                cdp.call("Debugger.resume", json!({}), Some(session)).await?;
             }
             Some("Page.frameNavigated") => {
                 if let Some(session) = event["sessionId"].as_str() {
@@ -527,14 +540,25 @@ async fn configure(cdp: &Cdp, env: &Environment, target: &str, session: &str) ->
     cdp.call("Fetch.enable", json!({"patterns":[{"resourceType":"Document","requestStage":"Response"}]}), Some(session)).await?;
     // Keep both Page and parent Tab paused through preflight. The attachment
     // handler releases their distinct startup waits after configure succeeds.
-    let result = cdp.call("Runtime.evaluate", json!({"expression":PREFLIGHT,"returnByValue":true}), Some(session)).await?;
+    preflight(cdp, env, target, session).await?;
+    if !cdp.supports("Debugger.setInstrumentationBreakpoint") {
+        bail!("BROWSER_PREFLIGHT_FAILED: pre-script document supervision unavailable");
+    }
+    cdp.call("Debugger.enable", json!({}), Some(session)).await?;
+    cdp.call("Debugger.setSkipAllPauses", json!({"skip":true}), Some(session)).await?;
+    cdp.call("Debugger.setInstrumentationBreakpoint", json!({"instrumentation":"beforeScriptExecution"}), Some(session)).await?;
+    Ok(())
+}
+
+async fn preflight(cdp: &Cdp, env: &Environment, target: &str, session: &str) -> Result<()> {
+    let result = cdp.call("Runtime.evaluate", json!({"expression":PREFLIGHT,"returnByValue":true,"disableBreaks":true}), Some(session)).await?;
     if result.get("exceptionDetails").is_some() { bail!("BROWSER_PREFLIGHT_FAILED: diagnostic evaluation failed"); }
     let metrics = &result["result"]["value"];
     validate(metrics)?;
     // Timezone aliases (e.g. Etc/UTC) are canonicalized by Intl itself.
     let expected = cdp.call("Runtime.evaluate", json!({"expression":format!(
         "new Intl.DateTimeFormat({}, {{timeZone:{}}}).resolvedOptions()",
-        serde_json::to_string(&env.locale)?, serde_json::to_string(&env.timezone)?),"returnByValue":true}), Some(session)).await?;
+        serde_json::to_string(&env.locale)?, serde_json::to_string(&env.timezone)?),"returnByValue":true,"disableBreaks":true}), Some(session)).await?;
     verify_environment(metrics, &expected["result"]["value"], &env.locale)?;
     // Full diagnostics stay in Runner logs, not tool schemas or page-visible JS.
     eprintln!("Browser preflight target={target} metrics={metrics}");
@@ -577,6 +601,62 @@ pub(super) fn validate(metrics: &Value) -> Result<()> {
 mod tests {
     use super::*;
 
+    async fn committed_document_fixture(outer: u32) {
+        let (requests, mut commands) = mpsc::unbounded_channel::<Request>();
+        let cdp = Cdp {
+            requests,
+            methods: Arc::new(["Browser.getWindowForTarget", "Browser.setWindowBounds", "Browser.getWindowBounds"]
+                .into_iter().map(str::to_owned).collect()),
+            deadline: Duration::from_secs(crate::core::runtime_config::RuntimeConfig::default()
+                .task_policy.child_call_timeout_secs),
+        };
+        let (events, receiver) = mpsc::unbounded_channel();
+        let navigation = tokio::spawn(async move {
+            navigation_loop(&cdp, &Environment {timezone:"UTC".into(), locale:"en-US".into()}, receiver).await
+        });
+        events.send(json!({"method":"Target.attachedToTarget","params":{
+            "sessionId":"page-session","targetInfo":{"type":"page","targetId":"main"}}})).unwrap();
+        events.send(json!({"method":"Debugger.paused","sessionId":"page-session","params":{
+            "reason":"instrumentation"}})).unwrap();
+        let metrics = json!({"screenWidth":1440,"screenHeight":900,"availWidth":1440,"availHeight":900,
+            "innerWidth":1365,"innerHeight":820,"outerWidth":outer,"outerHeight":if outer == 0 {0} else {855},
+            "devicePixelRatio":1,"colorDepth":24,"language":"en-US","languages":["en-US"],
+            "locale":"en-US","timezone":"UTC"});
+        let mut expected = vec![
+            ("Browser.getWindowForTarget", json!({"windowId":7})),
+            ("Browser.setWindowBounds", json!({})),
+            ("Browser.getWindowBounds", json!({"bounds":{"width":1365,"height":855,"windowState":"normal"}})),
+            ("Runtime.evaluate", json!({"result":{"value":metrics}})),
+        ];
+        if outer != 0 {
+            expected.extend([
+                ("Runtime.evaluate", json!({"result":{"value":{"locale":"en-US","timeZone":"UTC"}}})),
+                ("Debugger.setSkipAllPauses", json!({})),
+                ("Debugger.resume", json!({})),
+            ]);
+        }
+        for (method, response) in expected {
+            let command = commands.recv().await.unwrap();
+            assert_eq!(command.method, method);
+            if method == "Runtime.evaluate" { assert_eq!(command.params["disableBreaks"], true); }
+            command.reply.send(Ok(response)).unwrap();
+        }
+        drop(events);
+        let error = navigation.await.unwrap().unwrap_err();
+        if outer == 0 { assert!(error.to_string().contains("outerWidth=0")); }
+        assert!(commands.recv().await.is_none(), "invalid committed document must not resume");
+    }
+
+    #[tokio::test]
+    async fn committed_callback_resumes_only_after_renderer_preflight() {
+        committed_document_fixture(1365).await;
+    }
+
+    #[tokio::test]
+    async fn committed_callback_with_zero_renderer_bounds_stays_paused() {
+        committed_document_fixture(0).await;
+    }
+
     #[tokio::test]
     async fn handled_non_page_child_releases_its_parent_tab_once() {
         let (requests, mut commands) = mpsc::unbounded_channel::<Request>();
@@ -607,7 +687,7 @@ mod tests {
                 .task_policy.child_call_timeout_secs),
         };
         let (events, receiver) = mpsc::unbounded_channel();
-        let navigation = tokio::spawn(async move { navigation_loop(&cdp, receiver).await });
+        let navigation = tokio::spawn(async move { navigation_loop(&cdp, &Environment {timezone:"UTC".into(), locale:"en-US".into()}, receiver).await });
         events.send(json!({"method":"Target.attachedToTarget","params":{
             "sessionId":"page-session","targetInfo":{"type":"page","targetId":"main"}}})).unwrap();
         events.send(json!({"method":"Fetch.requestPaused","sessionId":"page-session","params":{
@@ -621,7 +701,10 @@ mod tests {
         if !activation_failure {
             expected.push(("Page.bringToFront", json!({})));
             expected.push(("Browser.getWindowBounds", json!({"bounds":bounds})));
-            if valid_bounds { expected.push(("Fetch.continueRequest", json!({}))); }
+            if valid_bounds {
+                expected.push(("Debugger.setSkipAllPauses", json!({})));
+                expected.push(("Fetch.continueRequest", json!({})));
+            }
         }
         for (method, response) in expected {
             let request = commands.recv().await.expect("navigation owner stopped before expected command");
