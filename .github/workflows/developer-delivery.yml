@@ -214,9 +214,10 @@ jobs:
             rustup component add rustfmt --toolchain "$RUST_PIN"
           fi
 
+      # Delivery must finish independently of saving large compiler caches.
       - name: Restore verify cache
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'generated' || inputs.verify_scope == 'runner') }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cargo/registry
@@ -229,7 +230,7 @@ jobs:
 
       - name: Restore build cache
         if: ${{ inputs.mode == 'build' }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cargo/registry
