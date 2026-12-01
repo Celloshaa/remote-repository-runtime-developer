@@ -76,4 +76,4 @@ Authority order:
 CONTRACT.json -> LIFECYCLE.md -> ARCHITECTURE.md
 ```
 
-`VERIFICATION.md` defines release gates. `EVIDENCE.md` records observations and never overrides architecture. When tracked `HANDOFF_CURRENT.md` exists, it is the concise current operational handoff only and never overrides those authorities; otherwise new work starts from the current owner request and the current authorities above.
+`VERIFICATION.md` defines release gates. `EVIDENCE.md` records observations and never overrides architecture. New work starts from the current owner request and the current authorities above.
