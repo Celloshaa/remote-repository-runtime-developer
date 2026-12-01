@@ -118,7 +118,7 @@ def main():
     run('npm', 'ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', tooling, env=environment)
     shrimp_patch = tooling / 'patch-shrimp-zod4.mjs'
     shutil.copy2(root / 'setup/tooling/patch-shrimp-zod4.mjs', shrimp_patch)
-    run(node, shrimp_patch, env=environment)
+    run(node, shrimp_patch, '--paths-only', env=environment)
     shrimp_patch.unlink()
     shrimp_paths = tooling / 'node_modules/mcp-shrimp-task-manager/dist/utils/paths.js'
     run(node, '--input-type=module', '-e', """
