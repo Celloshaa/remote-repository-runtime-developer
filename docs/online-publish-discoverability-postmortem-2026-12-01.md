@@ -306,9 +306,13 @@ The implementation plan is recorded separately in:
 
 `docs/high-level-publish-preview-plan.md`
 
-Canonical Shrimp remediation tasks after the simplicity audit:
+The final lower-bound audit expanded the correction from preview discovery alone to the two failures actually observed:
 
-1. `c9577027-7d8a-40cd-b22b-f68d80ee0813` — Extend `get_preview` to publish a repository path.
-2. `2c82c7a5-bb23-4288-aa8b-ad4f7f4d2ad3` — Verify `get_preview` path publishing and discovery.
+- owner-facing generated files must be registered through the existing `manage_artifacts` Turn attribution path so they appear in Artifacts without an owner reminder;
+- online/share/link intents must use Developer Artifact/Preview paths before external hosting, with `get_preview(path)` used only when a static file needs browser rendering.
 
-The earlier proposed `publish_preview` tool and separate Preview-discoverability task were removed because they added public planning/tool surface without adding a distinct authority or behavior.
+Canonical Shrimp remediation is now one bounded task:
+
+1. `c9577027-7d8a-40cd-b22b-f68d80ee0813` — Implement and verify first-party owner outputs + static Preview routing.
+
+The earlier `publish_preview` tool, separate Preview capability/discovery layer, and separate verification task were removed because they add no distinct product authority.
