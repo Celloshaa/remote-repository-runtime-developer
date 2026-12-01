@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 9e9da8c985294bf6301b09e8d1594d0a50b317d3482f63128a2d37e8e65ad9a0
+// sha256: dfba2977a8bf12cc09f581309f568b9e3fc13dd30f37b0053dce8fc2f8fcd0c9
 // Regenerate with: cargo xtask sync   (writes ui/src/types/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "9e9da8c985294bf6301b09e8d1594d0a50b317d3482f63128a2d37e8e65ad9a0";
+export const CONTRACT_SHA256 = "dfba2977a8bf12cc09f581309f568b9e3fc13dd30f37b0053dce8fc2f8fcd0c9";
 export const RELEASE_VERSION = "2.5.6";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -68,7 +68,7 @@ export const DEVELOPER_CAPABILITY_TAXONOMY = [
     "title": "Runner Memory"
   },
   {
-    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection. On Linux, omit proxy for the normal persistent authenticated profile and direct connection; proxy=false requests an isolated session. On non-Linux Runners, omit proxy or set true for the Runner-configured canonical proxy, and set false only when the owner explicitly requests a direct page. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
+    "access": "Open a repository/workspace, discover chrome-devtools, then use only the Developer-provided page-level Chrome MCP tools. new_page exposes only optional proxy:boolean for network selection. On Linux, omit proxy to use the persistent authenticated profile with Chrome's native network settings; proxy=false requests an isolated direct session. On non-Linux Runners, omit proxy or set true for the Runner-configured canonical proxy, and set false only when the owner explicitly requests a direct page. Browser executable/profile/CDP paths and all proxy URL/server/PAC/auth/environment/Chrome configuration are private Runner state and must never be constructed or supplied by the model.",
     "description": "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Supports normal browsing, screenshots, DOM, network and performance inspection. On Linux this profile connects directly by default; on non-Linux Runners the normal page path uses the Runner-configured proxy by default. Page enumeration/control remains Work-Session scoped; close_page can close only a page owned by that Work Session, never the whole browser or another session/pre-existing tab.",
     "id": "browser",
     "title": "Browser"
@@ -146,7 +146,7 @@ export const SERVER_DISCOVER_RESULT = {
     "events": {},
     "extensions": {
       "ir.7x0.developer/contractGeneration": {
-        "contract_sha256": "9e9da8c985294bf6301b09e8d1594d0a50b317d3482f63128a2d37e8e65ad9a0",
+        "contract_sha256": "dfba2977a8bf12cc09f581309f568b9e3fc13dd30f37b0053dce8fc2f8fcd0c9",
         "mcp_revision": "2026-07-28",
         "release_version": "2.5.6"
       }

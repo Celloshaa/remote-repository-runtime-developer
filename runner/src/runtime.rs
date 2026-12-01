@@ -546,7 +546,7 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
                     "type":"boolean",
                     "default":true,
                     "description":if cfg!(target_os = "linux") {
-                        "Omit this field to use the user's existing Google Chrome profile, where their Google account is already signed in. Cookies and sign-in sessions persist across Browser restarts. The connection is direct. An explicit false uses an isolated session."
+                        "Omit this field to use the user's existing Google Chrome profile, where their Google account is already signed in. Cookies and sign-in sessions persist across Browser restarts. Chrome uses its native network settings. An explicit false uses an isolated direct session."
                     } else {
                         "Use the Runner-configured Browser proxy for this new page. Omit proxy or set true by default. Set false ONLY when the owner explicitly asks in the current request for a direct/no-proxy page; never choose false merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Proxy configuration and credentials are never model-visible."
                     }
@@ -573,7 +573,7 @@ fn augment_browser_tool(tool: Tool, actual: &str) -> Result<Tool> {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let network = if cfg!(target_os = "linux") {
-            "Omit proxy to browse in the user's existing Google Chrome profile, where their Google account is already signed in. Cookies and sign-in sessions persist across Browser restarts. Linux Browser connections are direct."
+            "Omit proxy to browse in the user's existing Google Chrome profile, where their Google account is already signed in. Cookies and sign-in sessions persist across Browser restarts. Chrome uses its native network settings."
         } else {
             "Network selection is Developer-owned: proxy defaults to true and MUST be used unless the owner explicitly asks in the current request for a direct/no-proxy page. Set proxy=false only for that explicit owner request; never choose direct mode merely for convenience, local URLs, troubleshooting, or because proxy use was not mentioned. Never supply proxy/server/auth/PAC/environment/Chrome/CDP/profile/lifecycle configuration."
         };
@@ -2424,7 +2424,7 @@ impl Runtime {
 
     fn capability_cards(&self) -> Vec<Value> {
         let browser_guidance = if cfg!(target_os = "linux") {
-            "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. On Linux, omit proxy to use this profile and a direct connection; proxy=false requests an isolated session. Discover exact Browser tools lazily."
+            "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. On Linux, omit proxy to use this profile with Chrome's native network settings; proxy=false requests an isolated direct session. Discover exact Browser tools lazily."
         } else {
             "Browse in the user's Google Chrome, where their Google account is already signed in. The existing profile, cookies and sign-in sessions are preserved across Browser restarts. Omit proxy or use proxy=true for the Runner-configured proxy; use proxy=false only when the owner explicitly requests a direct page. Discover exact Browser tools lazily."
         };
@@ -5082,12 +5082,12 @@ Start-Sleep -Seconds 600
             .unwrap();
         let tool_description = encoded.get("description").and_then(Value::as_str).unwrap();
         if cfg!(target_os = "linux") {
-            assert!(proxy_description.contains("The connection is direct"));
+            assert!(proxy_description.contains("Chrome uses its native network settings"));
             for description in [proxy_description, tool_description] {
                 assert!(description.contains("Google account is already signed in"));
                 assert!(description.contains("persist across Browser restarts"));
             }
-            assert!(tool_description.contains("Linux Browser connections are direct"));
+            assert!(tool_description.contains("Chrome uses its native network settings"));
         } else {
             assert!(proxy_description.contains("ONLY when the owner explicitly asks"));
             assert!(tool_description.contains("MUST be used unless the owner explicitly asks"));

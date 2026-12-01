@@ -217,10 +217,18 @@ async fn managed_endpoint(profile: &Path) -> Result<Option<(u32, String)>> {
     if !args.contains(&"--ozone-platform=x11") || args.iter().any(|arg| arg.starts_with("--headless")) {
         bail!("BROWSER_RESTART_REQUIRED: close the previous Browser runtime cleanly; headful Xvfb is required");
     }
+    verify_native_networking(&args)?;
     let port: u16 = args.iter().find_map(|arg| arg.strip_prefix("--remote-debugging-port="))
         .context("managed Chrome has no DevTools port")?.parse()?;
     if port == 0 { bail!("managed Chrome has an invalid DevTools port"); }
     Ok(Some((roots[0], format!("http://127.0.0.1:{port}"))))
+}
+
+fn verify_native_networking(args: &[&str]) -> Result<()> {
+    if args.iter().any(|arg| *arg == "--no-proxy-server" || arg.starts_with("--no-proxy-server=")) {
+        bail!("BROWSER_RESTART_REQUIRED: close the managed Chrome cleanly to remove the obsolete --no-proxy-server launch flag, then retry");
+    }
+    Ok(())
 }
 
 pub(crate) async fn existing_endpoint(config: &Path) -> Result<String> {
@@ -465,7 +473,6 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
         ].map(str::to_owned).to_vec();
     args.push(format!("--remote-debugging-port={port}"));
     args.push(format!("--user-data-dir={}", profile.display()));
-    args.push("--no-proxy-server".into());
     args.insert(0, "/usr/bin/google-chrome-stable".into());
     let environment = super::linux_browser_targets::environment()?;
     let locale = environment.iter().find(|(key, _)| key == "LANGUAGE")
@@ -541,6 +548,16 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
+
+    #[test]
+    fn linux_browser_rejects_an_existing_forced_direct_launch() {
+        for flag in ["--no-proxy-server", "--no-proxy-server=false"] {
+            let error = verify_native_networking(&["chrome", flag]).unwrap_err();
+            assert!(error.to_string().contains("BROWSER_RESTART_REQUIRED"));
+        }
+        verify_native_networking(&["chrome"]).unwrap();
+        verify_native_networking(&["chrome", "--proxy-server=socks5://127.0.0.1:3128"]).unwrap();
+    }
 
     #[test]
     fn linux_browser_crashpad_recovery_requires_a_traced_zombie_and_exact_wait() {
