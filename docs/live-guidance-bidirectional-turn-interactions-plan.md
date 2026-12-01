@@ -1,301 +1,237 @@
-# Bidirectional Turn Interactions — Implementation Plan
+# Bidirectional Live Guidance — minimal in-place implementation plan
 
-Status: DESIGN ONLY — no feature implementation in this Turn  
-Repository: `/var/lib/developer/repositories/remote-repository-runtime-developer`  
-Branch audited: `codex/linux-server`  
-Source baseline audited: `2f6dc233321c03cf7fd2cbc88f88c90d4210514c`  
-Current product contract version observed: `2.5.7`
+Status: DESIGN ONLY — no feature implementation in this Turn
+Repository: `/var/lib/developer/repositories/remote-repository-runtime-developer`
+Branch: `codex/linux-server`
+Simplicity audit baseline: current repository source at the time of this revision
 
 ## 1. Goal
 
-Generalize the existing **Live Guidance** feature into one bidirectional, Turn-scoped interaction lifecycle.
+Extend the existing **Live Guidance** feature in both directions without creating a new interaction subsystem.
 
-The existing direction remains:
+Existing direction stays unchanged:
 
 **Owner → Model**
-- owner writes Guidance inside the active Turn;
+- owner sends Live Guidance inside the active Turn;
 - the next exact Turn-correlated Developer result delivers it;
-- the model answers normally and persists the same answer;
-- the interaction remains part of that Turn's history.
+- the model replies normally and persists the same reply through `review.guidance_answers`;
+- the thread remains scoped to that Turn.
 
-Add the exact reverse direction:
+Add the reverse direction:
 
 **Model → Owner**
-- while working, the model can request owner input such as a 2FA code, confirmation, missing identifier, or other information unavailable through tools;
-- the request appears in a dedicated, highly visible section inside that same Turn;
-- the Turn does not stop merely because the request is pending;
+- the model can request owner input such as a 2FA code or missing value;
+- the request appears in a distinct **Needs your input** section inside that same Turn;
 - the model continues all independent work;
 - the owner answers the exact request;
-- that answer is bound to the exact request ID;
-- the next exact Turn-correlated Developer result delivers the answer back to the model through the same central result/review lifecycle;
-- the model uses the answer and continues.
+- the answer is delivered back on the next exact Turn-correlated Developer result;
+- if independent work is exhausted before the owner answers, finalization is the only wait point and waits event-driven rather than polling.
 
-There must be one architecture, not two parallel messaging systems.
+There is still one Live Guidance lifecycle, one repository-history authority, one result path and one Turn finalization path.
 
-## 2. Evidence from the current implementation
+## 2. Simplicity verdict
 
-The design is based on the current source and the live product, not a hypothetical redesign.
+The previous design generalized Live Guidance into a new conceptual `Turn Interaction` subsystem and proposed renaming/migrating the persistence and public contract.
 
-### 2.1 Existing durable authority
+That is unnecessary.
 
-`runner/src/repository_history.rs` currently owns:
-- `turn_guidance` SQLite rows;
-- active-Turn validation;
-- ordered Guidance insertion;
-- result-event delivery claims;
-- exact `review.guidance_answers` validation;
-- answer persistence;
-- clear/delete semantics;
-- an IMMEDIATE-transaction finalization barrier.
+Current source already provides almost every required primitive in `turn_guidance`:
 
-The finalization path already guarantees that owner Guidance cannot be accepted immediately before a successful model finalization and then be skipped.
-
-### 2.2 Existing delivery authority
-
-The current common MCP result path centrally prepends Live Guidance. Individual child tools do not implement Guidance themselves.
-
-That central boundary must remain the only model-delivery boundary.
-
-### 2.3 Existing model continuation authority
-
-Developer already has:
-- `review_of` as exact previous-result binding;
-- `review` as the structured continuation envelope;
-- `turn_finalization` as the single continue/close authority.
-
-The reverse direction must use this same orchestration contract.
-
-### 2.4 Existing owner/UI live-update authority
-
-Console/history refresh already uses repository-history reads plus generic repository revision notifications.
-
-No additional WebSocket, SSE feed, polling loop, inbox, or client-side shadow store is required.
-
-### 2.5 Existing child-task input mechanism is not the owner-facing feature
-
-Developer also has `operation.input_required` and `manage_execution input_responses`.
-
-Those belong to durable child MCP Task / operation lifecycle.
-
-They must remain separate at the execution boundary.
-
-If a child task requires input:
-1. the model translates that need into a model→owner Turn Interaction;
-2. the owner response returns through the Turn Interaction lifecycle;
-3. the model supplies that value to the existing `manage_execution update/input_responses` path.
-
-Do not expose child-task input machinery as another owner UI/channel.
-
-## 3. Live UI audit
-
-The public UI was inspected at:
-
-`https://developer.7x0.ir`
-
-The exact active Work Session Console was inspected at desktop width and at a 390×844 phone viewport.
-
-Current expanded Turn structure is effectively:
-
-1. Turn header
-2. Live Guidance
-3. User prompt
-4. Execution log
-5. Outputs summary / metadata
-
-The execution log currently occupies a very large viewport region (including a 62vh mobile log window), so one active Turn becomes vertically dominant.
-
-Adding an always-open “model questions” block would make this worse.
-
-Therefore the reverse feature requires a Turn information-architecture cleanup at the same time.
-
-## 4. Architectural decision: one neutral Turn Interaction authority
-
-Do not add a second `model_requests` table beside `turn_guidance`.
-
-Generalize the existing one-direction persistence into one neutral Turn Interaction authority.
-
-Recommended canonical record:
-
-```text
-turn_interactions
-
-interaction_id              TEXT PRIMARY KEY
-turn_id                     TEXT NOT NULL
-ordinal                     INTEGER NOT NULL
-direction                   owner_to_model | model_to_owner
-prompt_text                 TEXT NOT NULL
-created_at                  INTEGER NOT NULL
-
-input_mode                  text | secret
-close_after_response        BOOLEAN
-
-response_text               TEXT NULL
-responded_at                INTEGER NULL
-
-model_delivery_event_id     TEXT NULL
-model_acknowledged_at       INTEGER NULL
-```
-
-### Field meaning
-
-#### `interaction_id`
-Opaque Developer-generated identity.
-
-The model must never invent it.
-
-#### `direction`
-
-`owner_to_model`
-- existing Live Guidance;
-- `prompt_text` is the owner's Guidance;
-- `response_text` is the model's reply;
-- `model_delivery_event_id` is the result that delivered the owner Guidance.
-
-`model_to_owner`
-- model request for owner input;
-- `prompt_text` is the model's request;
-- `response_text` is the owner's answer;
-- `model_delivery_event_id` is the result that later delivered the owner's answer back to the model.
-
-#### `input_mode`
-
-`text`
-- normal free-form owner response.
-
-`secret`
-- transient sensitive response such as a 2FA/OTP code;
-- UI uses a masked field;
-- history never re-renders the submitted plaintext value;
-- plaintext is retained only until exact model delivery/acknowledgement is complete, then redacted/cleared while status/timestamps remain.
-
-Do not use this path for static passwords, API tokens, or durable credentials; those remain in existing credential-specific product flows.
-
-#### `close_after_response`
-Applies to existing owner→model Guidance semantics.
-
-Do not introduce a second stop/finalization flag for model→owner requests.
-
-## 5. Migration
-
-Use one migration from existing `turn_guidance` to the neutral authority.
-
-Every existing Guidance row migrates as:
-
-```text
-direction = owner_to_model
-prompt_text = owner_text
-response_text = answer_text
-model_delivery_event_id = delivered_event_id
-```
-
-Preserve:
-- IDs where practical;
+- stable `guidance_id`;
 - Turn ordering;
-- timestamps;
-- close-after-response;
-- historical answers.
+- exact active-Turn validation;
+- exact result-event delivery claims;
+- response persistence;
+- exact `review_of` binding;
+- clear/delete semantics;
+- finalization race protection;
+- central result injection;
+- live repository-history refresh.
 
-Avoid a long-lived dual-write/dual-read period.
+The simplest correct implementation is therefore:
 
-If one release needs a compatibility parser/projection, keep it bounded to that release and leave the neutral schema as the canonical source of truth.
+> **extend `turn_guidance` in place and preserve the existing Live Guidance contract wherever possible.**
 
-## 6. Model-facing contract
+Do **not**:
+- rename the table to `turn_interactions`;
+- create a second model-request table;
+- create a request-owner-input tool;
+- replace `guidance_answers`;
+- add another realtime channel;
+- add polling;
+- add a queue/broker;
+- add an acknowledgement table/timestamp;
+- create a second owner-response endpoint family.
 
-The capability must be obvious from tool schema/description so the owner never has to tell the model that it exists.
+## 3. Minimal persistence change
 
-Use one common optional object in the existing Turn orchestration envelope:
+Keep the existing table and existing columns.
+
+Current storage remains authoritative:
+
+```text
+turn_guidance
+guidance_id
+turn_id
+ordinal
+created_at
+owner_text
+close_after_response
+delivered_event_id
+answer_text
+answered_at
+```
+
+Add only:
+
+```text
+direction   TEXT NOT NULL DEFAULT 'owner_to_model'
+input_mode  TEXT NOT NULL DEFAULT 'text'
+```
+
+Allowed values:
+
+```text
+direction: owner_to_model | model_to_owner
+input_mode: text | secret
+```
+
+### Why keep the legacy `owner_text` SQLite column
+
+Renaming the column or rebuilding the table adds migration risk without changing runtime behavior.
+
+For clarity, Rust/UI DTO code may expose the field as `message_text` while SQL continues reading/writing the legacy `owner_text` column.
+
+That is intentionally cheaper than a schema rename.
+
+### Field semantics by direction
+
+#### owner_to_model
+
+Existing semantics remain unchanged:
+
+- `owner_text`: owner Guidance
+- `answer_text`: model reply
+- `answered_at`: model reply time
+- `delivered_event_id`: exact result that delivered the owner message to the model
+- `close_after_response`: existing owner close request
+
+#### model_to_owner
+
+Reuse the same row:
+
+- `owner_text`: model request text (legacy storage name only)
+- `answer_text`: owner response
+- `answered_at`: owner response time
+- `delivered_event_id`: exact result that delivered the owner response back to the model
+- `close_after_response`: always false
+- `input_mode`: text or secret
+
+No extra request table and no second response record.
+
+## 4. Model-facing contract
+
+Preserve the existing `review.guidance_answers` field for owner→model replies.
+
+Add exactly one new optional field to the same existing review envelope:
 
 ```json
 {
-  "turn_interactions": {
-    "requests": [
-      {
-        "label": "Two-factor code",
-        "prompt": "Enter the 6-digit verification code from your authenticator.",
-        "input_mode": "secret"
-      }
-    ],
-    "responses": [
-      {
-        "interaction_id": "ti_...",
-        "text": "I checked the requested case and will keep the simpler path."
-      }
-    ]
-  }
+  "owner_input_requests": [
+    {
+      "prompt": "Enter the current 6-digit verification code.",
+      "input_mode": "secret"
+    }
+  ]
 }
 ```
 
-### `requests`
+No top-level `turn_interactions` object.
 
-Created by the model.
-
-Each item contains only:
-- `label`: short UI-facing title;
-- `prompt`: clear statement of what is needed and why;
-- `input_mode`: `text` or `secret`.
-
-Developer generates the interaction ID.
+No new tool.
 
 No model-generated request ID.
 
-### `responses`
+Developer creates the normal opaque `guidance_id` when it persists each request.
 
-Used by the model to answer existing owner→model Guidance.
+### Required model instruction
 
-This replaces the one-direction conceptual role of `review.guidance_answers` in the canonical contract.
+The schema description must state:
 
-Each response contains:
-- exact `interaction_id`;
-- model response text.
+> Use `owner_input_requests` only when owner input is genuinely required and cannot be obtained through available tools. Submit each request once, then continue every independent part of the Turn immediately. Do not poll, sleep, repeat the request, or stop unrelated work. Developer shows the request inside this Turn. When the owner answers, Developer delivers the exact request and bound response in a later Turn-correlated result. Do not successfully finalize while required owner input remains unresolved.
 
-The normal user-visible model response remains normal assistant commentary; the structured value is the durable copy used by Developer history.
+Existing Guidance wording remains:
 
-## 7. Required schema description for models
+> When owner Live Guidance is delivered, reply normally in assistant commentary and persist the same reply in `review.guidance_answers`.
 
-The public schema description must communicate these rules directly and imperatively.
+## 5. Request creation
 
-Normative wording:
+When an exact Turn-scoped call contains `review.owner_input_requests`:
 
-> Use `turn_interactions.requests` only when owner input is genuinely required and cannot be obtained with available tools. Submit each request once, then continue every independent part of the Turn immediately. Do not poll, sleep, repeat the request, or stop unrelated work while waiting. Developer shows the request to the owner inside this Turn. When the owner answers, Developer automatically delivers the answer in a later exact Turn-correlated result with the same interaction ID and original request. Use that answer for that request and continue. Do not successfully finalize the Turn while required owner requests remain unresolved.
+1. validate the review normally;
+2. validate each request is non-empty and input_mode is valid;
+3. in the same existing repository-history review application, insert `turn_guidance` rows with:
+   - `direction=model_to_owner`;
+   - `owner_text=prompt`;
+   - `input_mode`;
+   - `close_after_response=false`;
+4. publish the existing repository-history revision notification;
+5. continue the called tool normally.
 
-For responses:
+Do not create a separate activity type or request service.
 
-> When the owner sends Live Guidance, respond normally in assistant commentary before continuing and persist the same reply in `turn_interactions.responses` using the exact delivered interaction ID.
+## 6. Owner response
 
-This description is part of the product behavior, not optional documentation.
+Extend the existing Guidance owner API/mutation rather than adding a new endpoint family.
 
-## 8. Result payload to the model
+The owner response must identify the exact:
 
-Use the same common result-stamping path as Live Guidance.
+- repository/workspace;
+- Conversation;
+- Turn;
+- `guidance_id`.
 
-Do not implement this in individual tools.
+Accept only a row that is:
 
-Only inject Turn interaction context when the model has something actionable.
+- `direction=model_to_owner`;
+- in the exact active Turn;
+- not already answered.
 
-Recommended result shape:
+Persist:
+
+```text
+answer_text = owner response
+answered_at = now
+```
+
+The same existing repository-change notification refreshes the Console UI.
+
+No websocket/SSE/polling addition.
+
+## 7. Delivery back to the model
+
+Keep the existing common result-stamping path in `runner/src/mcp_server.rs`.
+
+Do not modify individual child tools.
+
+Existing owner Guidance thread injection remains intact.
+
+Extend the same Guidance payload only when owner responses are actionable:
 
 ```json
 {
-  "turn_interactions": {
-    "history": [
+  "guidance": {
+    "thread": [
       {
-        "interaction_id": "ti_1",
-        "direction": "owner_to_model",
-        "prompt": "Use fewer diffs.",
-        "response": "Understood."
-      },
-      {
-        "interaction_id": "ti_2",
-        "direction": "model_to_owner",
-        "prompt": "Enter the 6-digit verification code.",
-        "response_status": "answered"
+        "id": "existing-owner-guidance-id",
+        "owner": "Use fewer diffs.",
+        "answer": "Understood."
       }
     ],
-    "pending_for_model": [
+    "owner_responses": [
       {
-        "interaction_id": "ti_2",
-        "kind": "owner_response",
-        "request": "Enter the 6-digit verification code.",
+        "guidance_id": "model-request-id",
+        "request": "Enter the current 6-digit verification code.",
         "response": "123456",
         "input_mode": "secret"
       }
@@ -305,167 +241,105 @@ Recommended result shape:
 ```
 
 Rules:
-- omit the entire object when there is nothing actionable for the model;
-- current-Turn history only;
-- never inject prior-Turn interaction history;
-- secrets appear only in the one actionable result needed by the model;
-- once acknowledged, secret plaintext is redacted from persistence/history.
 
-For owner Guidance, `pending_for_model` identifies items requiring a model reply.
+- `thread` keeps current owner→model behavior;
+- `owner_responses` contains only model→owner rows whose owner response is ready for this exact result;
+- claim each ready response by setting its existing `delivered_event_id`;
+- include the original request beside the answer;
+- if several responses are ready, deliver them together in Turn order;
+- no prior-Turn data;
+- no continuous history injection.
 
-For owner responses to model requests, `pending_for_model` identifies the exact model request and the bound owner response.
+This preserves the current result contract shape instead of introducing a new general interaction protocol.
 
-## 9. Model→owner lifecycle
+## 8. Secret input
 
-### 9.1 Model creates request
+Use `input_mode=secret` only for transient values such as OTP/2FA codes.
 
-During a normal Turn continuation, the model emits:
+UI:
+- password-style input;
+- never show submitted plaintext in historical view;
+- after submit show only a resolved status such as `Answered securely`.
 
-```json
-{
-  "turn_interactions": {
-    "requests": [
-      {
-        "label": "Two-factor code",
-        "prompt": "Enter the current 6-digit code so I can finish this login.",
-        "input_mode": "secret"
-      }
-    ]
-  }
-}
-```
+Persistence:
+- temporarily store the response in the existing `answer_text`;
+- deliver it once through the exact model result;
+- when the model's next exact `review_of` acknowledges that result, clear `answer_text`;
+- keep `answered_at` and `delivered_event_id` so the row remains resolved.
 
-Developer:
-1. validates exact active Turn;
-2. creates server IDs in Turn order;
-3. commits rows to the same history database;
-4. publishes the existing repository revision notification;
-5. continues the current tool operation normally.
+No `model_acknowledged_at` column is needed.
 
-The tool call must not become blocked merely because an owner request was created.
+For model→owner rows, resolved state is therefore based on `answered_at`, not solely on `answer_text IS NOT NULL`.
 
-### 9.2 Model continues unrelated work
+Long-lived passwords/API tokens remain outside this feature.
 
-The model continues any independent:
-- repository inspection;
-- code work;
-- other page navigation;
-- hosted verification;
-- planning;
-- non-dependent operations.
+## 9. Finalization and waiting
 
-It does not:
-- call a polling tool;
-- repeatedly ask;
-- sleep;
-- stop the Turn just to wait.
+Reuse the current `finalize_turn_transaction` IMMEDIATE transaction.
 
-### 9.3 Owner sees request
+Before successful model completion it checks, in order:
 
-The current Turn UI refreshes through the existing history observer.
-
-The pending request appears in **Needs your input**.
-
-No new realtime channel.
-
-### 9.4 Owner answers
-
-The owner response mutation requires:
-- exact repository;
-- Conversation;
-- Turn;
-- interaction ID.
-
-The response is accepted only for an active same-Turn unresolved model request.
-
-### 9.5 Owner answer reaches model
-
-The next exact Turn-correlated Developer result atomically claims all ready owner responses.
-
-If multiple answers are ready before the same claim, deliver them together in Turn order.
-
-If another answer arrives after the claim, it belongs to the following result.
-
-Do not debounce or delay tool results waiting for possible extra owner responses.
-
-### 9.6 Model consumes answer
-
-The result includes:
-- interaction ID;
-- original request;
-- exact owner response.
-
-The model uses it and continues.
-
-The next exact `review_of` acknowledges that the result was processed.
-
-For `secret` interactions, this acknowledgement triggers plaintext redaction/clearing.
-
-## 10. Finalization
-
-Normal work is allowed while model→owner requests are pending.
-
-Successful Turn completion is not.
-
-Generalize the current atomic finalization barrier:
-
-### Before successful model finalization
-
-One IMMEDIATE transaction determines:
-
-1. Is there new owner→model Guidance?
-   - claim it;
+1. **New owner→model Guidance**
+   - claim it using existing behavior;
    - keep Turn active;
-   - return it to model.
+   - deliver it.
 
-2. Is there a model→owner request with an owner response ready but not yet delivered?
-   - claim the response;
+2. **Answered model→owner request not yet delivered**
+   - claim it with the current result event;
    - keep Turn active;
-   - return it to model.
+   - deliver the owner response.
 
-3. Is there a model→owner request still waiting for the owner?
-   - keep Turn active;
-   - return a concise “waiting for owner input” terminal result;
-   - do not mark the Turn completed.
+3. **Model→owner request still waiting for owner**
+   - do not complete the Turn.
 
-4. Otherwise:
-   - complete the Turn atomically.
+4. Otherwise
+   - complete atomically.
 
-A durably accepted interaction must never be skipped by successful completion.
+### Liveness when no independent work remains
 
-Owner-driven interruption/close may still end the Turn as interrupted; unresolved requests remain historical state, not false completion.
+The model should not poll.
 
-## 11. Turn deletion
+If finalization reaches case 3, finalization becomes the only wait point:
 
-Deleting a Turn deletes its Turn Interaction history.
+- wait on the existing repository-history/revision notification mechanism;
+- wake when owner response changes the Turn;
+- re-enter the same finalization decision;
+- remain cancellable through the normal tool-call cancellation path.
 
-Preserve existing artifact semantics:
-- disposable logs/history are removed;
-- artifact-bearing Turn tombstones may remain;
-- retained artifacts remain in Preview;
-- interaction rows must also be explicitly removed in the artifact-preserving tombstone path.
+If the current native finalization code cannot yet await the existing notifier, add the smallest internal wait hook there.
 
-## 12. Console UI redesign
+Do **not** add:
+- `await_owner_input`;
+- a polling loop;
+- a timer;
+- a second realtime transport.
 
-### 12.1 Turn header
+This is the minimum mechanism that lets the owner answer in the separate Turn UI even after the model has finished all unrelated work.
 
-A Turn card header must remain compact even when the body is open.
+## 10. Child task input
 
-Show:
-- status: LIVE / DONE / interrupted;
-- concise Turn title/excerpt;
-- elapsed or completed time;
-- compact badges:
-  - `Needs you N`
-  - `Guidance N`
-  - `Logs N`
-  - `Outputs N`
+Keep `operation.input_required` / `manage_execution input_responses` unchanged.
 
-Move raw Conversation/Turn IDs into **Technical details**.
+If a child task needs owner input:
 
-Do not make IDs primary visual content.
+1. model creates a normal model→owner Live Guidance request;
+2. owner response returns through Live Guidance;
+3. model passes it into the existing child-task input response mechanism.
 
-### 12.2 Internal disclosure order
+No second owner-facing UI.
+
+## 11. Turn deletion and Clear Guidance
+
+Keep current semantics.
+
+- Turn deletion deletes its `turn_guidance` rows, including artifact-preserving tombstone paths.
+- Clear Guidance clears the same table.
+- Do not allow clearing an active Turn while unresolved Guidance/request rows exist.
+- Completed Turns are read-only.
+
+## 12. Console UI
+
+The visual design remains the previously audited one, but it is explicitly a projection of the existing Live Guidance rows.
 
 Inside an expanded Turn:
 
@@ -476,282 +350,187 @@ Inside an expanded Turn:
 5. **Outputs**
 6. **Technical details**
 
-Each is independently expandable.
+### Needs your input
 
-Do not nest unrelated content inside one giant body.
+Shows only `direction=model_to_owner`.
 
-### 12.3 Needs your input
+Pending rows:
+- auto-expand;
+- show `Needs you N` in Turn header;
+- provide one response field per request;
+- secret rows use masked input.
 
-This is the reverse-direction owner UI.
+Resolved rows remain history.
 
-Behavior:
-- pending count > 0 → section automatically opens;
-- header receives a visible attention treatment and `Needs you N` badge;
-- clicking the header badge scrolls/focuses this section;
-- resolved history remains readable but may collapse;
-- completed Turns show history only, never response controls.
+### Live Guidance
 
-Request card:
+Shows existing `direction=owner_to_model`.
 
-```text
-Two-factor code                        Waiting for you
-Enter the current 6-digit code so I can finish this login.
+Preserve current:
+- chat thread;
+- composer;
+- draft/focus/selection;
+- continue/close radio buttons;
+- default continue behavior;
+- keyboard behavior.
 
-[ ••••••                                     ]
+### Progressive disclosure
 
-[ Send answer ]
-```
+- mobile: nonurgent sections collapsed by default;
+- execution log no longer dominates the Turn;
+- desktop: remember local disclosure choices during the page session;
+- disclosure state is React/page state only;
+- prompt data already loaded by history is simply shown/hidden; do not add a backend lazy-fetch path;
+- Outputs remains a compact link into the existing Preview tab.
 
-After secret submission:
+No new Guidance top-level tab.
 
-```text
-Two-factor code                        Answered securely
-Enter the current 6-digit code so I can finish this login.
+## 13. Rejected alternatives
 
-Your response was delivered securely. The value is not shown in history.
-```
+### A. Rename/generalize into `turn_interactions`
 
-Text mode shows the historical owner response normally.
+Rejected.
 
-Multiple requests are separate cards.
+It requires:
+- table migration/rename;
+- generated contract replacement;
+- type renames;
+- broad compatibility churn;
 
-### 12.4 Live Guidance
+without adding behavior that the existing `turn_guidance` lifecycle cannot provide.
 
-Keep the existing owner→model chat/composer.
+### B. Separate `model_requests` table
 
-It is a separate disclosure section, not a repository tab.
+Rejected.
 
-Preserve:
-- owner/model chat thread;
-- draft text;
-- cursor/focus/selection;
-- default “Respond and continue normally”;
-- close-after-response radio;
-- Ctrl/Cmd+Enter behavior;
-- existing live refresh.
+It duplicates:
+- ordering;
+- Turn ownership;
+- response state;
+- result delivery;
+- finalization checks;
+- deletion/history behavior.
 
-If an owner Guidance message is waiting for model, the section may auto-open.
+### C. New request-owner-input tool
 
-Otherwise respect the user's current disclosure choice.
+Rejected.
 
-### 12.5 User prompt
+The model already has the exact Turn-scoped `review` continuation envelope.
 
-Collapsed by default after first inspection.
+A new tool would be a parallel control path.
 
-Collapsed summary shows:
-- `User prompt`;
-- first useful line/compact excerpt.
+### D. Reuse child `operation.input_required` as owner UI
 
-Full prompt loads/displays only on expansion.
+Rejected.
 
-### 12.6 Execution log
+That lifecycle belongs to child managed operations, not the model's Turn.
 
-The log must no longer dominate every expanded Turn.
+### E. Use logs as request storage
 
-Mobile:
-- collapsed by default;
-- collapsed header shows live state, loaded/total counts, and latest meaningful activity summary;
-- when opened, keep existing lazy paging and log detail behavior.
+Rejected.
 
-Desktop:
-- remember the user's disclosure state for the page session;
-- do not force it open on every live refresh.
+Logs are disposable observability data and do not naturally own response/finalization state.
 
-Do not remove log functionality.
+### F. Poll for owner response
 
-### 12.7 Outputs
+Rejected.
 
-Show a compact summary:
-- output count;
-- small names where useful;
-- `View in Preview`.
+The repository already has change notification; finalization can wait on that single existing signal.
 
-Do not recreate Preview management inside Console.
+## 14. Why this is the minimum source change
 
-### 12.8 Technical details
+The required product behavior cannot be achieved with **zero** persistence change because current rows cannot distinguish owner→model from model→owner.
 
-Contains:
-- Conversation ID;
-- Turn ID;
-- raw metadata;
-- diagnostic details.
+The minimum durable change is therefore two columns on the existing table:
 
-Collapsed by default.
+- `direction`;
+- `input_mode`.
 
-## 13. Mobile contract
+Everything else reuses existing columns and authorities.
 
-Audited viewport: 390×844.
+The required model behavior cannot be achieved with **zero** contract change because the model currently has no field to create an owner request.
 
-Requirements:
-- one-column Turn content;
-- no horizontal scrolling;
-- minimum 44px touch controls;
-- pending **Needs your input** opens first;
-- all nonurgent sections default collapsed;
-- textarea/input uses full available width;
-- action buttons use full width where needed;
-- long paths/URLs wrap or truncate safely;
-- opening one section must not force others open;
-- live refresh must not move focus or collapse/open sections unexpectedly.
+The minimum public contract change is therefore one optional field:
 
-## 14. Disclosure-state persistence
+- `review.owner_input_requests`.
 
-Disclosure state is UI state, not repository semantic state.
+The required UI behavior cannot be achieved with **zero** UI change because the owner needs a distinct, noticeable response surface.
 
-Recommended:
-- keyed by Turn ID and section name;
-- held in current page/session state;
-- preserved across live history refreshes;
-- reset naturally when the page/session ends.
+The minimum UI change is a second projection of the same Guidance rows plus disclosure controls around existing Turn sections.
 
-Do not store section-open state in SQLite.
+No materially smaller design found in this codebase preserves all stated requirements.
 
-## 15. Existing Preview relationship
+## 15. Canonical Shrimp tasks
 
-Keep Preview as the dedicated repository output-management tab.
+Only three tasks remain for this feature:
 
-Console only links/summarizes outputs.
+1. **Extend Live Guidance bidirectionally in place**
+   `c650c263-0d4a-4d15-a727-d98b514593fe`
 
-Do not mix Preview redesign into this feature unless a concrete regression is discovered.
+2. **Redesign Console Turn sections around bidirectional Live Guidance**
+   `3a84ef96-2f26-4ae5-aabd-3a1931a06e5a`
 
-## 16. Performance
+3. **Verify bidirectional Live Guidance and compact Turn UX**
+   `a3acd572-f010-477e-b2b6-c21a549eabbf`
 
-Do not inject interaction history into every tool result.
+The former separate orchestration-contract and owner-response-API tasks were removed because they were planning layers, not independent architectural authorities.
 
-Only actionable interaction updates cause injection.
+## 16. Focused verification
 
-Repository-history reads remain Turn-scoped.
-
-No:
-- background polling;
-- second SSE stream;
-- second client cache;
-- message broker;
-- queue;
-- per-tool query logic.
-
-Expected runtime overhead is one small SQLite query/transaction at existing result/finalization boundaries.
-
-## 17. Security
-
-### Secret mode
-
-Use for:
-- OTP / 2FA codes;
-- short-lived step-up values.
-
-Do not use for:
-- long-lived passwords;
-- API tokens;
-- private keys.
-
-Secret UI:
-- password-style input;
-- no echo after submission;
-- no copy-back from history.
-
-Secret persistence:
-- same Turn Interaction table;
-- value retained only until exact model delivery + review acknowledgement;
-- then plaintext cleared/redacted;
-- request metadata/status remains auditable.
-
-No second secret store is introduced for this feature.
-
-## 18. Implementation workstreams
-
-Canonical Shrimp tasks:
-
-1. **Generalize Turn interaction persistence**  
-   ID: `c650c263-0d4a-4d15-a727-d98b514593fe`
-
-2. **Unify model-owner orchestration contract**  
-   ID: `f1ab8f47-8f16-4594-a008-631861ab0400`
-
-3. **Expose owner request response through existing history API**  
-   ID: `bf5dc27a-57bb-46f3-a11f-1eb42bbb2596`
-
-4. **Redesign Console Turn workspace and owner-input UX**  
-   ID: `3a84ef96-2f26-4ae5-aabd-3a1931a06e5a`
-
-5. **Add focused contract, lifecycle and UI verification**  
-   ID: `a3acd572-f010-477e-b2b6-c21a549eabbf`
-
-Shrimp remains the task-state authority. This document is the human-readable design contract derived from that plan.
-
-## 19. Focused verification
-
-### Persistence
-- migration preserves existing Live Guidance;
-- owner_to_model and model_to_owner remain Turn-scoped;
-- exact interaction ID binding;
-- multi-request ordering;
+Runner:
+- existing Live Guidance regressions unchanged;
+- schema upgrade defaults old rows to owner_to_model/text;
+- model request insertion via `owner_input_requests`;
+- exact same-Turn answer binding;
+- multiple requests in order;
+- ready response delivered once;
 - no cross-Turn leakage;
-- Turn deletion removes interaction history;
-- secret value redacts after model acknowledgement.
+- finalization cannot skip Guidance/request rows;
+- finalization waits event-driven when owner response is still pending;
+- owner response wakes finalization;
+- secret plaintext cleared after next exact review acknowledgement;
+- child operation input behavior unchanged.
 
-### Model flow
-- model creates one owner request on a normal continuation;
-- ordinary tool calls continue while request waits;
-- no polling/repeat requirement;
-- owner response appears on next exact Turn result;
-- two ready owner responses batch in order;
-- late response belongs to following result;
-- result includes original request + exact bound answer.
-
-### Finalization
-- unresolved owner request blocks successful completion;
-- ready owner response is flushed before completion;
-- late owner Guidance retains existing atomic finalization behavior;
-- owner interruption can close without falsely marking success.
-
-### UI
-- pending Needs-your-input auto-opens;
-- response binds to exact card/request;
-- secret response never re-renders plaintext;
-- Live Guidance draft/focus survives refresh;
-- disclosure states survive live refresh;
+UI:
+- pending Needs-your-input is prominent and open;
+- same-row response binding;
+- Live Guidance composer state survives live refresh;
+- independent Turn disclosures;
 - mobile 390px no overflow;
-- execution log is not forced open on mobile;
-- completed Turn is compact/read-only.
+- execution log collapsed by default on mobile;
+- completed Turn read-only.
 
-### Regression
-- Preview unchanged;
-- current Live Guidance behavior remains valid;
-- existing child-task `operation.input_required` continues to work.
-
-## 20. Delivery discipline for future implementation
+## 17. Delivery discipline
 
 During implementation:
-- cheap local sanitation only;
-- smallest invalidated hosted GitHub Actions gate;
-- reuse still-valid evidence;
-- no repeated full verification/builds.
+- edit one bounded batch;
+- local text/diff sanitation only;
+- smallest invalidated hosted generated/Runner/UI gate;
+- failure-localized rerun only.
 
-When the combined candidate is stable:
-1. finalize version/release metadata;
-2. freeze exact SHA;
-3. one full hosted verify;
-4. one canonical build;
-5. deploy/promote the exact artifact;
-6. one concise live acceptance covering both interaction directions + mobile Turn UX;
-7. release the same accepted artifact.
+Stable candidate:
+- finalize version metadata;
+- freeze exact SHA;
+- one full hosted verify;
+- one build;
+- deploy/promote the exact artifact;
+- one live acceptance;
+- release the same accepted artifact.
 
-## 21. Definition of Done
+## 18. Definition of Done
 
-The feature is complete only when:
+Complete only when:
 
-- owner→model Live Guidance still works;
-- model→owner requests use the same Turn Interaction authority;
-- the model can keep unrelated work running while waiting;
-- the owner sees pending requests prominently inside the exact Turn;
-- owner responses bind to exact server-generated interaction IDs;
-- responses return through the same central result path;
-- model schema makes the capability and no-poll/no-stop behavior explicit;
-- finalization cannot skip pending interactions;
-- secrets are masked and redacted after consumption;
-- Turn history remains Turn-scoped and does not become Memory;
-- every Turn internal section is independently expandable;
-- active mobile Turns remain compact and usable;
-- Preview remains the output-management surface;
-- no parallel inbox, queue, realtime transport, request tool, or second history authority exists.
+- current owner→model Live Guidance still behaves exactly as before;
+- model→owner requests use the same `turn_guidance` table and same Turn scope;
+- only `direction` and `input_mode` were added for persistence;
+- only `owner_input_requests` was added to the model review contract;
+- no generic Turn Interaction subsystem exists;
+- no second request table/API/tool/transport exists;
+- model continues independent work while waiting;
+- finalization waits event-driven when owner input is the only remaining dependency;
+- owner answer returns through the existing common result path;
+- secret response is masked and cleared after exact model acknowledgement;
+- Console Turn remains compact and usable on mobile;
+- Preview remains separate;
+- no polling, queue, broker or parallel history authority exists.

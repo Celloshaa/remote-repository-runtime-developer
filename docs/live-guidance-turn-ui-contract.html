@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Developer — Turn Interaction UI/UX Contract</title>
+<title>Developer — Bidirectional Live Guidance UI/UX Contract</title>
 <style>
 :root{
   --bg:#101922;--surface:#192630;--surface2:#21313d;--surface3:#283b49;
@@ -134,8 +134,8 @@ textarea.control{min-height:84px;resize:vertical}
 <main class="page">
   <header class="hero">
     <div>
-      <h1>Developer Turn Interaction UI/UX Contract</h1>
-      <p>Normative contract for a single bidirectional Turn Interaction system: owner→model Live Guidance and model→owner “Needs your input”. This document is a UI/UX implementation contract, not a second product architecture. Repository history, review correlation, result delivery, live refresh, and Turn finalization remain the existing authorities.</p>
+      <h1>Developer Bidirectional Live Guidance UI/UX Contract</h1>
+      <p>Normative UI/UX contract for extending the existing Turn-scoped Live Guidance lifecycle in both directions: owner→model Guidance and model→owner “Needs your input”. This is one existing Guidance authority with two UI projections, not a new Turn Interaction subsystem. Repository history, review correlation, result delivery, live refresh, and Turn finalization remain the existing authorities.</p>
     </div>
     <span class="contract">NORMATIVE · DESIGN ONLY</span>
   </header>
@@ -350,8 +350,8 @@ textarea.control{min-height:84px;resize:vertical}
     <div class="panel">
       <div class="panel-head">
         <div>
-          <h2>Interaction state matrix</h2>
-          <p>These are projections of one Turn Interaction authority.</p>
+          <h2>Guidance state matrix</h2>
+          <p>These are two projections of the existing Turn-scoped Live Guidance authority.</p>
         </div>
       </div>
       <table class="matrix">
@@ -398,7 +398,7 @@ textarea.control{min-height:84px;resize:vertical}
         </div>
       </div>
       <div class="rule-list">
-        <div class="rule"><span class="must">MUST</span><p>Keep one Turn Interaction persistence authority. Do not add a second owner-request inbox/table/channel beside Live Guidance.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>Extend the existing <code>turn_guidance</code> persistence authority in place. Do not add a second owner-request table/channel or a generic Turn Interaction subsystem.</p></div>
         <div class="rule"><span class="must">MUST</span><p>Use the existing repository revision/live refresh path. Do not add polling, another WebSocket, or another SSE feed.</p></div>
         <div class="rule"><span class="must">MUST</span><p>Make pending <strong>Needs your input</strong> visually prominent and automatically expanded inside the exact active Turn.</p></div>
         <div class="rule"><span class="must">MUST</span><p>Allow the model to continue all unrelated tool work while owner input is pending. Pending owner input blocks successful completion, not ordinary work.</p></div>
@@ -408,8 +408,8 @@ textarea.control{min-height:84px;resize:vertical}
         <div class="rule"><span class="must">MUST</span><p>On mobile, default nonurgent sections collapsed and keep touch controls at least 44px. No horizontal overflow.</p></div>
         <div class="rule"><span class="must">MUST</span><p>Mask transient secret input and never display submitted secret plaintext in historical owner UI. Redact persistence after exact model consumption acknowledgement.</p></div>
         <div class="rule"><span class="mustnot">MUST NOT</span><p>Create a separate request-owner-input tool, message broker, queue, owner-request tab, duplicate history store, or per-tool delivery integration.</p></div>
-        <div class="rule"><span class="mustnot">MUST NOT</span><p>Reuse child-task <code>operation.input_required</code> as the owner-facing UI. It remains a child execution primitive and can be bridged through Turn Interaction only by the model.</p></div>
-        <div class="rule"><span class="mustnot">MUST NOT</span><p>Move retained artifacts into the Turn interaction system. Preview remains the repository output-management surface.</p></div>
+        <div class="rule"><span class="mustnot">MUST NOT</span><p>Reuse child-task <code>operation.input_required</code> as the owner-facing UI. It remains a child execution primitive and can be bridged through the same bidirectional Live Guidance path by the model.</p></div>
+        <div class="rule"><span class="mustnot">MUST NOT</span><p>Move retained artifacts into Live Guidance. Preview remains the repository output-management surface.</p></div>
       </div>
     </div>
 
@@ -421,27 +421,27 @@ textarea.control{min-height:84px;resize:vertical}
         </div>
       </div>
       <div class="specimen">
-<pre class="codebox">turn_interactions.requests:
+<pre class="codebox">review.owner_input_requests:
   Use only when owner input is genuinely required
   and cannot be obtained with available tools.
 
-  Submit the request once.
+  Submit each request once.
   Continue every independent part of the Turn immediately.
   Do not poll, sleep, repeat the request, or stop unrelated work.
 
   Developer shows the request in this Turn.
   When the owner answers, a later exact Turn-correlated
-  result returns the same interaction_id, original request,
+  result returns the same guidance_id, original request,
   and bound owner response.
 
   Use the response and continue.
   Do not successfully finalize while required owner
-  requests remain unresolved.
+  input remains unresolved.
 
-turn_interactions.responses:
-  When owner Live Guidance is delivered, answer normally
-  in assistant commentary and persist the same reply using
-  the exact interaction_id.</pre>
+review.guidance_answers:
+  Existing owner Live Guidance keeps its current behavior:
+  answer normally in assistant commentary and persist
+  the same reply using the exact guidance_id.</pre>
       </div>
     </div>
   </section>
@@ -484,7 +484,7 @@ turn_interactions.responses:
   </section>
 
   <footer class="footer">
-    <strong>Implementation source of truth:</strong> pair this UI/UX contract with <code>docs/live-guidance-bidirectional-turn-interactions-plan.md</code> and the canonical Shrimp task plan. If implementation choices conflict with this contract, preserve the one-authority Turn Interaction architecture and the priority/disclosure behaviors specified here rather than creating an alternate path.
+    <strong>Implementation source of truth:</strong> pair this UI/UX contract with <code>docs/live-guidance-bidirectional-turn-interactions-plan.md</code> and the canonical Shrimp task plan. If implementation choices conflict with this contract, preserve the single in-place <code>turn_guidance</code> authority and the priority/disclosure behaviors specified here rather than introducing a new interaction subsystem.
   </footer>
 </main>
 </body>

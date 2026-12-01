@@ -151,60 +151,48 @@ A single `discover_tools` query with that intent later found `get_preview` immed
 
 This is a model/procedure failure even with the current product.
 
-### RC-2 — no eager Preview & Sharing capability
+### RC-2 — get_preview is missing from normal routing guidance
 
-Current top-level Developer `capabilities()` returns cards for:
+Current top-level Developer capability material did not make the preview path obvious enough before tool discovery.
 
-- Runner Memory
-- Browser
-- Execution
-- Terminals
-- Files
-- Code Intelligence
-- Shrimp
-- Skills
-- Projects & Workspaces
-- Integrations & MCP
-- Repository History & Artifacts
-- Owner Operations
+The absence of a dedicated Preview/Sharing card contributed to the miss, but the later simplicity audit found that adding another capability card is not necessary as the first fix.
 
-There is **no Preview / Sharing / Online Publication capability card**.
+A smaller correction is sufficient:
 
-The same omission is visible in `CONTRACT.json:93-112`.
+- make the existing `get_preview` description explicitly cover “online/share/give me a link/preview HTML” intents;
+- add one concise repository/bootstrap routing sentence telling the model to use `get_preview(path)` before external hosting.
 
-So the high-level product affordance is not present in the eager mental model supplied to the assistant.
+Only add another capability card if semantic-discovery tests still fail after those smaller changes.
 
 ### RC-3 — hidden cross-tool composition
 
 The exact `manage_execution` descriptor says it owns durable Runner-local asynchronous work and managed jobs.
 
-It does **not** say:
+It does **not** explain that a managed localhost HTTP listener becomes a canonical `get_preview` target.
 
-> If this managed job opens an HTTP localhost listener, it automatically becomes a canonical `get_preview` target.
+That relationship exists in source but not in the product contract.
 
-That relationship exists in source but not in the tool contract.
-
-The model therefore has to infer a non-obvious composition:
+The incident therefore forced the model to infer a non-obvious composition:
 
 `manage_execution(run HTTP server) → get_preview`
 
-This is avoidable product complexity.
+The final design removes that burden from the model by letting `get_preview(path)` start/reuse the managed viewer internally through the existing host-job primitive.
 
-### RC-4 — `get_preview` is retrieval-shaped, not task-shaped
+### RC-4 — get_preview accepts no source path
 
-`get_preview` is excellent once a live target already exists.
+`get_preview` is already the correct canonical Preview surface once a live target exists.
 
-But the owner's task began with a **file path**, not a live app.
+But the owner's task started with an HTML file path.
 
-`get_preview` accepts no path and cannot create the target.
+Current `get_preview` accepts no arguments, so it cannot transform that source into the managed target it already knows how to expose.
 
-The model must know how to transform a document into a managed local app first.
+This is the smallest actual product gap.
 
-A high-level tool should accept the source directly.
+The correction is to add one optional `path` argument to the existing tool, not another tool.
 
-### RC-5 — tool name does not mirror owner language
+### RC-5 — existing tool wording does not mirror owner language
 
-Owner language:
+Owner language included:
 
 - online this
 - give me a link
@@ -212,37 +200,38 @@ Owner language:
 - preview this HTML
 - let me view it
 
-Current tool name:
+Current tool name is `get_preview`.
 
-- `get_preview`
+Semantic discovery can bridge that naming gap, but only if its description contains those intents and normal repository guidance points models toward it.
 
-Semantic discovery can bridge that gap when called, but eager routing does not.
+Therefore the minimum discoverability fix is wording/routing on the existing tool, not a new `publish_preview` surface.
 
-A task-shaped tool such as `publish_preview` makes the affordance explicit.
+### RC-6 — viewer-access verification was underspecified
 
-### RC-6 — ambiguous `public_url` semantics
+The proof `public_url` redirected the current Developer Browser to a Cloudflare login challenge.
 
-The proof URL was returned as `public_url`, but opening it in the current Developer Browser redirected to a Cloudflare login challenge.
+That does not justify adding another URL field or access-state subsystem to this task.
 
-There are only two coherent product contracts:
+The minimum requirement is simpler:
 
-1. previews are truly public/anonymous, in which case the edge behavior must be fixed and verified; or
-2. previews are owner-authenticated, in which case the descriptor must say so explicitly and should not imply anonymous public access.
+- verify that the existing `public_url` works in the supported authenticated owner context;
+- if the current Preview access path is broken for that supported context, fix that existing path;
+- treat anonymous internet sharing as a separate requirement unless explicitly requested.
 
-This was not the original cause of the infrastructure detour, but it is a contract-quality defect exposed by the proof.
+This issue was not the original cause of the infrastructure detour, but it is an acceptance condition exposed by the proof.
 
 ## 7. What should have happened
 
-For the original prompt, the ideal current-model path should have been:
+For the original prompt, the ideal product path after the simplified fix is:
 
 1. open the repository;
-2. inspect Developer capability routing or call:
-   `discover_tools("online document share preview give me a link")`;
-3. recognize Preview as the canonical authority;
-4. because the source is an HTML file, create one managed local static viewer;
-5. call `get_preview`;
-6. verify the returned viewer access semantics;
-7. return the link.
+2. call:
+   `get_preview({"path":"docs/live-guidance-turn-ui-contract.html"})`;
+3. receive the existing canonical preview descriptor / `primary_url`;
+4. optionally verify that URL in the supported owner context;
+5. return the link.
+
+No manual HTTP-server composition.
 
 No GitHub Pages discovery.
 
@@ -260,16 +249,17 @@ No provider API.
 
 When the owner asks to:
 
-- put a local output online;
+- put a repository output online;
 - share it;
 - give a link;
 - preview/view HTML;
-- open a local app externally;
-- show a Browser target;
 
-the model must first use Developer's **Preview & Sharing** product surface.
+the model must use the existing Developer `get_preview` surface first:
 
-External hosting/provider infrastructure is considered only when the owner explicitly asks to configure hosting infrastructure or when Developer's canonical preview capability reports that it cannot satisfy the request.
+- pass `path` for a repository/workspace file or directory;
+- omit `path` to list already-running app/browser previews.
+
+External hosting/provider infrastructure is considered only when the owner explicitly asks to configure hosting infrastructure or the existing Developer preview path cannot satisfy the requested viewing behavior.
 
 ### Why this must live in Developer, not only in model memory
 
@@ -277,13 +267,14 @@ Relying on “the model should remember” is insufficient.
 
 This failure happened despite the backend already existing.
 
-The fix must be encoded in:
+The minimum durable fix must therefore be encoded in:
 
-- eager capability cards;
-- tool naming/schema descriptions;
-- semantic discovery;
-- bootstrap/open_repository routing instructions;
-- regression tests.
+- the existing `get_preview` input schema;
+- the existing `get_preview` description;
+- one concise bootstrap/open_repository routing instruction;
+- semantic-discovery regression tests.
+
+A new public tool or capability subsystem is not required unless those smaller changes prove insufficient.
 
 ## 9. Source references
 
@@ -315,10 +306,9 @@ The implementation plan is recorded separately in:
 
 `docs/high-level-publish-preview-plan.md`
 
-Canonical Shrimp remediation tasks:
+Canonical Shrimp remediation tasks after the simplicity audit:
 
-1. `c9577027-7d8a-40cd-b22b-f68d80ee0813` — Add high-level `publish_preview` orchestration.
-2. `048339b5-408c-45a2-ad2e-84aa75feef86` — Make Preview and Sharing discoverable and truthful.
-3. `2c82c7a5-bb23-4288-aa8b-ad4f7f4d2ad3` — Add online-publish regression and hosted verification.
+1. `c9577027-7d8a-40cd-b22b-f68d80ee0813` — Extend `get_preview` to publish a repository path.
+2. `2c82c7a5-bb23-4288-aa8b-ad4f7f4d2ad3` — Verify `get_preview` path publishing and discovery.
 
-These tasks are appended to, not substituted for, the existing Live Guidance implementation plan.
+The earlier proposed `publish_preview` tool and separate Preview-discoverability task were removed because they added public planning/tool surface without adding a distinct authority or behavior.

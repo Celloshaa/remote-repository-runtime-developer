@@ -1,4 +1,4 @@
-# High-level `publish_preview` capability — implementation plan
+# `get_preview(path)` — minimal online-viewing implementation plan
 
 Status: DESIGN ONLY — no feature implementation in this Turn  
 Repository: `remote-repository-runtime-developer`  
@@ -6,608 +6,427 @@ Related incident: `docs/online-publish-discoverability-postmortem-2026-12-01.md`
 
 ## 1. Goal
 
-Make owner intents such as:
+Make owner requests such as:
 
 - “put this online”
 - “give me a link”
-- “share this document”
-- “preview this HTML”
-- “let me open this local output”
-- “show this app/browser preview”
+- “share this HTML”
+- “let me view this output”
 
-resolve immediately to Developer's canonical Preview/Sharing capability.
+resolve through the **existing Developer Preview tool** without external hosting investigation.
 
-The model must not need to reason about:
-
-- Cloudflare;
-- DNS;
-- GitHub Pages;
-- reverse proxies;
-- ports;
-- Python HTTP servers;
-- artifact MIME safety;
-- preview subdomain construction.
-
-Those are implementation details below the product abstraction.
-
-## 2. Non-goals
-
-Do not create:
-
-- a second preview proxy;
-- a second preview registry;
-- a new hosting provider;
-- a Cloudflare API publication flow;
-- GitHub Pages automation;
-- arbitrary tunnels;
-- a new artifact store;
-- a public arbitrary-upstream proxy;
-- another background polling system.
-
-Existing authorities remain:
-
-- `manage_execution` for durable Runner-local jobs;
-- `runner/src/preview.rs` for canonical managed-app/browser previews;
-- `get_preview` for existing live preview descriptors;
-- `manage_artifacts` / repository artifact history for durable evidence/files;
-- Preview UI for owner-side preview management.
-
-## 3. Why a new high-level tool is justified
-
-Current primitives are individually correct but task composition is hidden.
-
-For an HTML file, the current model must infer:
+The shortest desired model path is:
 
 ```text
-file path
-  ↓
-create a managed localhost HTTP server
-  ↓
-ensure it is owned by a manage_execution job
-  ↓
-call get_preview
-  ↓
-select the matching local_app descriptor
-  ↓
-return public_url
+open_repository
+→ get_preview({path:"docs/example.html"})
+→ return primary_url
 ```
 
-This relationship is not stated in `manage_execution`.
+For already-running apps/browser tabs:
 
-`get_preview` cannot accept a file path.
+```text
+get_preview({})
+→ select existing preview
+→ return public_url
+```
 
-HTML artifact `online_url` is download-only by design.
+No new public tool is required.
 
-Therefore a thin task-shaped wrapper eliminates accidental infrastructure work without duplicating backend functionality.
+## 2. Simplicity verdict
 
-## 4. Proposed native tool
+The previous plan proposed a new native tool named `publish_preview`, a new Preview & Sharing capability card, new output aliases/access enums, and separate discoverability work.
 
-Name:
+That is more surface than necessary.
 
-`publish_preview`
+Current source already has:
 
-It should be a leased Developer-native tool discoverable through `discover_tools`.
+- one native `get_preview` tool;
+- one managed host-job lifecycle;
+- one preview listener-discovery/proxy implementation;
+- stable preview IDs/URLs;
+- existing Preview UI;
+- semantic `discover_tools`.
 
-### Tool description — normative wording
+The missing capability is only:
 
-> Make an existing repository/workspace file or directory viewable through Developer's canonical Preview infrastructure and return its viewer link. Use this first for owner requests such as “put this online”, “give me a link”, “share this”, “preview this HTML”, or “let me view this local output”. This tool reuses Developer-managed local execution and Preview; it does not configure DNS, Cloudflare, GitHub Pages, tunnels, or third-party hosting. External hosting infrastructure should be considered only when the owner explicitly asks for hosting/deployment rather than a Developer preview.
+> **starting/reusing a managed static viewer when `get_preview` is given a repository path.**
 
-This wording is part of the functional fix.
+Therefore the minimum design is:
 
-## 5. Input schema
+> **extend `get_preview` with one optional `path` argument and keep its no-argument behavior unchanged.**
 
-Minimal initial schema:
+Do not add `publish_preview`.
+
+## 3. Current source path
+
+Current `Runtime::execute_native` has a dedicated branch:
+
+```text
+tool == "get_preview"
+→ rejects any arguments
+→ preview::list(config, repository, cancellation)
+```
+
+Current `preview.rs` already:
+
+- discovers listeners only from live managed jobs;
+- validates HTTP readiness;
+- assigns stable preview IDs;
+- generates `public_url`;
+- proxies through the existing isolated preview origin;
+- removes dead targets naturally.
+
+Current `host_job::start` already supports deterministic idempotency keys and returns existing jobs when the same request identity is reused.
+
+These are sufficient.
+
+## 4. Minimal public schema change
+
+Change `get_preview` from:
+
+```json
+{}
+```
+
+to:
 
 ```json
 {
-  "path": "docs/live-guidance-turn-ui-contract.html",
-  "title": "Turn Interaction UI/UX Contract"
+  "path": "docs/live-guidance-turn-ui-contract.html"
 }
 ```
 
-### `path`
+`path` is optional.
 
-Required.
+### No arguments
 
-Rules:
+Behavior remains exactly current:
 
-- resolve relative to the exact leased repository/workspace root;
-- canonicalize before use;
-- reject traversal outside that root;
-- optionally allow an explicitly registered artifact path through an exact artifact identity;
-- file or directory only;
-- no arbitrary URL/upstream input;
-- no arbitrary port input.
+- list canonical live managed-app/browser previews;
+- preserve existing output shape;
+- preserve stable IDs/links;
+- no target creation.
 
-### `title`
+### With `path`
 
-Optional.
+Developer ensures one managed static viewer for that exact repository/workspace path, then returns only the matching canonical preview descriptor in the same existing output shape.
 
-If absent derive a human-readable title from:
-1. file/directory label;
-2. HTML title where safe/easy;
-3. filename.
+No new output type.
 
-Do not expose raw port/job ID as the primary owner-facing name.
+No new `viewer_url`.
 
-## 6. Output schema
+No new access enum.
 
-Recommended:
+No `title` argument in the initial version.
 
-```json
-{
-  "kind": "published_preview",
-  "preview": {
-    "id": "6092369bb2eb40ddb8843c1d47d51641",
-    "state": "open",
-    "title": "Turn Interaction UI/UX Contract",
-    "source_path": "docs/live-guidance-turn-ui-contract.html",
-    "local_url": "http://localhost:8899/",
-    "viewer_url": "https://p-....developer.example/",
-    "access": "owner_authenticated",
-    "access_message": "Sign in as the Developer owner to view this preview.",
-    "job": "job:..."
-  }
-}
-```
+## 5. Path validation
 
-### Why `viewer_url`
+For `path` mode:
 
-Do not force a claim of anonymous public access.
+1. resolve relative to the exact leased repository/workspace root;
+2. canonicalize;
+3. reject escape outside the authorized root;
+4. reject symlink escape;
+5. accept a file or directory only;
+6. reject URLs;
+7. reject arbitrary ports/upstreams.
 
-The current `get_preview.public_url` proof redirected the Developer Browser to a Cloudflare login challenge.
+The model never supplies a port.
 
-New high-level output should use truthful viewer language.
+## 6. Managed static viewer
 
-Existing `public_url` may remain for backward compatibility, but access semantics must be explicit.
+Path mode reuses the existing host-job authority.
 
-### `access`
+Implementation:
 
-Enum:
+1. derive deterministic idempotency key from repository/workspace identity + canonical source path;
+2. call existing internal `host_job::start`;
+3. run a tiny Developer-owned static-view command/subcommand bound to loopback;
+4. wait only until that managed HTTP listener is ready through the existing preview discovery path;
+5. call `preview::list`;
+6. select the descriptor whose `job` matches the ensured job;
+7. return the normal `app_previews` result containing only that descriptor, so `primary_url` is present.
 
-- `public`
-- `owner_authenticated`
-- `unavailable`
-- optionally `unknown` only when runtime cannot determine policy safely.
+Do not invoke the public `manage_execution` tool from `get_preview`.
 
-### `access_message`
+Both features share the internal `host_job` primitive directly.
 
-Human-readable explanation suitable for direct model response.
+### Static-view implementation detail
 
-Examples:
+Prefer a small internal Runner subcommand/helper over generated shell such as `python3 -m http.server`.
 
-- `Anyone with the link can view this preview.`
-- `This preview requires Developer owner authentication.`
-- `A viewer URL could not be exposed from this Runner.`
+It should only:
 
-## 7. Runtime implementation
+- bind loopback;
+- serve the authorized file/root;
+- prevent traversal;
+- avoid unrelated directory listing;
+- use no-store caching;
+- terminate with the managed job.
 
-### 7.1 Reuse existing preview authority
+This is an internal implementation detail, not a new product layer.
 
-Do not add another preview registration database.
-
-The resulting target must still be visible to current `get_preview` and Preview UI.
-
-The target should look like an ordinary Developer-managed preview.
-
-### 7.2 Standardized static viewer
-
-For file/directory publication, Developer should launch a standardized local viewer owned by the managed execution lifecycle.
-
-Prefer a Developer-owned internal static-view executable/subcommand over shell composition such as:
-
-`python3 -m http.server`
-
-Reasons:
-
-- no dependency on host Python;
-- no model-generated shell;
-- consistent headers;
-- consistent source restrictions;
-- deterministic title/source metadata;
-- testable lifecycle.
-
-The internal static viewer should:
-
-- bind localhost only;
-- use an ephemeral or Developer-selected safe port;
-- serve exactly the authorized source root;
-- use `Cache-Control: no-store`;
-- prevent path traversal;
-- not list unrelated directories;
-- terminate with the backing managed job;
-- expose a normal HTTP listener so existing preview ownership works unchanged.
-
-### 7.3 Stable logical reuse
+## 7. Reuse behavior
 
 Repeated:
 
-`publish_preview(path="docs/foo.html")`
+```json
+{"path":"docs/example.html"}
+```
 
-must not create duplicate viewers while the existing logical target is alive.
+while the viewer is alive must reuse the same managed job and therefore the same logical preview/link.
 
-Use deterministic idempotency based on at least:
+Use the existing host-job idempotency mechanism.
 
-- lease repository/workspace identity;
-- canonical source path;
-- publication mode.
+Do not key reuse on file content hash; edits to the same source path should remain visible through the same live viewer.
 
-Content changes should normally remain visible through the same live source viewer rather than create a new link merely because bytes changed.
+If the job is dead, a later call may create a new preview.
 
-If the target died, a later publish can create a new preview.
+## 8. Keep existing output contract
 
-### 7.4 Existing app/browser targets
-
-Do not overload `publish_preview` to manage already-running app/browser previews initially.
-
-For an existing managed app or Browser tab:
-
-- `get_preview` remains the canonical descriptor/list operation;
-- Preview UI remains open/close/reopen management.
-
-The capability card can explain this distinction.
-
-## 8. Static file vs Artifact routing
-
-The model must not select based on MIME.
-
-Internally Developer may optimize later:
-
-- inline-safe PDF/image/text artifact → artifact viewer/content path if it meets requested semantics;
-- HTML/directory → isolated Preview viewer.
-
-But the initial implementation may use the isolated Preview viewer for all `publish_preview(path=...)` sources.
-
-That is simpler and preserves one owner-facing contract.
-
-Important current evidence:
-
-- artifact HTML is intentionally attachment-only;
-- therefore `online_url` cannot satisfy “show me this HTML online”.
-
-## 9. Eager capability card
-
-Add to Developer `capabilities()` and lease capability summary:
-
-### Title
-
-`Preview & Sharing`
-
-### Description
-
-> Make repository outputs, local apps, and Developer Browser targets viewable through Developer's canonical preview links. Developer owns preview routing and sharing; ordinary preview requests do not require external hosting infrastructure.
-
-### Access
-
-> For “online this”, “give me a link”, “share/preview this document”, or similar owner intents, use `publish_preview` for a repository/workspace path. Use `get_preview` for an already-running local app or Browser target. Do this before considering GitHub Pages, Cloudflare, DNS, tunnels, or other hosting providers unless the owner explicitly asks to configure hosting infrastructure.
-
-This card is mandatory.
-
-The incident cannot be considered fixed if only the tool exists but the eager capability summary still omits it.
-
-## 10. Bootstrap / open_repository routing text
-
-Add one concise rule to the normal repository instructions:
-
-> Owner requests to show, share, preview, put online, or get a link for a local repository output must use Developer Preview & Sharing first: `publish_preview` for a path, `get_preview` for an existing live target. Do not inspect or configure external hosting/DNS/provider infrastructure unless the owner explicitly asks for hosting infrastructure or Developer Preview reports it cannot satisfy the request.
-
-The rule must remain short enough not to bloat every Turn.
-
-## 11. Update `manage_execution` description
-
-Current description is accurate but hides the preview relationship.
-
-Add:
-
-> HTTP localhost listeners owned by a live managed job are automatically discoverable by `get_preview`. For ordinary owner requests to publish/share a repository file, prefer `publish_preview` rather than manually launching a server.
-
-This teaches the composition for advanced users/models while keeping the high-level path primary.
-
-## 12. Update `get_preview` description
-
-Keep it read-only/listing.
-
-Add owner-language aliases:
-
-- online
-- share
-- give me a link
-- preview
-- open externally
-
-Clarify:
-
-> Use `publish_preview` when the owner starts from a repository/workspace file or directory that is not already a live preview target.
-
-Keep the existing strong rule:
-
-> No URL construction, DNS setup or alternate hosting is needed.
-
-## 13. Semantic discovery contract
-
-The following queries must rank `publish_preview` and/or `get_preview` ahead of GitHub/Cloudflare/provider tools:
-
-- `make this HTML online and give me the link`
-- `share this document`
-- `preview this file`
-- `open this local output online`
-- `give me a public/viewer URL`
-- `show me the app`
-
-Do not special-case exact English strings only.
-
-Use descriptions/semantic metadata broad enough for equivalent natural-language intent.
-
-Persian equivalents should also map through semantic search, e.g.:
-
-- `آنلاینش کن`
-- `لینکش رو بده`
-- `این فایل رو قابل دیدن کن`
-
-## 14. Access semantics
-
-This is a separate contract defect exposed by the incident.
-
-### Current observation
-
-`get_preview` returned:
-
-`https://p-6092369bb2eb40ddb8843c1d47d51641.developer.7x0.ir/`
-
-The current Developer Browser was redirected to a Cloudflare login challenge.
-
-### Required product decision
-
-Choose and enforce one:
-
-#### Option A — anonymous/public preview
-
-If `public_url` is intended literally:
-- preview subdomain must be anonymously accessible;
-- add an anonymous HTTP acceptance check;
-- keep `public_url`.
-
-#### Option B — owner-authenticated viewer
-
-If authentication is intentional:
-- expose `viewer_url`;
-- set `access=owner_authenticated`;
-- tell the model/user that sign-in is required;
-- avoid describing it as public sharing.
-
-Do not leave the semantic mismatch unresolved.
-
-## 15. Preview UI
-
-No major Preview UI redesign is required for this fix.
-
-The new publication target should appear through the existing Preview tab.
-
-Small improvements allowed/expected:
-
-- human title from source path/title;
-- source document path in technical details;
-- access badge:
-  - Public
-  - Owner sign-in
-- existing Close/Reopen behavior.
-
-Do not add a second “Published files” manager.
-
-## 16. Security
-
-### Source authorization
-
-Reject:
-- `../` escape;
-- symlink resolution outside authorized root;
-- arbitrary filesystem paths outside the leased workspace/repository;
-- arbitrary remote URLs/upstreams;
-- arbitrary owner-selected ports.
-
-### HTML isolation
-
-HTML runs only under the existing isolated preview origin.
-
-Never change artifact HTML serving to inline merely to solve this feature.
-
-The artifact attachment behavior is a security boundary.
-
-### Credentials
-
-`publish_preview` must not require the model to access:
-- Cloudflare tokens;
-- DNS credentials;
-- GitHub credentials.
-
-The 2026-12-01 incident crossed that boundary unnecessarily; the new abstraction must prevent recurrence.
-
-## 17. Failure behavior
-
-### Source missing
-
-Return a concise typed error:
-
-`PreviewSourceNotFound`
-
-### Source outside scope
-
-`PreviewSourceNotAllowed`
-
-### Viewer cannot be exposed
-
-Return the live local viewer state plus:
+Return the current shape:
 
 ```json
 {
-  "access": "unavailable",
-  "access_message": "This Runner cannot currently expose a viewer link."
+  "kind": "app_previews",
+  "previews": [
+    {
+      "id": "...",
+      "kind": "local_app",
+      "public_url": "https://p-....developer.example/",
+      "local_url": "http://localhost:...",
+      "state": "open",
+      "job": "job:...",
+      "title": "Local app :..."
+    }
+  ],
+  "primary_url": "https://p-....developer.example/"
 }
 ```
 
-Do not automatically fall back to external hosting providers.
+Do not add another published-preview schema.
 
-### Existing live target
+Human-friendly static-preview titles can be a later cosmetic improvement if the existing fallback becomes materially confusing; they are not required to make the file viewable.
 
-Reuse it.
+## 9. Read-only semantics
 
-Do not create a second viewer merely because the owner asks for the link again.
+Current `get_preview` is read-only because it only lists.
 
-## 18. Observability
+After this change:
 
-Normal tool result should be enough.
+- no-arg `get_preview()` is still read-only;
+- `get_preview({path})` may create a managed job.
 
-Do not add a second job/preview event system.
+Use the existing argument-sensitive `invocation_is_read_only` pattern:
 
-Useful structured fields:
-- source path;
-- preview ID;
-- backing job;
-- access mode;
-- created vs reused.
+```text
+get_preview without path -> true
+get_preview with path    -> false
+```
 
-Existing managed job and preview logs remain authoritative.
+No separate tool is needed merely to preserve a static annotation.
 
-## 19. Regression tests
+The catalog annotation may conservatively stop claiming globally read-only if required by the contract system.
 
-### Contract / generated
+## 10. Discoverability
 
-Verify:
-- `publish_preview` schema exists;
-- capability card exists;
-- bootstrap routing instruction exists;
-- `manage_execution` and `get_preview` descriptions cross-reference the high-level flow;
-- generated contract/types stay synchronized.
+Update only the existing `get_preview` description.
 
-### Semantic discovery
+Normative wording should include owner-language intent:
 
-A discovery query equivalent to:
+> List Developer's canonical live previews, or pass a repository/workspace `path` to make that file/directory viewable through the same Preview infrastructure and return its link. Use this first for requests such as “put this online”, “give me a link”, “share this HTML”, or “preview this output”. No DNS, Cloudflare, GitHub Pages, tunnel, or alternate hosting is needed unless the owner explicitly asks to configure hosting infrastructure.
 
-> make this HTML online and give me a link
+Also add one short routing sentence to normal repository instructions / existing execution guidance:
 
-must rank native Preview/Sharing capability before provider-specific hosting tools.
+> For a request to view/share a repository output online, use `get_preview(path)`; omit `path` to list existing live app/browser previews. Do not inspect external hosting infrastructure unless explicitly requested.
 
-### Runner lifecycle
+Do **not** add a new Preview & Sharing capability card initially.
 
-1. create a fixture HTML file inside repository;
-2. call `publish_preview`;
-3. exactly one managed viewer exists;
-4. descriptor is compatible with existing preview subsystem;
-5. repeat publish → same live logical target;
-6. close/reopen through existing preview lifecycle;
-7. dead backing target disappears normally.
+The tool description plus one bootstrap sentence is the smaller change.
 
-### Security
+Only add a separate card later if semantic-discovery tests prove these two changes are insufficient.
+
+## 11. Artifact route remains unchanged
+
+Registered Artifact `online_url` is not a replacement for viewable HTML.
+
+Current artifact serving intentionally returns HTML with `Content-Disposition: attachment`.
+
+Do not weaken that security boundary.
+
+`get_preview(path)` is the viewable HTML path.
+
+## 12. Existing Preview UI remains unchanged
+
+The resulting viewer is an ordinary managed `local_app` preview.
+
+Therefore existing Preview UI already owns:
+
+- listing;
+- link/open actions;
+- close/reopen sharing state.
+
+Do not add:
+
+- Published Files;
+- another preview manager;
+- another registry;
+- source publication state in repository history.
+
+## 13. Public URL semantics
+
+Do not add an `access` enum or `viewer_url` alias in this feature.
+
+The minimum acceptance requirement is:
+
+> the returned existing `public_url` must open successfully in the supported authenticated owner viewing context.
+
+The prior proof redirected the Developer Browser to Cloudflare login. Treat that as an existing preview-access acceptance issue to verify/fix if it still reproduces.
+
+Anonymous internet sharing is a different product requirement and should not be pulled into this task unless explicitly requested.
+
+## 14. Rejected alternatives
+
+### A. New `publish_preview` native tool
+
+Rejected.
+
+It adds:
+- another catalog entry;
+- another generated schema/type surface;
+- another native dispatch branch;
+- another concept the model must choose between;
+
+while ultimately calling the same host-job + preview code.
+
+### B. New Preview & Sharing capability card
+
+Not required initially.
+
+A corrected `get_preview` description and one repository routing sentence are smaller and directly searchable.
+
+Add a card only if tests show discovery remains insufficient.
+
+### C. Artifact `online_url`
+
+Rejected for HTML viewing because HTML is intentionally attachment-only.
+
+### D. Cloudflare/GitHub Pages/DNS/tunnel publication
+
+Rejected for ordinary Developer preview requests.
+
+Those are hosting infrastructure tasks, not preview tasks.
+
+### E. Direct in-process static preview registry
+
+Rejected.
+
+It would create a second target lifecycle beside the existing managed-job/socket ownership model.
+
+### F. Model-generated local HTTP server
+
+Rejected as the product path.
+
+The incident proved this composition works, but requiring the model to choose a server/port is precisely the abstraction leak being fixed.
+
+## 15. Why this is the minimum source change
+
+The requested behavior cannot be achieved with zero `get_preview` schema change because the existing tool accepts no source path.
+
+The minimum public change is therefore one optional field:
+
+- `path`.
+
+The requested behavior cannot be achieved without some managed HTTP target because current Preview derives local-app previews from live managed listeners.
+
+The minimum runtime change is therefore:
+
+- start/reuse one existing host job;
+- serve the authorized source;
+- let current `preview::list` discover it.
+
+No other public abstraction is necessary.
+
+No materially smaller design found in this codebase satisfies all requirements.
+
+## 16. Canonical Shrimp tasks
+
+Only two tasks remain:
+
+1. **Extend get_preview to publish a repository path**
+   `c9577027-7d8a-40cd-b22b-f68d80ee0813`
+
+2. **Verify get_preview path publishing and discovery**
+   `2c82c7a5-bb23-4288-aa8b-ad4f7f4d2ad3`
+
+The former separate Preview-discoverability task was removed because discoverability wording belongs in the same public-tool change.
+
+## 17. Focused verification
+
+Contract/runtime:
+
+- `get_preview()` remains byte/shape compatible for existing callers;
+- `get_preview({path})` validates scope;
+- one managed viewer is created;
+- repeated path call reuses it;
+- result is the existing `app_previews` shape with `primary_url`;
+- no new native tool exists;
+- no provider credentials are read.
+
+Security:
 
 - traversal rejected;
 - symlink escape rejected;
-- arbitrary external path rejected;
-- no arbitrary upstream URL accepted.
+- URL/port input not accepted;
+- unrelated filesystem paths not exposed.
 
-### Access semantics
+Discovery:
 
-Test actual policy:
-- anonymous 200 if `access=public`; or
-- expected authentication path if `access=owner_authenticated`.
+Queries equivalent to:
+- “make this HTML online and give me the link”;
+- “share this document”;
+- “آنلاینش کن”;
+- “لینکش رو بده”;
 
-The declared access field must match observed behavior.
+must surface `get_preview` before GitHub/Cloudflare/provider tools.
 
-### No-provider regression
+Viewer acceptance:
 
-The publish-preview integration must not invoke:
-- GitHub tools;
-- Cloudflare API;
-- DNS/tunnel configuration.
+- returned `public_url` opens in the supported owner-authenticated context;
+- existing close/dead-target behavior remains unchanged.
 
-## 20. Incident regression acceptance
+## 18. Delivery discipline
 
-Given:
+Implementation iteration:
+- one bounded change;
+- local diff/text sanitation only;
+- smallest invalidated hosted generated/Runner gate;
+- ingress/UI only if actual viewer routing changes.
 
-`docs/live-guidance-turn-ui-contract.html`
+Stable candidate:
+- freeze exact SHA;
+- one full hosted verify;
+- one build;
+- deploy/promote same artifact;
+- one live acceptance with the original Persian intent;
+- release same accepted artifact.
 
-and owner intent:
+## 19. Definition of Done
 
-> سند رو آنلاین کن ببینم لینکشو بده
+Complete only when:
 
-Expected model behavior after the fix:
-
-1. open repository;
-2. see `Preview & Sharing` in eager capabilities;
-3. call `publish_preview` with the path;
-4. receive the canonical viewer link/access state;
-5. optionally verify the link;
-6. answer owner.
-
-Maximum conceptual path:
-
-`open_repository → publish_preview → optional viewer verification → answer`
-
-There must be no GitHub/Cloudflare/DNS discovery in the normal path.
-
-## 21. Canonical Shrimp workstreams
-
-### 1. Add high-level `publish_preview` orchestration
-
-Task ID:
-
-`c9577027-7d8a-40cd-b22b-f68d80ee0813`
-
-### 2. Make Preview and Sharing discoverable and truthful
-
-Task ID:
-
-`048339b5-408c-45a2-ad2e-84aa75feef86`
-
-Depends on task 1.
-
-### 3. Add online-publish regression and hosted verification
-
-Task ID:
-
-`2c82c7a5-bb23-4288-aa8b-ad4f7f4d2ad3`
-
-Depends on tasks 1 and 2.
-
-These are appended beside the existing Live Guidance tasks; they do not replace them.
-
-## 22. Delivery discipline for future implementation
-
-This Turn is planning/documentation only.
-
-When implementation is requested:
-
-1. implement the bounded three-task batch;
-2. cheap source/diff sanitation;
-3. run only smallest invalidated hosted gates:
-   - generated/contract;
-   - Runner;
-   - ingress/UI only if access/Preview UI changed;
-4. failure-localized reruns only;
-5. when stable, finalize version metadata and freeze exact SHA;
-6. exactly one full hosted verify;
-7. exactly one canonical build;
-8. deploy/promote the same artifact;
-9. live acceptance:
-   - English and Persian online/share intents;
-   - HTML path → viewer link;
-   - repeat publish reuse;
-   - access semantics truthful;
-   - no external provider path;
-10. release the same accepted artifact.
-
-## 23. Definition of Done
-
-The issue is fixed only when all are true:
-
-- the owner can say “online this / give me a link” without naming Preview;
-- the model sees Preview & Sharing eagerly after repository open;
-- a single high-level `publish_preview` call accepts the file path;
-- the implementation reuses existing managed job + preview proxy authorities;
-- no new hosting backend exists;
-- `get_preview` still manages existing app/browser descriptors;
-- HTML does not use unsafe inline artifact serving;
-- repeated publication reuses one logical target;
-- access/public semantics are truthful;
-- semantic discovery routes online/share intents to native Preview before provider tools;
-- regression tests reproduce the original failure mode and prevent it;
-- normal publication never requires model access to Cloudflare/GitHub/DNS credentials.
+- user can ask “online this / give me the link” without naming infrastructure;
+- model calls the existing `get_preview`;
+- no-arg behavior is unchanged;
+- path mode needs only one optional `path`;
+- existing `host_job` and `preview.rs` authorities are reused;
+- no `publish_preview` tool exists;
+- no new capability card is required unless tests prove discoverability still inadequate;
+- no access enum/viewer-url alias is added;
+- no new preview registry/proxy exists;
+- HTML artifact security behavior remains unchanged;
+- repeated path requests reuse the same live viewer;
+- semantic discovery finds `get_preview` before external hosting tools;
+- returned existing `public_url` works for the supported owner context;
+- normal preview requests never require Cloudflare/GitHub/DNS credentials.
