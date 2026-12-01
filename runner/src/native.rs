@@ -4039,7 +4039,7 @@ fn dirty_worktree_fingerprint(config_dir: &std::path::Path, repository: &std::pa
             anyhow::bail!("dirty Git submodule cannot be fingerprinted safely");
         }
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn source_publication_changed_paths(
