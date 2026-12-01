@@ -74,7 +74,9 @@ if (pathsSource.includes(fixedRootDecode)) {
   if (!pathsSource.includes('import { fileURLToPath } from "url";')) {
     throw new Error('Shrimp paths module no longer imports fileURLToPath; refusing unknown source shape.');
   }
-  pathsSource = pathsSource.replace(brokenRootDecode, fixedRootDecode);
+  pathsSource = pathsSource
+    .replace(brokenRootDecode, fixedRootDecode)
+    .replace('const rootPath = null;', 'let rootPath = null;');
   if (!pathsSource.includes(fixedRootDecode) || pathsSource.includes(brokenRootDecode)) {
     throw new Error('Shrimp Windows file-root compatibility patch did not produce the expected source shape.');
   }

@@ -266,7 +266,9 @@ export async function recentLogs(
   };
   if (queryControl.limit !== undefined) query.limit = queryControl.limit;
   const [state, telemetry] = await Promise.all([
-    tunnelState(env, runner),
+    runner.transport === 'server'
+      ? Promise.resolve({ tunnel: { applicable: false, transport: 'server' }, connections: [] })
+      : tunnelState(env, runner),
     cloudflare<TelemetryQueryResult>(
       env,
       `/accounts/${account}/workers/observability/telemetry/query`,

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { recentLogs } from '../src/observability';
 import { runnerMappings, runnerTransportHeaders } from '../src/runners';
 import { routeMachineConnection, routeOwnerArtifacts, routeOwnerConnection, routePublicMcp } from '../src/routing';
 import { CONTRACT_HEADER, MCP_REVISION, SERVER_DISCOVER_RESULT } from '../src/contract';
@@ -115,4 +116,19 @@ test('server artifact stream uses the same scoped transport credential',async(t)
   });
   const response=await routeOwnerArtifacts(new Request('https://public.example.test/r/linux/artifacts/content?id=registered'),env,'linux');
   assert.equal(await response.text(),'artifact bytes');
+});
+
+test('server-mode get_logs reads Worker telemetry without trying to resolve a Tunnel', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (input: unknown, init?: RequestInit) => {
+    calls++;
+    assert.match(String(input), /\/workers\/observability\/telemetry\/query$/);
+    assert.equal(init?.method, 'POST');
+    return Response.json({ success: true, result: { invocations: {} } });
+  });
+  const result = await recentLogs(env, runnerMappings(env)[1], { lookbackMs: 120_000, limit: 3 });
+  assert.equal(calls, 1);
+  assert.deepEqual(result, {
+    worker_events: [], tunnel: { applicable: false, transport: 'server' }, connections: [],
+  });
 });

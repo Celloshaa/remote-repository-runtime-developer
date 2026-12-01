@@ -2536,7 +2536,14 @@ fn open_repository_output(
         Ok(value) => value,
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     };
-    history.record_turn_git_before(&session.id, &turn.turn_id, &git)?;
+    let mut baseline = git.clone();
+    if git["dirty"].as_bool() == Some(true) {
+        match dirty_worktree_fingerprint(&runner.config_dir, &lease.canonical_repository) {
+            Ok(fingerprint) => baseline["worktree_fingerprint"] = json!(fingerprint),
+            Err(error) => eprintln!("could not capture inherited Git changes: {error:#}"),
+        }
+    }
+    history.record_turn_git_before(&session.id, &turn.turn_id, &baseline)?;
     let instructions = format!(
         "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Carry the prior linked_event_id as review_of with independent structured review, changed handoff_delta fields and next_action. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
         crate::engineering::bootstrap_instructions(
@@ -2658,6 +2665,7 @@ fn apply_close_handoff(
 }
 
 struct ReviewValidationContext<'a> {
+    operation: &'a str,
     current_event_id: Option<&'a str>,
     expected_finalization: &'a str,
 }
@@ -2683,16 +2691,37 @@ fn validate_review<T: Serialize, D: Serialize>(
         .latest_log_item_id_excluding(&turn_id, context.current_event_id)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
 
-    // If a client missed the previous batch, return it again with the original review correlation.
+    // A rejection is visible in Turn history but never advances the review anchor.
     let reject_review = |message: &str| {
+        let detail = json!({"operation": context.operation, "review_of": expected});
+        let item_id = format!("review-rejected:{}", Uuid::new_v4());
+        match history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
+            item_id: &item_id,
+            turn_id: &turn_id,
+            occurred_at: crate::activity::now(),
+            kind: "review",
+            tool: None,
+            summary: message,
+            status: Some("failed"),
+            request_preview: None,
+            result_preview: None,
+            detail: Some(&detail),
+        }) {
+            Ok(()) => session.changed.notify_waiters(),
+            Err(error) => eprintln!("could not record rejected Turn review: {error:#}"),
+        }
+
         if let Some(event) = expected.as_deref() {
-            if history.has_pending_guidance(&turn_id, event).unwrap_or(false)
-                && let Ok(Some(log)) = history.log_item_detail(event)
-            {
+            if let Ok(Some(log)) = history.log_item_detail(event) {
                 publish_post_tool_correlation(
-                    runner, lease, session, event, log.item.tool.as_deref().unwrap_or("invoke"),
+                    runner, lease, session, event, log.item.tool.as_deref().unwrap_or(INVOKE),
                 );
             }
+            return Outcome::Tool(mcp::tool_error_result(
+                ToolErrorContentCode::InvalidConfig,
+                &format!("{message}. Retry using review_of={event} and a corrected review."),
+                Some(Map::from_iter([("review_of".into(), json!(event))])),
+            ));
         }
         tool_error(ToolErrorContentCode::InvalidConfig, message)
     };
@@ -2700,8 +2729,7 @@ fn validate_review<T: Serialize, D: Serialize>(
     let review_value = match (expected.as_deref(), review_of, review) {
         (None, None, None) => return Ok(None),
         (None, _, _) => {
-            return Err(tool_error(
-                ToolErrorContentCode::InvalidConfig,
+            return Err(reject_review(
                 "review and review_of must be omitted before the current Turn has a linked tool result",
             ));
         }
@@ -2732,8 +2760,7 @@ fn validate_review<T: Serialize, D: Serialize>(
         .and_then(Value::as_str)
         != Some(context.expected_finalization)
     {
-        return Err(tool_error(
-            ToolErrorContentCode::InvalidConfig,
+        return Err(reject_review(
             &format!(
                 "review.turn_finalization must be {:?} for this operation",
                 context.expected_finalization
@@ -2750,14 +2777,12 @@ fn validate_review<T: Serialize, D: Serialize>(
         "continuation",
     ] {
         let Some(text) = review_value.get(field).and_then(Value::as_str) else {
-            return Err(tool_error(
-                ToolErrorContentCode::InvalidConfig,
+            return Err(reject_review(
                 &format!("review.{field} must be a string"),
             ));
         };
         if text.chars().count() > 480 {
-            return Err(tool_error(
-                ToolErrorContentCode::InvalidConfig,
+            return Err(reject_review(
                 &format!("review.{field} exceeds 480 characters"),
             ));
         }
@@ -2772,8 +2797,7 @@ fn validate_review<T: Serialize, D: Serialize>(
     let reported_changed =
         review_value.get("handoff_update").and_then(Value::as_str) == Some("changed");
     if delta_changed != reported_changed {
-        return Err(tool_error(
-            ToolErrorContentCode::InvalidConfig,
+        return Err(reject_review(
             "review.handoff_update must match whether handoff_delta contains changed fields",
         ));
     }
@@ -3022,6 +3046,7 @@ async fn invoke(
         input.review.as_ref(),
         &input.handoff_delta,
         ReviewValidationContext {
+            operation: INVOKE,
             current_event_id: Some(&linked_event_id),
             expected_finalization: "continue",
         },
@@ -3969,6 +3994,54 @@ fn record_publication_blocker(
         .map(|_| ())
 }
 
+fn dirty_worktree_fingerprint(config_dir: &std::path::Path, repository: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+
+    let read = |args: &[&str]| -> Result<Vec<u8>> {
+        let arguments = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        let output = git_output(config_dir, repository, &arguments)?;
+        anyhow::ensure!(output.status.success(), "git {} failed while capturing the worktree", args[0]);
+        Ok(output.stdout)
+    };
+    let status = read(&[
+        "--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all",
+        "--ignore-submodules=none", "--no-renames",
+    ])?;
+    let staged = read(&["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"])?;
+    let unstaged = read(&["diff", "--binary", "--no-ext-diff", "--no-textconv", "--"])?;
+    let mut hash = Sha256::new();
+    for bytes in [&status, &staged, &unstaged] {
+        hash.update(Sha256::digest(bytes));
+    }
+    for entry in status.split(|byte| *byte == 0) {
+        if let Some(path) = entry.strip_prefix(b"? ") {
+            let path = repository.join(std::str::from_utf8(path)?);
+            let metadata = std::fs::symlink_metadata(&path)?;
+            if metadata.is_symlink() {
+                hash.update(b"symlink");
+                hash.update(Sha256::digest(std::fs::read_link(path)?.as_os_str().as_encoded_bytes()));
+            } else {
+                anyhow::ensure!(metadata.is_file(), "untracked Git entry is not a regular file");
+                let mut contents = Sha256::new();
+                let mut file = std::fs::File::open(path)?;
+                let mut buffer = [0; 8192];
+                loop {
+                    let count = file.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    contents.update(&buffer[..count]);
+                }
+                hash.update(b"file");
+                hash.update(contents.finalize());
+            }
+        } else if entry.split(|byte| *byte == b' ').nth(2).is_some_and(|field| field.starts_with(b"S")) {
+            anyhow::bail!("dirty Git submodule cannot be fingerprinted safely");
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 fn source_publication_changed_paths(
     runner: &Runner,
     repository: &std::path::Path,
@@ -4196,15 +4269,6 @@ fn publish_turn_source(
         .as_ref()
         .and_then(|metadata| metadata.get("git_before"))
         .context("Turn is missing its opening Git baseline")?;
-    if git_before
-        .get("dirty")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-    {
-        anyhow::bail!(
-            "source publication ownership is ambiguous because this Turn did not start from a clean published baseline"
-        );
-    }
     let before_head = git_before
         .get("head")
         .and_then(Value::as_str)
@@ -4222,12 +4286,23 @@ fn publish_turn_source(
     )
     .context("cannot resolve the Turn opening HEAD to an exact commit")?;
 
-    let branch = canonical_source_publication_branch(runner, lease)?;
     let head = git_text(
         &runner.config_dir,
         &lease.canonical_repository,
         &["rev-parse".to_owned(), "HEAD".to_owned()],
     )?;
+    if git_before["dirty"].as_bool() != Some(false) {
+        if head == before_head
+            && let Some(baseline) = git_before["worktree_fingerprint"].as_str()
+            && dirty_worktree_fingerprint(&runner.config_dir, &lease.canonical_repository)? == baseline
+        {
+            return Ok(Some(json!({"publication":"skipped", "reason":"unchanged_inherited_worktree"})));
+        }
+        anyhow::bail!(
+            "source publication ownership is ambiguous because this Turn did not start from a clean published baseline"
+        );
+    }
+    let branch = canonical_source_publication_branch(runner, lease)?;
     let changed_paths =
         source_publication_changed_paths(runner, &lease.canonical_repository)?;
     let document_paths = registered_turn_document_paths(&history, turn_id)?;
@@ -4621,6 +4696,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         input.review.as_ref(),
         &input.handoff_delta,
         ReviewValidationContext {
+            operation: &call.name,
             current_event_id: None,
             expected_finalization: "close",
         },
@@ -4711,6 +4787,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     };
 
     if matches!(status.as_str(), "completed" | "completed_open")
+        && source_publication.as_ref().and_then(|value| value["reason"].as_str()) != Some("unchanged_inherited_worktree")
         && let Err(error) = publish_turn_documents(runner, &lease, &turn_id)
     {
         let message = format!("Turn document publication failed: {error:#}");
@@ -4924,6 +5001,33 @@ for line in sys.stdin:
         assert_eq!(repeated["structuredContent"]["lease"],token);
         let history = repository_history(&runner, &lease).unwrap();
         let work = resolve_work_session(&lease, Some(session)).ok().unwrap();
+        let anchor = last_link.as_deref().unwrap();
+        let mut retry = json!({"lease":token,"turn_id":turn,"work_session":session,
+            "tool":"get_preview","arguments":{},"handoff_delta":{},"next_action":"Retry review",
+            "review_of":anchor, "review":{"finding":"","decision":"","milestone":"","verification":"",
+                "blocker":"","continuation":"","handoff_update":"changed",
+                "turn_finalization":"continue","runner_memory":"none"}});
+        let slot = Arc::new(Mutex::new(None));
+        let rejected = POST_TOOL_CORRELATION.scope(Arc::clone(&slot), async {
+            outcome_value(dispatch_native(&runner, &call(INVOKE, retry.clone()), Some("fixture"), false,
+                &CancellationToken::new()).await.unwrap())
+        }).await;
+        assert_eq!(rejected["isError"], true, "{rejected}");
+        assert_eq!(rejected["structuredContent"]["details"]["review_of"], anchor);
+        let recovery = slot.lock().unwrap().clone().unwrap();
+        assert_eq!(recovery["linked_event_id"], anchor);
+        assert!(result_guidance(&runner, Some(&recovery)).unwrap().is_none());
+        let (log, _) = history.log_page(turn, None, 1, None, None, None).unwrap();
+        assert_eq!(log[0].status.as_deref(), Some("failed"));
+        assert!(log[0].summary.contains("handoff_update"));
+        assert_eq!(history.latest_log_item_id(turn).unwrap().as_deref(), Some(anchor));
+
+        retry["review"]["handoff_update"] = json!("unchanged");
+        retry["review_of"] = rejected["structuredContent"]["details"]["review_of"].clone();
+        let recovered = outcome_value(dispatch_native(&runner, &call(INVOKE, retry), Some("fixture"),
+            false, &CancellationToken::new()).await.unwrap());
+        assert_ne!(recovered["isError"], true, "{recovered}");
+        last_link = history.latest_log_item_id(turn).unwrap();
         let a = history.append_guidance(&work.id, turn, "A", false, crate::activity::now()).unwrap();
         let b = history.append_guidance(&work.id, turn, "B", true, crate::activity::now()).unwrap();
         let mut final_args = json!({
@@ -4980,6 +5084,36 @@ for line in sys.stdin:
         })),Some("fixture"),false,&CancellationToken::new()).await.unwrap());
         assert_eq!(closed["structuredContent"]["closed"],true,"{closed}");
         assert!(runner.leases.get(token).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_guidance_dirty_turn_baseline_detects_content_and_index_changes() {
+        let root = std::env::temp_dir().join(format!("developer-dirty-baseline-{}", Uuid::new_v4()));
+        let repository = root.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        let git = |args: &[&str]| {
+            let output = publication_git_command(&root, &repository).unwrap().args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(repository.join("tracked.txt"), "committed").unwrap();
+        git(&["add", "tracked.txt"]);
+        git(&["commit", "--quiet", "-m", "baseline"]);
+        std::fs::write(repository.join("tracked.txt"), "inherited").unwrap();
+        std::fs::write(repository.join("untracked.txt"), "inherited").unwrap();
+        let fingerprint = || dirty_worktree_fingerprint(&root, &repository).unwrap();
+        let opening = fingerprint();
+        assert_eq!(opening, fingerprint());
+        std::fs::write(repository.join("untracked.txt"), "different").unwrap();
+        assert_ne!(opening, fingerprint());
+        std::fs::write(repository.join("untracked.txt"), "inherited").unwrap();
+        std::fs::write(repository.join("tracked.txt"), "different").unwrap();
+        assert_ne!(opening, fingerprint());
+        std::fs::write(repository.join("tracked.txt"), "inherited").unwrap();
+        assert_eq!(opening, fingerprint());
+        git(&["add", "tracked.txt"]);
+        assert_ne!(opening, fingerprint());
         std::fs::remove_dir_all(root).unwrap();
     }
 

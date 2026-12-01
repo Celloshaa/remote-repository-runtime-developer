@@ -1094,10 +1094,6 @@ impl RepositoryHistory {
         Ok(record)
     }
 
-    pub(crate) fn has_pending_guidance(&self, turn_id: &str, event: &str) -> Result<bool> {
-        has_pending_guidance(&self.connection()?, turn_id, event)
-    }
-
     /// Claim new messages for the exact result. A replay of that result can still show its unanswered batch.
     pub(crate) fn deliver_guidance(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
         let mut connection = self.connection()?;

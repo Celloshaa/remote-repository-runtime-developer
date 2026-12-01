@@ -116,6 +116,26 @@ def main():
     for name in ['package.json', 'package-lock.json']:
         shutil.copy2(root / 'setup/tooling' / name, tooling / name)
     run('npm', 'ci', '--omit=dev', '--no-audit', '--no-fund', '--prefix', tooling, env=environment)
+    shrimp_patch = tooling / 'patch-shrimp-zod4.mjs'
+    shutil.copy2(root / 'setup/tooling/patch-shrimp-zod4.mjs', shrimp_patch)
+    run(node, shrimp_patch, env=environment)
+    shrimp_patch.unlink()
+    shrimp_paths = tooling / 'node_modules/mcp-shrimp-task-manager/dist/utils/paths.js'
+    run(node, '--input-type=module', '-e', """
+        import assert from 'node:assert/strict';
+        import path from 'node:path';
+        import { pathToFileURL } from 'node:url';
+        const { getDataDir, setGlobalServer } = await import(process.argv[1]);
+        process.env.DATA_DIR = '.developer/planner';
+        const expected = path.resolve(process.cwd(), process.env.DATA_DIR);
+        assert.equal(await getDataDir(), expected);
+        setGlobalServer({ listRoots: async () => ({ roots: [
+            { uri: pathToFileURL(path.resolve('other-repository')).href },
+        ] }) });
+        assert.equal(await getDataDir(), expected);
+        process.env.DATA_DIR = expected;
+        assert.equal(await getDataDir(), expected);
+    """, shrimp_paths.as_uri(), env=environment)
     expose_browser_page_identity(tooling / 'node_modules/chrome-devtools-mcp')
     packages = {
         'browser': ('chrome-devtools-mcp', 'chrome-devtools-mcp'),
