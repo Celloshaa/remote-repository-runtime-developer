@@ -59,6 +59,10 @@ This reuses the existing registration authority and makes the behavior automatic
 
 The instruction must explicitly say top-level manage_artifacts; do not tell the model to search for it inside leased discover_tools.
 
+For owner-facing HTML specifically, registration is immediately followed by `get_preview(path)` in the same Turn. The owner must not need a second message asking for a preview/link. The model returns the resulting existing Preview `public_url` while the same file remains registered as the Turn Artifact.
+
+Do not add an Artifact↔Preview relationship table/field merely to associate these two existing authorities.
+
 ## 5. Online/view/share routing
 
 Add one short always-visible routing rule to the same normal repository instructions:
@@ -83,6 +87,13 @@ Extend the existing tool with one optional field:
 `path` mode exists only for a repository/workspace file that needs a browser-rendered Preview.
 
 No new output type. Return the existing app_previews shape and existing public_url / primary_url.
+
+Execution classification is argument-sensitive because path mode may create/reuse a managed host job:
+
+- `get_preview()` with no arguments keeps the current read-only execution path;
+- `get_preview({path})` is mutating and must enter the existing repository work/preflight guard.
+
+The static MCP tool annotation must not falsely claim that every invocation is read-only once path mode exists. Use the smallest truthful contract representation while preserving the runtime no-argument read-only fast path.
 
 ## 7. Minimal path mode
 
@@ -157,13 +168,17 @@ The always-visible repository routing sentence in section 5 remains necessary; d
 Prove only the required behavior:
 
 1. a model-created owner-facing document is registered with manage_artifacts without an owner reminder and appears in the Turn/Preview Artifacts list;
-2. source/test/config files are not registered merely because they were edited;
-3. get_preview() no-argument behavior is unchanged;
-4. get_preview(path) on an existing repository file starts/reuses one managed viewer and returns the normal preview public_url;
-5. repeated same path reuses the live viewer;
-6. an HTML file with a same-folder relative asset renders correctly;
-7. owner intents equivalent to “آنلاینش کن / لینکش رو بده” route to Artifact/get_preview before Cloudflare/GitHub/provider investigation;
-8. no new public tool, registry, proxy, capability card, or external-hosting integration exists.
+2. an owner-facing HTML file is registered and immediately passed to get_preview(path) in the same Turn, yielding the normal Preview public_url without a second owner request;
+3. source/test/config files are not registered merely because they were edited;
+4. get_preview() no-argument output and live app/browser semantics are unchanged;
+5. runtime invocation classification keeps get_preview() read-only and classifies get_preview(path) as mutating so it enters the existing repository work guard;
+6. the public tool annotation no longer falsely describes all get_preview invocations as read-only;
+7. get_preview(path) on an existing repository file starts/reuses one managed viewer and returns the normal preview public_url;
+8. repeated same path reuses the live viewer;
+9. an HTML file with a same-folder relative asset renders correctly;
+10. owner intents equivalent to “آنلاینش کن / لینکش رو بده” route to Artifact/get_preview before Cloudflare/GitHub/provider investigation;
+11. existing Artifact history/descriptors/local_url/online_url/remove/source-Turn behavior and existing Preview UI management remain unchanged;
+12. no new public tool, registry, proxy, capability card, or external-hosting integration exists.
 
 No broad traversal/security/provider test matrix is part of this feature.
 
@@ -186,13 +201,31 @@ Artifact storage, Preview UI, live-preview registry, proxy, and external hosting
 Complete when all are true:
 
 - owner-facing generated files become existing Turn Artifacts without owner prompting;
+- owner-facing HTML is immediately registered and previewed in the same Turn, and the model returns the Developer Preview link;
 - normal Artifact local_url/online_url is used when sufficient;
 - HTML/static browser rendering uses existing get_preview(path);
-- get_preview() existing live app/browser behavior is unchanged;
+- get_preview() existing live app/browser behavior and read-only execution path are unchanged;
+- get_preview(path) uses the normal mutating repository-work path;
 - model does not choose ports or ad-hoc HTTP servers;
 - ordinary online/share/link requests do not trigger Cloudflare/GitHub/DNS/tunnel exploration;
+- existing Artifact storage/history and Preview UI actions are unchanged;
 - no publish_preview tool;
 - no new Artifact/Preview authority;
 - no new capability card;
 - no directory publishing in v1;
 - no extra abstraction beyond the two existing authorities: Artifacts and Preview.
+
+## 15. Combined-candidate delivery boundary
+
+Deliver this together with Bidirectional Live Guidance as one candidate. Keep iteration short: implement the bounded scope, run cheap sanitation plus one post-edit GitNexus impact pass, and use only the smallest invalidated GitHub-hosted verification scopes until stable.
+
+For the stable candidate:
+1. finalize the next patch version (`2.5.8` while current `release.toml` is `2.5.7`);
+2. publish/freeze the exact candidate SHA;
+3. run one full `Developer delivery` verify for that SHA;
+4. run one canonical `Developer delivery` build for that same verified SHA and record build run, artifact ID, and artifact digest;
+5. download those exact bytes on the server, verify source/digest/provenance, unpack into a separate staging directory, and run the candidate with a separate Linux config directory and loopback listener;
+6. run focused staging acceptance for both features against that isolated candidate;
+7. stop with the current Developer still running unchanged.
+
+Do not invoke the canonical `update-release.py` before owner approval: its normal path activates the candidate and changes `/opt/developer/current`. Also do not dispatch release mode, advance `main`, publish the GitHub Release, or promote production Worker/UI before the owner explicitly asks to replace the current Developer.

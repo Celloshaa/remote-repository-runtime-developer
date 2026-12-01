@@ -108,6 +108,10 @@ Keep the existing common Turn-correlated result path. Do not modify individual t
 
 Existing owner → model guidance.thread behavior remains unchanged.
 
+Hard no-regression rule: every existing owner → model delivery/answer helper must explicitly scope itself to `direction='owner_to_model'` after the column exists. This includes `deliver_guidance`, `claimed_guidance`, `validate_guidance_answers`, `answer_guidance`, and the owner-message `guidance_payload` projection. A `model_to_owner` row must never be treated as an item that the model owes through `review.guidance_answers`.
+
+The repository/UI history read remains the whole Turn thread across both directions. `clear_guidance` and Turn deletion also continue to clear both directions together.
+
 When one or more model → owner rows have an owner reply not yet delivered to the model, claim them with the current result event using the existing delivered_event_id and return them in Turn order beside the original request text.
 
 Minimal payload addition:
@@ -119,6 +123,8 @@ No cross-Turn data, repeated polling, or second delivery protocol.
 ## 8. Finalization
 
 Reuse the current IMMEDIATE finalization transaction.
+
+The current finalization claim for newly submitted owner Guidance must also be scoped to `direction='owner_to_model'`. Model → owner rows are handled only by the explicit cases below; do not broaden or replace the existing owner-message race barrier.
 
 Before completing the Turn:
 1. new owner → model Guidance → keep active and deliver using current behavior;
@@ -178,15 +184,16 @@ Keep current behavior for owner Guidance batching, review.guidance_answers, clos
 
 Prove only the new behavior plus no regression:
 1. old rows default to owner_to_model;
-2. model request creates one model_to_owner row;
-3. request appears live in the same Guidance thread;
-4. owner reply updates that exact row through the existing Guidance POST;
-5. next exact Turn result delivers request + reply once;
-6. multiple ready owner replies preserve Turn order;
-7. unresolved model request prevents final completion and existing notifier wake resumes after reply;
-8. no Guidance crosses into another Turn;
-9. existing owner → model Guidance remains green;
-10. mobile thread remains usable.
+2. current owner → model batching, exact-result replay, guidance_answers, close-after-response, and finalization race behavior stay unchanged;
+3. owner → model delivery/answer/finalization helpers ignore model_to_owner rows;
+4. model request creates one model_to_owner row;
+5. request appears live in the same Guidance thread;
+6. owner reply updates that exact row through the existing Guidance POST;
+7. next exact Turn result delivers request + reply once;
+8. multiple ready owner replies preserve Turn order;
+9. unresolved model request prevents final completion and existing notifier wake resumes after reply;
+10. history, Clear Guidance, and Turn deletion include both directions while no Guidance crosses into another Turn;
+11. mobile thread remains usable.
 
 No secret-mode, separate-section, or generic-interaction tests.
 
@@ -210,3 +217,19 @@ Complete when all are true:
 - existing notifier/finalization path handles waiting;
 - no secret/input-mode lifecycle;
 - no second table/tool/endpoint/channel/tab/state machine.
+
+
+## 15. Combined-candidate delivery boundary
+
+This feature is delivered together with the repository Outputs/Preview task, not as a separate production release.
+
+Fast path after both Shrimp tasks are implemented:
+1. cheap source/diff sanitation and one post-edit GitNexus impact pass;
+2. only the smallest invalidated GitHub-hosted verify scopes during iteration;
+3. finalize the next patch version (`2.5.8` while current `release.toml` is `2.5.7`) and freeze/publish one exact source SHA;
+4. one successful full hosted verify for that exact SHA;
+5. one canonical GitHub build from that verified SHA;
+6. download that exact artifact to the server and run isolated staging acceptance from a separate config directory/listener;
+7. stop after staging acceptance is green.
+
+Do **not** run `update-release.py`, change `/opt/developer/current`, stop/restart the current Developer service, promote the hosted production surface, dispatch release mode, advance `main`, or publish a GitHub Release before explicit owner approval. The owner will decide when to replace the currently running Developer.
