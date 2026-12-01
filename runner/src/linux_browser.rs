@@ -60,6 +60,7 @@ struct StartupState {
     decision: Option<&'static str>,
     chrome_pid: Option<u32>,
     provider_pid: Option<u32>,
+    recovered_crashpad_pid: Option<u32>,
     profile_lock: Option<&'static str>,
     endpoint_ready: bool,
     targets_enumerated: bool,
@@ -189,7 +190,7 @@ async fn start_managed(config: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn managed_endpoint(profile: &Path) -> Result<Option<String>> {
+async fn managed_endpoint(profile: &Path) -> Result<Option<(u32, String)>> {
     let output = Command::new("systemctl")
         .args(["show", "--property=MainPID", "--value", BROWSER_UNIT])
         .kill_on_drop(true)
@@ -219,13 +220,13 @@ async fn managed_endpoint(profile: &Path) -> Result<Option<String>> {
     let port: u16 = args.iter().find_map(|arg| arg.strip_prefix("--remote-debugging-port="))
         .context("managed Chrome has no DevTools port")?.parse()?;
     if port == 0 { bail!("managed Chrome has an invalid DevTools port"); }
-    Ok(Some(format!("http://127.0.0.1:{port}")))
+    Ok(Some((roots[0], format!("http://127.0.0.1:{port}"))))
 }
 
 pub(crate) async fn existing_endpoint(config: &Path) -> Result<String> {
     if config != Path::new(INSTALLED_INSTANCE) { return endpoint().await; }
     let profile = crate::resource_resolver::Resolver::new(config).browser_profile()?.path;
-    let endpoint = managed_endpoint(&profile).await?
+    let (_, endpoint) = managed_endpoint(&profile).await?
         .context("BROWSER_NOT_STARTED: use the Developer browser provider")?;
     let mut current = state().lock().await;
     attach_managed(config, profile, endpoint, &mut current).await
@@ -306,6 +307,83 @@ fn is_chrome_profile_root(executable: &Path, cmdline: &[u8], expected_profile: &
         && !args.iter().any(|arg| arg.starts_with(b"--type="))
 }
 
+fn waitpid_target(syscall: &str) -> Option<u32> {
+    let mut fields = syscall.split_whitespace();
+    if fields.next()?.parse::<libc::c_long>().ok()? != libc::SYS_wait4 {
+        return None;
+    }
+    let pid = u32::from_str_radix(fields.next()?.strip_prefix("0x")?, 16).ok()?;
+    // waitpid can also specify a process group. Only accept one positive PID.
+    (pid > 0 && pid <= libc::pid_t::MAX as u32).then_some(pid)
+}
+
+fn zombie_tracer(status: &str, parent_pid: u32) -> Option<u32> {
+    let field = |key| status.lines().find_map(|line| line.strip_prefix(key)).map(str::trim);
+    if field("State:")?.split_whitespace().next()? != "Z"
+        || field("PPid:")?.parse::<u32>().ok()? != parent_pid
+    {
+        return None;
+    }
+    field("TracerPid:")?.parse::<u32>().ok().filter(|pid| *pid != 0)
+}
+
+fn release_stalled_crashpad(chrome: u32) -> Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let proc_file = |pid, name| fs::read_to_string(format!("/proc/{pid}/{name}")).ok();
+    let blocked = || proc_file(chrome, "wchan").is_some_and(|s| s.trim() == "skb_wait_for_more_packets");
+    if !blocked() {
+        return Ok(());
+    }
+    let Some(children) = proc_file(chrome, &format!("task/{chrome}/children")) else {
+        return Ok(());
+    };
+    let chrome_group = proc_file(chrome, "cgroup").context("read managed Chrome process group")?;
+    for zygote in children.split_whitespace().filter_map(|pid| pid.parse::<u32>().ok()) {
+        if !proc_file(zygote, "cmdline").is_some_and(|args| args.split('\0').any(|arg| arg == "--type=zygote")) {
+            continue;
+        }
+        let waited_on = || waitpid_target(&proc_file(zygote, "syscall")?);
+        let Some(zombie) = waited_on() else { continue; };
+        let tracer = || zombie_tracer(&proc_file(zombie, "status")?, zygote);
+        let Some(crashpad) = tracer() else { continue; };
+        // SAFETY: pidfd_open takes a PID and flags. Own the resulting descriptor
+        // so the signal cannot be sent to a different process after PID reuse.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, crashpad, 0) };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) { continue; }
+            return Err(error).context("open pidfd for stalled managed Chrome Crashpad");
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+        let handler = fs::read_link(format!("/proc/{crashpad}/exe")).ok();
+        if !handler.as_deref().and_then(Path::file_name).is_some_and(|name| name == "chrome_crashpad_handler")
+            || proc_file(crashpad, "cgroup").as_deref() != Some(chrome_group.as_str())
+            || !proc_file(crashpad, "wchan").is_some_and(|s| s.trim() == "do_epoll_wait")
+            || waited_on() != Some(zombie)
+            || tracer() != Some(crashpad)
+            || !blocked()
+        {
+            continue;
+        }
+        // The zygote cannot reap this dead child until its idle tracer releases
+        // it. Stop only that handler. Chrome, Xvfb and the profile stay in place.
+        startup_stage("stalled_crashpad_recovery");
+        let result = unsafe {
+            libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0)
+        };
+        if result < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error).context("release stalled managed Chrome Crashpad");
+            }
+        } else {
+            startup_update(|state| state.recovered_crashpad_pid = Some(crashpad));
+        }
+        return Ok(());
+    }
+    Ok(())
+}
+
 fn available_loopback_port() -> Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
@@ -331,8 +409,9 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     startup_update(|state| state.profile_lock = Some(lock));
     let managed = config == Path::new(INSTALLED_INSTANCE);
     startup_stage("chrome_process_discovery");
-    if managed && let Some(endpoint) = managed_endpoint(&profile).await? {
+    if managed && let Some((pid, endpoint)) = managed_endpoint(&profile).await? {
         startup_update(|state| state.decision = Some("attach"));
+        release_stalled_crashpad(pid)?;
         return attach_managed(config, profile, endpoint, &mut current).await;
     }
     if let Some(browser) = current.as_mut() {
@@ -374,9 +453,6 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     let endpoint = format!("http://127.0.0.1:{port}");
     let mut args = [
             "--ozone-platform=x11",
-            // A Crashpad-traced zombie blocked the Linux zygote's waitpid and
-            // Chrome's main thread, leaving CDP listening without responding.
-            "--disable-crashpad-for-testing",
             // Mesa llvmpipe is a real GL implementation on Xvfb. Skip only
             // Chromium software-renderer blocklist entry 3; retain other rules.
             "--ignore-gpu-blocklist=3",
@@ -465,6 +541,19 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
+
+    #[test]
+    fn linux_browser_crashpad_recovery_requires_a_traced_zombie_and_exact_wait() {
+        let syscall = format!("{} 0x15ad3 0x0 0x0 0x0", libc::SYS_wait4);
+        assert_eq!(waitpid_target(&syscall), Some(88787));
+        assert_eq!(waitpid_target("running"), None);
+        assert_eq!(waitpid_target(&format!("{} 0xffffffff", libc::SYS_wait4)), None);
+        let status = "State:\tZ (zombie)\nPPid:\t88759\nTracerPid:\t88751\n";
+        assert_eq!(zombie_tracer(status, 88759), Some(88751));
+        assert_eq!(zombie_tracer(status, 123), None);
+        assert_eq!(zombie_tracer(&status.replace("Z (zombie)", "t (tracing stop)"), 88759), None);
+        assert_eq!(zombie_tracer(&status.replace("88751", "0"), 88759), None);
+    }
 
     #[tokio::test]
     async fn linux_browser_initialization_timeout_preserves_the_failed_stage() {
