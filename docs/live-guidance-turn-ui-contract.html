@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Developer — Turn Interaction UI/UX Contract</title>
+<style>
+:root{
+  --bg:#101922;--surface:#192630;--surface2:#21313d;--surface3:#283b49;
+  --line:#354957;--line2:#4b6170;--text:#eff6fa;--muted:#9fb1bd;
+  --blue:#1681e8;--blueSoft:#123b5d;--green:#55c979;--greenSoft:#183b2a;
+  --amber:#f2bd57;--amberSoft:#493716;--red:#ff7d84;--redSoft:#4a2025;
+  --purple:#b98cff;--owner:#123d64;--model:#223d31;--radius:12px;
+  --shadow:0 18px 50px rgba(0,0,0,.2);
+  --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
+  --mono:"Cascadia Code","Cascadia Mono",ui-monospace,SFMono-Regular,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{background:var(--bg);color:var(--text);font-family:var(--font)}
+body{margin:0;min-height:100vh}
+button,input,textarea{font:inherit}
+code{font-family:var(--mono);font-size:.92em}
+.page{max-width:1380px;margin:auto;padding:28px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px;align-items:start;margin-bottom:22px}
+.hero h1{font-size:28px;line-height:1.18;margin:0 0 8px}
+.hero p{color:var(--muted);line-height:1.65;margin:0;max-width:900px}
+.contract{border:1px solid #3e78ac;background:#143958;color:#cce9ff;border-radius:999px;padding:7px 11px;font-size:12px;font-weight:700;white-space:nowrap}
+.grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(330px,.8fr);gap:18px;align-items:start}
+.panel{border:1px solid var(--line);background:var(--surface);border-radius:16px;box-shadow:var(--shadow);overflow:hidden}
+.panel-head{padding:16px 18px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:flex-start;gap:14px}
+.panel-head h2,.panel-head h3{margin:0;font-size:16px}
+.panel-head p{margin:5px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
+.badge{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line2);border-radius:999px;padding:4px 8px;font-size:11px;color:#d5e3eb;white-space:nowrap}
+.badge.live{color:#baf3c8;border-color:#397554;background:var(--greenSoft)}
+.badge.attn{color:#ffe0a2;border-color:#8b6825;background:var(--amberSoft);font-weight:700}
+.badge.blue{color:#c8e6ff;border-color:#2d6b9f;background:var(--blueSoft)}
+.badge.dim{color:var(--muted)}
+.specimen{padding:16px;display:grid;gap:16px}
+.turn{border:1px solid var(--line);border-radius:14px;background:#14212b;overflow:hidden}
+.turn.active{border-color:#3d7657}
+.turn-head{padding:12px 14px;background:var(--surface2);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center}
+.turn-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.turn-title strong{font-size:13px}
+.turn-excerpt{margin-top:5px;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:70ch}
+.turn-badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.turn-time{text-align:right;color:var(--muted);font:10px var(--mono)}
+.sections{border-top:1px solid var(--line)}
+.section{border-bottom:1px solid var(--line)}
+.section:last-child{border-bottom:0}
+.section>summary{list-style:none;cursor:pointer;padding:11px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:#17252f;min-height:44px}
+.section>summary::-webkit-details-marker{display:none}
+.section>summary:focus-visible,.btn:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid #5facff;outline-offset:2px}
+.section-name{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;min-width:0}
+.section-name .chev{color:var(--muted);font-size:10px;transition:.15s}
+.section[open] .chev{transform:rotate(90deg)}
+.section-summary{font:10px var(--mono);color:var(--muted);white-space:nowrap}
+.section.attention>summary{background:linear-gradient(90deg,var(--amberSoft),#1c2b34);border-left:3px solid var(--amber)}
+.section-body{padding:14px;background:#111d25}
+.request{display:grid;gap:10px;border:1px solid #7b6329;background:#2b2517;border-radius:12px;padding:13px}
+.request+.request{margin-top:10px}
+.request-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
+.request h4{margin:0;font-size:14px}
+.request p{margin:0;color:#e7e9e5;line-height:1.55;font-size:13px}
+.status{font-size:11px;font-weight:700;color:#ffd995}
+.field{display:grid;gap:6px}
+.field label{font-size:12px;color:#dbe8ee;font-weight:650}
+.control{width:100%;min-height:44px;border:1px solid var(--line2);border-radius:9px;background:#101b23;color:var(--text);padding:10px 11px}
+textarea.control{min-height:84px;resize:vertical}
+.actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.btn{border:1px solid var(--line2);background:#263a48;color:var(--text);border-radius:8px;min-height:44px;padding:9px 13px;cursor:pointer}
+.btn.primary{background:var(--blue);border-color:var(--blue);font-weight:700}
+.btn.ghost{background:transparent}
+.secure-answer{display:flex;gap:8px;align-items:center;color:#bcebc8;background:var(--greenSoft);border:1px solid #356d4a;border-radius:9px;padding:10px;font-size:12px}
+.chat{display:grid;gap:9px}
+.bubble{max-width:min(86%,640px);border:1px solid var(--line);border-radius:12px;padding:9px 11px;font-size:13px;line-height:1.55}
+.bubble strong{display:block;font-size:11px;margin-bottom:3px}
+.bubble.owner{justify-self:end;background:var(--owner);border-color:#285f8c}
+.bubble.model{justify-self:start;background:var(--model);border-color:#3a614a}
+.chat-form{display:grid;gap:9px;margin-top:12px}
+.radio{display:grid;gap:3px;border:0;padding:0;margin:0;color:var(--muted);font-size:12px}
+.radio label{display:flex;align-items:center;gap:8px;min-height:36px}
+.preview-line{color:var(--muted);font-size:12px;line-height:1.5}
+.log-summary{display:grid;grid-template-columns:auto 1fr auto;gap:9px;align-items:center;color:var(--muted);font:10px var(--mono)}
+.log-dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
+.log-window{height:240px;overflow:auto;border:1px solid var(--line);border-radius:9px;background:#0e171e;padding:9px;font:10px/1.5 var(--mono);color:#bac9d2}
+.log-row{padding:8px;border-bottom:1px solid #24343f}
+.log-row:last-child{border-bottom:0}
+.outputs{display:flex;gap:9px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.tech{display:grid;grid-template-columns:150px 1fr;gap:7px 12px;font:10px/1.55 var(--mono);color:var(--muted)}
+.tech b{color:#d9e5eb;font-weight:600}
+.rule-list{display:grid;gap:10px;padding:16px}
+.rule{display:grid;grid-template-columns:52px 1fr;gap:10px;align-items:start;border-bottom:1px solid var(--line);padding-bottom:10px}
+.rule:last-child{border-bottom:0;padding-bottom:0}
+.must{font:800 10px var(--mono);color:#b9f2c8;background:var(--greenSoft);border-radius:6px;padding:5px 6px;text-align:center}
+.mustnot{font:800 10px var(--mono);color:#ffbcc0;background:var(--redSoft);border-radius:6px;padding:5px 6px;text-align:center}
+.rule p{margin:0;color:#dce7ed;font-size:12px;line-height:1.55}
+.matrix{width:100%;border-collapse:collapse;font-size:12px}
+.matrix th,.matrix td{padding:10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.matrix th{color:#d8e5ec;background:var(--surface2)}
+.matrix td{color:var(--muted)}
+.codebox{margin:0;padding:13px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:#0d171e;color:#c9d8e1;font:10px/1.55 var(--mono);white-space:pre}
+.mobile-frame{width:min(390px,100%);margin:auto;border:10px solid #070c10;border-radius:28px;background:#111b23;box-shadow:0 20px 50px rgba(0,0,0,.35);overflow:hidden}
+.mobile-top{padding:10px 13px;background:#1e303c;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;font-size:11px}
+.mobile-body{padding:8px;max-height:760px;overflow:auto}
+.mobile-frame .turn-head{grid-template-columns:1fr;padding:10px}
+.mobile-frame .turn-time{text-align:left}
+.mobile-frame .turn-badges{gap:4px}
+.mobile-frame .section>summary{padding:10px}
+.mobile-frame .section-body{padding:10px}
+.mobile-frame .bubble{max-width:94%}
+.mobile-frame .actions{display:grid;grid-template-columns:1fr}
+.mobile-frame .btn{width:100%}
+.mobile-frame .tech{grid-template-columns:1fr}
+.notice{margin:18px 0;border-left:4px solid var(--amber);background:var(--amberSoft);padding:12px 14px;border-radius:8px;color:#f7e3ba;font-size:13px;line-height:1.6}
+.footer{margin-top:24px;color:var(--muted);font-size:12px;line-height:1.6}
+@media(max-width:980px){
+  .grid{grid-template-columns:1fr}
+}
+@media(max-width:650px){
+  .page{padding:14px}
+  .hero{grid-template-columns:1fr}
+  .hero h1{font-size:22px}
+  .turn-head{grid-template-columns:1fr}
+  .turn-time{text-align:left}
+  .actions{display:grid;grid-template-columns:1fr}
+  .btn{width:100%}
+  .tech{grid-template-columns:1fr}
+  .matrix{font-size:11px}
+  .matrix th,.matrix td{padding:8px}
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="hero">
+    <div>
+      <h1>Developer Turn Interaction UI/UX Contract</h1>
+      <p>Normative contract for a single bidirectional Turn Interaction system: owner→model Live Guidance and model→owner “Needs your input”. This document is a UI/UX implementation contract, not a second product architecture. Repository history, review correlation, result delivery, live refresh, and Turn finalization remain the existing authorities.</p>
+    </div>
+    <span class="contract">NORMATIVE · DESIGN ONLY</span>
+  </header>
+
+  <div class="notice">
+    <strong>Primary UX rule:</strong> an active Turn must remain scannable even when it has hundreds of log events. Pending model requests are the only internal section that may force itself open. Everything else uses progressive disclosure and preserves the owner’s local expansion state across live refreshes.
+  </div>
+
+  <section class="grid">
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Desktop specimen — active Turn with pending owner input</h2>
+          <p>This is the canonical section order and priority hierarchy.</p>
+        </div>
+        <span class="badge live">LIVE</span>
+      </div>
+      <div class="specimen">
+        <article class="turn active">
+          <header class="turn-head">
+            <div>
+              <div class="turn-title">
+                <span class="badge live">LIVE</span>
+                <strong>Repair authentication flow and verify browser behavior</strong>
+              </div>
+              <div class="turn-excerpt">Continue the repository task while waiting for the owner’s 2FA code.</div>
+              <div class="turn-badges">
+                <span class="badge attn">Needs you 1</span>
+                <span class="badge blue">Guidance 2</span>
+                <span class="badge dim">Logs 65</span>
+                <span class="badge dim">Outputs 3</span>
+              </div>
+            </div>
+            <div class="turn-time">06:09<br />AWAITING OWNER INPUT</div>
+          </header>
+
+          <div class="sections">
+            <details class="section attention" open>
+              <summary>
+                <span class="section-name"><span class="chev">▶</span>Needs your input <span class="badge attn">1</span></span>
+                <span class="section-summary">Action required</span>
+              </summary>
+              <div class="section-body">
+                <article class="request">
+                  <div class="request-head">
+                    <h4>Two-factor code</h4>
+                    <span class="status">Waiting for you</span>
+                  </div>
+                  <p>Enter the current 6-digit verification code so I can finish this login. I’ll keep working on independent checks while I wait.</p>
+                  <div class="field">
+                    <label for="otp-desktop">Your response</label>
+                    <input id="otp-desktop" class="control" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="••••••" />
+                  </div>
+                  <div class="actions">
+                    <button class="btn primary" type="button">Send answer</button>
+                  </div>
+                </article>
+              </div>
+            </details>
+
+            <details class="section" open>
+              <summary>
+                <span class="section-name"><span class="chev">▶</span>Live Guidance <span class="badge blue">2</span></span>
+                <span class="section-summary">Owner ↔ model</span>
+              </summary>
+              <div class="section-body">
+                <div class="chat">
+                  <div class="bubble owner"><strong>You</strong>Please keep the implementation simple.</div>
+                  <div class="bubble model"><strong>Model</strong>I’ll reuse the current lifecycle and avoid adding a second path.</div>
+                </div>
+                <div class="chat-form">
+                  <textarea class="control" placeholder="Write guidance to the model…"></textarea>
+                  <fieldset class="radio">
+                    <label><input type="radio" checked /> Respond and continue normally</label>
+                    <label><input type="radio" /> Close this turn after responding</label>
+                  </fieldset>
+                  <div class="actions"><button class="btn primary" type="button">Send</button></div>
+                </div>
+              </div>
+            </details>
+
+            <details class="section">
+              <summary>
+                <span class="section-name"><span class="chev">▶</span>User prompt</span>
+                <span class="section-summary">Compact preview</span>
+              </summary>
+              <div class="section-body">
+                <div class="preview-line">Fully onboard to the latest Live Guidance implementation and design the reverse-direction capability…</div>
+              </div>
+            </details>
+
+            <details class="section">
+              <summary>
+                <span class="section-name"><span class="chev">▶</span>Execution log <span class="badge dim">65</span></span>
+                <span class="section-summary"><span style="color:var(--green)">● LIVE</span> · latest: Browser snapshot</span>
+              </summary>
+              <div class="section-body">
+                <div class="log-summary"><span class="log-dot"></span><span>32 loaded of 65 · newest first · lazy</span><span>Show latest</span></div>
+                <div class="log-window">
+                  <div class="log-row">16:35:16 · Called · resize_page 390×844</div>
+                  <div class="log-row">16:35:12 · Review · inspect mobile hierarchy</div>
+                  <div class="log-row">16:34:58 · Called · take_screenshot</div>
+                  <div class="log-row">Older detail remains lazy and expands on demand.</div>
+                </div>
+              </div>
+            </details>
+
+            <details class="section">
+              <summary>
+                <span class="section-name"><span class="chev">▶</span>Outputs <span class="badge dim">3</span></span>
+                <span class="section-summary">Manage in Preview</span>
+              </summary>
+              <div class="section-body">
+                <div class="outputs"><span>3 retained outputs</span><button class="btn ghost" type="button">View in Preview</button></div>
+              </div>
+            </details>
+
+            <details class="section">
+              <summary>
+                <span class="section-name"><span class="chev">▶</span>Technical details</span>
+                <span class="section-summary">IDs · metadata</span>
+              </summary>
+              <div class="section-body tech">
+                <b>Conversation</b><span>812bf697…8a17</span>
+                <b>Turn</b><span>385f87bc…8d8a</span>
+                <b>Repository</b><span>developer</span>
+                <b>State</b><span>active</span>
+              </div>
+            </details>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Mobile specimen — 390px contract</h2>
+          <p>Pending input opens; nonurgent sections stay compact.</p>
+        </div>
+        <span class="badge">390×844</span>
+      </div>
+      <div class="specimen">
+        <div class="mobile-frame">
+          <div class="mobile-top"><span>Developer</span><span>developer</span></div>
+          <div class="mobile-body">
+            <article class="turn active">
+              <header class="turn-head">
+                <div>
+                  <div class="turn-title"><span class="badge live">LIVE</span><strong>Authentication flow</strong></div>
+                  <div class="turn-badges">
+                    <span class="badge attn">Needs you 1</span>
+                    <span class="badge blue">Guidance 2</span>
+                    <span class="badge dim">Logs 65</span>
+                  </div>
+                </div>
+                <div class="turn-time">06:09 · AWAITING OWNER</div>
+              </header>
+
+              <div class="sections">
+                <details class="section attention" open>
+                  <summary>
+                    <span class="section-name"><span class="chev">▶</span>Needs your input</span>
+                    <span class="badge attn">1</span>
+                  </summary>
+                  <div class="section-body">
+                    <article class="request">
+                      <div class="request-head"><h4>Two-factor code</h4><span class="status">Waiting</span></div>
+                      <p>Enter the current 6-digit code to finish login.</p>
+                      <div class="field">
+                        <label for="otp-mobile">Your response</label>
+                        <input id="otp-mobile" class="control" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="••••••" />
+                      </div>
+                      <div class="actions"><button class="btn primary" type="button">Send answer</button></div>
+                    </article>
+                  </div>
+                </details>
+
+                <details class="section">
+                  <summary><span class="section-name"><span class="chev">▶</span>Live Guidance</span><span class="badge blue">2</span></summary>
+                  <div class="section-body preview-line">Chat + composer appears here when opened.</div>
+                </details>
+
+                <details class="section">
+                  <summary><span class="section-name"><span class="chev">▶</span>User prompt</span><span class="section-summary">Preview</span></summary>
+                  <div class="section-body preview-line">Full prompt on demand.</div>
+                </details>
+
+                <details class="section">
+                  <summary><span class="section-name"><span class="chev">▶</span>Execution log</span><span class="section-summary">65 · LIVE</span></summary>
+                  <div class="section-body preview-line">Lazy log window opens only when the owner chooses it.</div>
+                </details>
+
+                <details class="section">
+                  <summary><span class="section-name"><span class="chev">▶</span>Outputs</span><span class="section-summary">3</span></summary>
+                  <div class="section-body"><button class="btn ghost" type="button">View in Preview</button></div>
+                </details>
+
+                <details class="section">
+                  <summary><span class="section-name"><span class="chev">▶</span>Technical details</span><span class="section-summary">IDs</span></summary>
+                  <div class="section-body preview-line">Conversation / Turn / raw metadata.</div>
+                </details>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="grid" style="margin-top:18px">
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Interaction state matrix</h2>
+          <p>These are projections of one Turn Interaction authority.</p>
+        </div>
+      </div>
+      <table class="matrix">
+        <thead>
+          <tr><th>Direction</th><th>State</th><th>Owner UI</th><th>Model behavior</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Owner → Model</td><td>Queued / delivered</td><td>Live Guidance chat</td><td>Answer before continuing; persist same reply.</td></tr>
+          <tr><td>Owner → Model</td><td>Answered</td><td>Chat history</td><td>No reinjection unless a new owner message exists.</td></tr>
+          <tr><td>Model → Owner</td><td>Waiting for owner</td><td><strong>Needs your input</strong> force-open</td><td>Continue every independent task; never poll or repeat.</td></tr>
+          <tr><td>Model → Owner</td><td>Owner answered</td><td>Answered / Answered securely</td><td>Owner response arrives on next exact Turn result.</td></tr>
+          <tr><td>Model → Owner</td><td>Delivered to model</td><td>Resolved history</td><td>Use exact bound answer; continue request-dependent work.</td></tr>
+          <tr><td>Any direction</td><td>Turn completed</td><td>Read-only interaction history</td><td>Nothing leaks into the next Turn.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Resolved secret specimen</h2>
+          <p>The owner never sees the submitted OTP in history.</p>
+        </div>
+      </div>
+      <div class="specimen">
+        <article class="request" style="border-color:#356d4a;background:#172b20">
+          <div class="request-head">
+            <h4>Two-factor code</h4>
+            <span class="badge live">Delivered to model</span>
+          </div>
+          <p>Enter the current 6-digit verification code so I can finish this login.</p>
+          <div class="secure-answer"><span>✓</span><span>Answered securely. The submitted value is not displayed in history.</span></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="grid" style="margin-top:18px">
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Normative implementation rules</h2>
+          <p>Future implementation must satisfy every MUST rule.</p>
+        </div>
+      </div>
+      <div class="rule-list">
+        <div class="rule"><span class="must">MUST</span><p>Keep one Turn Interaction persistence authority. Do not add a second owner-request inbox/table/channel beside Live Guidance.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>Use the existing repository revision/live refresh path. Do not add polling, another WebSocket, or another SSE feed.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>Make pending <strong>Needs your input</strong> visually prominent and automatically expanded inside the exact active Turn.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>Allow the model to continue all unrelated tool work while owner input is pending. Pending owner input blocks successful completion, not ordinary work.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>Bind owner answers to the exact Developer-generated interaction ID and return the original model request beside the answer in the model result.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>Preserve current Live Guidance draft, focus, selection, batching, close-after-response, and finalization-barrier semantics.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>Keep every Turn internal section independently expandable and preserve local disclosure state across live history refreshes.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>On mobile, default nonurgent sections collapsed and keep touch controls at least 44px. No horizontal overflow.</p></div>
+        <div class="rule"><span class="must">MUST</span><p>Mask transient secret input and never display submitted secret plaintext in historical owner UI. Redact persistence after exact model consumption acknowledgement.</p></div>
+        <div class="rule"><span class="mustnot">MUST NOT</span><p>Create a separate request-owner-input tool, message broker, queue, owner-request tab, duplicate history store, or per-tool delivery integration.</p></div>
+        <div class="rule"><span class="mustnot">MUST NOT</span><p>Reuse child-task <code>operation.input_required</code> as the owner-facing UI. It remains a child execution primitive and can be bridged through Turn Interaction only by the model.</p></div>
+        <div class="rule"><span class="mustnot">MUST NOT</span><p>Move retained artifacts into the Turn interaction system. Preview remains the repository output-management surface.</p></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Required model-facing semantics</h2>
+          <p>Schema descriptions must make this behavior discoverable without user prompting.</p>
+        </div>
+      </div>
+      <div class="specimen">
+<pre class="codebox">turn_interactions.requests:
+  Use only when owner input is genuinely required
+  and cannot be obtained with available tools.
+
+  Submit the request once.
+  Continue every independent part of the Turn immediately.
+  Do not poll, sleep, repeat the request, or stop unrelated work.
+
+  Developer shows the request in this Turn.
+  When the owner answers, a later exact Turn-correlated
+  result returns the same interaction_id, original request,
+  and bound owner response.
+
+  Use the response and continue.
+  Do not successfully finalize while required owner
+  requests remain unresolved.
+
+turn_interactions.responses:
+  When owner Live Guidance is delivered, answer normally
+  in assistant commentary and persist the same reply using
+  the exact interaction_id.</pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" style="margin-top:18px">
+    <div class="panel-head">
+      <div>
+        <h2>Section default-state contract</h2>
+        <p>Default states prevent a Turn from becoming an infinite vertical page.</p>
+      </div>
+    </div>
+    <table class="matrix">
+      <thead><tr><th>Section</th><th>Active desktop</th><th>Active mobile</th><th>Completed Turn</th></tr></thead>
+      <tbody>
+        <tr><td>Needs your input</td><td>Open iff pending</td><td>Open iff pending</td><td>Collapsed unless historical requests exist and user opens it</td></tr>
+        <tr><td>Live Guidance</td><td>Remember owner state; may open for waiting owner message</td><td>Collapsed by default unless actionable</td><td>Collapsed read-only</td></tr>
+        <tr><td>User prompt</td><td>Collapsed after initial inspection</td><td>Collapsed</td><td>Collapsed</td></tr>
+        <tr><td>Execution log</td><td>Remember owner state</td><td>Collapsed</td><td>Collapsed</td></tr>
+        <tr><td>Outputs</td><td>Collapsed compact summary</td><td>Collapsed</td><td>Collapsed</td></tr>
+        <tr><td>Technical details</td><td>Collapsed</td><td>Collapsed</td><td>Collapsed</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel" style="margin-top:18px">
+    <div class="panel-head">
+      <div>
+        <h2>Accessibility and interaction contract</h2>
+        <p>Native disclosure semantics, predictable focus, and readable status are required.</p>
+      </div>
+    </div>
+    <div class="rule-list">
+      <div class="rule"><span class="must">MUST</span><p>Disclosure headers are keyboard reachable and expose expanded/collapsed state semantically.</p></div>
+      <div class="rule"><span class="must">MUST</span><p>Pending request counts and statuses use text in addition to color.</p></div>
+      <div class="rule"><span class="must">MUST</span><p>Live updates must not steal focus from Guidance or owner-response inputs.</p></div>
+      <div class="rule"><span class="must">MUST</span><p>Owner response submission preserves the draft on failure and clears only after durable success.</p></div>
+      <div class="rule"><span class="must">MUST</span><p>Secret fields use appropriate password semantics and one-time-code input hints where applicable.</p></div>
+      <div class="rule"><span class="must">MUST</span><p>Reduced-motion preferences are respected; attention does not depend on animation.</p></div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <strong>Implementation source of truth:</strong> pair this UI/UX contract with <code>docs/live-guidance-bidirectional-turn-interactions-plan.md</code> and the canonical Shrimp task plan. If implementation choices conflict with this contract, preserve the one-authority Turn Interaction architecture and the priority/disclosure behaviors specified here rather than creating an alternate path.
+  </footer>
+</main>
+</body>
+</html>
