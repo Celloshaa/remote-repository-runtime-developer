@@ -329,7 +329,7 @@ fn zombie_tracer(status: &str, parent_pid: u32) -> Option<u32> {
 
 fn release_stalled_crashpad(chrome: u32) -> Result<()> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let proc_file = |pid, name| fs::read_to_string(format!("/proc/{pid}/{name}")).ok();
+    let proc_file = |pid: u32, name: &str| fs::read_to_string(format!("/proc/{pid}/{name}")).ok();
     let blocked = || proc_file(chrome, "wchan").is_some_and(|s| s.trim() == "skb_wait_for_more_packets");
     if !blocked() {
         return Ok(());
