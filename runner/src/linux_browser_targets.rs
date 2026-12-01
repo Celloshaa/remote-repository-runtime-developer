@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, path::Path, sync::{Arc, Mutex}, time::Duration};
 use tokio::{sync::{mpsc, oneshot}, task::JoinHandle};
 use tokio_tungstenite::tungstenite::Message;
+use super::linux_browser::{startup_endpoint_ready, startup_stage, startup_targets_enumerated};
 
 // Feed page lifecycle changes into Developer's existing owner revision stream.
 static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -105,6 +106,7 @@ impl Drop for Observer {
 }
 impl Observer {
     pub(crate) async fn start(config: &Path, endpoint: &str, pages: Arc<Mutex<Pages>>) -> Result<Self> {
+        startup_stage("cdp_endpoint_discovery");
         let deadline = Duration::from_secs(crate::core::runtime_config::RuntimeConfig::load(config)?
             .task_policy.child_call_timeout_secs);
         let base = reqwest::Url::parse(endpoint)?;
@@ -113,14 +115,17 @@ impl Observer {
             || base.password().is_some() || base.query().is_some() || base.fragment().is_some()
         { bail!("BROWSER_CDP_INVALID: expected a nonzero loopback endpoint"); }
         let client = reqwest::Client::builder().no_proxy().timeout(deadline).build()?;
-        let version: Value = client.get(base.join("/json/version")?).send().await?
-            .error_for_status()?.json().await?;
+        let version: Value = client.get(base.join("/json/version")?).send().await
+            .context("Chrome did not answer /json/version")?
+            .error_for_status()?.json().await.context("invalid Chrome version response")?;
+        startup_endpoint_ready();
         let url = reqwest::Url::parse(version["webSocketDebuggerUrl"].as_str()
             .context("BROWSER_CDP_UNAVAILABLE: browser WebSocket absent")?)?;
         if url.scheme() != "ws" || url.host_str() != Some("127.0.0.1") || url.port() != base.port()
             || !url.path().starts_with("/devtools/browser/") || !url.username().is_empty()
             || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
         { bail!("BROWSER_CDP_INVALID: unexpected browser WebSocket authority"); }
+        startup_stage("cdp_transport_connection");
         let (mut socket, _) = tokio::time::timeout(deadline, tokio_tungstenite::connect_async(url.as_str()))
             .await.context("BROWSER_CDP_UNAVAILABLE: observer connect deadline")??;
         // Discovery alone does not attach to or suspend any target.
@@ -174,8 +179,31 @@ impl Observer {
             }
         });
         let observer = Self { requests, failure, task, deadline };
-        observer.snapshot().await?;
+        observer.initialize_targets(endpoint).await?;
         Ok(observer)
+    }
+
+    pub(crate) async fn initialize_targets(&self, endpoint: &str) -> Result<()> {
+        startup_stage("target_enumeration");
+        let targets = self.snapshot().await?;
+        startup_endpoint_ready();
+        startup_targets_enumerated();
+        startup_stage("initial_target_selection");
+        if targets.iter().any(|target| target["type"] == "page") {
+            return Ok(());
+        }
+
+        // This is a browser-wide check. Zero tracked Work Session pages does
+        // not justify opening a tab if Chrome already has a usable page.
+        startup_stage("initial_target_creation");
+        let url = reqwest::Url::parse(endpoint)?.join("/json/new?about:blank")?;
+        reqwest::Client::builder().no_proxy().timeout(self.deadline).build()?
+            .put(url).send().await?.error_for_status()
+            .context("Chrome could not open its initial blank tab")?;
+        if !self.snapshot().await?.iter().any(|target| target["type"] == "page") {
+            bail!("Chrome did not enumerate the initial blank tab");
+        }
+        Ok(())
     }
     #[cfg(test)]
     pub(crate) fn disconnect_for_test(&self) {

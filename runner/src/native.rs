@@ -4909,7 +4909,17 @@ fn core_failure(failure: CoreFailure) -> Result<Outcome> {
         } => Ok(Outcome::Tool(mcp::tool_error_result(
             code, &message, details,
         ))),
-        CoreFailure::Internal(error) => Err(error),
+        CoreFailure::Internal(error) => {
+            #[cfg(target_os = "linux")]
+            if let Some(failure) = error.downcast_ref::<crate::linux_browser::StartupFailure>() {
+                return Ok(Outcome::Tool(mcp::tool_error_result(
+                    ToolErrorContentCode::InternalError,
+                    &failure.message,
+                    failure.diagnostic.as_object().cloned(),
+                )));
+            }
+            Err(error)
+        }
     }
 }
 

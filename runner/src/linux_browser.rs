@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, OnceLock, Mutex as StdMutex},
+    time::Instant,
 };
 use tokio::{
     process::{Child, Command},
@@ -43,6 +44,104 @@ impl Drop for DisplayChild {
 const BROWSER_UNIT: &str = "developer-browser.service";
 const INSTALLED_INSTANCE: &str = "/var/lib/developer/instance";
 static BROWSER: OnceLock<Mutex<Option<Browser>>> = OnceLock::new();
+
+tokio::task_local! { pub(crate) static STARTUP: Startup; }
+
+#[derive(Clone)]
+pub(crate) struct Startup {
+    started: Instant,
+    state: Arc<StdMutex<StartupState>>,
+}
+
+#[derive(Default, Debug, serde::Serialize)]
+struct StartupState {
+    stage: &'static str,
+    last_completed: Option<&'static str>,
+    decision: Option<&'static str>,
+    chrome_pid: Option<u32>,
+    provider_pid: Option<u32>,
+    profile_lock: Option<&'static str>,
+    endpoint_ready: bool,
+    targets_enumerated: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StartupFailure {
+    pub(crate) message: String,
+    pub(crate) diagnostic: serde_json::Value,
+}
+
+impl std::fmt::Display for StartupFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StartupFailure {}
+
+impl Startup {
+    pub(crate) fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            state: Arc::new(StdMutex::new(StartupState {
+                stage: "provider_request",
+                ..StartupState::default()
+            })),
+        }
+    }
+
+    pub(crate) fn failure(&self, cause: &str) -> StartupFailure {
+        let state = self.state.lock().expect("Browser startup state");
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let mut diagnostic = serde_json::to_value(&*state).expect("Browser startup diagnostic");
+        diagnostic["elapsed_ms"] = elapsed_ms.into();
+        diagnostic["code"] = "BROWSER_INITIALIZATION_FAILED".into();
+        let message = format!(
+            "Browser initialization failed at {} after {elapsed_ms} ms: {cause}",
+            state.stage
+        );
+        eprintln!("BROWSER_STARTUP outcome=failed diagnostic={diagnostic}");
+        StartupFailure { message, diagnostic }
+    }
+
+    pub(crate) fn ready(&self) {
+        self.update(|state| {
+            state.last_completed = Some(state.stage);
+            state.stage = "provider_ready";
+        });
+    }
+
+    fn update(&self, update: impl FnOnce(&mut StartupState)) {
+        let mut state = self.state.lock().expect("Browser startup state");
+        update(&mut state);
+        let elapsed_ms = self.started.elapsed().as_millis();
+        eprintln!("BROWSER_STARTUP elapsed_ms={elapsed_ms} {state:?}");
+    }
+}
+
+pub(crate) fn startup_stage(stage: &'static str) {
+    startup_update(|state| {
+        state.last_completed = Some(state.stage);
+        state.stage = stage;
+    });
+}
+
+fn startup_update(update: impl FnOnce(&mut StartupState)) {
+    let _ = STARTUP.try_with(|trace| trace.update(update));
+}
+
+pub(crate) fn startup_endpoint_ready() {
+    startup_update(|state| state.endpoint_ready = true);
+}
+
+pub(crate) fn startup_targets_enumerated() {
+    startup_update(|state| state.targets_enumerated = true);
+}
+
+pub(crate) fn startup_provider_spawned(pid: Option<u32>) {
+    startup_update(|state| state.provider_pid = pid);
+}
+
 fn state() -> &'static Mutex<Option<Browser>> {
     BROWSER.get_or_init(|| Mutex::new(None))
 }
@@ -93,6 +192,7 @@ async fn start_managed(config: &Path, args: &[String]) -> Result<()> {
 async fn managed_endpoint(profile: &Path) -> Result<Option<String>> {
     let output = Command::new("systemctl")
         .args(["show", "--property=MainPID", "--value", BROWSER_UNIT])
+        .kill_on_drop(true)
         .output().await?;
     if !output.status.success() {
         bail!("BROWSER_STATUS_FAILED: cannot inspect {BROWSER_UNIT}");
@@ -103,6 +203,7 @@ async fn managed_endpoint(profile: &Path) -> Result<Option<String>> {
     // Chrome root for this profile instead of mistaking the wrapper for Chrome.
     let roots = profile_roots(profile)?;
     if roots.len() != 1 { bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome profile owner"); }
+    startup_update(|state| state.chrome_pid = Some(roots[0]));
     if fs::read(format!("/proc/{}/cgroup", roots[0]))? != fs::read(format!("/proc/{pid}/cgroup"))? {
         bail!("BROWSER_INSTANCE_MISMATCH: Chrome is outside its managed service");
     }
@@ -144,7 +245,13 @@ async fn attach_managed(
         if browser.endpoint != endpoint {
             browser.observer = super::linux_browser_targets::Observer::start(config, &endpoint, browser.pages.clone()).await?;
             browser.endpoint = endpoint.clone();
-        } else { reconnect(browser).await?; }
+        } else if browser.observer.check().is_ok() {
+            if STARTUP.try_with(|_| ()).is_ok() {
+                browser.observer.initialize_targets(&endpoint).await?;
+            }
+        } else {
+            reconnect(browser).await?;
+        }
         return Ok(endpoint);
     }
     let pages = Arc::new(StdMutex::new(super::linux_browser_targets::Pages::default()));
@@ -210,12 +317,22 @@ fn available_loopback_port() -> Result<u16> {
 
 pub(crate) async fn ensure(config: &Path) -> Result<String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    startup_stage("profile_resolution");
     let profile = crate::resource_resolver::Resolver::new(config)
         .browser_profile()?
         .path;
+    startup_stage("profile_ownership_check");
     let mut current = state().lock().await;
+    let lock = match fs::read_link(profile.join("SingletonLock")) {
+        Ok(_) => "present",
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent",
+        Err(_) => "unreadable",
+    };
+    startup_update(|state| state.profile_lock = Some(lock));
     let managed = config == Path::new(INSTALLED_INSTANCE);
+    startup_stage("chrome_process_discovery");
     if managed && let Some(endpoint) = managed_endpoint(&profile).await? {
+        startup_update(|state| state.decision = Some("attach"));
         return attach_managed(config, profile, endpoint, &mut current).await;
     }
     if let Some(browser) = current.as_mut() {
@@ -223,10 +340,19 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
             bail!("BROWSER_INSTANCE_MISMATCH: refusing a second profile")
         }
         if let Some(child) = &mut browser.child && child.try_wait()?.is_none() {
-            if profile_roots(&profile)?.len() != 1 {
+            let roots = profile_roots(&profile)?;
+            if roots.len() != 1 {
                 bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome profile owner");
             }
-            reconnect(browser).await?;
+            startup_update(|state| {
+                state.decision = Some("attach");
+                state.chrome_pid = Some(roots[0]);
+            });
+            if browser.observer.check().is_ok() {
+                browser.observer.initialize_targets(&browser.endpoint).await?;
+            } else {
+                reconnect(browser).await?;
+            }
             return Ok(browser.endpoint.clone());
         }
         *current = None;
@@ -234,6 +360,8 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     if !profile_roots(&profile)?.is_empty() {
         bail!("BROWSER_INSTANCE_MISMATCH: an unmanaged Chrome already owns the persistent profile");
     }
+    startup_update(|state| state.decision = Some("launch"));
+    startup_stage("chrome_launch");
     fs::create_dir_all(&profile)?;
     fs::set_permissions(&profile, fs::Permissions::from_mode(0o700))?;
     let browser_root = profile.parent().context("browser profile has no parent")?;
@@ -246,6 +374,9 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
     let endpoint = format!("http://127.0.0.1:{port}");
     let mut args = [
             "--ozone-platform=x11",
+            // A Crashpad-traced zombie blocked the Linux zygote's waitpid and
+            // Chrome's main thread, leaving CDP listening without responding.
+            "--disable-crashpad-for-testing",
             // Mesa llvmpipe is a real GL implementation on Xvfb. Skip only
             // Chromium software-renderer blocklist entry 3; retain other rules.
             "--ignore-gpu-blocklist=3",
@@ -286,6 +417,7 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
         .task_policy
         .child_call_timeout_secs;
     let client = reqwest::Client::builder().no_proxy().build()?;
+    startup_stage("cdp_endpoint_discovery");
     let ready = tokio::time::timeout(std::time::Duration::from_secs(timeout), async {
         loop {
             if let Ok(response) = client.get(format!("{endpoint}/json/version")).send().await
@@ -310,9 +442,12 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }).await.context("BROWSER_START_FAILED: no ready Chrome listener within the configured provider startup deadline; inspect browser/chrome.log")??;
-    if profile_roots(&profile)?.len() != 1 {
+    startup_endpoint_ready();
+    let roots = profile_roots(&profile)?;
+    if roots.len() != 1 {
         bail!("BROWSER_INSTANCE_MISMATCH: expected one Chrome root after startup");
     }
+    startup_update(|state| state.chrome_pid = Some(roots[0]));
     let pages = Arc::new(StdMutex::new(super::linux_browser_targets::Pages::default()));
     let observer = super::linux_browser_targets::Observer::start(config, &ready, pages.clone()).await?;
     *current = Some(Browser {
@@ -330,6 +465,40 @@ pub(crate) async fn ensure(config: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
+
+    #[tokio::test]
+    async fn linux_browser_initialization_timeout_preserves_the_failed_stage() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let root = std::env::temp_dir().join(format!("browser-startup-{}", uuid::Uuid::new_v4()));
+        crate::core::runtime_config::RuntimeConfig::default().save(&root).unwrap();
+        let trace = Startup::new();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), STARTUP.scope(trace.clone(), async {
+            startup_stage("chrome_process_discovery");
+            startup_update(|state| {
+                state.decision = Some("attach");
+                state.chrome_pid = Some(42);
+            });
+            super::super::linux_browser_targets::Observer::start(
+                &root, &endpoint, Default::default(),
+            ).await
+        })).await;
+        assert!(result.is_err());
+        let diagnostic = trace.failure("startup deadline exceeded").diagnostic;
+        assert_eq!(diagnostic["stage"], "cdp_endpoint_discovery");
+        assert_eq!(diagnostic["last_completed"], "chrome_process_discovery");
+        assert_eq!(diagnostic["decision"], "attach");
+        assert_eq!(diagnostic["chrome_pid"], 42);
+        assert_eq!(diagnostic["endpoint_ready"], false);
+        assert_eq!(diagnostic["targets_enumerated"], false);
+        assert!(diagnostic["provider_pid"].is_null());
+        server.abort();
+        fs::remove_dir_all(root).unwrap();
+    }
 
     async fn cdp(
         socket: &mut tokio_tungstenite::WebSocketStream<

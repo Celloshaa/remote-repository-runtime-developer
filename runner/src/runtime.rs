@@ -119,6 +119,19 @@ struct ProviderReady {
 enum ProviderStartOutcome {
     Ready(Arc<ProviderReady>),
     Failed(String),
+    #[cfg(target_os = "linux")]
+    BrowserFailed(crate::linux_browser::StartupFailure),
+}
+
+impl ProviderStartOutcome {
+    fn into_result(self) -> std::result::Result<Arc<ProviderReady>, ExecutionFailure> {
+        match self {
+            Self::Ready(ready) => Ok(ready),
+            Self::Failed(message) => Err(anyhow!(message).into()),
+            #[cfg(target_os = "linux")]
+            Self::BrowserFailed(error) => Err(anyhow::Error::new(error).into()),
+        }
+    }
 }
 
 struct ProviderStart {
@@ -1999,10 +2012,7 @@ impl Runtime {
                 ProviderState::Starting(start) => {
                     let start = Arc::clone(start);
                     drop(current);
-                    return match start.wait(cancellation).await? {
-                        ProviderStartOutcome::Ready(ready) => Ok(ready),
-                        ProviderStartOutcome::Failed(message) => Err(anyhow!(message).into()),
-                    };
+                    return start.wait(cancellation).await?.into_result();
                 }
                 ProviderState::NotStarted => {}
             }
@@ -2037,7 +2047,24 @@ impl Runtime {
             }
         };
 
-        let started = tokio::select! {
+        let start_request = start_child(
+            &self.config_dir,
+            &self.repository,
+            &self.execution.target,
+            name,
+            &provider.config,
+        );
+        #[cfg(target_os = "linux")]
+        let browser_startup = (name == "chrome-devtools").then(crate::linux_browser::Startup::new);
+        #[cfg(target_os = "linux")]
+        let start_request = async {
+            if let Some(trace) = &browser_startup {
+                crate::linux_browser::STARTUP.scope(trace.clone(), start_request).await
+            } else {
+                start_request.await
+            }
+        };
+        let (started, timed_out) = tokio::select! {
             _ = cancellation.cancelled() => {
                 let message = format!("Provider {name:?} initialization was cancelled");
                 finish_provider_start(
@@ -2060,27 +2087,12 @@ impl Runtime {
             }
             result = tokio::time::timeout(
                 Duration::from_secs(startup_timeout_secs),
-                start_child(
-                    &self.config_dir,
-                    &self.repository,
-                    &self.execution.target,
-                    name,
-                    &provider.config,
-                ),
+                start_request,
             ) => match result {
-                Ok(result) => result,
-                Err(_) => {
-                    let message = format!(
-                        "Provider {name:?} initialization exceeded {startup_timeout_secs} seconds; retry the provider call"
-                    );
-                    finish_provider_start(
-                        &state,
-                        &start,
-                        ProviderStartOutcome::Failed(message.clone()),
-                        ProviderState::NotStarted,
-                    ).await;
-                    return Err(anyhow!(message).into());
-                }
+                Ok(result) => (result, false),
+                Err(_) => (Err(anyhow!(
+                    "Provider {name:?} initialization exceeded {startup_timeout_secs} seconds; retry the provider call"
+                )), true),
             },
         };
 
@@ -2090,19 +2102,26 @@ impl Runtime {
                 let message = format!(
                     "Provider {name:?} could not initialize or list its tools; other capabilities remain available: {error:#}"
                 );
-                let next = if name == "chrome-devtools" {
+                let next = if timed_out || name == "chrome-devtools" {
                     ProviderState::NotStarted
                 } else {
                     ProviderState::Unavailable
                 };
+                let failure = ProviderStartOutcome::Failed(message);
+                #[cfg(target_os = "linux")]
+                let failure = if let Some(trace) = &browser_startup {
+                    ProviderStartOutcome::BrowserFailed(trace.failure(&format!("{error:#}")))
+                } else {
+                    failure
+                };
                 finish_provider_start(
                     &state,
                     &start,
-                    ProviderStartOutcome::Failed(message.clone()),
+                    failure.clone(),
                     next,
                 )
                 .await;
-                return Err(anyhow!(message).into());
+                return failure.into_result();
             }
         };
         eprintln!(
@@ -2216,6 +2235,10 @@ impl Runtime {
         if !committed {
             ready.child.close().await;
             return Err(ExecutionFailure::Cancelled);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(trace) = &browser_startup {
+            trace.ready();
         }
         Ok(ready)
     }
@@ -3162,6 +3185,8 @@ async fn start_child(
 ) -> Result<(Arc<Child>, Vec<Tool>, ProviderStartupTiming)> {
     let total_started = Instant::now();
     let client = child_client();
+    #[cfg(target_os = "linux")]
+    crate::linux_browser::startup_stage("provider_preparation");
 
     let (service, prepare_ms, transport_ms, initialize_ms) = if let Some(command_name) =
         config.command.as_deref()
@@ -3265,8 +3290,15 @@ async fn start_child(
 
         let prepare_ms = elapsed_ms(total_started);
         let transport_started = Instant::now();
+        #[cfg(target_os = "linux")]
+        crate::linux_browser::startup_stage("provider_child_spawn");
         let transport = TokioChildProcess::new(command)
             .with_context(|| format!("cannot start required MCP server {server_name:?}"))?;
+        #[cfg(target_os = "linux")]
+        {
+            crate::linux_browser::startup_provider_spawned(transport.id());
+            crate::linux_browser::startup_stage("mcp_handshake");
+        }
         let transport_ms = elapsed_ms(transport_started);
         let initialize_started = Instant::now();
         let service = client
@@ -3329,12 +3361,32 @@ async fn start_child(
     };
 
     let tools_started = Instant::now();
+    #[cfg(target_os = "linux")]
+    crate::linux_browser::startup_stage("mcp_tool_registration");
     let tools = service
         .list_tools(None)
         .await
         .with_context(|| format!("cannot list tools from required MCP server {server_name:?}"))?
         .tools;
     let tools_list_ms = elapsed_ms(tools_started);
+    #[cfg(target_os = "linux")]
+    if server_name == "chrome-devtools" {
+        // The MCP handshake and its static catalog do not connect Puppeteer.
+        // Verify the same child's actual CDP path before publishing readiness.
+        crate::linux_browser::startup_stage("provider_target_enumeration");
+        let response = service.peer().call_tool_once(CallToolRequestParams::new("list_pages"))
+            .await.context("Browser MCP could not enumerate pages")?;
+        match response {
+            CallToolResponse::Complete(result) if !browser_result_is_error(&result) => {}
+            CallToolResponse::Complete(result) => {
+                let message = result.content.iter().find_map(|content| {
+                    content.as_text().map(|text| text.text.as_str())
+                }).unwrap_or("Browser MCP rejected list_pages");
+                bail!("Browser MCP could not enumerate pages: {message}");
+            }
+            _ => bail!("Browser MCP returned an incomplete list_pages result"),
+        }
+    }
     let timing = ProviderStartupTiming {
         prepare_ms,
         transport_ms,
