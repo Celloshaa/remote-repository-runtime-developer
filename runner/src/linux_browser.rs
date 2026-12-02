@@ -679,6 +679,7 @@ mod tests {
                     let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
                         let tx = tx.clone();
                         async move {
+                            eprintln!("BROWSER_FIXTURE_HTTP path={}", request.uri().path());
                             let response = match request.uri().path() {
                                 "/record" => {
                                     let body = request.into_body().collect().await.unwrap().to_bytes();
@@ -747,10 +748,17 @@ mod tests {
             let first_pid = state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id();
             assert_eq!(ensure(&root).await.unwrap(), first);
             assert_eq!(state().lock().await.as_ref().unwrap().child.as_ref().unwrap().id(), first_pid);
-            stage.set("parent target creation/record");
+            stage.set("parent target creation");
             let mut first_socket = socket(&first).await;
             let target = cdp(&mut first_socket, 10, "Target.createTarget", serde_json::json!({"url":format!("{origin}/parent")})).await;
-            claim(target["targetId"].as_str().unwrap(), "fixture").await.unwrap();
+            let parent_target = target["targetId"].as_str().unwrap();
+            // The page fixture reports its first rendered frame. Explicitly
+            // select the tab as a user would so background frame throttling
+            // cannot prevent that callback.
+            stage.set("parent target activation");
+            cdp(&mut first_socket, 17, "Target.activateTarget", serde_json::json!({"targetId":parent_target})).await;
+            claim(parent_target, "fixture").await.unwrap();
+            stage.set("parent rendered document record");
             let parent = records.recv().await.unwrap();
             compare_desktop(&parent, &parent);
             assert_eq!(parent["phase"], "/parent");
@@ -837,6 +845,12 @@ mod tests {
             // Dropping the local owner terminates its Chrome/Xvfb process group.
             // Preserve the fixture profile/log for failure diagnosis.
             drop(browser);
+            if let Ok(log) = fs::read_to_string(root.join("browser/chrome.log")) {
+                let lines: Vec<_> = log.lines().rev().take(12).collect();
+                for line in lines.into_iter().rev() {
+                    eprintln!("BROWSER_FIXTURE_CHROME {line}");
+                }
+            }
             panic!("managed browser fixture exceeded provider startup policy at stage={}: {error}; observer={health:?}", stage.get());
         }
         fs::remove_dir_all(root).unwrap();
