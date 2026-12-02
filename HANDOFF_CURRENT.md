@@ -4,7 +4,7 @@ Date: 2026-12-01
 Branch: `codex/linux-server`
 Current released source version before implementation: `2.5.7`
 Target candidate: `2.5.8`
-Status: PLANNED — implementation has not started
+Status: IMPLEMENTED — source is being frozen and verified pre-build; build remains unauthorized until full exact-SHA verification is green
 
 This is the only current root handoff. A repository-wide filename search found no older root handoff documents to retain or delete.
 
