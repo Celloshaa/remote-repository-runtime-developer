@@ -4770,8 +4770,7 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
     loop {
         let changed = session.changed.notified();
         let wait = repository_history(runner, &lease)
-            .and_then(|history| history.owner_input_wait_required(&turn_id))
-            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+            .and_then(|history| history.owner_input_wait_required(&turn_id))?;
         if !wait {
             break;
         }

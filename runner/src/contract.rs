@@ -6893,10 +6893,7 @@ pub struct CloseRepositoryInputReviewOwnerInputRequestsItem {
 impl CloseRepositoryInputReviewOwnerInputRequestsItem {
     pub fn validate(&self) -> Result<(), String> {
         if self.prompt.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "prompt"
-            ));
+            return Err(format!("{} must have at least 1 character(s)", "prompt"));
         }
         Ok(())
     }
@@ -7191,10 +7188,7 @@ pub struct FinalizeTurnInputReviewOwnerInputRequestsItem {
 impl FinalizeTurnInputReviewOwnerInputRequestsItem {
     pub fn validate(&self) -> Result<(), String> {
         if self.prompt.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "prompt"
-            ));
+            return Err(format!("{} must have at least 1 character(s)", "prompt"));
         }
         Ok(())
     }
@@ -7497,10 +7491,7 @@ pub struct InvokeInputReviewOwnerInputRequestsItem {
 impl InvokeInputReviewOwnerInputRequestsItem {
     pub fn validate(&self) -> Result<(), String> {
         if self.prompt.chars().count() < 1 {
-            return Err(format!(
-                "{} must have at least 1 character(s)",
-                "prompt"
-            ));
+            return Err(format!("{} must have at least 1 character(s)", "prompt"));
         }
         Ok(())
     }
