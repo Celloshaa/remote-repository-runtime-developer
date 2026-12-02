@@ -2893,7 +2893,7 @@ mod tests {
         assert_eq!(
             threads
                 .into_iter()
-                .filter(|handle| handle.join().unwrap())
+                .filter_map(|handle| handle.join().unwrap().then_some(()))
                 .count(),
             1
         );
