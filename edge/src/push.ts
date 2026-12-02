@@ -9,6 +9,8 @@ const EVENT_KINDS = new Set(['turn.started', 'turn.completed', 'owner.input_requ
 
 export interface PushEnvironment extends RunnerEnvironment {
   PUBLIC_ORIGIN: string;
+  RUNNER_ACCESS_CLIENT_ID: string;
+  RUNNER_ACCESS_CLIENT_SECRET: string;
   PUSH_SUBSCRIPTIONS: KVNamespace;
 }
 
@@ -78,9 +80,14 @@ async function loadVapidByPublicKey(env: PushEnvironment, publicKey: string): Pr
 }
 
 async function generateVapid(env: PushEnvironment): Promise<StoredVapid> {
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-  const publicKey = encodeBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
-  const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify'],
+  ) as CryptoKeyPair;
+  const rawPublicKey = await crypto.subtle.exportKey('raw', pair.publicKey) as ArrayBuffer;
+  const publicKey = encodeBase64Url(new Uint8Array(rawPublicKey));
+  const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey) as JsonWebKey;
   if (typeof privateJwk.d !== 'string' || !privateJwk.d) throw new Error('VAPID private key export failed');
   const record: StoredVapid = {
     id: await sha256(publicKey),
