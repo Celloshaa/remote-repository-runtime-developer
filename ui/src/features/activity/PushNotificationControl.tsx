@@ -14,10 +14,14 @@ function supported(): boolean {
     && 'Notification' in window;
 }
 
-function decodeBase64Url(value: string): Uint8Array {
+function decodeBase64Url(value: string): ArrayBuffer {
   const padding = '='.repeat((4 - value.length % 4) % 4);
   const binary = atob((value + padding).replaceAll('-', '+').replaceAll('_', '/'));
-  return Uint8Array.from(binary, character => character.charCodeAt(0));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes.buffer;
 }
 
 function encodeBase64Url(value: ArrayBuffer): string {
