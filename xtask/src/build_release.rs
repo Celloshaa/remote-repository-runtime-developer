@@ -211,6 +211,7 @@ pub fn build_edge_only(root: &Path, pins: &Pins, target: Option<&str>) -> Result
             "--noEmit",
         ],
     )?;
+    command(root, "node", &["ui/scripts/generate-pwa-icons.mjs"])?;
     command(
         root,
         "pnpm",

@@ -2,6 +2,7 @@
 pub(crate) mod projects;
 #[path = "runtime.rs"]
 mod runtime;
+pub(crate) use runtime::ProviderStartupFailure;
 #[path = "runtime_config.rs"]
 pub(crate) mod runtime_config;
 #[path = "runtime_recovery.rs"]

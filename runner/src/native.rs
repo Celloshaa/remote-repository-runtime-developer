@@ -2381,6 +2381,17 @@ fn ensure_request_turn(
             .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     }
 
+    if created {
+        crate::push::publish(
+            runner,
+            &lease.project_name,
+            &session.id,
+            &turn.turn_id,
+            crate::push::PushKind::TurnStarted,
+            crate::push::turn_event_id(crate::push::PushKind::TurnStarted, &turn.turn_id, None),
+        );
+    }
+
     Ok(turn)
 }
 
@@ -2560,7 +2571,7 @@ fn open_repository_output(
     }
     history.record_turn_git_before(&session.id, &turn.turn_id, &baseline)?;
     let instructions = format!(
-        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Carry the prior linked_event_id as review_of with independent structured review, changed handoff_delta fields and next_action. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
+        "{}\n\n{}\n\nLease capabilities: {}. Conversation: {}. Exact user_prompt is persisted; pass turn_id to invoke. Historical registered artifacts are directly available through the top-level query_history tool: use scope=repository, view=artifacts with cursor/artifact_limit; do not discover another artifact provider. Prefer each artifact's local_path/local_url on this Runner and use online_url only when remote access is actually required. Use query_history scope=repository for other paged headers or explicitly selected prompt/log/final_state evidence across chats. Continue each Turn's evidence with its Conversation/Turn IDs and cursor; read_log_item expands one row. Use the latest linked_event_id as review_of. If rejected for a stale anchor, retry the same action once using details.review_of. Persist Live Guidance replies in review.guidance_answers against the delivering event. Canonical routes: review.owner_input_requests for owner input, manage_artifacts register for owner outputs, get_preview(path) for static files and get_preview() for managed localhost apps, Developer Browser for Work Session tabs, GitHub MCP with Developer Vault for GitHub and GitHub Actions for hosted delivery, manage_execution for durable Runner-local jobs, Shrimp for task state, and Octofs for source files. Before answering, finalize_turn with truthful outcome/final_summary; close_repository releases the lease and classifies an unfinished Turn as interrupted. Neither operation deletes the Conversation.",
         crate::engineering::bootstrap_instructions(
             &lease.project_instructions,
             &lease.runtime.skill_text("efficient-continuous-delivery")?,
@@ -2709,7 +2720,8 @@ fn validate_review<T: Serialize, D: Serialize>(
     // A rejection is visible in Turn history but never advances the review anchor.
     let reject_review = |message: &str| {
         let detail = json!({"operation": context.operation, "review_of": expected});
-        let item_id = format!("review-rejected:{}", Uuid::new_v4());
+        let fingerprint = json!([&turn_id, &expected, context.operation, message]);
+        let item_id = format!("review-rejected:{}", crate::activity::hash(fingerprint.to_string().as_bytes()));
         match history.append_log_item_auto(crate::repository_history::AutoLogItemWrite {
             item_id: &item_id,
             turn_id: &turn_id,
@@ -2734,7 +2746,7 @@ fn validate_review<T: Serialize, D: Serialize>(
             }
             return Outcome::Tool(mcp::tool_error_result(
                 ToolErrorContentCode::InvalidConfig,
-                &format!("{message}. Retry using review_of={event} and a corrected review."),
+                &format!("{message}. Use details.review_of to retry the same action once with the corrected Review."),
                 Some(Map::from_iter([("review_of".into(), json!(event))])),
             ));
         }
@@ -2836,6 +2848,10 @@ fn persist_semantic_review(
     let history = repository_history(runner, lease)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     let now = crate::activity::now();
+    let model_responded = review
+        .get("guidance_answers")
+        .and_then(Value::as_array)
+        .is_some_and(|answers| !answers.is_empty());
     history.answer_guidance(&turn_id, review_of, review, now)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     let item_id = format!("review:{review_of}");
@@ -2882,22 +2898,39 @@ fn persist_semantic_review(
         result_preview: None,
         detail: Some(&detail),
     };
-    let inserted = if owner_input_requests.is_empty() {
-        history
-            .append_log_item_auto(write)
-            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
-        true
-    } else {
-        history
-            .append_review_with_owner_input_requests(
-                &session.id,
-                write,
-                &owner_input_requests,
-            )
-            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?
-    };
+    let inserted = history
+        .append_review_with_owner_input_requests(&session.id, write, &owner_input_requests)
+        .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     if inserted {
         session.changed.notify_waiters();
+        if !owner_input_requests.is_empty() {
+            crate::push::publish(
+                runner,
+                &lease.project_name,
+                &session.id,
+                &turn_id,
+                crate::push::PushKind::OwnerInputRequired,
+                crate::push::review_event_id(
+                    crate::push::PushKind::OwnerInputRequired,
+                    &turn_id,
+                    review_of,
+                ),
+            );
+        }
+        if model_responded {
+            crate::push::publish(
+                runner,
+                &lease.project_name,
+                &session.id,
+                &turn_id,
+                crate::push::PushKind::ModelResponded,
+                crate::push::review_event_id(
+                    crate::push::PushKind::ModelResponded,
+                    &turn_id,
+                    review_of,
+                ),
+            );
+        }
     }
     Ok(())
 }
@@ -4895,7 +4928,22 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
                 message,
             ));
         }
-        Ok(None) => {}
+        Ok(None) => {
+            if !release_only {
+                crate::push::publish(
+                    runner,
+                    &lease.project_name,
+                    &session.id,
+                    &turn_id,
+                    crate::push::PushKind::TurnCompleted,
+                    crate::push::turn_event_id(
+                        crate::push::PushKind::TurnCompleted,
+                        &turn_id,
+                        Some(&status),
+                    ),
+                );
+            }
+        }
         Err(error) => return Ok(Outcome::Tool(mcp::internal_tool_error(&error))),
     }
 
@@ -4961,6 +5009,13 @@ fn core_failure(failure: CoreFailure) -> Result<Outcome> {
             code, &message, details,
         ))),
         CoreFailure::Internal(error) => {
+            if let Some(failure) = error.downcast_ref::<crate::core::ProviderStartupFailure>() {
+                return Ok(Outcome::Tool(mcp::tool_error_result(
+                    ToolErrorContentCode::InternalError,
+                    &failure.to_string(),
+                    Some(failure.details()),
+                )));
+            }
             #[cfg(target_os = "linux")]
             if let Some(failure) = error.downcast_ref::<crate::linux_browser::StartupFailure>() {
                 return Ok(Outcome::Tool(mcp::tool_error_result(
@@ -5083,11 +5138,38 @@ for line in sys.stdin:
         assert!(log[0].summary.contains("handoff_update"));
         assert_eq!(history.latest_log_item_id(turn).unwrap().as_deref(), Some(anchor));
 
+        let guidance = history.append_guidance(
+            &work.id, turn, "Verify the current Review anchor", false, crate::activity::now(),
+        ).unwrap();
+        history.deliver_guidance(turn, anchor).unwrap().unwrap();
         retry["review"]["handoff_update"] = json!("unchanged");
-        retry["review_of"] = rejected["structuredContent"]["details"]["review_of"].clone();
+        retry["review"]["guidance_answers"] = json!([{"guidance_id":guidance.guidance_id,"answer":"Verified"}]);
+        let mut missing = retry.clone();
+        missing.as_object_mut().unwrap().remove("review_of");
+        missing.as_object_mut().unwrap().remove("review");
+        let check_rejection = |args| async {
+            outcome_value(dispatch_native(&runner, &call(INVOKE, args), Some("fixture"), false,
+                &CancellationToken::new()).await.unwrap())
+        };
+        let missing = check_rejection(missing).await;
+        assert_eq!(missing["structuredContent"]["details"]["review_of"], anchor);
+        retry["review_of"] = json!("request:stale");
+        let stale = check_rejection(retry.clone()).await;
+        for _ in 0..3 {
+            let repeated = check_rejection(retry.clone()).await;
+            assert_eq!(repeated["structuredContent"], stale["structuredContent"]);
+        }
+        assert_eq!(history.latest_log_item_id(turn).unwrap().as_deref(), Some(anchor));
+        let (log, _) = history.log_page(turn, None, 30, None, None, None).unwrap();
+        assert_eq!(log.iter().filter(|row| row.status.as_deref() == Some("failed")).count(), 3);
+        retry["review_of"] = stale["structuredContent"]["details"]["review_of"].clone();
         let recovered = outcome_value(dispatch_native(&runner, &call(INVOKE, retry), Some("fixture"),
             false, &CancellationToken::new()).await.unwrap());
         assert_ne!(recovered["isError"], true, "{recovered}");
+        let thread = history.guidance(turn).unwrap();
+        assert_eq!(thread[0].answer_text.as_deref(), Some("Verified"));
+        assert_eq!(thread[0].delivered_event_id.as_deref(), Some(anchor));
+        history.clear_guidance(&work.id, turn).unwrap();
         last_link = history.latest_log_item_id(turn).unwrap();
         let a = history.append_guidance(&work.id, turn, "A", false, crate::activity::now()).unwrap();
         let b = history.append_guidance(&work.id, turn, "B", true, crate::activity::now()).unwrap();

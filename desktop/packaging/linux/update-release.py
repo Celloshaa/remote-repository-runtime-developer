@@ -668,6 +668,8 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--artifact-digest")
     parser.add_argument("--source-sha")
     parser.add_argument("--repository")
+    parser.add_argument("--development-only", action="store_true",
+                        help="Activate the verified local release without deploying the public Worker")
     parser.add_argument("--rollback-to-sha")
     parser.add_argument("--rollback-worker-version-id")
     return parser.parse_args()
@@ -686,6 +688,8 @@ def main() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX)
 
         if arguments.rollback_to_sha or arguments.rollback_worker_version_id:
+            if arguments.development_only:
+                fail("--development-only applies to artifact activation")
             previous_sha = str(arguments.rollback_to_sha or "").lower()
             previous_worker_version_id = str(arguments.rollback_worker_version_id or "")
             if not HEX40.fullmatch(previous_sha) or not previous_worker_version_id:
@@ -729,6 +733,12 @@ def main() -> None:
         previous, previous_release, _ = require_current_release()
         if previous.name == source_sha:
             live = probe_active_release(previous, previous_release)
+            if arguments.development_only:
+                print(json.dumps({
+                    "changed": False, "development_only": True, "source_sha": source_sha,
+                    "active_release": str(previous), "health": live,
+                }, sort_keys=True))
+                return
             root_access = None
             helper = previous / "root_access.py"
             if helper.is_file():
@@ -806,12 +816,13 @@ def main() -> None:
         ensure_browser_display_dependency()
         root_access = provision_root_access(destination)
 
-        # Stage hosted Worker/UI while both production surfaces still point to previous.
-        online_stage = run_online_surface(
-            destination, destination, candidate_release, "stage"
-        )
-        candidate_version_id = online_stage["candidate_version_id"]
-        previous_version_id = online_stage["previous_version_id"]
+        online_stage = None
+        previous_version_id = None
+        if not arguments.development_only:
+            online_stage = run_online_surface(
+                destination, destination, candidate_release, "stage"
+            )
+            previous_version_id = online_stage["previous_version_id"]
 
         try:
             # Refuse to update from an already unhealthy baseline: rollback depends on it.
@@ -838,14 +849,16 @@ def main() -> None:
                 f"candidate activation failed and the previous release was restored: {activation_error}"
             ) from activation_error
 
+        online = None
         try:
-            online = run_online_surface(
-                destination,
-                destination,
-                candidate_release,
-                "promote",
-                candidate_version_id,
-            )
+            if online_stage is not None:
+                online = run_online_surface(
+                    destination,
+                    destination,
+                    candidate_release,
+                    "promote",
+                    online_stage["candidate_version_id"],
+                )
         except Exception as online_error:
             hosted_rollback_error = None
             local_rollback_error = None
@@ -879,6 +892,7 @@ def main() -> None:
 
         print(json.dumps({
             "changed": True,
+            "development_only": arguments.development_only,
             "source_sha": source_sha,
             "previous_sha": previous.name,
             "artifact_id": arguments.artifact_id,

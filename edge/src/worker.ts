@@ -4,8 +4,9 @@
 import { isSlug, registeredRunners, runnerMappings } from './runners';
 import { routeMachineConnection, routeManagedRunnerMcp, routeOwnerActivity, routeOwnerArtifacts, routeOwnerCapabilities, routeOwnerComponents, routeOwnerConnection, routeOwnerExecution, routeOwnerHistory, routeOwnerMemory, routeOwnerNetwork, routeOwnerOnboarding, routeOwnerProjects, routeOwnerRuns, routeOwnerUsage, routeOwnerWorkersAi, routeOwnerCredentials, routePublicMcp, type RoutingEnvironment } from './routing';
 import { verifyAccess, type AccessEnvironment } from './auth';
+import { routeOwnerPush, routeRunnerPushEvent, type PushEnvironment } from './push';
 
-export interface Environment extends AccessEnvironment, RoutingEnvironment {
+export interface Environment extends AccessEnvironment, RoutingEnvironment, PushEnvironment {
   ASSETS: { fetch(request: Request): Promise<Response> };
   PUBLIC_ORIGIN: string;
 }
@@ -27,7 +28,7 @@ function runnerNotRegistered(): Response {
 }
 
 export default {
-  async fetch(request: Request, env: Environment, _ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Environment, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     const accept = request.headers.get('Accept') ?? '';
@@ -61,6 +62,29 @@ export default {
       return Response.json({
         runners: runnerMappings(env).map(({ slug, origin }) => ({ slug, origin })),
       });
+    }
+
+    const pushEvent = /^\/r\/([^/]+)\/push\/event$/.exec(url.pathname);
+    if (pushEvent) {
+      const slug = pushEvent[1];
+      if (!isSlug(slug)) return invalidSlug();
+      if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();
+      return routeRunnerPushEvent(request, env, slug, ctx);
+    }
+
+    const push = /^\/r\/([^/]+)\/push$/.exec(url.pathname);
+    if (push) {
+      if (!['GET', 'PUT', 'DELETE'].includes(request.method)) {
+        return new Response(null, { status: 405, headers: { Allow: 'GET, PUT, DELETE' } });
+      }
+      const identity = await verifyAccess(request, env);
+      if (!identity) return forbidden();
+      const origin = request.headers.get('Origin');
+      if ((request.method !== 'GET' || origin !== null) && origin !== env.PUBLIC_ORIGIN) return forbidden();
+      const slug = push[1];
+      if (!isSlug(slug)) return invalidSlug();
+      if (!registeredRunners(env).includes(slug)) return runnerNotRegistered();
+      return routeOwnerPush(request, env, slug, identity.subject);
     }
 
     const connectionMachine = CONNECTION_MACHINE_PATH.exec(url.pathname);

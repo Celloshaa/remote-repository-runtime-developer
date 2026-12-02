@@ -59,6 +59,32 @@ class BrowserDisplayTests(unittest.TestCase):
                 UPDATER.ensure_browser_display_dependency()
 
 
+class DevelopmentActivationTests(unittest.TestCase):
+    def test_existing_development_release_never_contacts_the_public_worker(self):
+        source = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release = root / "releases" / source
+            with (
+                mock.patch.object(UPDATER, "ROOT", root),
+                mock.patch.object(UPDATER.os, "geteuid", return_value=0),
+                mock.patch.object(UPDATER.sys, "argv", [
+                    "update-release.py", "--development-only", "--artifact-id", "7",
+                    "--artifact-transport", "release-asset",
+                    "--artifact-url", "https://api.github.com/repos/owner/repo/releases/assets/7",
+                    "--artifact-digest", "sha256:" + "b" * 64, "--source-sha", source,
+                    "--repository", "owner/repo",
+                ]),
+                mock.patch.object(UPDATER, "cleanup_orphan_stages", return_value=[]),
+                mock.patch.object(UPDATER, "require_current_release", return_value=(release, {}, {})),
+                mock.patch.object(UPDATER, "probe_active_release", return_value={"ready": True}),
+                mock.patch.object(UPDATER, "run_online_surface") as online,
+                mock.patch("builtins.print"),
+            ):
+                UPDATER.main()
+            online.assert_not_called()
+
+
 class SnapshotTests(unittest.TestCase):
     def test_restore_preserves_original_owner_mode_and_content(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

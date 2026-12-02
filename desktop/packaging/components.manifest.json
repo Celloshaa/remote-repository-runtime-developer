@@ -263,60 +263,6 @@
       }
     },
     {
-      "id": "github-cli",
-      "name": "GitHub CLI",
-      "description": "GitHub command-line client available to Developer-managed terminal and model workflows.",
-      "class": "baseline",
-      "dependencies": [
-        "git"
-      ],
-      "providers": [],
-      "mappings": [
-        {
-          "source": "runtime/baseline/github-cli",
-          "relative": "github-cli"
-        }
-      ],
-      "resources": {
-        "gh": "github-cli/gh.exe"
-      },
-      "path_resources": [
-        "gh"
-      ],
-      "health": {
-        "resource": "gh",
-        "args": [
-          "--version"
-        ],
-        "version_prefix": "gh version ",
-        "min_version": "2.103.3",
-        "max_version_exclusive": "3.0.0"
-      },
-      "upstream": [
-        "https://github.com/cli/cli/releases"
-      ],
-      "download": {
-        "version_pin": "upstream.github_cli_release",
-        "stage": "runtime/baseline/github-cli",
-        "files": [
-          {
-            "find": "gh.exe",
-            "target": "gh.exe"
-          }
-        ],
-        "x64": {
-          "url_template": "https://github.com/cli/cli/releases/download/v{version}/gh_{version}_windows_amd64.zip",
-          "sha_pin": "windows.github_cli_x64_sha256",
-          "archive": "zip"
-        },
-        "arm64": {
-          "url_template": "https://github.com/cli/cli/releases/download/v{version}/gh_{version}_windows_arm64.zip",
-          "sha_pin": "windows.github_cli_arm64_sha256",
-          "archive": "zip"
-        }
-      }
-    },
-    {
       "id": "fzf",
       "name": "fzf",
       "description": "Fast fuzzy selection utility for Developer-managed terminal and model workflows.",

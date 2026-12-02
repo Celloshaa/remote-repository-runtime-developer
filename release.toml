@@ -3,8 +3,8 @@
 # Every build/package/verify step, including manifest generation, reads pins from this file only.
 
 [release]
-version = "2.5.7"
-package_version = "9.0.31"
+version = "2.5.8"
+package_version = "9.0.32"
 mcp_revision = "2026-07-28"
 
 [upstream]
@@ -33,7 +33,6 @@ ripgrep_release = "15.2.0"
 fd_release = "10.5.2"
 jq_release = "1.8.2"
 git_lfs_release = "3.8.1"
-github_cli_release = "2.103.3"
 fzf_release = "0.75.0"
 delta_release = "0.20.1"
 bat_release = "0.26.1"
@@ -69,8 +68,6 @@ jq_x64_sha256 = "a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c62
 jq_arm64_sha256 = "083b5377392bc57cf27052b6d20a2d927770683bca844632901ff38b4b7b0ac7"
 git_lfs_x64_sha256 = "5bb771c12b3dacc535e912d0270a010c209d4da2e63819c5918e3547c2defed9"
 git_lfs_arm64_sha256 = "7e70990e339efab3e793affb919355b548c9a41c5b6bb52d90267bcb84ba4784"
-github_cli_x64_sha256 = "98d0cfa794721665d7973dd728c78aff7bd836d58f10f6d7a03568eccb0a22e0"
-github_cli_arm64_sha256 = "197211c98687d7770ac331fe8a3b6c198c389108c1536cdbedf659fe4703e484"
 fzf_x64_sha256 = "e3fb809d48094bea7f9f4df03b2fea33ae6e28a6cd32fdad9970cd79e1103901"
 fzf_arm64_sha256 = "56c9465827208bdfb7b8dfee56fdd6a7e5932ff0341a659350a908da885ebdca"
 delta_x64_sha256 = "c9af7484b33f1dbc1312a892fc7d5753a6d3365140a4000d49e575a2de742c25"

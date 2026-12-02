@@ -22,6 +22,7 @@ API = "https://api.cloudflare.com/client/v4"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 KEEP_BINDINGS = ["secret_text", "secret_key"]
+PUSH_KV_BINDING = "PUSH_SUBSCRIPTIONS"
 RUN_WORKER_FIRST = ["/", "/r/*", "!/_assets/*"]
 CREDENTIAL = "cloudflare.owner"
 
@@ -243,8 +244,12 @@ def binding_snapshot(settings: dict) -> tuple[dict[str, str], dict[str, str], se
             plain[name] = text
         elif kind in KEEP_BINDINGS:
             secret_types[name] = kind
-        elif (kind, name) in {("d1", "OWNER_SELECTION"), ("service", "LEGACY_WINDOWS")}:
-            # The shared connector's existing typed bindings are copied separately.
+        elif (kind, name) in {
+            ("d1", "OWNER_SELECTION"),
+            ("service", "LEGACY_WINDOWS"),
+            ("kv_namespace", PUSH_KV_BINDING),
+        }:
+            # Existing typed bindings are copied separately.
             continue
         elif kind == "assets":
             assets.add(name)
@@ -293,6 +298,11 @@ def deployment_bindings(settings: dict, target_digest: str) -> tuple[list[dict],
             if isinstance(entry.get("environment"), str):
                 service_binding["environment"] = entry["environment"]
             bindings.append(service_binding)
+        elif (kind, name) == ("kv_namespace", PUSH_KV_BINDING):
+            namespace_id = entry.get("namespace_id") or entry.get("id")
+            if not isinstance(namespace_id, str) or not namespace_id:
+                fail("Worker PUSH_SUBSCRIPTIONS has no KV namespace identity")
+            bindings.append({"type": kind, "name": name, "namespace_id": namespace_id})
     baseline = {
         "plain": {key: value for key, value in plain.items() if key != "DEVELOPER_RELEASE_DIGEST"},
         "secrets": secrets_before,
@@ -300,6 +310,48 @@ def deployment_bindings(settings: dict, target_digest: str) -> tuple[list[dict],
         "versions": versions_before,
     }
     return bindings, baseline
+
+
+def ensure_push_namespace(api: Cloudflare, account: str, service: str, settings: dict) -> dict:
+    bindings = settings.get("bindings")
+    if not isinstance(bindings, list):
+        fail("Worker settings contain no bindings list")
+    existing = [
+        entry for entry in bindings
+        if isinstance(entry, dict)
+        and entry.get("type") == "kv_namespace"
+        and entry.get("name") == PUSH_KV_BINDING
+    ]
+    if len(existing) > 1:
+        fail("Worker contains duplicate PUSH_SUBSCRIPTIONS bindings")
+    if existing:
+        namespace_id = existing[0].get("namespace_id") or existing[0].get("id")
+        if not isinstance(namespace_id, str) or not namespace_id:
+            fail("Worker PUSH_SUBSCRIPTIONS has no KV namespace identity")
+        return settings
+
+    title = f"{service}-push-subscriptions"
+    namespaces = api.get(f"/accounts/{account}/storage/kv/namespaces?per_page=1000")
+    matches = [
+        item for item in (namespaces if isinstance(namespaces, list) else [])
+        if isinstance(item, dict) and item.get("title") == title and isinstance(item.get("id"), str)
+    ]
+    if len(matches) > 1:
+        fail("Cloudflare push KV namespace identity is ambiguous")
+    if matches:
+        namespace_id = matches[0]["id"]
+    else:
+        created = api.post_json(f"/accounts/{account}/storage/kv/namespaces", {"title": title})
+        namespace_id = created.get("id") if isinstance(created, dict) else None
+        if not isinstance(namespace_id, str) or not namespace_id:
+            fail("Cloudflare push KV namespace creation returned no identity")
+
+    updated = dict(settings)
+    updated["bindings"] = [
+        *bindings,
+        {"type": "kv_namespace", "name": PUSH_KV_BINDING, "namespace_id": namespace_id},
+    ]
+    return updated
 
 
 def discover_target(api: Cloudflare, public_origin: str) -> tuple[str, str, str, dict]:
@@ -460,6 +512,7 @@ def stage(
     target_digest = manifest["online_surface_digest"]
     account, zone, service, settings = discover_target(api, public_origin)
     previous_deployment_id, previous_version_id = current_deployment(api, account, service)
+    settings = ensure_push_namespace(api, account, service, settings)
     bindings, _ = deployment_bindings(settings, target_digest)
     current_digest = binding_snapshot(settings)[0].get("DEVELOPER_RELEASE_DIGEST")
     if current_digest == target_digest:

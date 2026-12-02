@@ -23,6 +23,16 @@ test('repository observability exposes Console v4 and one current Handoff withou
   const consoleSource = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   assert.doesNotMatch(consoleSource, /CONSOLE VISUAL ORACLE v4 · STRICT REPOSITORY SCOPE/);
   assert.match(consoleSource, /aria-label="Repository Conversation turns"/);
+  assert.doesNotMatch(consoleSource, /class="turnhead" role="button"/);
+  assert.match(consoleSource, /class="turn-disclosure"/);
+  assert.match(consoleSource, /aria-expanded=\{open\(\)\}/);
+  assert.match(consoleSource, /aria-controls=\{`turn-details-\$\{turnId\}`\}/);
+  assert.match(consoleSource, /id=\{`turn-details-\$\{turnId\}`\}/);
+  assert.match(consoleSource, /aria-label=\{`Copy Conversation ID/);
+  const observabilityCss = readFileSync('ui/src/features/activity/observability.css', 'utf8');
+  assert.match(observabilityCss, /\.turn-disclosure\{min-width:76px;height:44px/);
+  assert.match(observabilityCss, /\.id-copy\{min-height:44px/);
+  assert.match(observabilityCss, /\.turnhead-copy\{min-width:0;user-select:text/);
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /View in Preview/);
@@ -70,7 +80,7 @@ test('inspection uses Owner history and keeps fresh header state authoritative w
   assert.doesNotMatch(merge, /\.\.\.turn,/);
   assert.doesNotMatch(merge, /\.\.\.turn\.metadata/);
   assert.match(merge, /hydrated: turn\.hydrated \|\| existing\.hydrated/);
-  assert.match(consoleSource, /<Show when=\{active\(\) && continuationState\(turn\) === 'awaiting_model_continuation'\}>/);
+  assert.match(consoleSource, /<Show when=\{active\(\) && continuationState\(turn\(\)\) === 'awaiting_model_continuation'\}>/);
 });
 
 test('fresh Turn headers replace lifecycle metadata while retaining only lazy evidence', () => {
@@ -140,9 +150,11 @@ test('Handoff reset needs no Conversation and immediately installs authoritative
 test('manual active Turn close uses repository lifecycle authority and refreshes history', () => {
   const store = readFileSync('ui/src/app/store.ts', 'utf8');
   const close = store.slice(store.indexOf('  async function closeActiveRepositoryTurn('), store.indexOf('  function mergeRepositoryTurns('));
-  assert.match(close, /opened\.turn_id !== turnId/);
-  assert.match(close, /await closeRepository\(\)/);
-  assert.match(close, /await refreshRepositoryHistory\(repositoryPath\)/);
+  assert.match(close, /target\?\.status !== 'active'/);
+  assert.match(close, /await refreshRepositoryHistory\(repositoryPath, conversationId\)/);
+  assert.match(close, /refreshed\.status !== 'active'/);
+  assert.match(close, /await closeRepositoryTurn\(runner, snapshot\.project, conversationId, turnId\)/);
+  assert.match(close, /await reloadRepositoryHistoryAfterMutation\(snapshot, runner, repositoryPath\)/);
   assert.match(store, /'close_repository'/);
   assert.match(store, /closeActiveRepositoryTurn,/);
 });
@@ -198,7 +210,7 @@ test('Turn sections request only selected evidence and live refresh never hydrat
   const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   assert.match(panel, /Loading from Runner/);
   assert.doesNotMatch(panel, /aria-label="Turn evidence"/);
-  assert.match(panel, /open\(\) && turn.hydrated/);
+  assert.match(panel, /open\(\) && turn\(\)\.hydrated/);
   assert.match(panel, /Load 20 older · lazy/);
   assert.match(panel, /Show more/);
 });
@@ -235,8 +247,8 @@ test('prompt preview stays bounded and exact prompt loads only on Show more, the
   await toggle(turn); assert.equal(expanded.T, false);
   await toggle(turn); assert.equal(calls, 1); assert.equal(expanded.T, true);
   const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
-  assert.match(panel, /expandedPrompts\(\)\[turn.turn_id\] \? turn.user_prompt : promptPreview\(turn\)/);
-  assert(panel.indexOf('aria-label={`Delete Turn') < panel.indexOf('<div class="bodyhost">'));
+  assert.match(panel, /expandedPrompts\(\)\[turnId\] \? turn\(\)\.user_prompt : promptPreview\(turn\(\)\)/);
+  assert(panel.indexOf('aria-label={`Delete Turn') < panel.indexOf('<div class="bodyhost"'));
 });
 
 test('exact Turn deletion uses its own Conversation, protects active Turns and reloads authoritative history', async () => {
@@ -289,7 +301,7 @@ test('Turn artifact UI shows exhaustive count, stable refs, Open actions and unc
   const panel = readFileSync('ui/src/features/activity/ConsolePanel.tsx', 'utf8');
   const artifactApi = readFileSync('ui/src/api/artifacts.ts', 'utf8');
   const routing = readFileSync('edge/src/routing.ts', 'utf8');
-  assert.match(panel, /turnArtifactCount\(turn\)/);
+  assert.match(panel, /turnArtifactCount\(turn\(\)\)/);
   assert.match(panel, /View in Preview/);
   const preview = readFileSync('ui/src/features/activity/PreviewPanel.tsx', 'utf8');
   assert.match(preview, /item.label/);

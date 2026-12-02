@@ -242,7 +242,7 @@ jobs:
             developer-build-rust-
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui')) }}
+        if: ${{ inputs.mode == 'build' || (inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter == ''))) }}
         with:
           node-version: ${{ env.NODE_PIN }}
 
@@ -297,12 +297,21 @@ jobs:
             cargo +"$RUST_PIN" test --locked -p repository-runner
           fi
 
+      - name: Verify native GitHub MCP through Inspector
+        if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || (inputs.verify_scope == 'runner' && inputs.runner_test_filter == '')) }}
+        env:
+          DEVELOPER_INSPECTOR_TOKEN: ${{ github.token }}
+        run: |
+          cargo +"$RUST_PIN" build --locked -p repository-runner --bin repository-runner
+          python3 runner/tests/fixtures/native_mcp_inspector.py target/debug/repository-runner
+
       - name: Verify ingress and UI
         if: ${{ inputs.mode == 'verify' && (inputs.verify_scope == 'full' || inputs.verify_scope == 'ingress-ui') }}
         run: |
           corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
-          node --test ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts
+          node ui/scripts/generate-pwa-icons.mjs
+          node --test ui/tests/activity-contract.test.ts ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts ui/tests/pwa-push.test.ts
           corepack pnpm --filter repository-runtime-edge exec esbuild \
             tests/shared-connector.test.ts \
             tests/preview.test.ts \
@@ -311,6 +320,7 @@ jobs:
             tests/server-transport.test.ts \
             tests/runner-inventory.test.ts \
             tests/contract-generation.test.ts \
+            tests/push-boundary.test.ts \
             tests/mcp-protocol.test.ts \
             --bundle --platform=node --format=esm --outdir=dist/transport-tests \
             --alias:cloudflare:workers=./tests/cloudflare-workers.stub.ts
@@ -321,13 +331,15 @@ jobs:
             edge/dist/transport-tests/server-entry.test.js \
             edge/dist/transport-tests/server-transport.test.js \
             edge/dist/transport-tests/runner-inventory.test.js \
-            edge/dist/transport-tests/contract-generation.test.js
+            edge/dist/transport-tests/contract-generation.test.js \
+            edge/dist/transport-tests/push-boundary.test.js
           node --test --test-name-pattern='control catalog does not duplicate' \
             edge/dist/transport-tests/mcp-protocol.test.js
 
       - name: Build canonical online surface
         if: ${{ inputs.mode == 'build' }}
         run: |
+          node ui/scripts/generate-pwa-icons.mjs
           corepack pnpm --filter repository-runtime-ui exec vite build
           corepack pnpm --filter repository-runtime-edge exec esbuild \
             src/server-entry.ts \

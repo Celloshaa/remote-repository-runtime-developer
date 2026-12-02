@@ -99,6 +99,32 @@ pub(crate) struct ProviderStartupTiming {
     pub total_ms: u64,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ProviderStartupFailure {
+    provider: String,
+    phase: &'static str,
+    state: &'static str,
+    elapsed_ms: u64,
+}
+
+impl ProviderStartupFailure {
+    pub(crate) fn details(&self) -> JsonObject {
+        json!({
+            "provider": self.provider, "phase": self.phase, "state": self.state,
+            "elapsed_ms": self.elapsed_ms,
+        }).as_object().unwrap().clone()
+    }
+}
+
+impl std::fmt::Display for ProviderStartupFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "Provider {:?} {} at {} after {} ms; other Developer capabilities remain available",
+            self.provider, self.state, self.phase, self.elapsed_ms)
+    }
+}
+
+impl std::error::Error for ProviderStartupFailure {}
+
 #[derive(Debug)]
 pub(crate) struct ProviderTestResult {
     pub tools: Vec<String>,
@@ -119,6 +145,7 @@ struct ProviderReady {
 enum ProviderStartOutcome {
     Ready(Arc<ProviderReady>),
     Failed(String),
+    StartupFailed(ProviderStartupFailure),
     #[cfg(target_os = "linux")]
     BrowserFailed(crate::linux_browser::StartupFailure),
 }
@@ -128,6 +155,7 @@ impl ProviderStartOutcome {
         match self {
             Self::Ready(ready) => Ok(ready),
             Self::Failed(message) => Err(anyhow!(message).into()),
+            Self::StartupFailed(error) => Err(anyhow::Error::new(error).into()),
             #[cfg(target_os = "linux")]
             Self::BrowserFailed(error) => Err(anyhow::Error::new(error).into()),
         }
@@ -2029,18 +2057,12 @@ impl Runtime {
             let mut current = state.lock().await;
             match &*current {
                 ProviderState::Ready(ready) => return Ok(ready.clone()),
-                ProviderState::Unavailable => {
-                    return Err(anyhow!(
-                        "Provider {name:?} is unavailable; inspect its configuration and start a new session after repair"
-                    )
-                    .into());
-                }
                 ProviderState::Starting(start) => {
                     let start = Arc::clone(start);
                     drop(current);
                     return start.wait(cancellation).await?.into_result();
                 }
-                ProviderState::NotStarted => {}
+                ProviderState::NotStarted | ProviderState::Unavailable => {}
             }
 
             if name == "chrome-devtools" && provider.config.command.is_none() {
@@ -2073,12 +2095,15 @@ impl Runtime {
             }
         };
 
+        let started_at = Instant::now();
+        let phase = StdMutex::new("preparation");
         let start_request = start_child(
             &self.config_dir,
             &self.repository,
             &self.execution.target,
             name,
             &provider.config,
+            &phase,
         );
         #[cfg(target_os = "linux")]
         let browser_startup = (name == "chrome-devtools").then(crate::linux_browser::Startup::new);
@@ -2125,15 +2150,21 @@ impl Runtime {
         let (child, tools, startup_timing) = match started {
             Ok(started) => started,
             Err(error) => {
-                let message = format!(
-                    "Provider {name:?} could not initialize or list its tools; other capabilities remain available: {error:#}"
-                );
-                let next = if timed_out || name == "chrome-devtools" {
+                let next = if name == "chrome-devtools" {
                     ProviderState::NotStarted
                 } else {
                     ProviderState::Unavailable
                 };
-                let failure = ProviderStartOutcome::Failed(message);
+                let failure = error.downcast_ref::<ProviderStartupFailure>().cloned().unwrap_or_else(|| {
+                    ProviderStartupFailure {
+                        provider: name.to_owned(),
+                        phase: *phase.lock().unwrap(),
+                        state: if timed_out { "startup_timeout" } else { "startup_failed" },
+                        elapsed_ms: elapsed_ms(started_at),
+                    }
+                });
+                eprintln!("PROVIDER_STARTUP_FAILURE {failure}");
+                let failure = ProviderStartOutcome::StartupFailed(failure);
                 #[cfg(target_os = "linux")]
                 let failure = if let Some(trace) = &browser_startup {
                     ProviderStartOutcome::BrowserFailed(trace.failure(&format!("{error:#}")))
@@ -2513,7 +2544,7 @@ impl Runtime {
             Some(provider) if !provider.config.enabled => "disabled",
             Some(provider)
                 if provider.config.env_credentials.values().any(|id| {
-                    !crate::vault::contains(&self.config_dir, id).unwrap_or(false)
+                    matches!(crate::vault::contains(&self.config_dir, id), Ok(false))
                 }) =>
             {
                 "credential_unavailable"
@@ -2525,7 +2556,7 @@ impl Runtime {
         };
         let mut github = json!({"name": "GitHub MCP", "state": state});
         if matches!(state, "enabled" | "starting" | "ready") {
-            github["guidance"] = json!("Full GitHub repository and GitHub Actions integration is available. Discover only the exact GitHub tools needed with provider=github. Use GitHub MCP for branches, commits, pull requests, workflows, runs, jobs, logs, artifacts and releases; prefer it over shell, gh, manual REST or host-specific connectors. GitHub Actions owns hosted verification/build/package work; the target updater owns deployment, promotion and rollback.");
+            github["guidance"] = json!("Discover exact GitHub tools with provider=github. Developer injects the owner Vault credential. Treat only credential_unavailable as a credential problem. Use GitHub MCP for GitHub and hosted delivery operations, and the target updater for deployment.");
         }
         cards.push(github);
         cards
@@ -3126,8 +3157,9 @@ pub(crate) async fn test_server(
     server_name: &str,
     config: &ServerConfig,
 ) -> Result<ProviderTestResult> {
+    let phase = StdMutex::new("preparation");
     let (child, tools, startup_timing) =
-        start_child(config_dir, repository, execution, server_name, config).await?;
+        start_child(config_dir, repository, execution, server_name, config, &phase).await?;
     let mut names = tools
         .into_iter()
         .map(|tool| tool.name.to_string())
@@ -3208,6 +3240,7 @@ async fn start_child(
     execution: &crate::execution_target::ExecutionTarget,
     server_name: &str,
     config: &ServerConfig,
+    phase: &StdMutex<&'static str>,
 ) -> Result<(Arc<Child>, Vec<Tool>, ProviderStartupTiming)> {
     let total_started = Instant::now();
     let client = child_client();
@@ -3219,8 +3252,16 @@ async fn start_child(
     {
         let mut environment = config.env.clone();
         for (name, credential) in &config.env_credentials {
-            environment.insert(name.clone(), crate::vault::read(config_dir, credential)?);
+            *phase.lock().unwrap() = "credential_projection";
+            let value = crate::vault::read(config_dir, credential).map_err(|_| ProviderStartupFailure {
+                provider: server_name.to_owned(),
+                phase: "credential_projection",
+                state: "credential_unavailable",
+                elapsed_ms: elapsed_ms(total_started),
+            })?;
+            environment.insert(name.clone(), value);
         }
+        *phase.lock().unwrap() = "preparation";
         let execution =
             local_server_execution_target(execution, config.execution_binding, server_name)?;
         #[cfg(windows)]
@@ -3316,6 +3357,7 @@ async fn start_child(
 
         let prepare_ms = elapsed_ms(total_started);
         let transport_started = Instant::now();
+        *phase.lock().unwrap() = "process_start";
         #[cfg(target_os = "linux")]
         crate::linux_browser::startup_stage("provider_child_spawn");
         let transport = TokioChildProcess::new(command)
@@ -3327,6 +3369,7 @@ async fn start_child(
         }
         let transport_ms = elapsed_ms(transport_started);
         let initialize_started = Instant::now();
+        *phase.lock().unwrap() = "initialize";
         let service = client
             .serve(transport)
             .await
@@ -3373,6 +3416,7 @@ async fn start_child(
         let transport_ms = elapsed_ms(transport_started);
 
         let initialize_started = Instant::now();
+        *phase.lock().unwrap() = "initialize";
         let service = client
             .serve(transport)
             .await
@@ -3387,6 +3431,7 @@ async fn start_child(
     };
 
     let tools_started = Instant::now();
+    *phase.lock().unwrap() = "tools/list";
     #[cfg(target_os = "linux")]
     crate::linux_browser::startup_stage("mcp_tool_registration");
     let tools = service
@@ -4096,14 +4141,16 @@ for line in sys.stdin:
         std::fs::create_dir_all(root.join("repository")).unwrap();
         let script = root.join("provider.py");
         std::fs::write(&script, r#"
-import json, pathlib, sys
+import json, os, pathlib, sys
 name, mode, root = sys.argv[1:]
 with pathlib.Path(root, name + '.starts').open('a') as f: f.write('started\n')
+if mode == 'vault' and os.environ.get('GITHUB_PERSONAL_ACCESS_TOKEN') != 'synthetic-vault-value':
+    sys.exit(1)
 for line in sys.stdin:
     request = json.loads(line)
     if 'id' not in request: continue
     method = request['method']
-    if mode == 'hang':
+    if mode == 'hang' or (mode == 'hang-list' and method == 'tools/list'):
         pathlib.Path(root, name + '.waiting').write_text('waiting')
         import time
         time.sleep(600)
@@ -4116,6 +4163,7 @@ for line in sys.stdin:
         if mode == 'pty': result['tools'] = [{'name':n,'description':'PTY fixture','inputSchema':{'type':'object'}} for n in ['terminal_operate','terminal_list','terminal_get_info','terminal_close','shell_execute','process_get_execution']]
 
     elif method == 'tools/call':
+        if mode == 'crash': sys.exit(1)
         result = {'content': [{'type':'text', 'text': 'provider ' + name}]}
     else: result = {}
     print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}), flush=True)
@@ -4132,6 +4180,8 @@ for line in sys.stdin:
         let config = json!({"servers":{
             "healthy": server("healthy","ready"),
             "sibling": server("sibling","ready"),
+            "crash": server("crash","crash"),
+            "hang-list": server("hang-list","hang-list"),
             "malformed": server("malformed","malformed"),
             "hang": server("hang","hang"),
             "missing":{"lifecycle":"owner","execution_binding":"repository","command":root.join("not-installed")},
@@ -4146,6 +4196,49 @@ for line in sys.stdin:
             crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap();
         let runtime = Runtime::build(&root, &workspace).await.unwrap();
         (root, runtime)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn optional_provider_failures_expose_phase_and_preserve_healthy_siblings() {
+        let (root, mut runtime) = lazy_fixture().await;
+        let mut policy = RuntimeConfig::load(&root).unwrap();
+        policy.task_policy.child_call_timeout_secs = 1;
+        policy.save(&root).unwrap();
+        let mut github = runtime.providers["healthy"].config.clone();
+        github.env_credentials.insert("GITHUB_PERSONAL_ACCESS_TOKEN".into(), "github.owner".into());
+        github.args[1] = "github".into();
+        github.args[2] = "vault".into();
+        runtime.providers.insert("github".into(), Provider::new(github));
+        for name in ["lsp", "shrimp"] {
+            let config = runtime.providers["missing"].config.clone();
+            runtime.providers.insert(name.into(), Provider::new(config));
+        }
+        for (provider, phase, state) in [
+            ("github", "credential_projection", "credential_unavailable"),
+            ("gitnexus", "process_start", "startup_failed"),
+            ("lsp", "process_start", "startup_failed"),
+            ("shrimp", "process_start", "startup_failed"),
+            ("hang", "initialize", "startup_timeout"),
+            ("hang-list", "tools/list", "startup_timeout"),
+            ("malformed", "tools/list", "startup_failed"),
+        ] {
+            let error = runtime.discover_tools(json!({"provider":provider}).as_object().unwrap())
+                .await.unwrap_err();
+            let details = error.downcast_ref::<ProviderStartupFailure>().unwrap().details();
+            assert_eq!(details["phase"], phase, "{details:?}");
+            assert_eq!(details["state"], state, "{details:?}");
+            assert!(runtime.discover_tools(json!({"name":"shell"}).as_object().unwrap()).await.is_ok());
+        }
+        assert!(!root.join("github.starts").exists());
+        crate::vault::set_owner_value(&root, "github.owner", "github", "Test GitHub", b"synthetic-vault-value").unwrap();
+        let cancellation = CancellationToken::new();
+        let output = runtime.execute_native("github__echo", &JsonObject::new(), &cancellation).await.unwrap();
+        assert!(!serde_json::to_string(&output).unwrap().contains("synthetic-vault-value"));
+        assert!(runtime.execute_native("crash__echo", &JsonObject::new(), &cancellation).await.is_err());
+        assert!(runtime.execute_native("healthy__echo", &JsonObject::new(), &cancellation).await.is_ok());
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(target_os = "linux")]

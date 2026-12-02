@@ -40,7 +40,12 @@ test('D8 release uses one final branch and one UI artifact for Desktop and Onlin
   assert.match(release, /ui_surface_sha256=\$uiSurfaceSha/);
   assert.match(release, /Assert-SameTree \$onlineUi \$desktopUi "Desktop and Online UI"/);
   assert.doesNotMatch(release, /"exec","vite","build"/);
+  assert.match(edgeBuild, /ui\/scripts\/generate-pwa-icons\.mjs/);
   assert.match(edgeBuild, /"repository-runtime-ui"[\s\S]*"vite"[\s\S]*"build"/);
+  assert.ok(
+    edgeBuild.indexOf('ui/scripts/generate-pwa-icons.mjs') < edgeBuild.indexOf('"repository-runtime-ui"'),
+    'PWA raster icons must be generated before the canonical Vite build',
+  );
 
   const edgeBuildIndex = release.indexOf('"xtask","edge-build"');
   const desktopPublishIndex = release.indexOf('"publish",');
