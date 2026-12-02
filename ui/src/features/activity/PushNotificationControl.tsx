@@ -71,8 +71,8 @@ export function PushNotificationControl(props: { runner: string | null | undefin
   const [installNotice, setInstallNotice] = createSignal<string | null>(null);
 
   onMount(() => {
-    const syncPrompt = (event: BeforeInstallPromptEvent | null): void => setInstallPrompt(event);
-    const syncInstalled = (): void => setInstalled(standaloneInstalled());
+    const syncPrompt = (event: BeforeInstallPromptEvent | null): void => { setInstallPrompt(event); };
+    const syncInstalled = (): void => { setInstalled(standaloneInstalled()); };
     const displayMode = window.matchMedia('(display-mode: standalone)');
     installPromptListeners.add(syncPrompt);
     displayMode.addEventListener('change', syncInstalled);
