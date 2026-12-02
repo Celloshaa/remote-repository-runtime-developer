@@ -29,11 +29,17 @@ test('repository observability exposes Console v4 and one current Handoff withou
   assert.match(consoleSource, /aria-expanded=\{open\(\)\}/);
   assert.match(consoleSource, /aria-controls=\{`turn-details-\$\{turnId\}`\}/);
   assert.match(consoleSource, /id=\{`turn-details-\$\{turnId\}`\}/);
-  assert.match(consoleSource, /aria-label=\{`Copy Conversation ID/);
+  assert.match(consoleSource, /aria-label=\{`C \$\{compactId\(turn\(\)\.conversation_id\)\} — Copy Conversation ID/);
+  assert.match(consoleSource, /aria-label=\{`T \$\{compactId\(turnId\)\} — Copy Turn ID/);
   const observabilityCss = readFileSync('ui/src/features/activity/observability.css', 'utf8');
   assert.match(observabilityCss, /\.turn-disclosure\{min-width:76px;height:44px/);
   assert.match(observabilityCss, /\.id-copy\{min-height:44px/);
   assert.match(observabilityCss, /\.turnhead-copy\{min-width:0;user-select:text/);
+  assert.match(observabilityCss, /\.show\{display:inline-flex;align-items:center;min-height:28px/);
+  assert.match(observabilityCss, /\.meta summary\{display:inline-flex;align-items:center;min-height:28px/);
+  assert.match(observabilityCss, /\.time\{[^}]*color:var\(--rr-text-dim\)/);
+  assert.match(observabilityCss, /\.metagrid span\{[^}]*color:var\(--rr-text-dim\)/);
+  assert.match(observabilityCss, /\.latest-live\{[^}]*color:var\(--rr-text-dim\)/);
   assert.match(consoleSource, /User prompt/);
   assert.match(consoleSource, /Execution log/);
   assert.match(consoleSource, /View in Preview/);

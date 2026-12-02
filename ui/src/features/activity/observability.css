@@ -72,7 +72,7 @@
 .history-filters__scope{display:grid;gap:.2rem;margin-left:auto;min-width:12rem;color:var(--rr-text-dim);font-size:.75rem}
 .history-filters__scope strong{color:var(--rr-text);font-size:.8rem}
 .console-toolbar__count{color:var(--rr-text-dim);font-size:.78rem}
-.console-oracle{--oracle-line:var(--rr-border);--oracle-line2:var(--rr-border-strong);--oracle-text:var(--rr-text);--oracle-muted:var(--rr-text-dim);--oracle-faint:var(--rr-text-faint);--oracle-green:var(--rr-ok);--oracle-blue:var(--rr-accent);--oracle-mono:var(--rr-mono);--oracle-sans:var(--rr-font);color:var(--oracle-text);font-family:var(--oracle-sans)}
+.console-oracle{--oracle-line:var(--rr-border);--oracle-line2:var(--rr-border-strong);--oracle-text:var(--rr-text);--oracle-muted:var(--rr-text-dim);--oracle-faint:var(--rr-text-dim);--oracle-green:var(--rr-ok);--oracle-blue:var(--rr-accent);--oracle-mono:var(--rr-mono);--oracle-sans:var(--rr-font);color:var(--oracle-text);font-family:var(--oracle-sans)}
 .console-oracle button{font:inherit;color:inherit}
 .console-oracle .oracle{border:1px solid var(--rr-border);background:var(--rr-surface);border-radius:10px;padding:11px 13px;margin-bottom:14px;color:var(--rr-text-dim);font-size:11px;line-height:1.6}
 .console-oracle .oracle b{color:var(--rr-text)}
@@ -133,17 +133,17 @@
 .console-oracle .verb.Viewed{color:color-mix(in srgb,var(--rr-accent) 58%,var(--rr-text))}
 .console-oracle .verb.Added{color:var(--rr-ok)}
 .console-oracle .cmd{min-width:0;color:var(--rr-text);white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.console-oracle .time{margin-left:auto;flex:0 0 auto;color:var(--rr-text-faint);font-size:9px}
+.console-oracle .time{margin-left:auto;flex:0 0 auto;color:var(--rr-text-dim);font-size:9px}
 .console-oracle .out{padding-left:22px;color:var(--rr-text-dim);white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.console-oracle .truncate{padding-left:22px;color:var(--rr-text-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.console-oracle .truncate{padding-left:22px;color:var(--rr-text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .console-oracle .full{padding:5px 0 0 22px;color:var(--rr-text-dim);white-space:pre-wrap;overflow-wrap:anywhere}
-.console-oracle .show{border:0;background:transparent;color:var(--rr-text-dim);padding:1px 0 0 22px;font:10px var(--oracle-mono);cursor:pointer}
+.console-oracle .show{display:inline-flex;align-items:center;min-height:28px;border:0;background:transparent;color:var(--rr-text-dim);padding:1px 0 0 22px;font:10px var(--oracle-mono);cursor:pointer}
 .console-oracle .meta{margin:4px 0 0 22px}
-.console-oracle .meta summary{width:max-content;cursor:pointer;color:var(--rr-text-faint);font:9px var(--oracle-mono);list-style:none}
+.console-oracle .meta summary{display:inline-flex;align-items:center;min-height:28px;width:max-content;cursor:pointer;color:var(--rr-text-dim);font:9px var(--oracle-mono);list-style:none}
 .console-oracle .meta summary::before{content:"▸ "}
 .console-oracle .meta[open] summary::before{content:"▾ "}
 .console-oracle .metagrid{margin-top:6px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:8px 9px;border:1px solid var(--rr-border);border-radius:6px;background:var(--rr-surface)}
-.console-oracle .metagrid span{display:block;color:var(--rr-text-faint);font-size:8px;text-transform:uppercase}
+.console-oracle .metagrid span{display:block;color:var(--rr-text-dim);font-size:8px;text-transform:uppercase}
 .console-oracle .metagrid code{display:block;color:var(--rr-text-dim);font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .console-oracle .artifacts{padding:14px 17px 16px;background:var(--rr-surface)}
 .console-oracle .artifactlist{display:grid;gap:6px}
@@ -166,7 +166,7 @@
 .console-oracle .showlatest{border:1px solid var(--rr-border-strong);border-radius:999px;background:var(--rr-surface-raised);color:var(--rr-text-dim);padding:5px 10px;font:700 9px var(--oracle-mono);cursor:pointer}
 .console-oracle .showlatest:hover{background:var(--rr-surface-hover);color:var(--rr-text)}
 .console-oracle .showlatest--new{border-color:color-mix(in srgb,var(--rr-accent) 70%,var(--rr-border));background:var(--rr-accent);color:white;box-shadow:0 6px 18px color-mix(in srgb,var(--rr-accent) 22%,transparent)}
-.console-oracle .latest-live{display:flex;align-items:center;gap:6px;min-width:0;color:var(--rr-text-faint);font:9px var(--oracle-mono);white-space:nowrap}
+.console-oracle .latest-live{display:flex;align-items:center;gap:6px;min-width:0;color:var(--rr-text-dim);font:9px var(--oracle-mono);white-space:nowrap}
 .console-oracle .live-dot{width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:var(--rr-ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--rr-ok) 13%,transparent)}
 .console-oracle .console-actions,.console-oracle .turnfoot-actions{display:flex;align-items:center;gap:8px}
 .console-oracle .danger-action{border:1px solid color-mix(in srgb,var(--rr-danger) 48%,var(--rr-border));background:var(--rr-danger-soft);color:var(--rr-danger);border-radius:6px;padding:6px 9px;font:600 10px var(--oracle-mono);cursor:pointer}

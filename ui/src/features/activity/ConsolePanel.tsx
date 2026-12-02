@@ -467,7 +467,7 @@ export function ConsolePanel(props: Props) {
                             <button
                               class="id-copy"
                               type="button"
-                              aria-label={`Copy Conversation ID ${turn().conversation_id}`}
+                              aria-label={`C ${compactId(turn().conversation_id)} — Copy Conversation ID ${turn().conversation_id}`}
                               title={`Copy Conversation ID: ${turn().conversation_id}`}
                               onClick={event => void copyIdentity(event, turn().conversation_id)}
                             >
@@ -476,7 +476,7 @@ export function ConsolePanel(props: Props) {
                             <button
                               class="id-copy"
                               type="button"
-                              aria-label={`Copy Turn ID ${turnId}`}
+                              aria-label={`T ${compactId(turnId)} — Copy Turn ID ${turnId}`}
                               title={`Copy Turn ID: ${turnId}`}
                               onClick={event => void copyIdentity(event, turnId)}
                             >
