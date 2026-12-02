@@ -151,7 +151,7 @@
     "cloudflaredVersion": "2026.10.3 (managed Linux/Windows release pin; Go 1.27.3)",
     "pnpmVersion": "11.21.0",
     "serverName": "repository-runtime",
-    "serverVersion": "2.5.7",
+    "serverVersion": "2.5.8",
     "skillsCliVersion": "1.5.22"
   },
   "contract": "remote-repository-runtime",
@@ -1767,6 +1767,94 @@
         "runtimePrecomputeDecision": "Defer immutable capability revision/compact-metadata/retrieval-document precomputation until the single Phase 12 profile. Source shows these values are rebuilt per discovery, but no benchmark/profile demonstrates material cost and retrieval already owns a revision-keyed semantic vector cache. Do not add a second speculative cache; if Phase 12 demonstrates material CPU/allocation overhead, precompute immutable navigation data once per Runtime in an explicitly authorized follow-up before release."
       }
     },
+    "get_preview": {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "List existing live previews, or pass a repository/workspace-relative file path to render that existing static file through Developer Preview and return its normal public link. Use path mode for owner requests such as show this HTML, put this online, give me a link, or share this output; external hosting infrastructure is not needed unless explicitly requested. No-argument behavior remains the canonical tracked preview list for live managed localhost apps and existing persistent Developer Browser tabs. Each preview has stable id, public_url and state=open|closed; repeated calls reuse the same live logical target. Closing a preview disables public sharing only and never stops the managed app or Browser tab. Dead targets disappear automatically. primary_url is present only when exactly one returned preview exists and it is open.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Optional repository/workspace-relative path to an existing file. When present, get_preview starts or reuses Developer's internal static viewer and returns that file's existing Preview descriptor/link.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "app_previews"
+          },
+          "previews": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "description": "Stable tracked preview identity for the same live logical target.",
+                  "type": "string"
+                },
+                "job": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "local_app",
+                    "browser"
+                  ],
+                  "type": "string"
+                },
+                "local_url": {
+                  "type": "string"
+                },
+                "public_url": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "open",
+                    "closed"
+                  ],
+                  "type": "string"
+                },
+                "target_id": {
+                  "description": "Exact existing persistent Chrome tab identity for a Browser preview.",
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "public_url",
+                "local_url",
+                "state",
+                "job",
+                "title"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "primary_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "previews"
+        ],
+        "type": "object"
+      }
+    },
     "gitnexus_readiness": {
       "annotations": {
         "destructiveHint": false,
@@ -1924,94 +2012,6 @@
             ],
             "type": "object"
           }
-        ],
-        "type": "object"
-      }
-    },
-    "get_preview": {
-      "annotations": {
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false,
-        "readOnlyHint": false
-      },
-      "description": "List existing live previews, or pass a repository/workspace-relative file path to render that existing static file through Developer Preview and return its normal public link. Use path mode for owner requests such as show this HTML, put this online, give me a link, or share this output; external hosting infrastructure is not needed unless explicitly requested. No-argument behavior remains the canonical tracked preview list for live managed localhost apps and existing persistent Developer Browser tabs. Each preview has stable id, public_url and state=open|closed; repeated calls reuse the same live logical target. Closing a preview disables public sharing only and never stops the managed app or Browser tab. Dead targets disappear automatically. primary_url is present only when exactly one returned preview exists and it is open.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "path": {
-            "description": "Optional repository/workspace-relative path to an existing file. When present, get_preview starts or reuses Developer's internal static viewer and returns that file's existing Preview descriptor/link.",
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "outputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "app_previews"
-          },
-          "previews": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "id": {
-                  "type": "string",
-                  "description": "Stable tracked preview identity for the same live logical target."
-                },
-                "kind": {
-                  "enum": [
-                    "local_app",
-                    "browser"
-                  ],
-                  "type": "string"
-                },
-                "public_url": {
-                  "type": "string"
-                },
-                "local_url": {
-                  "type": "string"
-                },
-                "state": {
-                  "enum": [
-                    "open",
-                    "closed"
-                  ],
-                  "type": "string"
-                },
-                "job": {
-                  "type": "string"
-                },
-                "title": {
-                  "type": "string"
-                },
-                "target_id": {
-                  "type": "string",
-                  "description": "Exact existing persistent Chrome tab identity for a Browser preview."
-                }
-              },
-              "required": [
-                "id",
-                "kind",
-                "public_url",
-                "local_url",
-                "state",
-                "job",
-                "title"
-              ]
-            }
-          },
-          "primary_url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "previews"
         ],
         "type": "object"
       }
@@ -3277,6 +3277,28 @@
                 "maxLength": 480,
                 "type": "string"
               },
+              "guidance_answers": {
+                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "answer": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "guidance_id": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "guidance_id",
+                    "answer"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "handoff_update": {
                 "enum": [
                   "changed",
@@ -3287,6 +3309,23 @@
               "milestone": {
                 "maxLength": 480,
                 "type": "string"
+              },
+              "owner_input_requests": {
+                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "prompt": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "prompt"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               },
               "runner_memory": {
                 "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
@@ -3306,45 +3345,6 @@
               "verification": {
                 "maxLength": 480,
                 "type": "string"
-              },
-              "guidance_answers": {
-                "type": "array",
-                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "guidance_id",
-                    "answer"
-                  ],
-                  "properties": {
-                    "guidance_id": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "answer": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  }
-                }
-              },
-              "owner_input_requests": {
-                "type": "array",
-                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "prompt"
-                  ],
-                  "properties": {
-                    "prompt": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  }
-                }
               }
             },
             "required": [
@@ -3535,6 +3535,28 @@
                 "maxLength": 480,
                 "type": "string"
               },
+              "guidance_answers": {
+                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "answer": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "guidance_id": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "guidance_id",
+                    "answer"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "handoff_update": {
                 "enum": [
                   "changed",
@@ -3545,6 +3567,23 @@
               "milestone": {
                 "maxLength": 480,
                 "type": "string"
+              },
+              "owner_input_requests": {
+                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "prompt": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "prompt"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               },
               "runner_memory": {
                 "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
@@ -3564,45 +3603,6 @@
               "verification": {
                 "maxLength": 480,
                 "type": "string"
-              },
-              "guidance_answers": {
-                "type": "array",
-                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "guidance_id",
-                    "answer"
-                  ],
-                  "properties": {
-                    "guidance_id": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "answer": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  }
-                }
-              },
-              "owner_input_requests": {
-                "type": "array",
-                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "prompt"
-                  ],
-                  "properties": {
-                    "prompt": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  }
-                }
               }
             },
             "required": [
@@ -3853,6 +3853,28 @@
                 "maxLength": 480,
                 "type": "string"
               },
+              "guidance_answers": {
+                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "answer": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "guidance_id": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "guidance_id",
+                    "answer"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "handoff_update": {
                 "enum": [
                   "changed",
@@ -3863,6 +3885,23 @@
               "milestone": {
                 "maxLength": 480,
                 "type": "string"
+              },
+              "owner_input_requests": {
+                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "prompt": {
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "prompt"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               },
               "runner_memory": {
                 "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
@@ -3882,45 +3921,6 @@
               "verification": {
                 "maxLength": 480,
                 "type": "string"
-              },
-              "guidance_answers": {
-                "type": "array",
-                "description": "When Live Guidance is delivered, answer in assistant commentary and persist the same answers here on the next exact review_of call. Close-after-response requires finalize_turn or close_repository with turn_finalization=close. Omit when there is no Guidance.",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "guidance_id",
-                    "answer"
-                  ],
-                  "properties": {
-                    "guidance_id": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "answer": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  }
-                }
-              },
-              "owner_input_requests": {
-                "type": "array",
-                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "prompt"
-                  ],
-                  "properties": {
-                    "prompt": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  }
-                }
               }
             },
             "required": [
@@ -6492,6 +6492,10 @@
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "mcp_url": {
+                      "description": "Explicit selected-machine MCP URL on the shared public origin; use for Runner-owned discovery without a mirrored Edge product catalog.",
+                      "type": "string"
+                    },
                     "origin": {
                       "minLength": 1,
                       "type": "string"
@@ -6499,10 +6503,6 @@
                     "slug": {
                       "minLength": 1,
                       "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-                      "type": "string"
-                    },
-                    "mcp_url": {
-                      "description": "Explicit selected-machine MCP URL on the shared public origin; use for Runner-owned discovery without a mirrored Edge product catalog.",
                       "type": "string"
                     }
                   },
@@ -7214,41 +7214,46 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "runner": {
-            "minLength": 1,
-            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
-            "type": "string",
-            "description": "Optional explicit override for internal callers. Normal use inherits the owner-selected Runner."
-          },
-          "title": {
-            "type": "string"
-          },
-          "workspace": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "user_prompt": {
-            "maxLength": 120000,
-            "minLength": 1,
-            "type": "string",
-            "description": "Exact current user message, copied verbatim. Establishes the workspace Turn before invoke can execute tools."
-          },
           "interaction_id": {
             "description": "Preferred opaque UUID v4 generated once for the current user message and reused unchanged across every Developer call made while handling that message. Older clients may omit it: the Runner then uses trusted host ingress identity when available, otherwise it reuses only the current active Turn whose exact user_prompt bytes match. A completed Turn is never reused by this fallback.",
             "maxLength": 36,
             "minLength": 36,
             "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
             "type": "string"
+          },
+          "runner": {
+            "description": "Optional explicit override for internal callers. Normal use inherits the owner-selected Runner.",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "user_prompt": {
+            "description": "Exact current user message, copied verbatim. Establishes the workspace Turn before invoke can execute tools.",
+            "maxLength": 120000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "workspace": {
+            "minLength": 1,
+            "type": "string"
           }
         },
-        "type": "object",
         "required": [
           "user_prompt"
-        ]
+        ],
+        "type": "object"
       },
       "outputSchema": {
         "additionalProperties": false,
         "properties": {
+          "conversation_id": {
+            "description": "Durable workspace conversation identity.",
+            "minLength": 1,
+            "type": "string"
+          },
           "instructions": {
             "type": "string"
           },
@@ -7267,26 +7272,21 @@
           "tools": {
             "type": "array"
           },
+          "turn_id": {
+            "description": "Active Turn for this user request. Pass it to invoke and finalize_turn.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "work_session": {
+            "description": "Work Session owning this workspace Turn. Reuse it with invoke and close_repository.",
+            "minLength": 1,
+            "type": "string"
+          },
           "workspace": {
             "type": "string"
           },
           "workspace_kind": {
             "const": "ephemeral"
-          },
-          "turn_id": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Active Turn for this user request. Pass it to invoke and finalize_turn."
-          },
-          "work_session": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Work Session owning this workspace Turn. Reuse it with invoke and close_repository."
-          },
-          "conversation_id": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Durable workspace conversation identity."
           }
         },
         "required": [
@@ -8741,7 +8741,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.7"
+          "version": "2.5.8"
         }
       },
       "cacheScope": "private",
@@ -8815,7 +8815,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "repository-runtime",
-          "version": "2.5.7"
+          "version": "2.5.8"
         }
       },
       "cacheScope": "private",
@@ -8833,7 +8833,7 @@
       "publicMcp": 0
     }
   },
-  "version": "2.5.7",
+  "version": "2.5.8",
   "versionEndpoint": {
     "contentType": "application/json",
     "http": 200,
@@ -8850,7 +8850,7 @@
           "const": "2026-07-28"
         },
         "release_version": {
-          "const": "2.5.7"
+          "const": "2.5.8"
         }
       },
       "required": [
