@@ -11,6 +11,7 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
   const manifest = JSON.parse(readFileSync('ui/public/manifest.webmanifest', 'utf8'));
   const icon192 = readFileSync('ui/public/developer-icon-192.png');
   const icon512 = readFileSync('ui/public/developer-icon-512.png');
+  const delivery = readFileSync('.github/workflows/developer-delivery.yml', 'utf8');
 
   assert.match(index, /rel="manifest" href="\/manifest\.webmanifest"/);
   assert.match(bootstrap, /serviceWorker\.register\('\/sw\.js'\)/);
@@ -26,6 +27,11 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
     assert.equal(icon.readUInt32BE(16), size);
     assert.equal(icon.readUInt32BE(20), size);
   }
+  const buildStep = delivery.slice(delivery.indexOf('- name: Build canonical online surface'));
+  const iconGeneratorOffset = buildStep.indexOf('node ui/scripts/generate-pwa-icons.mjs');
+  const viteBuildOffset = buildStep.indexOf('repository-runtime-ui exec vite build');
+  assert(iconGeneratorOffset >= 0, 'canonical build must generate PWA raster icons');
+  assert(viteBuildOffset > iconGeneratorOffset, 'canonical build must generate PWA raster icons before Vite');
 
   assert.match(control, /Notification\.requestPermission\(\)/);
   assert.match(control, /pushManager\.subscribe\(/);
@@ -45,3 +51,5 @@ test('mobile PWA uses explicit PushManager subscription and persistent service-w
   assert.match(worker, /openWindow/);
   assert.doesNotMatch(worker, /addEventListener\('fetch'|caches\./);
 });
+
+Post-tool review: independently assess finding, decision, milestone, verification, blocker, continuation, Handoff changed/unchanged, Turn continue/close, Runner Memory none/handled (verified machine facts only). With the next invoke/finalize_turn/close_repository, carry review, changed handoff_delta, next_action and review_of="request:4065807b371feffe33ac1c2b207383524c342bba885fc73991b3676c70882028" when non-null. No acknowledgement-only call.
