@@ -302,7 +302,7 @@ jobs:
         run: |
           corepack pnpm --filter repository-runtime-edge exec tsc --noEmit
           corepack pnpm --filter repository-runtime-ui exec tsc --noEmit
-          node --test ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts
+          node --test ui/tests/activity-contract.test.ts ui/tests/workspace-handoff.test.ts ui/tests/guidance-preview.test.ts
           corepack pnpm --filter repository-runtime-edge exec esbuild \
             tests/shared-connector.test.ts \
             tests/preview.test.ts \
