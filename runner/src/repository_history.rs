@@ -1325,7 +1325,7 @@ impl RepositoryHistory {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let status: String = transaction.query_row("SELECT status FROM turns WHERE conversation_id=?1 AND turn_id=?2 AND deleted_at IS NULL", params![conversation_id,turn_id], |row| row.get(0))?;
-        let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND answer_text IS NULL)", [turn_id], |row| row.get(0))?;
+        let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND (answer_text IS NULL OR (direction='model_to_owner' AND delivered_event_id IS NULL)))", [turn_id], |row| row.get(0))?;
         if status == "active" && pending { bail!("Wait for outstanding Guidance to be answered or for the Turn to end before clearing"); }
         let count = transaction.execute("DELETE FROM turn_guidance WHERE turn_id=?1", [turn_id])?;
         transaction.commit()?;
@@ -2902,6 +2902,53 @@ mod tests {
         assert_eq!(guidance[0].direction, "model_to_owner");
         assert_eq!(guidance[0].owner_text, "Need the current value");
         assert_eq!(history.log_items(&turn.turn_id).unwrap().len(), 1);
+        drop(history);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clear_guidance_blocks_answered_owner_response_until_delivery() {
+        let (root, history) = fixture();
+        history.ensure_conversation("chat", 1, "fixture").unwrap();
+        let (turn, _) = history
+            .ensure_turn("chat", Some("first"), Some(b"work"), 2, None)
+            .unwrap();
+        assert!(history
+            .append_review_with_owner_input_requests(
+                "chat",
+                AutoLogItemWrite {
+                    item_id: "review:result-1",
+                    turn_id: &turn.turn_id,
+                    occurred_at: 3,
+                    kind: "review",
+                    tool: None,
+                    summary: "need owner input",
+                    status: Some("success"),
+                    request_preview: None,
+                    result_preview: None,
+                    detail: None,
+                },
+                &["Need the current value"],
+            )
+            .unwrap());
+        let request = history.guidance(&turn.turn_id).unwrap().remove(0);
+        history
+            .reply_to_owner_input_request(
+                "chat",
+                &turn.turn_id,
+                &request.guidance_id,
+                "42",
+                4,
+            )
+            .unwrap();
+
+        assert!(history.clear_guidance("chat", &turn.turn_id).is_err());
+        assert!(history
+            .deliver_owner_responses(&turn.turn_id, "result-2")
+            .unwrap()
+            .is_some());
+        assert_eq!(history.clear_guidance("chat", &turn.turn_id).unwrap(), 1);
+
         drop(history);
         fs::remove_dir_all(root).unwrap();
     }
