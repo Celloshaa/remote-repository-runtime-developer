@@ -1204,6 +1204,10 @@ impl Runtime {
                 _ => Ok(false),
             };
         }
+        #[cfg(target_os = "linux")]
+        if tool == "get_preview" {
+            return Ok(arguments.is_empty());
+        }
         if let Some(descriptor) = self.catalog.iter().find(|candidate| candidate.name == tool) {
             return Ok(descriptor
                 .annotations
@@ -1255,14 +1259,36 @@ impl Runtime {
     ) -> std::result::Result<CallToolResult, ExecutionFailure> {
         #[cfg(target_os = "linux")]
         if tool == "get_preview" {
-            if !arguments.is_empty() {
+            if arguments.is_empty() {
+                return Ok(
+                    match crate::preview::list(&self.config_dir, Some(&self.repository), cancellation)
+                        .await
+                    {
+                        Ok(value) => CallToolResult::structured(value),
+                        Err(error) => {
+                            CallToolResult::structured_error(json!({"message":error.to_string()}))
+                        }
+                    },
+                );
+            }
+            let Some(path) = arguments.get("path").and_then(Value::as_str) else {
                 return Ok(CallToolResult::structured_error(
-                    json!({"message":"get_preview accepts no arguments; ready managed apps and existing persistent Browser tabs are detected automatically"}),
+                    json!({"message":"get_preview accepts either no arguments or one repository/workspace-relative file path"}),
+                ));
+            };
+            if arguments.len() != 1 {
+                return Ok(CallToolResult::structured_error(
+                    json!({"message":"get_preview path mode accepts only path"}),
                 ));
             }
             return Ok(
-                match crate::preview::list(&self.config_dir, Some(&self.repository), cancellation)
-                    .await
+                match crate::preview::ensure_static_file(
+                    &self.config_dir,
+                    &self.repository,
+                    path,
+                    cancellation,
+                )
+                .await
                 {
                     Ok(value) => CallToolResult::structured(value),
                     Err(error) => {
@@ -4120,6 +4146,19 @@ for line in sys.stdin:
             crate::workspace::repository(&root, "Fixture", &root.join("repository")).unwrap();
         let runtime = Runtime::build(&root, &workspace).await.unwrap();
         (root, runtime)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn get_preview_read_only_classification_depends_on_path_mode() {
+        let (root, runtime) = lazy_fixture().await;
+        let cancellation = CancellationToken::new();
+        assert!(runtime.invocation_is_read_only("get_preview", &JsonObject::new(), &cancellation).await.unwrap());
+        let mut path_mode = JsonObject::new();
+        path_mode.insert("path".into(), Value::String("index.html".into()));
+        assert!(!runtime.invocation_is_read_only("get_preview", &path_mode, &cancellation).await.unwrap());
+        runtime.close().await;
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

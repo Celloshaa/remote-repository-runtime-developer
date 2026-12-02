@@ -1933,12 +1933,18 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": true
+        "readOnlyHint": false
       },
-      "description": "List the one canonical tracked preview for each live managed localhost app and exact existing persistent Developer Browser tab. Each preview has a stable id, public_url and state=open|closed. Repeated calls reuse the same id/link for the same live logical target; never invent or duplicate another preview. When the owner asks for the same link again or asks to show/open a target, select the matching existing descriptor by id, title, job, local_url or target_id and return its public_url verbatim when state=open. If state=closed, report that the same tracked public preview is closed; the owner can reopen it from the Preview UI while the underlying target is still alive. Closing a preview disables public sharing only; it never stops the managed app or Browser tab. If the owner asks to stop the underlying app/tab itself, use its existing job or Browser page lifecycle rather than creating another preview lifecycle. A browser preview controls the same running Chrome tab, profile and session. Dead targets disappear automatically and cannot be revived. No URL construction, DNS setup or alternate hosting is needed. primary_url is present only when exactly one tracked preview exists and it is open.",
+      "description": "List existing live previews, or pass a repository/workspace-relative file path to render that existing static file through Developer Preview and return its normal public link. Use path mode for owner requests such as show this HTML, put this online, give me a link, or share this output; external hosting infrastructure is not needed unless explicitly requested. No-argument behavior remains the canonical tracked preview list for live managed localhost apps and existing persistent Developer Browser tabs. Each preview has stable id, public_url and state=open|closed; repeated calls reuse the same live logical target. Closing a preview disables public sharing only and never stops the managed app or Browser tab. Dead targets disappear automatically. primary_url is present only when exactly one returned preview exists and it is open.",
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "path": {
+            "description": "Optional repository/workspace-relative path to an existing file. When present, get_preview starts or reuses Developer's internal static viewer and returns that file's existing Preview descriptor/link.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "outputSchema": {
@@ -3322,6 +3328,23 @@
                     }
                   }
                 }
+              },
+              "owner_input_requests": {
+                "type": "array",
+                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "prompt"
+                  ],
+                  "properties": {
+                    "prompt": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
               }
             },
             "required": [
@@ -3558,6 +3581,23 @@
                       "minLength": 1
                     },
                     "answer": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "owner_input_requests": {
+                "type": "array",
+                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "prompt"
+                  ],
+                  "properties": {
+                    "prompt": {
                       "type": "string",
                       "minLength": 1
                     }
@@ -3859,6 +3899,23 @@
                       "minLength": 1
                     },
                     "answer": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "owner_input_requests": {
+                "type": "array",
+                "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "prompt"
+                  ],
+                  "properties": {
+                    "prompt": {
                       "type": "string",
                       "minLength": 1
                     }
@@ -8692,7 +8749,7 @@
         "events": {},
         "tools": {}
       },
-      "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open with exact user_prompt, interaction_id and turn_id. Finalize truthfully; close_repository releases lease. Runner-local long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Repository verify/build/package/release with a valid GitHub Actions path MUST use GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. For Turn evidence, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id; publish by staging only those Turn-owned document paths and verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
+      "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open with exact user_prompt, interaction_id and turn_id. Finalize truthfully; close_repository releases. Runner-local long work MUST use manage_execution; retain operation_ref. Repository verify/build/package/release via GitHub Actions: use GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner-facing files are Turn Artifacts: register with top-level manage_artifacts using exact lease/work_session/turn_id; source/tests/config/migrations/cache/temp are not. Use Artifact/Preview first for links: directly viewable files use local_url/online_url; HTML/static uses get_preview(path) after registration. External hosting only when explicitly requested.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"

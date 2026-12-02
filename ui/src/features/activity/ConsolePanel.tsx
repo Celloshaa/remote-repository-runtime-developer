@@ -123,6 +123,7 @@ export function ConsolePanel(props: Props) {
   const initializedLogWindows = new Set<string>();
   const liveConnection = () => state.repositoryLiveConnection;
   const [newActivity, setNewActivity] = createSignal<Record<string, number>>({});
+  const [guidanceNeedsOwnerInput, setGuidanceNeedsOwnerInput] = createSignal<Record<string, number>>({});
   const [deletingTurnId, setDeletingTurnId] = createSignal<string | null>(null);
   const [confirmDeleteTurnId, setConfirmDeleteTurnId] = createSignal<string | null>(null);
   const [expandedPrompts, setExpandedPrompts] = createSignal<Record<string, boolean>>({});
@@ -459,6 +460,9 @@ export function ConsolePanel(props: Props) {
                             <Show when={active() && continuationState(turn()) === 'awaiting_model_continuation'}>
                               <span class="pill">AWAITING MODEL</span>
                             </Show>
+                            <Show when={(guidanceNeedsOwnerInput()[turnId] ?? 0) > 0}>
+                              <span class="pill">Needs you {guidanceNeedsOwnerInput()[turnId]}</span>
+                            </Show>
                           </div>
                           <div class="identityline" onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
                             <button
@@ -517,7 +521,17 @@ export function ConsolePanel(props: Props) {
                         </div>
                       </div>
 
-                      <Show when={active() || open()}><GuidanceConversation store={props.store} turn={turn()} active={active()} /></Show>
+                      <Show when={active() || open()}><GuidanceConversation
+                        store={props.store}
+                        turn={turn()}
+                        active={active()}
+                        onNeedsOwnerInput={count => setGuidanceNeedsOwnerInput(values => {
+                          if ((values[turnId] ?? 0) === count) return values;
+                          const next = {...values};
+                          if (count > 0) next[turnId] = count; else delete next[turnId];
+                          return next;
+                        })}
+                      /></Show>
 
                       <div class="bodyhost">
                         <Show when={open() && loadingTurns()[turnId]}><p role="status">Loading from Runner…</p></Show>

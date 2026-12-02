@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 const HISTORY_ROOT: &str = "repository-history";
 const DATABASE_FILE: &str = "history.sqlite3";
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 #[derive(Clone, Debug)]
 pub(crate) struct RepositoryHistory {
@@ -35,6 +35,7 @@ pub(crate) struct GuidanceRecord {
     pub turn_id: String,
     pub ordinal: u64,
     pub created_at: u64,
+    pub direction: String,
     pub owner_text: String,
     pub close_after_response: bool,
     pub delivered_event_id: Option<String>,
@@ -974,7 +975,7 @@ impl RepositoryHistory {
         if existing_status == "active" && let Some(tool) = model_tool {
             let event = format!("guidance-finalization:{}", Uuid::new_v4());
             let claimed = transaction.execute(
-                "UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND answer_text IS NULL",
+                "UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND direction='owner_to_model' AND answer_text IS NULL",
                 params![turn_id, event],
             )?;
             if claimed > 0 {
@@ -991,6 +992,34 @@ impl RepositoryHistory {
                     kind: "called",
                     tool: Some(tool),
                     summary: "Turn remains active for pending Live Guidance",
+                    status: Some("failed"),
+                    request_preview: None,
+                    result_preview: None,
+                    detail: None,
+                }, None, None)?;
+                transaction.commit()?;
+                return Ok(Some(event));
+            }
+
+            let event = format!("guidance-owner-response:{}", Uuid::new_v4());
+            let claimed = transaction.execute(
+                "UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND direction='model_to_owner' AND answer_text IS NOT NULL AND delivered_event_id IS NULL",
+                params![turn_id, event],
+            )?;
+            if claimed > 0 {
+                let ordinal = next_ordinal(
+                    &transaction,
+                    "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM log_items WHERE turn_id = ?1",
+                    turn_id,
+                )?;
+                insert_log_item(&transaction, &LogItemWrite {
+                    item_id: &event,
+                    turn_id,
+                    ordinal: sql_u64(ordinal)?,
+                    occurred_at: completed_at,
+                    kind: "called",
+                    tool: Some(tool),
+                    summary: "Turn remains active to deliver owner Live Guidance response",
                     status: Some("failed"),
                     request_preview: None,
                     result_preview: None,
@@ -1087,32 +1116,108 @@ impl RepositoryHistory {
             params![conversation_id, turn_id], |row| row.get(0))?;
         if !active { bail!("Guidance requires an active Turn"); }
         let ordinal: i64 = transaction.query_row("SELECT COALESCE(MAX(ordinal)+1,0) FROM turn_guidance WHERE turn_id=?1", [turn_id], |row| row.get(0))?;
-        let record = GuidanceRecord { guidance_id: Uuid::new_v4().to_string(), turn_id: turn_id.into(), ordinal: sql_u64(ordinal)?, created_at: now, owner_text: text.trim().into(), close_after_response: close, delivered_event_id: None, answer_text: None, answered_at: None };
-        transaction.execute("INSERT INTO turn_guidance(guidance_id,turn_id,ordinal,created_at,owner_text,close_after_response) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![record.guidance_id, turn_id, ordinal, sql_i64(now)?, record.owner_text, close])?;
+        let record = GuidanceRecord { guidance_id: Uuid::new_v4().to_string(), turn_id: turn_id.into(), ordinal: sql_u64(ordinal)?, created_at: now, direction: "owner_to_model".into(), owner_text: text.trim().into(), close_after_response: close, delivered_event_id: None, answer_text: None, answered_at: None };
+        transaction.execute("INSERT INTO turn_guidance(guidance_id,turn_id,ordinal,created_at,direction,owner_text,close_after_response) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![record.guidance_id, turn_id, ordinal, sql_i64(now)?, record.direction, record.owner_text, close])?;
         transaction.commit()?;
         Ok(record)
     }
 
-    /// Claim new messages for the exact result. A replay of that result can still show its unanswered batch.
+    pub(crate) fn append_owner_input_request(&self, conversation_id: &str, turn_id: &str, prompt: &str, now: u64) -> Result<GuidanceRecord> {
+        if prompt.trim().is_empty() { bail!("Owner input request requires a prompt"); }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE conversation_id=?1 AND turn_id=?2 AND status='active' AND deleted_at IS NULL)",
+            params![conversation_id, turn_id], |row| row.get(0))?;
+        if !active { bail!("Owner input request requires an active Turn"); }
+        let ordinal: i64 = transaction.query_row("SELECT COALESCE(MAX(ordinal)+1,0) FROM turn_guidance WHERE turn_id=?1", [turn_id], |row| row.get(0))?;
+        let record = GuidanceRecord { guidance_id: Uuid::new_v4().to_string(), turn_id: turn_id.into(), ordinal: sql_u64(ordinal)?, created_at: now, direction: "model_to_owner".into(), owner_text: prompt.trim().into(), close_after_response: false, delivered_event_id: None, answer_text: None, answered_at: None };
+        transaction.execute("INSERT INTO turn_guidance(guidance_id,turn_id,ordinal,created_at,direction,owner_text,close_after_response) VALUES(?1,?2,?3,?4,?5,?6,0)",
+            params![record.guidance_id, turn_id, ordinal, sql_i64(now)?, record.direction, record.owner_text])?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    pub(crate) fn reply_to_owner_input_request(&self, conversation_id: &str, turn_id: &str, guidance_id: &str, text: &str, now: u64) -> Result<GuidanceRecord> {
+        if text.trim().is_empty() { bail!("Write a reply before sending"); }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE conversation_id=?1 AND turn_id=?2 AND status='active' AND deleted_at IS NULL)",
+            params![conversation_id, turn_id], |row| row.get(0))?;
+        if !active { bail!("Guidance reply requires an active Turn"); }
+        let changed = transaction.execute(
+            "UPDATE turn_guidance SET answer_text=?3,answered_at=?4 WHERE turn_id=?1 AND guidance_id=?2 AND direction='model_to_owner' AND answer_text IS NULL",
+            params![turn_id, guidance_id, text.trim(), sql_i64(now)?],
+        )?;
+        if changed != 1 { bail!("Owner input request is unavailable or already answered"); }
+        let record = guidance_with_connection(&transaction, turn_id)?
+            .into_iter()
+            .find(|record| record.guidance_id == guidance_id)
+            .context("Owner input request is unavailable")?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    /// Claim new owner messages for the exact result. A replay of that result can still show its unanswered batch.
     pub(crate) fn deliver_guidance(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = transaction.execute("UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND answer_text IS NULL AND delivered_event_id IS NULL", params![turn_id, event])?;
+        let changed = transaction.execute("UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND direction='owner_to_model' AND answer_text IS NULL AND delivered_event_id IS NULL", params![turn_id, event])?;
         if changed == 0 && !has_pending_guidance(&transaction, turn_id, event)? {
             return Ok(None);
         }
-        let records = guidance_with_connection(&transaction, turn_id)?;
+        let records = guidance_with_connection(&transaction, turn_id)?
+            .into_iter()
+            .filter(|record| record.direction == "owner_to_model")
+            .collect();
         transaction.commit()?;
         Ok(Some(guidance_payload(records)))
     }
 
     pub(crate) fn claimed_guidance(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
         let records = self.guidance(turn_id)?;
-        Ok(records.iter().any(|record| record.answer_text.is_none() && record.delivered_event_id.as_deref() == Some(event))
+        Ok(records.iter().any(|record| record.direction == "owner_to_model" && record.answer_text.is_none() && record.delivered_event_id.as_deref() == Some(event))
             .then(|| guidance_payload(records.into_iter().filter(|record| {
-                record.answer_text.is_some() || record.delivered_event_id.as_deref() == Some(event)
+                record.direction == "owner_to_model" && (record.answer_text.is_some() || record.delivered_event_id.as_deref() == Some(event))
             }).collect())))
+    }
+
+    pub(crate) fn deliver_owner_responses(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = transaction.execute(
+            "UPDATE turn_guidance SET delivered_event_id=?2 WHERE turn_id=?1 AND direction='model_to_owner' AND answer_text IS NOT NULL AND delivered_event_id IS NULL",
+            params![turn_id, event],
+        )?;
+        if changed == 0 && !has_claimed_owner_response(&transaction, turn_id, event)? {
+            return Ok(None);
+        }
+        let payload = owner_response_payload(guidance_with_connection(&transaction, turn_id)?, event);
+        transaction.commit()?;
+        Ok(Some(payload))
+    }
+
+    pub(crate) fn claimed_owner_responses(&self, turn_id: &str, event: &str) -> Result<Option<Value>> {
+        let records = self.guidance(turn_id)?;
+        if records.iter().any(|record| record.direction == "model_to_owner" && record.answer_text.is_some() && record.delivered_event_id.as_deref() == Some(event)) {
+            Ok(Some(owner_response_payload(records, event)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn owner_input_wait_required(&self, turn_id: &str) -> Result<bool> {
+        let connection = self.connection()?;
+        Ok(connection.query_row(
+            "SELECT
+               EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='model_to_owner' AND answer_text IS NULL)
+               AND NOT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='owner_to_model' AND answer_text IS NULL AND delivered_event_id IS NULL)
+               AND NOT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='model_to_owner' AND answer_text IS NOT NULL AND delivered_event_id IS NULL)",
+            [turn_id],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn validate_guidance_answers(&self, turn_id: &str, event: &str, review: &Value) -> Result<()> {
@@ -1123,11 +1228,11 @@ impl RepositoryHistory {
             let id = answer["guidance_id"].as_str().context("Guidance answer requires guidance_id")?;
             let text = answer["answer"].as_str().context("Guidance answer requires answer")?;
             if text.trim().is_empty() || !seen.insert(id) { bail!("Guidance answers must be nonempty and unique"); }
-            let record = records.iter().find(|r| r.guidance_id == id).context("Guidance belongs to another Turn or was cleared")?;
+            let record = records.iter().find(|r| r.guidance_id == id && r.direction == "owner_to_model").context("Guidance belongs to another Turn, direction, or was cleared")?;
             if record.delivered_event_id.as_deref() != Some(event) { bail!("Guidance answer must review the exact result that delivered it"); }
             if record.answer_text.as_deref().is_some_and(|old| old != text.trim()) { bail!("Guidance already has a different answer"); }
         }
-        for record in records.iter().filter(|r| r.delivered_event_id.as_deref() == Some(event) && r.answer_text.is_none()) {
+        for record in records.iter().filter(|r| r.direction == "owner_to_model" && r.delivered_event_id.as_deref() == Some(event) && r.answer_text.is_none()) {
             if !seen.contains(record.guidance_id.as_str()) { bail!("Answer all delivered Live Guidance in review.guidance_answers before continuing"); }
             if record.close_after_response && review["turn_finalization"] != "close" { bail!("Live Guidance requests close after responding; use finalize_turn or close_repository with turn_finalization=close"); }
         }
@@ -1139,7 +1244,7 @@ impl RepositoryHistory {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for answer in review.get("guidance_answers").and_then(Value::as_array).into_iter().flatten() {
-            transaction.execute("UPDATE turn_guidance SET answer_text=?4,answered_at=COALESCE(answered_at,?5) WHERE turn_id=?1 AND guidance_id=?2 AND delivered_event_id=?3", params![turn_id, answer["guidance_id"].as_str(), event, answer["answer"].as_str().map(str::trim), sql_i64(now)?])?;
+            transaction.execute("UPDATE turn_guidance SET answer_text=?4,answered_at=COALESCE(answered_at,?5) WHERE turn_id=?1 AND guidance_id=?2 AND delivered_event_id=?3 AND direction='owner_to_model'", params![turn_id, answer["guidance_id"].as_str(), event, answer["answer"].as_str().map(str::trim), sql_i64(now)?])?;
         }
         transaction.commit()?;
         Ok(())
@@ -1981,6 +2086,19 @@ fn guidance_payload(records: Vec<GuidanceRecord>) -> Value {
     })
 }
 
+fn owner_response_payload(records: Vec<GuidanceRecord>, event: &str) -> Value {
+    Value::Array(records.into_iter().filter_map(|record| {
+        (record.direction == "model_to_owner"
+            && record.answer_text.is_some()
+            && record.delivered_event_id.as_deref() == Some(event))
+            .then(|| serde_json::json!({
+                "guidance_id": record.guidance_id,
+                "request": record.owner_text,
+                "response": record.answer_text,
+            }))
+    }).collect())
+}
+
 fn log_items_with_connection(connection: &Connection, turn_id: &str) -> Result<Vec<LogItemRecord>> {
     let mut statement = connection.prepare(
         "SELECT item_id, turn_id, ordinal, occurred_at, kind, tool, summary, status,
@@ -2113,6 +2231,11 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
                ON turns(conversation_id, ordinal DESC) WHERE deleted_at IS NULL;",
         )?;
     }
+    if existing_version == 7 {
+        connection.execute_batch(
+            "ALTER TABLE turn_guidance ADD COLUMN direction TEXT NOT NULL DEFAULT 'owner_to_model' CHECK(direction IN ('owner_to_model','model_to_owner'));",
+        )?;
+    }
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS conversations(
             conversation_id TEXT PRIMARY KEY NOT NULL,
@@ -2208,6 +2331,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
             turn_id TEXT NOT NULL REFERENCES turns(turn_id) ON DELETE CASCADE,
             ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
             created_at INTEGER NOT NULL,
+            direction TEXT NOT NULL DEFAULT 'owner_to_model' CHECK(direction IN ('owner_to_model','model_to_owner')),
             owner_text TEXT NOT NULL CHECK(length(trim(owner_text)) > 0),
             close_after_response INTEGER NOT NULL CHECK(close_after_response IN (0,1)),
             delivered_event_id TEXT,
@@ -2225,7 +2349,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<()> {
          );",
     )?;
     match existing_version {
-        0..=6 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
+        0..=7 => connection.pragma_update(None, "user_version", SCHEMA_VERSION)?,
         SCHEMA_VERSION => {}
         _ => bail!("unsupported repository history schema version {existing_version}"),
     }
@@ -3815,16 +3939,24 @@ mod tests {
 
 fn has_pending_guidance(connection: &Connection, turn_id: &str, event: &str) -> Result<bool> {
     Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND delivered_event_id=?2 AND answer_text IS NULL)",
+        "SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='owner_to_model' AND delivered_event_id=?2 AND answer_text IS NULL)",
+        params![turn_id, event],
+        |row| row.get(0),
+    )?)
+}
+
+fn has_claimed_owner_response(connection: &Connection, turn_id: &str, event: &str) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM turn_guidance WHERE turn_id=?1 AND direction='model_to_owner' AND delivered_event_id=?2 AND answer_text IS NOT NULL)",
         params![turn_id, event],
         |row| row.get(0),
     )?)
 }
 
 fn guidance_with_connection(connection: &Connection, turn_id: &str) -> Result<Vec<GuidanceRecord>> {
-    let mut statement = connection.prepare("SELECT guidance_id,turn_id,ordinal,created_at,owner_text,close_after_response,delivered_event_id,answer_text,answered_at FROM turn_guidance WHERE turn_id=?1 ORDER BY ordinal ASC")?;
+    let mut statement = connection.prepare("SELECT guidance_id,turn_id,ordinal,created_at,direction,owner_text,close_after_response,delivered_event_id,answer_text,answered_at FROM turn_guidance WHERE turn_id=?1 ORDER BY ordinal ASC")?;
     let rows = statement.query_map([turn_id], |row| Ok(GuidanceRecord {
-        guidance_id: row.get(0)?, turn_id: row.get(1)?, ordinal: sql_u64(row.get(2)?)?, created_at: sql_u64(row.get(3)?)?, owner_text: row.get(4)?, close_after_response: row.get(5)?, delivered_event_id: row.get(6)?, answer_text: row.get(7)?, answered_at: row.get::<_,Option<i64>>(8)?.map(sql_u64).transpose()?,
+        guidance_id: row.get(0)?, turn_id: row.get(1)?, ordinal: sql_u64(row.get(2)?)?, created_at: sql_u64(row.get(3)?)?, direction: row.get(4)?, owner_text: row.get(5)?, close_after_response: row.get(6)?, delivered_event_id: row.get(7)?, answer_text: row.get(8)?, answered_at: row.get::<_,Option<i64>>(9)?.map(sql_u64).transpose()?,
     }))?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
 }

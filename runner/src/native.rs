@@ -53,10 +53,25 @@ pub(crate) fn result_guidance(runner: &Runner, correlation: Option<&Value>) -> R
     ) else { return Ok(None); };
     let history = repository_history_for_repository(runner, std::path::Path::new(repository))?;
     if history.turn(conversation, turn)?.is_none_or(|t| t.status != "active") { return Ok(None); }
-    if matches!(correlation["tool"].as_str(), Some("finalize_turn" | "close_repository")) {
-        return history.claimed_guidance(turn, event);
+    let finalization = matches!(correlation["tool"].as_str(), Some("finalize_turn" | "close_repository"));
+    let guidance = if finalization {
+        history.claimed_guidance(turn, event)?
+    } else {
+        history.deliver_guidance(turn, event)?
+    };
+    let owner_responses = if finalization {
+        history.claimed_owner_responses(turn, event)?
+    } else {
+        history.deliver_owner_responses(turn, event)?
+    };
+    if guidance.is_none() && owner_responses.is_none() {
+        return Ok(None);
     }
-    history.deliver_guidance(turn, event)
+    let mut payload = guidance.unwrap_or_else(|| json!({"thread":[],"close_after_response":false}));
+    if let Some(owner_responses) = owner_responses {
+        payload["owner_responses"] = owner_responses;
+    }
+    Ok(Some(payload))
 }
 
 fn publish_post_tool_correlation(
@@ -2820,7 +2835,8 @@ fn persist_semantic_review(
     };
     let history = repository_history(runner, lease)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
-    history.answer_guidance(&turn_id, review_of, review, crate::activity::now())
+    let now = crate::activity::now();
+    history.answer_guidance(&turn_id, review_of, review, now)
         .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
     let item_id = format!("review:{review_of}");
     if history
@@ -2829,6 +2845,12 @@ fn persist_semantic_review(
         .is_some()
     {
         return Ok(());
+    }
+    for request in review.get("owner_input_requests").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(prompt) = request.get("prompt").and_then(Value::as_str) {
+            history.append_owner_input_request(&session.id, &turn_id, prompt, now)
+                .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+        }
     }
     let summary = review
         .get("decision")
@@ -4745,6 +4767,16 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
             .unwrap_or_else(|| "closed".to_owned()),
         None => "interrupted".to_owned(),
     };
+    loop {
+        let changed = session.changed.notified();
+        let wait = repository_history(runner, &lease)
+            .and_then(|history| history.owner_input_wait_required(&turn_id))
+            .map_err(|error| Outcome::Tool(mcp::internal_tool_error(&error)))?;
+        if !wait {
+            break;
+        }
+        changed.await;
+    }
     let transition = match lease.execution.begin_repository_transition() {
         Ok(permit) => permit,
         Err(conflict) => return Ok(execution_conflict(conflict, "close_repository")),
@@ -4839,9 +4871,14 @@ async fn close_repository(runner: &Runner, call: &ToolCall) -> Result<Outcome> {
         Ok(Some(event)) => {
             publish_post_tool_correlation(runner, &lease, &session, &event, &call.name);
             session.changed.notify_waiters();
+            let message = if event.starts_with("guidance-owner-response:") {
+                "This Turn is still active. The owner's reply to a pending Live Guidance request is attached to this result; review it and retry finalization."
+            } else {
+                "This Turn is still active. Reply to the pending Live Guidance and retry finalization with review.guidance_answers."
+            };
             return Ok(tool_error(
                 ToolErrorContentCode::InvalidConfig,
-                "This Turn is still active. Reply to the pending Live Guidance and retry finalization with review.guidance_answers.",
+                message,
             ));
         }
         Ok(None) => {}

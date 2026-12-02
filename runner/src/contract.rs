@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 6ae2fa6ddbddb4d5286a358845444a85de1d5899ee4d13f13f280171cb0dd953
+// sha256: d366e3a643e8180b887b983ee8d74733ad783cdd5b77989661640aebeeb3f42f
 // Regenerate with: cargo xtask sync   (writes runner/src/contract.rs)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for LiteralFalse {
 }
 
 pub const CONTRACT_SHA256: &str =
-    "6ae2fa6ddbddb4d5286a358845444a85de1d5899ee4d13f13f280171cb0dd953";
+    "d366e3a643e8180b887b983ee8d74733ad783cdd5b77989661640aebeeb3f42f";
 pub const RELEASE_VERSION: &str = "2.5.7";
 pub const MCP_REVISION: &str = "2026-07-28";
 pub const CONTRACT_HEADER: &str = "x-developer-contract-sha256";
@@ -238,7 +238,7 @@ pub const SERVER_DISCOVER_RESULT_JSON: &str = r#"{
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open with exact user_prompt, interaction_id and turn_id. Finalize truthfully; close_repository releases lease. Runner-local long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Repository verify/build/package/release with a valid GitHub Actions path MUST use GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. For Turn evidence, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id; publish by staging only those Turn-owned document paths and verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
+  "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open with exact user_prompt, interaction_id and turn_id. Finalize truthfully; close_repository releases. Runner-local long work MUST use manage_execution; retain operation_ref. Repository verify/build/package/release via GitHub Actions: use GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner-facing files are Turn Artifacts: register with top-level manage_artifacts using exact lease/work_session/turn_id; source/tests/config/migrations/cache/temp are not. Use Artifact/Preview first for links: directly viewable files use local_url/online_url; HTML/static uses get_preview(path) after registration. External hosting only when explicitly requested.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -5741,6 +5741,23 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
               "maxLength": 480,
               "type": "string"
             },
+            "owner_input_requests": {
+              "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "prompt": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prompt"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
             "runner_memory": {
               "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
               "enum": [
@@ -5970,6 +5987,23 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "milestone": {
               "maxLength": 480,
               "type": "string"
+            },
+            "owner_input_requests": {
+              "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "prompt": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prompt"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "runner_memory": {
               "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
@@ -6259,6 +6293,23 @@ pub const PUBLIC_TOOLS_JSON: &str = r#"[
             "milestone": {
               "maxLength": 480,
               "type": "string"
+            },
+            "owner_input_requests": {
+              "description": "Use only when the current Turn needs non-secret owner input to continue. Each request becomes a model-to-owner message in the existing Live Guidance thread. Omit when no owner input is needed.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "prompt": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "prompt"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "runner_memory": {
               "description": "none = no machine-operation memory applies; handled = relevant machine-operation memory was independently searched and recorded/updated through runner_memory before this repository continuation.",
@@ -6833,6 +6884,24 @@ pub enum CloseRepositoryInputReviewHandoffUpdate {
     Unchanged,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloseRepositoryInputReviewOwnerInputRequestsItem {
+    pub prompt: String,
+}
+
+impl CloseRepositoryInputReviewOwnerInputRequestsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.prompt.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "prompt"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CloseRepositoryInputReviewRunnerMemory {
     #[default]
@@ -6862,6 +6931,8 @@ pub struct CloseRepositoryInputReview {
     pub guidance_answers: Option<Vec<CloseRepositoryInputReviewGuidanceAnswersItem>>,
     pub handoff_update: CloseRepositoryInputReviewHandoffUpdate,
     pub milestone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_input_requests: Option<Vec<CloseRepositoryInputReviewOwnerInputRequestsItem>>,
     pub runner_memory: CloseRepositoryInputReviewRunnerMemory,
     pub turn_finalization: CloseRepositoryInputReviewTurnFinalization,
     pub verification: String,
@@ -6870,6 +6941,11 @@ pub struct CloseRepositoryInputReview {
 impl CloseRepositoryInputReview {
     pub fn validate(&self) -> Result<(), String> {
         if let Some(value0) = self.guidance_answers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.owner_input_requests.as_ref() {
             for item1 in value0.iter() {
                 item1.validate()?;
             }
@@ -7106,6 +7182,24 @@ pub enum FinalizeTurnInputReviewHandoffUpdate {
     Unchanged,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalizeTurnInputReviewOwnerInputRequestsItem {
+    pub prompt: String,
+}
+
+impl FinalizeTurnInputReviewOwnerInputRequestsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.prompt.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "prompt"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FinalizeTurnInputReviewRunnerMemory {
     #[default]
@@ -7135,6 +7229,8 @@ pub struct FinalizeTurnInputReview {
     pub guidance_answers: Option<Vec<FinalizeTurnInputReviewGuidanceAnswersItem>>,
     pub handoff_update: FinalizeTurnInputReviewHandoffUpdate,
     pub milestone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_input_requests: Option<Vec<FinalizeTurnInputReviewOwnerInputRequestsItem>>,
     pub runner_memory: FinalizeTurnInputReviewRunnerMemory,
     pub turn_finalization: FinalizeTurnInputReviewTurnFinalization,
     pub verification: String,
@@ -7143,6 +7239,11 @@ pub struct FinalizeTurnInputReview {
 impl FinalizeTurnInputReview {
     pub fn validate(&self) -> Result<(), String> {
         if let Some(value0) = self.guidance_answers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.owner_input_requests.as_ref() {
             for item1 in value0.iter() {
                 item1.validate()?;
             }
@@ -7387,6 +7488,24 @@ pub enum InvokeInputReviewHandoffUpdate {
     Unchanged,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeInputReviewOwnerInputRequestsItem {
+    pub prompt: String,
+}
+
+impl InvokeInputReviewOwnerInputRequestsItem {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.prompt.chars().count() < 1 {
+            return Err(format!(
+                "{} must have at least 1 character(s)",
+                "prompt"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum InvokeInputReviewRunnerMemory {
     #[default]
@@ -7416,6 +7535,8 @@ pub struct InvokeInputReview {
     pub guidance_answers: Option<Vec<InvokeInputReviewGuidanceAnswersItem>>,
     pub handoff_update: InvokeInputReviewHandoffUpdate,
     pub milestone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_input_requests: Option<Vec<InvokeInputReviewOwnerInputRequestsItem>>,
     pub runner_memory: InvokeInputReviewRunnerMemory,
     pub turn_finalization: InvokeInputReviewTurnFinalization,
     pub verification: String,
@@ -7424,6 +7545,11 @@ pub struct InvokeInputReview {
 impl InvokeInputReview {
     pub fn validate(&self) -> Result<(), String> {
         if let Some(value0) = self.guidance_answers.as_ref() {
+            for item1 in value0.iter() {
+                item1.validate()?;
+            }
+        }
+        if let Some(value0) = self.owner_input_requests.as_ref() {
             for item1 in value0.iter() {
                 item1.validate()?;
             }

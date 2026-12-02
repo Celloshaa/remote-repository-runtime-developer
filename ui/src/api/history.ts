@@ -262,6 +262,7 @@ export function observeRepositoryTurn(
 export interface GuidanceMessage {
   guidance_id: string;
   ordinal: number;
+  direction: 'owner_to_model' | 'model_to_owner';
   owner_text: string;
   close_after_response: boolean;
   answer_text: string | null;
@@ -270,7 +271,7 @@ export interface GuidanceMessage {
 
 export interface GuidanceThread { thread: GuidanceMessage[]; active: boolean }
 
-export async function repositoryGuidance(runner: string, project: string, conversationId: string, turnId: string, operation: 'read' | 'send' | 'clear' = 'read', message?: {owner_text: string; close_after_response: boolean}): Promise<GuidanceThread | {message: GuidanceMessage} | {deleted: number}> {
+export async function repositoryGuidance(runner: string, project: string, conversationId: string, turnId: string, operation: 'read' | 'send' | 'clear' = 'read', message?: {owner_text: string; close_after_response: boolean; reply_to?: string}): Promise<GuidanceThread | {message: GuidanceMessage} | {deleted: number}> {
   const params = new URLSearchParams({project, conversation_id: conversationId, turn_id: turnId, action: operation === 'clear' ? 'clear_guidance' : 'guidance'});
   const response = await fetch(`${managedPath(runner)}/history?${params}`, {
     method: operation === 'send' ? 'POST' : operation === 'clear' ? 'DELETE' : 'GET',

@@ -4,11 +4,13 @@ import type {AppStore} from '../../app/store';
 import type {OpenRepositoryOutputHistoryTurnsItem} from '../../types/contract';
 import './guidance-preview.css';
 
-export function GuidanceConversation(props: {store: AppStore; turn: OpenRepositoryOutputHistoryTurnsItem; active: boolean}) {
+export function GuidanceConversation(props: {store: AppStore; turn: OpenRepositoryOutputHistoryTurnsItem; active: boolean; onNeedsOwnerInput?: (count: number) => void}) {
   const [thread, setThread] = createSignal<GuidanceMessage[]>([]);
   const [text, setText] = createSignal('');
   const [close, setClose] = createSignal(false);
   const [sending, setSending] = createSignal(false);
+  const [replies, setReplies] = createSignal<Record<string, string>>({});
+  const [replying, setReplying] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   let generation = 0;
   const identity = createMemo(() => {
@@ -20,7 +22,12 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
     const key = identity();
     return key ? JSON.parse(key) as [string, string, string, string] : null;
   };
-  onCleanup(() => { generation++; });
+  const needsOwnerInput = createMemo(() => thread().filter(message => message.direction === 'model_to_owner' && message.answer_text === null).length);
+  createEffect(() => props.onNeedsOwnerInput?.(needsOwnerInput()));
+  onCleanup(() => {
+    generation++;
+    props.onNeedsOwnerInput?.(0);
+  });
   createEffect(() => {
     const id = requestIdentity();
     props.store.state.liveRevision;
@@ -49,6 +56,25 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Guidance could not be sent.'); }
     finally { setSending(false); }
   }
+  async function reply(message: GuidanceMessage) {
+    const id = untrack(requestIdentity);
+    const response = replies()[message.guidance_id]?.trim() ?? '';
+    if (!id || replying() || !response || message.direction !== 'model_to_owner' || message.answer_text !== null) return;
+    setReplying(message.guidance_id); setError(null);
+    try {
+      const value = await repositoryGuidance(...id, 'send', {owner_text:response, close_after_response:false, reply_to:message.guidance_id}) as {message:GuidanceMessage};
+      if (identity() !== JSON.stringify(id)) return;
+      generation++;
+      setThread(items => [...items.filter(item => item.guidance_id !== value.message.guidance_id), value.message].sort((a,b) => a.ordinal-b.ordinal));
+      setReplies(values => {
+        const next = {...values};
+        delete next[message.guidance_id];
+        return next;
+      });
+      props.store.repositoryChanged();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Guidance reply could not be sent.'); }
+    finally { setReplying(null); }
+  }
   async function clear() {
     const id = requestIdentity();
     if (!id || !window.confirm('Clear Guidance for this Turn? Logs and outputs will be kept.')) return;
@@ -60,12 +86,34 @@ export function GuidanceConversation(props: {store: AppStore; turn: OpenReposito
     <h3>Live Guidance</h3>
     <div class="guidance-thread" role="log" aria-label="Guidance messages">
       <Show when={!thread().length && !props.active}><p class="guidance-empty">No messages for this Turn.</p></Show>
-      <For each={thread()}>{message => <>
+      <For each={thread()}>{message => <Show
+        when={message.direction === 'owner_to_model'}
+        fallback={<>
+          <div class="guidance-message guidance-model guidance-request"><strong>Model</strong><p>{message.owner_text}</p></div>
+          <Show when={message.answer_text !== null} fallback={<Show when={props.active} fallback={<small class="guidance-pending">Waiting for you</small>}>
+            <form class="guidance-reply" onSubmit={event => {event.preventDefault(); void reply(message);}}>
+              <textarea
+                aria-label="Reply to model request"
+                placeholder="Reply to the model…"
+                rows={2}
+                value={replies()[message.guidance_id] ?? ''}
+                readOnly={replying() === message.guidance_id}
+                onInput={event => setReplies(values => ({...values, [message.guidance_id]: event.currentTarget.value}))}
+              />
+              <button class="output-action output-primary" type="submit" disabled={Boolean(replying()) || !(replies()[message.guidance_id] ?? '').trim()}>
+                {replying() === message.guidance_id ? 'Sending…' : 'Reply'}
+              </button>
+            </form>
+          </Show>}>
+            <div class="guidance-message guidance-owner"><strong>You</strong><p>{message.answer_text}</p></div>
+          </Show>
+        </>}
+      >
         <div class="guidance-message guidance-owner"><strong>You</strong><p>{message.owner_text}</p><Show when={message.close_after_response}><small>Close this turn after responding</small></Show></div>
         <Show when={message.answer_text !== null} fallback={<small class="guidance-pending">Waiting for model</small>}>
           <div class="guidance-message guidance-model"><strong>Model</strong><p>{message.answer_text}</p></div>
         </Show>
-      </>}</For>
+      </Show>}</For>
     </div>
     <Show when={error()}>{message => <p role="alert">{message()}</p>}</Show>
     <Show when={props.active}>

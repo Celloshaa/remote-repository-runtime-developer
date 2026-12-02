@@ -227,11 +227,25 @@ impl DeveloperServer {
         correlation: Option<&serde_json::Value>,
     ) {
         let review_of = correlation.and_then(|value| value["linked_event_id"].as_str()).unwrap_or_default();
-        let text = format!(
-            "Live Guidance from the owner of this Turn\n{} Use review_of={review_of} and put each reply in review.guidance_answers as {{ guidance_id, answer }}.\n{}",
-            guidance["instruction"].as_str().unwrap_or_default(),
-            serde_json::json!({"guidance":guidance}),
-        );
+        let has_owner_messages = guidance["thread"].as_array().is_some_and(|thread| !thread.is_empty());
+        let has_owner_responses = guidance["owner_responses"].as_array().is_some_and(|responses| !responses.is_empty());
+        let text = if has_owner_messages {
+            let response_note = if has_owner_responses {
+                " The owner also replied to one or more pending model requests in guidance.owner_responses; use those responses before continuing."
+            } else {
+                ""
+            };
+            format!(
+                "Live Guidance from the owner of this Turn\n{} Use review_of={review_of} and put each reply in review.guidance_answers as {{ guidance_id, answer }}.{response_note}\n{}",
+                guidance["instruction"].as_str().unwrap_or_default(),
+                serde_json::json!({"guidance":guidance}),
+            )
+        } else {
+            format!(
+                "Live Guidance reply from the owner of this Turn\nThe owner replied to one or more pending model requests in guidance.owner_responses. Use those responses before continuing.\n{}",
+                serde_json::json!({"guidance":guidance}),
+            )
+        };
         let meta = result.meta.get_or_insert_with(|| MetaObject(Default::default()));
         meta.0.insert("guidance".into(), guidance);
         result.content.insert(0, ContentBlock::text(text));

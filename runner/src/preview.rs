@@ -13,8 +13,9 @@ use http_body_util::{BodyExt, Empty, Full, Limited, StreamBody};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug)]
@@ -395,6 +396,189 @@ async fn http_ready(listener: &Listener, budget: Duration) -> bool {
     ready
 }
 
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StaticViewSpec {
+    root: PathBuf,
+    landing: String,
+}
+
+fn decode_preview_path(path: &str) -> Option<PathBuf> {
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = bytes.get(index + 1..index + 3)?;
+            let value = u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+            decoded.push(value);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    let text = std::str::from_utf8(&decoded).ok()?.trim_start_matches('/');
+    if text.split('/').any(|segment| segment == ".." || segment.contains('\\')) {
+        return None;
+    }
+    Some(PathBuf::from(text))
+}
+
+fn static_content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn static_view_response<B>(
+    root: PathBuf,
+    landing: String,
+    request: Request<B>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let method = request.method().clone();
+    if method != hyper::Method::GET && method != hyper::Method::HEAD {
+        return Ok(Response::builder().status(StatusCode::METHOD_NOT_ALLOWED).body(Full::new(Bytes::new())).unwrap());
+    }
+    let relative = if request.uri().path() == "/" {
+        PathBuf::from(landing)
+    } else if let Some(path) = decode_preview_path(request.uri().path()) {
+        path
+    } else {
+        return Ok(Response::builder().status(StatusCode::BAD_REQUEST).body(Full::new(Bytes::new())).unwrap());
+    };
+    let candidate = match std::fs::canonicalize(root.join(relative)) {
+        Ok(path) if path.starts_with(&root) && path.is_file() => path,
+        _ => return Ok(Response::builder().status(StatusCode::NOT_FOUND).body(Full::new(Bytes::new())).unwrap()),
+    };
+    let content_type = static_content_type(&candidate);
+    let bytes = if method == hyper::Method::HEAD {
+        Vec::new()
+    } else {
+        match tokio::fs::read(candidate).await {
+            Ok(bytes) => bytes,
+            Err(_) => return Ok(Response::builder().status(StatusCode::NOT_FOUND).body(Full::new(Bytes::new())).unwrap()),
+        }
+    };
+    Ok(Response::builder()
+        .header("content-type", content_type)
+        .header("cache-control", "no-store")
+        .body(Full::new(Bytes::from(bytes)))
+        .unwrap())
+}
+
+pub(crate) async fn run_static_view(
+    spec: &StaticViewSpec,
+    cancellation: &CancellationToken,
+) -> Result<rmcp::model::CallToolResult> {
+    let root = std::fs::canonicalize(&spec.root)?;
+    if !root.is_dir() {
+        bail!("Static Preview root is unavailable");
+    }
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    loop {
+        tokio::select! {
+            _ = cancellation.cancelled() => {
+                return Ok(rmcp::model::CallToolResult::structured_error(json!({"cancelled":true})));
+            }
+            accepted = socket.accept() => {
+                let (stream, _) = accepted?;
+                let root = root.clone();
+                let landing = spec.landing.clone();
+                tokio::spawn(async move {
+                    let service = hyper::service::service_fn(move |request| {
+                        static_view_response(root.clone(), landing.clone(), request)
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        }
+    }
+}
+
+pub(crate) async fn ensure_static_file(
+    config: &Path,
+    repository: &Path,
+    requested: &str,
+    cancellation: &CancellationToken,
+) -> Result<Value> {
+    let relative = Path::new(requested);
+    if relative.as_os_str().is_empty() || relative.is_absolute() {
+        bail!("get_preview path must be repository/workspace-relative");
+    }
+    let repository = std::fs::canonicalize(repository)?;
+    let file = std::fs::canonicalize(repository.join(relative))
+        .with_context(|| format!("Preview file {requested:?} does not exist"))?;
+    if !file.starts_with(&repository) || !file.is_file() {
+        bail!("get_preview path must select an existing repository/workspace file");
+    }
+    let root = file.parent().context("Preview file has no parent directory")?.to_path_buf();
+    let landing = file.file_name().and_then(|value| value.to_str()).context("Preview file name is not valid UTF-8")?.to_owned();
+    let spec = StaticViewSpec { root, landing };
+    let command = format!(
+        "{}{}",
+        crate::host_job::STATIC_VIEW_COMMAND_PREFIX,
+        serde_json::to_string(&spec)?
+    );
+    let idempotency_key = format!("static-preview:{}", file.to_string_lossy());
+    let started = crate::host_job::start(
+        config,
+        &repository,
+        &crate::execution_target::ExecutionTarget::Native,
+        &command,
+        0,
+        false,
+        Some(&idempotency_key),
+    )?;
+    let job_id = match started {
+        crate::host_job::Start::Started { job }
+        | crate::host_job::Start::Existing { status: crate::host_job::Status::Running { job } } => job.job_id,
+        crate::host_job::Start::Existing { status: crate::host_job::Status::Complete { job, .. } } => {
+            bail!("Static Preview job {} is no longer running", job.job_id)
+        }
+        crate::host_job::Start::Existing { status: crate::host_job::Status::Idle } => {
+            bail!("Static Preview job is unavailable")
+        }
+    };
+    let expected = format!("job:{job_id}");
+    let budget = Duration::from_secs(
+        crate::core::runtime_config::RuntimeConfig::load(config)?
+            .task_policy
+            .child_call_timeout_secs,
+    );
+    let result = tokio::time::timeout(budget, async {
+        loop {
+            let value = list(config, Some(&repository), cancellation).await?;
+            if let Some(preview) = value["previews"].as_array().and_then(|items| {
+                items.iter().find(|preview| preview["job"].as_str() == Some(expected.as_str()))
+            }) {
+                let preview = preview.clone();
+                let mut result = json!({"kind":"app_previews","previews":[preview.clone()]});
+                if preview["state"] == "open" {
+                    result["primary_url"] = preview["public_url"].clone();
+                }
+                return Ok::<_, anyhow::Error>(result);
+            }
+            tokio::select! {
+                _ = cancellation.cancelled() => bail!("Preview discovery cancelled"),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    }).await.context("Static Preview did not become ready")??;
+    Ok(result)
+}
 pub(crate) async fn list(
     config: &Path,
     repository: Option<&Path>,
@@ -942,6 +1126,35 @@ async fn browser_proxy(config: &Path, mut request: Request<Incoming>, id: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn static_view_serves_landing_and_same_folder_asset() {
+        let root = std::env::temp_dir().join(format!("developer-static-preview-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.html"), b"<link rel=\"stylesheet\" href=\"asset.css\">").unwrap();
+        std::fs::write(root.join("asset.css"), b"body{display:block}").unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+
+        let landing = static_view_response(
+            root.clone(),
+            "index.html".into(),
+            Request::builder().uri("/").body(()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(landing.status(), StatusCode::OK);
+        let landing_body = landing.into_body().collect().await.unwrap().to_bytes();
+        assert!(std::str::from_utf8(&landing_body).unwrap().contains("asset.css"));
+
+        let asset = static_view_response(
+            root.clone(),
+            "index.html".into(),
+            Request::builder().uri("/asset.css").body(()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(asset.status(), StatusCode::OK);
+        let asset_body = asset.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(asset_body.as_ref(), b"body{display:block}");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     async fn fixture(inspector: bool) -> (Listener, tokio::task::JoinHandle<()>) {
         use http_body_util::Full;

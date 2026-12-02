@@ -18,6 +18,10 @@ test('Live Guidance uses the same Turn data and one existing live observation as
   assert.match(console,/<Show when=\{active\(\) \|\| open\(\)\}><GuidanceConversation/);
   assert.doesNotMatch(console,/if \(!turn \|\| turn\.status === 'active'\) return;\s*clearNewActivity\(turnId\);\s*setOpenTurns/);
   assert.match(guidance,/<Show when=\{props.active\}>\s*<form class="guidance-composer"/);
+  assert.match(console,/Needs you \{guidanceNeedsOwnerInput\(\)\[turnId\]\}/);
+  assert.match(guidance,/message\.direction === 'owner_to_model'/);
+  assert.match(guidance,/reply_to:message\.guidance_id/);
+  assert.match(guidance,/aria-label="Reply to model request"/);
   assert.match(observation,/observeRepositoryTurn/);
   assert.match(observation,/refreshRepositoryTurn/);
   assert.doesNotMatch(console,/observeRepositoryTurn/);
@@ -69,7 +73,7 @@ test('Preview uses existing lifecycle and artifact inventory with non-destructiv
   assert.match(css,/width:\s*100%/);
 });
 
-test('Review contract adds only optional nested Guidance answers to the three existing review calls',()=>{
+test('Review contract keeps optional Guidance answers and adds optional owner input requests to the same three review calls',()=>{
   const contract=JSON.parse(source('CONTRACT.json'));
   let count=0;
   function walk(value:any){
@@ -78,6 +82,8 @@ test('Review contract adds only optional nested Guidance answers to the three ex
       count++;
       assert.equal(value.review.required.includes('guidance_answers'),false);
       assert.deepEqual(value.review.properties.guidance_answers.items.required,['guidance_id','answer']);
+      assert.equal(value.review.required.includes('owner_input_requests'),false);
+      assert.deepEqual(value.review.properties.owner_input_requests.items.required,['prompt']);
     }
     for(const child of Object.values(value))walk(child);
   }

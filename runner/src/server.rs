@@ -2303,6 +2303,7 @@ fn owner_history_route(
 struct OwnerGuidanceInput {
     owner_text: String,
     close_after_response: bool,
+    reply_to: Option<String>,
 }
 
 async fn owner_guidance_send_route(runner: &Runner, request: Request<Incoming>) -> Response<HttpBody> {
@@ -2317,7 +2318,12 @@ async fn owner_guidance_send_route(runner: &Runner, request: Request<Incoming>) 
             .map_err(|error| anyhow::anyhow!("Guidance request body could not be read: {error}"))?.to_bytes();
         let input: OwnerGuidanceInput = serde_json::from_slice(&bytes)?;
         let history = crate::repository_history::RepositoryHistory::open(&runner.config_dir, &lease.canonical_repository)?;
-        let record = history.append_guidance(conversation, turn, &input.owner_text, input.close_after_response, crate::activity::now())?;
+        let record = if let Some(reply_to) = input.reply_to.as_deref() {
+            if input.close_after_response { anyhow::bail!("close_after_response is only valid for owner-to-model Guidance"); }
+            history.reply_to_owner_input_request(conversation, turn, reply_to, &input.owner_text, crate::activity::now())?
+        } else {
+            history.append_guidance(conversation, turn, &input.owner_text, input.close_after_response, crate::activity::now())?
+        };
         session.changed.notify_waiters();
         Ok::<_, anyhow::Error>(json!({"message":record}))
     }.await;

@@ -58,6 +58,8 @@
   justify-self: end;
   color: var(--rr-text-dim);
 }
+.guidance-request { box-shadow: inset 0 0 0 1px var(--rr-accent); }
+.guidance-reply { display: grid; gap: .5rem; min-width: 0; }
 
 .guidance-composer {
   display: grid;
@@ -65,7 +67,7 @@
   min-width: 0;
 }
 
-.guidance-composer textarea, .outputs-search, .output-section select {
+.guidance-composer textarea, .guidance-reply textarea, .outputs-search, .output-section select {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
@@ -78,12 +80,12 @@
   font: inherit;
 }
 
-.guidance-composer textarea { width:100%; resize: vertical; }
+.guidance-composer textarea, .guidance-reply textarea { width:100%; resize: vertical; }
 .guidance-composer fieldset { display: grid; border: 0; margin: 0; padding: 0; min-width: 0; }
 .guidance-composer legend { font-size: .85rem; color: var(--rr-text-dim); }
 .guidance-composer label { display: flex; align-items: center; gap: .6rem; min-height:44px; cursor: pointer; }
 .guidance-composer input { flex-shrink: 0; }
-.guidance-composer button { min-height:44px; width:100%; }
+.guidance-composer button, .guidance-reply button { min-height:44px; width:100%; }
 
 .outputs-panel { display: grid; gap: 1.25rem; }
 .outputs-search { flex: 0 1 20rem; width:100%; }
@@ -164,5 +166,5 @@
 @media (min-width: 800px) {
   .output-card { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
   .output-actions { justify-content: flex-end; }
-  .guidance-composer button { width: auto; justify-self: end; min-width: 8rem; }
+  .guidance-composer button, .guidance-reply button { width: auto; justify-self: end; min-width: 8rem; }
 }

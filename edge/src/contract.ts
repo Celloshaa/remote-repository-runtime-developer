@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT.
 // Source: CONTRACT.json
-// sha256: 6ae2fa6ddbddb4d5286a358845444a85de1d5899ee4d13f13f280171cb0dd953
+// sha256: d366e3a643e8180b887b983ee8d74733ad783cdd5b77989661640aebeeb3f42f
 // Regenerate with: cargo xtask sync   (writes edge/src/contract.ts)
 //
 // CONTRACT.json.authority: generated TypeScript/Rust wire types MUST come from
@@ -8,7 +8,7 @@
 
 export type JsonObject = Record<string, unknown>;
 
-export const CONTRACT_SHA256 = "6ae2fa6ddbddb4d5286a358845444a85de1d5899ee4d13f13f280171cb0dd953";
+export const CONTRACT_SHA256 = "d366e3a643e8180b887b983ee8d74733ad783cdd5b77989661640aebeeb3f42f";
 export const RELEASE_VERSION = "2.5.7";
 export const MCP_REVISION = "2026-07-28";
 export const CONTRACT_IDENTITY = { release_version: RELEASE_VERSION, contract_sha256: CONTRACT_SHA256, mcp_revision: MCP_REVISION } as const;
@@ -155,7 +155,7 @@ export const SERVER_DISCOVER_RESULT = {
     },
     "tools": {}
   },
-  "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open with exact user_prompt, interaction_id and turn_id. Finalize truthfully; close_repository releases lease. Runner-local long work MUST use manage_execution, the only public asynchronous lifecycle; retain operation_ref. Repository verify/build/package/release with a valid GitHub Actions path MUST use GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. For Turn evidence, register it with manage_artifacts before Turn finalization using the exact live lease/work_session/turn_id; publish by staging only those Turn-owned document paths and verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
+  "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open with exact user_prompt, interaction_id and turn_id. Finalize truthfully; close_repository releases. Runner-local long work MUST use manage_execution; retain operation_ref. Repository verify/build/package/release via GitHub Actions: use GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner-facing files are Turn Artifacts: register with top-level manage_artifacts using exact lease/work_session/turn_id; source/tests/config/migrations/cache/temp are not. Use Artifact/Preview first for links: directly viewable files use local_url/online_url; HTML/static uses get_preview(path) after registration. External hosting only when explicitly requested.",
   "resultType": "complete",
   "supportedVersions": [
     "2026-07-28"
@@ -919,6 +919,10 @@ export interface CloseRepositoryInputReviewGuidanceAnswersItem {
 
 export type CloseRepositoryInputReviewHandoffUpdate = "changed" | "unchanged";
 
+export interface CloseRepositoryInputReviewOwnerInputRequestsItem {
+  "prompt": string;
+}
+
 export type CloseRepositoryInputReviewRunnerMemory = "none" | "handled";
 
 export type CloseRepositoryInputReviewTurnFinalization = "continue" | "close";
@@ -931,6 +935,7 @@ export interface CloseRepositoryInputReview {
   "guidance_answers"?: Array<CloseRepositoryInputReviewGuidanceAnswersItem>;
   "handoff_update": CloseRepositoryInputReviewHandoffUpdate;
   "milestone": string;
+  "owner_input_requests"?: Array<CloseRepositoryInputReviewOwnerInputRequestsItem>;
   "runner_memory": CloseRepositoryInputReviewRunnerMemory;
   "turn_finalization": CloseRepositoryInputReviewTurnFinalization;
   "verification": string;
@@ -974,6 +979,10 @@ export interface FinalizeTurnInputReviewGuidanceAnswersItem {
 
 export type FinalizeTurnInputReviewHandoffUpdate = "changed" | "unchanged";
 
+export interface FinalizeTurnInputReviewOwnerInputRequestsItem {
+  "prompt": string;
+}
+
 export type FinalizeTurnInputReviewRunnerMemory = "none" | "handled";
 
 export type FinalizeTurnInputReviewTurnFinalization = "continue" | "close";
@@ -986,6 +995,7 @@ export interface FinalizeTurnInputReview {
   "guidance_answers"?: Array<FinalizeTurnInputReviewGuidanceAnswersItem>;
   "handoff_update": FinalizeTurnInputReviewHandoffUpdate;
   "milestone": string;
+  "owner_input_requests"?: Array<FinalizeTurnInputReviewOwnerInputRequestsItem>;
   "runner_memory": FinalizeTurnInputReviewRunnerMemory;
   "turn_finalization": FinalizeTurnInputReviewTurnFinalization;
   "verification": string;
@@ -1039,6 +1049,10 @@ export interface InvokeInputReviewGuidanceAnswersItem {
 
 export type InvokeInputReviewHandoffUpdate = "changed" | "unchanged";
 
+export interface InvokeInputReviewOwnerInputRequestsItem {
+  "prompt": string;
+}
+
 export type InvokeInputReviewRunnerMemory = "none" | "handled";
 
 export type InvokeInputReviewTurnFinalization = "continue" | "close";
@@ -1051,6 +1065,7 @@ export interface InvokeInputReview {
   "guidance_answers"?: Array<InvokeInputReviewGuidanceAnswersItem>;
   "handoff_update": InvokeInputReviewHandoffUpdate;
   "milestone": string;
+  "owner_input_requests"?: Array<InvokeInputReviewOwnerInputRequestsItem>;
   "runner_memory": InvokeInputReviewRunnerMemory;
   "turn_finalization": InvokeInputReviewTurnFinalization;
   "verification": string;

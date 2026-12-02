@@ -33,6 +33,7 @@ const RESULT_FILE: &str = "result.json";
 const CANCEL_FILE: &str = "cancel";
 const LOCK_FILE: &str = "lock";
 const LOG_FILE: &str = "host.log";
+pub(crate) const STATIC_VIEW_COMMAND_PREFIX: &str = "__developer_static_view__\n";
 
 const AWARENESS_PENDING_FILE: &str = "awareness.pending";
 const EXECUTOR_FILE: &str = "executor";
@@ -1678,7 +1679,11 @@ async fn execute_helper(
         }
     };
     let execute = async {
-        if arguments.colab_offload_enabled {
+        if let Some(payload) = command.strip_prefix(STATIC_VIEW_COMMAND_PREFIX) {
+            let spec: crate::preview::StaticViewSpec =
+                serde_json::from_str(payload).context("invalid internal static-view job")?;
+            crate::preview::run_static_view(&spec, &cancellation).await
+        } else if arguments.colab_offload_enabled {
             execute_colab(arguments, &command, &cancellation).await
         } else {
             execute_local(arguments, execution, &command, &cancellation).await
