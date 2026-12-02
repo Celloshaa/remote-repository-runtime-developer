@@ -8749,7 +8749,7 @@
         "events": {},
         "tools": {}
       },
-      "instructions": "Developer is local-first. Use discover_tools/runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release: GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; source/tests/config/migrations/cache/temp are not. Files:local_url/online_url; HTML/static get_preview(path) after registration. External hosting only if explicit. staging only those Turn-owned document paths;verifying the tracking remote contains the commit; otherwise preserve local work and report the exact blocker.",
+      "instructions": "Developer is local-first. Use discover_tools; search runner_memory. Open exact user_prompt/interaction_id/turn_id. close_repository releases. Runner-local long work MUST use manage_execution+operation_ref. verify/build/package/release:GitHub MCP/Actions, never manage_execution. Browser is Developer-owned. Owner files=Turn Artifacts: register it with manage_artifacts before Turn finalization with exact live lease/work_session/turn_id; not source/tests/config/migrations/cache/temp. Use local_url/online_url; HTML/static get_preview(path) after register. External hosting only if owner explicitly asks. staging only those Turn-owned document paths;verifying the tracking remote contains the commit; preserve local work and report the exact blocker.",
       "resultType": "complete",
       "supportedVersions": [
         "2026-07-28"
